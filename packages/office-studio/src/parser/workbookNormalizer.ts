@@ -696,6 +696,8 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
+      ...(Array.isArray(data.unboundSlicerSources) && data.unboundSlicerSources.length
+        ? { unboundSlicerSources: data.unboundSlicerSources } : {}),
       ...(data.nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataCatalog(data.nativeCellMetadata) }),
       ...(data.nativeWorkbookViews === undefined ? {} : { nativeWorkbookViews: bindImportedWorkbookViews(data.nativeWorkbookViews, sheets) }),
       ...(data.nativeWorkbookRevisions === undefined ? {} : {

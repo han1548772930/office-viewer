@@ -186,6 +186,7 @@ export class DocumentSectionFlow {
   get paginationEnabled(): boolean { return documentUsesTraditionalPagination(this.model) }
   get compatibilityMode(): number { return documentCompatibilityMode(this.model) }
   get defaultParagraphKeepLines(): boolean { return documentParagraphPagination({}, this.model).keepLines }
+  get currentWrapObstacles(): readonly DocumentImageObstacle[] { return this.wrapObstacles(this.page) }
   get hasWrapObstacles(): boolean { return this.wrapObstacles(this.page).length > 0 }
   get canDiscoverProviderFrames(): boolean { return this.options.pageFrame !== undefined }
   get noteStoryFrame(): boolean { return this.committedFrames.get(this.pages.length - 1)?.frame.noteStory === true }

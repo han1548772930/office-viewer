@@ -10,7 +10,7 @@ use crate::conditional_format_xml::{self as xml, Element};
 mod review;
 pub use review::{
     Decision, DecisionAction, RevisionAxisAction, RevisionAxisChange, RevisionAxisInterval,
-    RevisionCell, RevisionCellMove, RevisionEntry, RevisionRange, RevisionRestoredCell,
+    RevisionCell, RevisionCellMove, RevisionEntry, RevisionPoint, RevisionRange, RevisionRestoredCell,
     SheetRename,
 };
 #[path = "workbook_revision_resources.rs"]
@@ -73,6 +73,12 @@ impl SheetBinding {
 pub struct WorkbookRevisions {
     pub version: u32,
     pub sheets: Vec<SheetBinding>,
+    /// Runtime-only captions. `sheet_key` becomes a model ID after import.
+    #[serde(skip)]
+    review_captions: BTreeMap<String, u32>,
+    /// Original spelling for a new qualifier after a cross-sheet move.
+    #[serde(skip)]
+    review_labels: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -103,6 +109,12 @@ impl WorkbookRevisions {
     ) -> Self {
         Self {
             version: 1,
+            review_labels: sheets.iter()
+                .map(|binding| (binding.native_id, binding.sheet_key.clone()))
+                .collect(),
+            review_captions: Self::caption_index(sheets.iter().map(|binding| {
+                (binding.sheet_key.as_str(), binding.native_id)
+            })),
             sheets,
             headers,
             logs,
@@ -114,6 +126,27 @@ impl WorkbookRevisions {
             shared_strings_xml: None,
             theme_xml: None,
         }
+    }
+
+    fn caption_index<'a>(pairs: impl Iterator<Item = (&'a str, u32)>) -> BTreeMap<String, u32> {
+        let mut captions = BTreeMap::new();
+        for (caption, id) in pairs {
+            captions.entry(caption.to_lowercase()).and_modify(|id| *id = 0).or_insert(id);
+        }
+        captions
+    }
+
+    /// Resolve sheet captions from the writer's current model, before any
+    /// pending decisions are replayed against the immutable native logs.
+    pub fn bind_review_captions<'a>(&mut self, sheets: impl Iterator<Item = (&'a str, &'a str)>) {
+        let ids: BTreeMap<_, _> = self.sheets.iter()
+            .map(|item| (item.sheet_key.as_str(), item.native_id))
+            .collect();
+        let pairs = sheets.filter_map(|(key, caption)| Some((caption, *ids.get(key)?)));
+        self.review_labels.clear();
+        self.review_captions = Self::caption_index(pairs.inspect(|&(caption, id)| {
+            self.review_labels.insert(id, caption.to_owned());
+        }));
     }
 
     /// Validate the package references and reserve IDs used by former sheets.

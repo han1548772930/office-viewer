@@ -199,7 +199,7 @@ pub(crate) fn read_links(
     let base_url = document_base_url(catalog, document);
     let mut links = Vec::new();
     let mut ids = BTreeSet::new();
-    let mut bytes = 0;
+    let mut bytes = 0usize;
     for (source_index, &page) in pages.iter().enumerate() {
         let dictionary = document.get_dictionary(page)?;
         let Ok(annotations) = dictionary

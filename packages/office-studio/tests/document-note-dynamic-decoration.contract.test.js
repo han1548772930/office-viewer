@@ -200,3 +200,34 @@ test('the note that actually crosses the dynamic boundary owns each paginated co
   assert.ok(continuation.length > 0); assert.ok(continuation.every(content => content.sourceNoteId === 'second'))
   assert.deepEqual(value, before)
 })
+
+
+test('the first endnote separator moves with the actual widow opening, not just a nominal first line', () => {
+  const value = fixture('endnote', { note: 'B'.repeat(60), continuation: 'C' }), before = structuredClone(value)
+  // 100 high minus 40 body and 20 reserved notice leaves exactly a separator
+  // and one line. This paragraph requires two lines on the first fragment.
+  const { flow, result } = endnotes(value, { used: 40 })
+  const first = invocations(result, 'separator').flat()
+  assert.equal(first.length, 1)
+  assert.equal(first[0].page, 1)
+  assert.equal(notes(result)[0].page, 1)
+  assert.ok(allLines(notes(result)).filter(line => line.page === 1).length >= 2)
+  assertComplete(value.endnotes.note.content.blocks, notes(result))
+  assertVisible([...notes(result), ...first], flow.pages)
+  assert.deepEqual(value, before)
+})
+
+test('an existing top-bottom obstacle never leaves the opening separator alone on the body page', () => {
+  const value = fixture('endnote', { note: 'B', continuation: 'C' })
+  const plain = endnotes(value)
+  assert.equal(notes(plain.result)[0].page, 0)
+  const { result } = endnotes(value, { setup: flow => {
+    const content = flow.page.content
+    flow.addImageObstacle({ x: content.x, y: content.y + 40, width: content.width, height: 45,
+      wrappingStyle: 'wrapTopAndBottom', wrapSide: 'both' }, 'body-picture')
+  } })
+  assert.deepEqual(invocations(result, 'separator').flat().map(item => item.page), [1])
+  assert.equal(notes(result)[0].page, 1)
+  assert.equal(invocations(result, 'continuationSeparator').length, 0)
+  assertComplete(value.endnotes.note.content.blocks, notes(result))
+})

@@ -110,7 +110,7 @@ impl Layers {
     }
 }
 
-fn copy_dictionary(
+pub(super) fn copy_dictionary(
     dictionary: &Dictionary,
     remaining: &mut usize,
 ) -> Result<Dictionary, PdfError> {

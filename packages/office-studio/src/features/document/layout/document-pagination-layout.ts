@@ -97,6 +97,21 @@ function* measureKeepChainSteps(blocks: readonly DocumentBlock[], index: number,
   return { height, unobstructedHeight, count, lines, referenceFloor: Math.max(referenceFloor, linesFloor(lines, flow)) }
 }
 
+/** A note separator and a kept predecessor both need the next actual
+ * opening. Probe in the destination, not the current source column. */
+export function documentParagraphGroupOpening(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow,
+  context: PaginationContext, frame: DocumentParagraphDestinationFrame, precedingHeight = 0): DocumentParagraphTailRequirement {
+  const origin = { x: frame.column.x, y: frame.cursor + precedingHeight }
+  const measure = (openingOnly = false, singleMember = false) => completeDocumentLayout(
+    measureKeepChainSteps(blocks, index, frame.column.width, flow, context, origin, frame, false, openingOnly, singleMember))
+  let chain = measure()
+  if (chain.height + precedingHeight > frame.fullContentHeight + EPSILON) {
+    chain = measure(false, true)
+    if (chain.height + precedingHeight > frame.fullContentHeight + EPSILON) chain = measure(true, true)
+  }
+  return { height: precedingHeight + chain.height, referenceFloor: chain.referenceFloor }
+}
+
 function reserveTogether(height: () => number, lines: readonly (RawLine | LayoutLine)[], flow: DocumentSectionFlow, referenceFloor = 0): void {
   if (height() <= flow.fullPageContentHeight + EPSILON) flow.advanceToPage(Math.max(referenceFloor, linesFloor(lines, flow)))
   flow.keepContentTogether(height(), height)
@@ -193,15 +208,7 @@ export function documentParagraphSuccessorRequirement(blocks: readonly DocumentB
       referenceFloor: linesFloor(measured.lines.filter(line => line.y < opening), flow) }
   }
   if (!textParagraph(next) || flow.paragraphPagination(next.style).pageBreakBefore) return empty
-  const origin = { x: frame.column.x, y: afterY + previousAfter }
-  const measure = (openingOnly = false, singleMember = false) => completeDocumentLayout(
-    measureKeepChainSteps(blocks, index + 1, frame.column.width, flow, context, origin, frame, false, openingOnly, singleMember))
-  let chain = measure()
-  if (chain.height + previousAfter > maximum + EPSILON) {
-    chain = measure(false, true)
-    if (chain.height + previousAfter > maximum + EPSILON) chain = measure(true, true)
-  }
-  return { height: previousAfter + chain.height, referenceFloor: chain.referenceFloor }
+  return documentParagraphGroupOpening(blocks, index + 1, flow, context, { ...frame, cursor: afterY }, previousAfter)
 }
 
 /** Numeric convenience for consumers interested only in geometry. Production

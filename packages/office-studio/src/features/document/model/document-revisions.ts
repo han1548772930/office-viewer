@@ -1,3 +1,4 @@
+import { assertArchivedRowPictureOwners } from './document-table-row-revisions'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -754,6 +755,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const tableRows = tracking && !reviewOnly ? reconcileTrackedDocumentTableRows(before, after, oldState, tableRowEdits, actor, date) : oldState.tableRows ?? []
   const tableDeletions = captureTrackedDocumentDeletedTables(before, after, oldState,
     tracking && !reviewOnly ? tableRowEdits : [], actor, date)
+  assertArchivedRowPictureOwners(after, tableRows, tableDeletions)
   for (const change of tableRows) {
     const owner = documentTableRowRevisionOwner(after, change)
     if (!owner) throw new Error('请先处理表格行修订，再移除对应行。')

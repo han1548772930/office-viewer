@@ -364,7 +364,10 @@ pub(super) fn restore_saved_source(
             .and_then(|metadata| metadata.get_mut("officeDocumentChartSource"))
             .and_then(Value::as_object_mut)
         {
+            // The writer validates the two claims together. Keeping just the
+            // ID would also prevent replay of the preserved native package.
             source.remove("embeddedWorkbookPartName");
+            source.remove("embeddedWorkbookRelationshipId");
         }
         warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {owner}/{}; {error}; embedded refresh unavailable", author["id"]));
     }

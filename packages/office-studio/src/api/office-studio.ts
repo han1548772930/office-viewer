@@ -1,6 +1,8 @@
-import { captureNoteObjectRequest, editNoteImage, EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteObjectRequest } from './document-note-object.ts'
-import { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, type DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
-import { resolveDocumentNoteObjectFocus } from '../features/document/controllers/document-note-navigation.ts'
+import type { PdfSigner } from '../features/pdf/pdf-certificate-signing.ts'
+import { isDocumentNoteTableCommand, type DocumentNoteTableCommand } from '../features/document/commands/table-command-types.ts'
+import { CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, captureNoteObjectRequest, editNoteTable, type DocumentNoteTableCommandRequest, editNoteImage, EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteTableRequest, type DocumentNoteObjectRequest } from './document-note-object.ts'
+import { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION, sameDocumentNoteTableFocus, type DocumentNoteTableFocus, type DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
+import { resolveDocumentNoteObjectFocus, resolveDocumentNoteTableFocus } from '../features/document/controllers/document-note-navigation.ts'
 import type { DocumentImageObjectCommand } from '../features/document/commands/document-image-commands.ts'
 import { pdfCertificatePins } from '../features/pdf/pdf-signature-verification.ts'
 import { captureSheetSparklineUiCommandTarget, SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR } from './sheet-sparkline-ui-commands.ts'
@@ -438,6 +440,7 @@ export interface OfficeStudioOptions {
     readonly mobileNavigation?: boolean
   }
   pdfImageResolver?: PdfImageResolver
+  pdfSigner?: PdfSigner
   pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
@@ -531,6 +534,30 @@ export interface PreparedWorkbookCandidate {
   /** Present only when an actual Worker calculation was performed. */
   calculation?: FormulaRecalculationCandidate
   assertCurrent(): void
+}
+
+const embeddedTransportBinding = Symbol('embeddedTransportBinding')
+type EmbeddedStudioOptions = OfficeStudioOptions & { [embeddedTransportBinding]?: (studio: OfficeStudio) => void }
+
+/** Internal construction path. Register before even the initial model can
+ * create a worker, and detach observers if construction fails halfway. */
+export function createEmbeddedOfficeStudio(parent: OfficeStudio, options: OfficeStudioOptions = {}): OfficeStudio {
+  if (parent.isDisposed) throw new Error('嵌入工作台宿主已关闭。')
+  const scoped: EmbeddedStudioOptions = { ...options, currentUserId: parent.currentUserId,
+    [embeddedTransportBinding](child) {
+      officePluginsFor(child).inheritTransports(officePluginsFor(parent.authority))
+    },
+  }
+  const child = new OfficeStudio(scoped)
+  try {
+    if (parent.isDisposed) throw new Error('嵌入工作台宿主已关闭。')
+    const binding = parent.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') child.dispose() })
+    child.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') binding.dispose() })
+    return child
+  } catch (error) {
+    child.dispose()
+    throw error
+  }
 }
 
 export class OfficeStudio {
@@ -698,185 +725,217 @@ export class OfficeStudio {
       this.pdfAuthorityCertificates = supplemental
     }
     this.signatureTrustedCertificates = (options.signatureTrustedCertificates ?? []).map(certificate => certificate.slice())
-    if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
-    if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
-    if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
-    if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
-    if (options.signatureFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.signatures, options.signatureFactory)
-    if (options.pdfImageResolver !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, options.pdfImageResolver)
-    if (options.pdfOcrFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, options.pdfOcrFactory)
-    if (options.auxiliaryWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.auxiliaryWorker, options.auxiliaryWorkerFactory)
-    if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)
-    if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
-    this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
-    if (options.resolveDocumentFormRoles !== undefined && typeof options.resolveDocumentFormRoles !== 'function') throw new TypeError('Invalid OFORM role resolver')
-    this.documentFormRoleResolver = options.resolveDocumentFormRoles
-    this.documentSpellingOptions = options.documentSpelling
-    this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
-    this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
-    this.pinia = createPinia()
-    this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
-    this.editor = useEditorStore(this.pinia)
-    this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient(), () => this.createAuxiliaryWorker('documentSnapshot')))
-    this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
-    this.sheetSelections = useSheetSelectionStore(this.pinia)
-    this.sheetClipboard = useSheetClipboardStore(this.pinia)
-    this.instanceSheetWatermark = useSheetWatermarkInstance(this.pinia)
-    this.instanceSheetWatermark.initialize(options.watermark)
-    this.workbookOutputPermissions = useWorkbookOutputPermissions(this.pinia)
-    this.configuredWorkbookOutputPermissions = workbookOutputPermissionDefaults(options.workbookOutputPermissions ?? {})
-    for (const [unitId, permissions] of this.configuredWorkbookOutputPermissions) this.workbookOutputPermissions.set(unitId, permissions)
-    this.workbookProtectionPermissions = useWorkbookProtectionPermissions(this.pinia)
-    this.configuredWorkbookProtectionPermissions = workbookProtectionPermissionDefaults(options.workbookProtectionPermissions ?? {})
-    for (const [unitId, permissions] of this.configuredWorkbookProtectionPermissions) this.workbookProtectionPermissions.set(unitId, permissions)
-    this.sheetFill = useSheetFillStore(this.pinia)
-    this.documentInput = useDocumentInputStore(this.pinia)
-    this.documentCharacterPreferences = useDocumentCharacterPreferencesStore(this.pinia)
-    this.formulaTasks = useFormulaTaskStore(this.pinia)
-    const workbook = workbookFromInput(options.workbook ?? this.editor.workbook.model)
-    const document = documentFromInput(options.document ?? this.editor.document.model)
-    if (document.customXmlParts !== undefined) document.customXmlParts = validateDocumentCustomXmlParts(document.customXmlParts)
-    assertDocumentCustomXmlBindings(document)
-    if (workbook.id === document.id) throw new TypeError('工作簿与文档必须使用不同标识，不能共用内容历史。')
-    this._activeWorkbookId = workbook.id!
-    this._activeDocumentId = document.id!
-    this.localUserId = options.currentUserId?.trim() || 'local-user'
-    this.localPermissionAdminUserId = options.permissionAdminUserId?.trim() || undefined
-    this.bindServerIdentityOnFirstLogin = options.bindServerIdentityOnFirstLogin === true && !options.currentUserId?.trim()
-    workbook.activeSheetId = this.activeWorksheetIdForView(workbook)
-    this.sheetTextMeasure = options.sheetTextMeasure ?? measureSpreadsheetText
-    this.workbooks.set(workbook.id!, workbook)
-    this.workbookOutputPermissions.ensure(workbook.id!)
-    this.workbookRevisions.set(workbook.id!, 0)
-    this.ownsComputeClient = options.computeClient === undefined
-    this.computeClient = options.computeClient ?? this.createComputeClient(options.computeOptions)
-    this.numericIndexService = new NumericIndexService(this.computeClient, { minRows: options.numericIndexMinRows })
-    this.chartStatisticsService = new ChartStatisticsService(this.computeClient, options.chartStatisticsOptions)
-    this.sparklineSamplesService = new SparklineSamplesService(this.computeClient)
-    this.slicerMemberQueryService = new SlicerMemberQueryService({ ...options.slicerOptions,
-      computeClient: options.slicerOptions?.computeClient ?? this.computeClient })
-    const createFormulaCompute = (computeOptions: ComputeClientOptions) => this.createComputeClient(computeOptions)
-    const liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
-    this.formulaCandidateService = options.formulaServiceFactory?.('candidate') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
-    this.formulaCoordinator = new WorkbookFormulaCoordinator(liveFormulaService, {
-      read: id => this.getWorkbookModel(id), capture: id => this.captureWorkbookFormulaContext(id),
-      current: context => this.workbookFormulaContextCurrent(context),
-      customFunctions: () => this.formulaFunctions.capture(),
-      publish: (source, candidate, context) => this.publishWorkbookFormulaCaches(source, candidate, context),
-      state: (id, state) => { if (!this.disposed && this.getWorkbookModel(id)) this.formulaTasks.set(id, state) },
-      started: (context, generation, forceCalculation) => this.publishObserverEvent('FormulaCalculationStarted',
-        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, forceCalculation })),
-      progress: (context, generation, progress) => this.publishObserverEvent('FormulaCalculationProgress',
-        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, progress: cloneModel(progress) })),
-      applied: (context, generation, modelRevision, candidate, source) => {
-        this.publishObserverEvent('FormulaCalculationResultApplied',
-          () => ({ unitId: context.documentId, baseRevision: context.modelRevision, modelRevision, historyGeneration: context.history.generation,
-            generation, requestId: candidate.requestId, recalculatedCells: cloneModel(candidate.recalculatedCells),
-            diagnostics: cloneModel(candidate.diagnostics), metrics: { ...candidate.metrics },
-            ...captureFormulaCalculationResult(candidate.workbook, candidate.recalculatedCells, source) }))
-        this.publishWorkbookFormulaDependencyTrees(context.documentId, modelRevision, generation)
-      },
-      ended: (context, generation, status, error) => this.publishObserverEvent('FormulaCalculationEnded',
-        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, status, ...(error ? { error: error.toJSON() } : {}) })),
-    })
-    this.numericIndexService.setDocumentRevision(workbook.id!, 0)
-    this.chartStatisticsService.setDocumentRevision(workbook.id!, 0)
-    this.documents.set(document.id!, document)
-    this.documentRevisions.set(document.id!, 0)
-    this.editor.workbook.replace(workbook)
-    this.editor.document.replace(document)
-    this.editor.setActiveKind('workbook')
-    this.editor.history.activate(workbook.id!)
-    const initialSheet = workbook.sheets.find(sheet => sheet.id === workbook.activeSheetId)
-    if (initialSheet && initialSheet.visible !== false && canViewWorksheetProtection(initialSheet, this.currentUserId)) {
-      this.sheetSelections.set(workbook.id!, workbook.activeSheetId,
-        this.selectionStateForSheet(workbook, workbook.activeSheetId,
-          normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], initialSheet)))
-    }
-    this.registerBuiltinCommands()
-    for (const registration of options.embedding?.resourceRefUnitProviderRegistrations ?? []) officeEmbedRuntimeFor(this).registerUnitProvider(registration)
-    const functionSubscription = this.formulaFunctions.onChanged(() => {
-      for (const id of [...this.workbooks.keys()]) {
-        if (this.disposed) break
-        this.formulaGraphs.delete(id)
-        this.formulaCoordinator.invalidate(id, this.getWorkbookRevision(id))
-        this.formulaCandidateService.cancel(id)
-        if (!this.disposed && this.getWorkbookModel(id)) this.scheduleWorkbookFormulas(id)
+    const bindTransports = (options as EmbeddedStudioOptions)[embeddedTransportBinding]
+    let liveFormulaService: FormulaRecalculationPort | undefined
+    try {
+      bindTransports?.(this)
+      if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
+      if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
+      if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
+      if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
+      if (options.signatureFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.signatures, options.signatureFactory)
+      if (options.pdfImageResolver !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, options.pdfImageResolver)
+      if (options.pdfSigner !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfSigner, options.pdfSigner)
+      if (options.pdfOcrFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, options.pdfOcrFactory)
+      if (options.auxiliaryWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.auxiliaryWorker, options.auxiliaryWorkerFactory)
+      if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)
+      if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
+      this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
+      if (options.resolveDocumentFormRoles !== undefined && typeof options.resolveDocumentFormRoles !== 'function') throw new TypeError('Invalid OFORM role resolver')
+      this.documentFormRoleResolver = options.resolveDocumentFormRoles
+      this.documentSpellingOptions = options.documentSpelling
+      this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
+      this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
+      this.pinia = createPinia()
+      this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
+      this.editor = useEditorStore(this.pinia)
+      this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient(), () => this.createAuxiliaryWorker('documentSnapshot')))
+      this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
+      this.sheetSelections = useSheetSelectionStore(this.pinia)
+      this.sheetClipboard = useSheetClipboardStore(this.pinia)
+      this.instanceSheetWatermark = useSheetWatermarkInstance(this.pinia)
+      this.instanceSheetWatermark.initialize(options.watermark)
+      this.workbookOutputPermissions = useWorkbookOutputPermissions(this.pinia)
+      this.configuredWorkbookOutputPermissions = workbookOutputPermissionDefaults(options.workbookOutputPermissions ?? {})
+      for (const [unitId, permissions] of this.configuredWorkbookOutputPermissions) this.workbookOutputPermissions.set(unitId, permissions)
+      this.workbookProtectionPermissions = useWorkbookProtectionPermissions(this.pinia)
+      this.configuredWorkbookProtectionPermissions = workbookProtectionPermissionDefaults(options.workbookProtectionPermissions ?? {})
+      for (const [unitId, permissions] of this.configuredWorkbookProtectionPermissions) this.workbookProtectionPermissions.set(unitId, permissions)
+      this.sheetFill = useSheetFillStore(this.pinia)
+      this.documentInput = useDocumentInputStore(this.pinia)
+      this.documentCharacterPreferences = useDocumentCharacterPreferencesStore(this.pinia)
+      this.formulaTasks = useFormulaTaskStore(this.pinia)
+      const workbook = workbookFromInput(options.workbook ?? this.editor.workbook.model)
+      const document = documentFromInput(options.document ?? this.editor.document.model)
+      if (document.customXmlParts !== undefined) document.customXmlParts = validateDocumentCustomXmlParts(document.customXmlParts)
+      assertDocumentCustomXmlBindings(document)
+      if (workbook.id === document.id) throw new TypeError('工作簿与文档必须使用不同标识，不能共用内容历史。')
+      this._activeWorkbookId = workbook.id!
+      this._activeDocumentId = document.id!
+      this.localUserId = options.currentUserId?.trim() || 'local-user'
+      this.localPermissionAdminUserId = options.permissionAdminUserId?.trim() || undefined
+      this.bindServerIdentityOnFirstLogin = options.bindServerIdentityOnFirstLogin === true && !options.currentUserId?.trim()
+      workbook.activeSheetId = this.activeWorksheetIdForView(workbook)
+      this.sheetTextMeasure = options.sheetTextMeasure ?? measureSpreadsheetText
+      this.workbooks.set(workbook.id!, workbook)
+      this.workbookOutputPermissions.ensure(workbook.id!)
+      this.workbookRevisions.set(workbook.id!, 0)
+      this.ownsComputeClient = options.computeClient === undefined
+      this.computeClient = options.computeClient ?? this.createComputeClient(options.computeOptions)
+      this.numericIndexService = new NumericIndexService(this.computeClient, { minRows: options.numericIndexMinRows })
+      this.chartStatisticsService = new ChartStatisticsService(this.computeClient, options.chartStatisticsOptions)
+      this.sparklineSamplesService = new SparklineSamplesService(this.computeClient)
+      this.slicerMemberQueryService = new SlicerMemberQueryService({ ...options.slicerOptions,
+        computeClient: options.slicerOptions?.computeClient ?? this.computeClient })
+      const createFormulaCompute = (computeOptions: ComputeClientOptions) => this.createComputeClient(computeOptions)
+      liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
+      this.formulaCandidateService = options.formulaServiceFactory?.('candidate') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
+      this.formulaCoordinator = new WorkbookFormulaCoordinator(liveFormulaService, {
+        read: id => this.getWorkbookModel(id), capture: id => this.captureWorkbookFormulaContext(id),
+        current: context => this.workbookFormulaContextCurrent(context),
+        customFunctions: () => this.formulaFunctions.capture(),
+        publish: (source, candidate, context) => this.publishWorkbookFormulaCaches(source, candidate, context),
+        state: (id, state) => { if (!this.disposed && this.getWorkbookModel(id)) this.formulaTasks.set(id, state) },
+        started: (context, generation, forceCalculation) => this.publishObserverEvent('FormulaCalculationStarted',
+          () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, forceCalculation })),
+        progress: (context, generation, progress) => this.publishObserverEvent('FormulaCalculationProgress',
+          () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, progress: cloneModel(progress) })),
+        applied: (context, generation, modelRevision, candidate, source) => {
+          this.publishObserverEvent('FormulaCalculationResultApplied',
+            () => ({ unitId: context.documentId, baseRevision: context.modelRevision, modelRevision, historyGeneration: context.history.generation,
+              generation, requestId: candidate.requestId, recalculatedCells: cloneModel(candidate.recalculatedCells),
+              diagnostics: cloneModel(candidate.diagnostics), metrics: { ...candidate.metrics },
+              ...captureFormulaCalculationResult(candidate.workbook, candidate.recalculatedCells, source) }))
+          this.publishWorkbookFormulaDependencyTrees(context.documentId, modelRevision, generation)
+        },
+        ended: (context, generation, status, error) => this.publishObserverEvent('FormulaCalculationEnded',
+          () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, status, ...(error ? { error: error.toJSON() } : {}) })),
+      })
+      this.numericIndexService.setDocumentRevision(workbook.id!, 0)
+      this.chartStatisticsService.setDocumentRevision(workbook.id!, 0)
+      this.documents.set(document.id!, document)
+      this.documentRevisions.set(document.id!, 0)
+      this.editor.workbook.replace(workbook)
+      this.editor.document.replace(document)
+      this.editor.setActiveKind('workbook')
+      this.editor.history.activate(workbook.id!)
+      const initialSheet = workbook.sheets.find(sheet => sheet.id === workbook.activeSheetId)
+      if (initialSheet && initialSheet.visible !== false && canViewWorksheetProtection(initialSheet, this.currentUserId)) {
+        this.sheetSelections.set(workbook.id!, workbook.activeSheetId,
+          this.selectionStateForSheet(workbook, workbook.activeSheetId,
+            normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], initialSheet)))
       }
-    })
-    this.stopModelSync.push(() => functionSubscription.dispose())
-    this.stopModelSync.push(
-      watch(() => this.editor.state.activeKind === 'workbook'
-        ? ['workbook', this.editor.workbook.model.id, this.editor.workbook.model.activeSheetId, this.currentUserId]
-        : ['document', this.editor.document.model.id, this.currentUserId], (next, previous) => {
-        if (next.length !== previous.length || next.some((value, index) => value !== previous[index])) this._workbenchNavigationGeneration++
-      }, { flush: 'sync' }),
-      watch(() => this.editor.history.isApplying, applying => {
-        if (applying || this.disposed) return
-        const documentIds = [...this.pendingDocumentInputPublications]
-        this.pendingDocumentInputPublications.clear()
-        if (this.pendingSheetSelection) {
-          this.pendingSheetSelection = undefined
-          // History callbacks may switch the active unit or sheet. Publish after the stack settles.
-          const workbook = this.getWorkbookModel(this._activeWorkbookId)
-          if (workbook && this.editor.state.activeKind === 'workbook') this.publishSheetSelection(this._activeWorkbookId, workbook.activeSheetId)
-        }
-        for (const id of documentIds) if (this.getDocumentModel(id)) this.publishDocumentInputState(id)
-      }, { flush: 'sync' }),
-      watch(() => this.editor.workbook.model, (next, previous) => {
-        const id = next.id
-        if (!id || this.disposed) return
-        next.activeSheetId = this.activeWorksheetIdForView(next)
-        if (id !== this._activeWorkbookId) {
-          this.workbooks.set(this._activeWorkbookId, copyWorkbookFormulaClock(previous, cloneModel(previous)))
-          const created = !this.workbooks.has(id)
-          this._activeWorkbookId = id
-          this.workbooks.set(id, next)
-          this.advanceWorkbookRevision(id)
-          if (created) this.events.emit('WorkbookCreated', { workbookId: id })
-        } else {
-          this.workbooks.set(id, next)
-          if (previous.id === id && !equivalentModelData(next, previous, ['modified', 'activeSheetId'])) this.advanceWorkbookRevision(id)
-        }
-        this.nativeEditableRangeSessions.reconcile(id, next)
-        this.reconcileWorkbookSelections(id, next)
-        if (!this.editor.history.isApplying && !this.formulaCachePublications.has(id)
-          && (previous.id !== id || !equivalentModelData(next, previous, ['modified', 'activeSheetId']))) this.scheduleWorkbookFormulas(id, previous.id === id ? previous : undefined)
-        if (!this.workbookSelectionPublicationDepth) this.publishSheetSelection(id, next.activeSheetId)
-      }, { flush: 'sync' }),
-      watch(() => this.editor.document.model, (next, previous) => {
-        const id = next.id
-        if (!id || this.disposed) return
-        if (previous !== next) cancelDocumentImageTasksForSource(previous)
-        if (id !== this._activeDocumentId) {
-          this.documents.set(this._activeDocumentId, cloneModel(previous))
-          const created = !this.documents.has(id)
-          this._activeDocumentId = id
-          this.documents.set(id, next)
-          if (!this.documentRevisions.has(id)) this.documentRevisions.set(id, 0)
-          this.documentInput.clearMarks(previous.id ?? '')
-          this.documentInput.clearMarks(id)
-          if (created) this.events.emit('DocCreated', { unitId: id, documentId: id })
-        } else this.documents.set(id, next)
-        if (previous.id === id && !equivalentDocumentContent(next, previous)) this.advanceDocumentRevision(id)
-      }, { flush: 'sync' }),
-      watch(() => this.editor.state.activeKind, (kind, previous) => {
-        if (kind !== previous && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
-      }, { flush: 'sync' }),
-      watch(() => this.regionalSettings.region.value, () => {
-        for (const id of this.workbooks.keys()) {
+      this.registerBuiltinCommands()
+      for (const registration of options.embedding?.resourceRefUnitProviderRegistrations ?? []) officeEmbedRuntimeFor(this).registerUnitProvider(registration)
+      const functionSubscription = this.formulaFunctions.onChanged(() => {
+        for (const id of [...this.workbooks.keys()]) {
+          if (this.disposed) break
+          this.formulaGraphs.delete(id)
           this.formulaCoordinator.invalidate(id, this.getWorkbookRevision(id))
           this.formulaCandidateService.cancel(id)
-          this.scheduleWorkbookFormulas(id)
+          if (!this.disposed && this.getWorkbookModel(id)) this.scheduleWorkbookFormulas(id)
         }
-      }, { flush: 'sync' }),
-      this.editor.history.onSettled(event => {
-        if (this.disposed || !this.getWorkbookModel(event.unitId)) return
-        if (event.action === 'undo' || event.action === 'redo' || event.action === 'clear') this.scheduleWorkbookFormulas(event.unitId)
-      }, error => this.reportObserverError('FormulaCalculationEnded', error)),
-    )
-    this.initializeWorkbookFormulas(workbook.id!)
-    this.events.emit('LifeCycleChanged', { stage: 'ready' })
+      })
+      this.stopModelSync.push(() => functionSubscription.dispose())
+      this.stopModelSync.push(
+        watch(() => this.editor.state.activeKind === 'workbook'
+          ? ['workbook', this.editor.workbook.model.id, this.editor.workbook.model.activeSheetId, this.currentUserId]
+          : ['document', this.editor.document.model.id, this.currentUserId], (next, previous) => {
+          if (next.length !== previous.length || next.some((value, index) => value !== previous[index])) this._workbenchNavigationGeneration++
+        }, { flush: 'sync' }),
+        watch(() => this.editor.history.isApplying, applying => {
+          if (applying || this.disposed) return
+          const documentIds = [...this.pendingDocumentInputPublications]
+          this.pendingDocumentInputPublications.clear()
+          if (this.pendingSheetSelection) {
+            this.pendingSheetSelection = undefined
+            // History callbacks may switch the active unit or sheet. Publish after the stack settles.
+            const workbook = this.getWorkbookModel(this._activeWorkbookId)
+            if (workbook && this.editor.state.activeKind === 'workbook') this.publishSheetSelection(this._activeWorkbookId, workbook.activeSheetId)
+          }
+          for (const id of documentIds) if (this.getDocumentModel(id)) this.publishDocumentInputState(id)
+        }, { flush: 'sync' }),
+        watch(() => this.editor.workbook.model, (next, previous) => {
+          const id = next.id
+          if (!id || this.disposed) return
+          next.activeSheetId = this.activeWorksheetIdForView(next)
+          if (id !== this._activeWorkbookId) {
+            this.workbooks.set(this._activeWorkbookId, copyWorkbookFormulaClock(previous, cloneModel(previous)))
+            const created = !this.workbooks.has(id)
+            this._activeWorkbookId = id
+            this.workbooks.set(id, next)
+            this.advanceWorkbookRevision(id)
+            if (created) this.events.emit('WorkbookCreated', { workbookId: id })
+          } else {
+            this.workbooks.set(id, next)
+            if (previous.id === id && !equivalentModelData(next, previous, ['modified', 'activeSheetId'])) this.advanceWorkbookRevision(id)
+          }
+          this.nativeEditableRangeSessions.reconcile(id, next)
+          this.reconcileWorkbookSelections(id, next)
+          if (!this.editor.history.isApplying && !this.formulaCachePublications.has(id)
+            && (previous.id !== id || !equivalentModelData(next, previous, ['modified', 'activeSheetId']))) this.scheduleWorkbookFormulas(id, previous.id === id ? previous : undefined)
+          if (!this.workbookSelectionPublicationDepth) this.publishSheetSelection(id, next.activeSheetId)
+        }, { flush: 'sync' }),
+        watch(() => this.editor.document.model, (next, previous) => {
+          const id = next.id
+          if (!id || this.disposed) return
+          if (previous !== next) cancelDocumentImageTasksForSource(previous)
+          if (id !== this._activeDocumentId) {
+            this.documents.set(this._activeDocumentId, cloneModel(previous))
+            const created = !this.documents.has(id)
+            this._activeDocumentId = id
+            this.documents.set(id, next)
+            if (!this.documentRevisions.has(id)) this.documentRevisions.set(id, 0)
+            this.documentInput.clearMarks(previous.id ?? '')
+            this.documentInput.clearMarks(id)
+            if (created) this.events.emit('DocCreated', { unitId: id, documentId: id })
+          } else this.documents.set(id, next)
+          if (previous.id === id && !equivalentDocumentContent(next, previous)) this.advanceDocumentRevision(id)
+        }, { flush: 'sync' }),
+        watch(() => this.editor.state.activeKind, (kind, previous) => {
+          if (kind !== previous && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
+        }, { flush: 'sync' }),
+        watch(() => this.regionalSettings.region.value, () => {
+          for (const id of this.workbooks.keys()) {
+            this.formulaCoordinator.invalidate(id, this.getWorkbookRevision(id))
+            this.formulaCandidateService.cancel(id)
+            this.scheduleWorkbookFormulas(id)
+          }
+        }, { flush: 'sync' }),
+        this.editor.history.onSettled(event => {
+          if (this.disposed || !this.getWorkbookModel(event.unitId)) return
+          if (event.action === 'undo' || event.action === 'redo' || event.action === 'clear') this.scheduleWorkbookFormulas(event.unitId)
+        }, error => this.reportObserverError('FormulaCalculationEnded', error)),
+      )
+      this.initializeWorkbookFormulas(workbook.id!)
+      this.events.emit('LifeCycleChanged', { stage: 'ready' })
+    } catch (error) {
+      this.releaseFailedConstruction(liveFormulaService)
+      throw error
+    }
+  }
+
+  /** A constructor can fail before all stores exist. No unit was published at
+   * that point, so release only acquired resources and never a borrowed client. */
+  private releaseFailedConstruction(live: FormulaRecalculationPort | undefined): void {
+    const release = (fn: () => void) => {
+      try { fn() } catch (error) { this.reportObserverError('LifeCycleChanged', error) }
+    }
+    if (this.formulaCoordinator) {
+      release(() => this.dispose())
+      return
+    }
+    this.disposed = true
+    for (const stop of this.stopModelSync.splice(0)) release(stop)
+    for (const service of [live, this.formulaCandidateService, this.slicerMemberQueryService,
+      this.chartStatisticsService, this.chartThemes, this.workbenchTheme, this.formulaFunctions]) {
+      if (service) release(() => service.dispose())
+    }
+    for (const cleanup of [disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients,
+      disposeStudioSignatureClients, disposeStudioAuxiliaryWorkers, disposeOfficePlugins]) release(() => cleanup(this))
+    if (this.documentCharacterPreferences) release(() => this.documentCharacterPreferences.releaseStorage())
+    if (this.pinia) release(() => disposePinia(this.pinia))
+    this.events.clear()
   }
 
   get activeWorkbookId(): string { return this._activeWorkbookId }
@@ -1592,8 +1651,25 @@ export class OfficeStudio {
     return adapter
   }
 
+  clearDocumentNoteFocus(unitId: string): boolean {
+    return this.executeCommandSync<{ unitId: string }, boolean>(CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, { unitId })
+  }
+
+  setDocumentNoteTableFocus(unitId: string, focus: DocumentNoteTableFocus): boolean {
+    return this.executeCommandSync<DocumentNoteTableRequest, boolean>(SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION, { unitId, focus })
+  }
+
   setDocumentNoteObjectFocus(unitId: string, focus: DocumentNoteObjectFocus): boolean {
     return this.executeCommandSync<DocumentNoteObjectRequest, boolean>(SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, { unitId, focus })
+  }
+
+  executeDocumentNoteTableCommand(unitId: string, command: DocumentNoteTableCommand): boolean {
+    assertDocumentTableRequestData(command)
+    const session = this.getDocumentInputState(unitId)
+    if (!session?.noteTable || !command || !isDocumentNoteTableCommand(command)) return false
+    return this.executeCommandSync<DocumentNoteTableCommandRequest, boolean>(command.id, {
+      unitId, command, noteTable: session.noteTable, generation: session.generation, revision: session.modelRevision,
+    })
   }
 
   executeDocumentNoteImageCommand(unitId: string, command: DocumentImageObjectCommand): boolean {
@@ -4074,22 +4150,38 @@ export class OfficeStudio {
         return this.replayContentHistory(target.kind, target.unitId, action.direction, id)
       })
     }
-    this.registerCommand<DocumentNoteObjectRequest, boolean>(SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, ({ unitId, focus }) => {
+    const focusNote = <T>(unitId: string, resolve: (model: DocumentModel, userId: string) => T | undefined,
+      same: (next: T, initial: T) => boolean, select: (focus: T, revision: number) => boolean) => {
       const model = this.getDocumentModel(unitId), session = this.documentInput.get(unitId)
       const userId = this.currentUserId, revision = this.getDocumentRevision(unitId)
-      if (!model || !session || (!session.valid && !session.noteObject) || session.modelRevision !== revision) return false
-      const resolve = () => resolveDocumentNoteObjectFocus(model, focus, { documentId: unitId, userId, oformRoles: this.getDocumentFormRoles(unitId) })
-      const initial = resolve()
-      if (!initial) return false
+      if (!model || !session || !this.documentInput.canSelectNote(unitId, revision, session.generation)) return false
+      const current = () => this.getDocumentModel(unitId) === model && this.currentUserId === userId
+        && this.getDocumentRevision(unitId) === revision && this.documentInput.get(unitId)?.generation === session.generation
+      const initial = resolve(model, userId)
+      if (!initial || !current()) return false
       if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document') this.activateDocument(unitId)
-      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document' || this.getDocumentModel(unitId) !== model
-        || this.currentUserId !== userId || this.getDocumentRevision(unitId) !== revision || this.documentInput.get(unitId)?.generation !== session.generation) return false
-      const resolved = resolve()
-      if (!resolved || resolved.imageId !== initial.imageId || !sameDocumentBlockHost(resolved.host, initial.host)
-        || !this.documentInput.selectNoteObject(unitId, resolved, revision)) return false
+      if (!current()) return false
+      const resolved = resolve(model, userId)
+      if (!resolved || !same(resolved, initial) || !current() || this._activeDocumentId !== unitId
+        || this.editor.state.activeKind !== 'document' || !select(resolved, revision)) return false
+      this.publishDocumentInputState(unitId)
+      return true
+    }
+    this.registerCommand<{ unitId: string }, boolean>(CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, ({ unitId }) => {
+      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document'
+        || !this.documentInput.clearNoteFocus(unitId)) return false
       this.publishDocumentInputState(unitId)
       return true
     })
+    this.registerCommand<DocumentNoteObjectRequest, boolean>(SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, ({ unitId, focus }) =>
+      focusNote<DocumentNoteObjectFocus>(unitId,
+        (model, userId) => resolveDocumentNoteObjectFocus(model, focus, { documentId: unitId, userId, oformRoles: this.getDocumentFormRoles(unitId) }),
+        (next, initial) => next.imageId === initial.imageId && sameDocumentBlockHost(next.host, initial.host),
+        (resolved, revision) => this.documentInput.selectNoteObject(unitId, resolved, revision)))
+    this.registerCommand<DocumentNoteTableRequest, boolean>(SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION, ({ unitId, focus }) =>
+      focusNote<DocumentNoteTableFocus>(unitId,
+        (model, userId) => resolveDocumentNoteTableFocus(model, focus, { documentId: unitId, userId, oformRoles: this.getDocumentFormRoles(unitId) }),
+        sameDocumentNoteTableFocus, (resolved, revision) => this.documentInput.selectNoteTable(unitId, resolved, revision)))
     this.registerCommand<DocumentNoteImageRequest, boolean>(EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, request => {
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
       this.assertCommandEnabled(request.command.id, request.unitId)
@@ -4964,7 +5056,14 @@ export class OfficeStudio {
       if (commandId === 'doc.command.insert-text' || commandId === 'doc.command.create-table'
         || commandId === DOCUMENT_PAGE_SETUP_COMMAND || commandId === DOCUMENT_WATERMARK_COMMAND || commandId === DOCUMENT_PRINT_COMMAND || commandId === DOCUMENT_TOC_INSERT_COMMAND
         || commandId === DOCUMENT_TOC_UPDATE_COMMAND || commandId === DOCUMENT_TOC_DELETE_COMMAND || commandId === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND) continue
-      this.registerCommand<DocumentEditorCommandRequest, DocumentEditorCommandResult>(commandId, request => this.commitDocumentEditorCommand(commandId, request))
+      this.registerCommand<DocumentEditorCommandRequest | DocumentNoteTableCommandRequest, DocumentEditorCommandResult | boolean>(commandId, request => {
+        if (request && typeof request === 'object' && 'noteTable' in request) {
+          if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document'
+            || request.command?.id !== commandId || !isDocumentNoteTableCommand(request.command)) return false
+          return editNoteTable(this, request, DOCUMENT_EDITOR_COMMAND_LABELS[request.command.id], () => this.publishDocumentInputState(request.unitId))
+        }
+        return this.commitDocumentEditorCommand(commandId, request)
+      })
     }
     registerDocumentPageSetupCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_PAGE_SETUP_COMMAND, request))
     registerDocumentWatermarkCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_WATERMARK_COMMAND, request))

@@ -411,8 +411,11 @@ test.each(['range', 'condition'])('stale %s composition retains local input, blo
 test.each(['closed', 'disposed'])('date controller %s revokes a delayed range and emits no changed callback', async kind => {
   const f = setup(), c = controller(f), delayed = gate(f, 'range'), before = f.state()
   try {
-    await settle(); c.controls.setMode('range'); c.controls.setRange({ startDate: f.first() + .5, endDate: f.first() + .75 })
-    const pending = c.controls.apply(); if (kind === 'closed') c.controls.close(); else c.stop()
+    await vi.waitFor(() => assert.equal(c.controls.hasDateBounds.value, true))
+    c.controls.setMode('range'); c.controls.setRange({ startDate: f.first() + .5, endDate: f.first() + .75 })
+    const pending = c.controls.apply()
+    assert.equal(delayed.pending.length, 1)
+    if (kind === 'closed') c.controls.close(); else c.stop()
     delayed.release(); assert.equal(await pending, false); assert.deepEqual(f.state(), before); assert.equal(f.history(), 0)
     assert.equal(c.calls.filter(call => call[0] === 'changed').length, 0)
   } finally { delayed.restore(); c.stop(); f.dispose() }
@@ -424,4 +427,80 @@ test('ordinary Slicer cannot be read as formal Timeline settings or a Timeline d
     assert.equal(f.book.getTimeline(ids.slicer), null); assert.ok(f.book.getSlicer(ids.slicer)); assert.equal(f.book.getSlicer(ids.primary), null)
     assert.throws(() => f.snapshot(ids.slicer)); assert.throws(() => f.filter(ids.slicer)); assert.deepEqual(f.state(), before); assert.equal(f.history(), 0)
   } finally { f.dispose() }
+})
+
+
+test('date draft guards belong to the visible operands and survive unchanged numeric values', async () => {
+  const f = setup({ condition: { operator: 'between', expected: [60.25, 60.75] } }), ui = controller(f)
+  try {
+    const c = ui.controls
+    await vi.waitFor(() => assert.equal(c.boundsLoading.value, false))
+    assert.equal(c.boundsError.value, '')
+    assert.equal(c.hasDateBounds.value, true)
+    assert.equal(c.dirty.value, false)
+    c.inputValidity('second', false)
+    assert.equal(c.dirty.value, true)
+    assert.equal(await c.apply(), false)
+    c.inputValidity('first', false)
+    c.setCondition({ operator: 'equal' })
+    assert.equal(c.canApply.value, false)
+    c.inputValidity('first', true)
+    assert.equal(c.canApply.value, true)
+    c.setCondition({ operator: 'between' })
+    assert.equal(c.draft.value.condition.second, 60.75)
+    assert.equal(c.dirty.value, false)
+    c.inputValidity('second', false)
+    c.setMode('range')
+    const before = c.readSession.value
+    c.inputValidity('start', false)
+    c.fillSourceDays()
+    assert.equal(c.readSession.value, before + 1)
+    assert.equal(c.canApply.value, true)
+    assert.equal(f.history(), 0)
+  } finally { ui.stop(); f.dispose() }
+})
+
+
+test('a nonreactive user switch retires the pending bounds query without adopting the new user', async () => {
+  const f = setup(), delayed = gate(f, 'bounds'), ui = controller(f)
+  try {
+    const c = ui.controls, owner = c.snapshot.value.owner
+    assert.equal(c.stale.value, false)
+    assert.equal(delayed.pending.length, 1)
+    await changeOwner(f, 'user')
+    delayed.release()
+    await vi.waitFor(() => assert.equal(c.boundsLoading.value, false))
+    assert.equal(c.snapshot.value.owner, owner)
+    assert.equal(c.stale.value, true)
+    assert.equal(c.bounds.value, undefined)
+    assert.equal(c.boundsError.value, '')
+    assert.equal(c.canConfigure.value, false)
+    c.read()
+    assert.equal(c.snapshot.value.owner.userId, 'peer')
+    assert.equal(delayed.pending.length, 1)
+    delayed.release()
+    await vi.waitFor(() => assert.equal(c.hasDateBounds.value, true))
+    assert.equal(c.stale.value, false)
+    assert.equal(f.history(), 0)
+  } finally { ui.stop(); delayed.restore(); f.dispose() }
+})
+
+test('unmounted date inputs cannot invalidate another mode or overwrite retained operands', async () => {
+  const f = setup({ condition: { operator: 'between', expected: [60.25, 60.75] } }), ui = controller(f)
+  try {
+    const c = ui.controls
+    await vi.waitFor(() => assert.equal(c.hasDateBounds.value, true))
+    c.setCondition({ operator: 'equal' })
+    c.inputValidity('second', false); c.setCondition({ second: 99 })
+    assert.equal(c.canApply.value, true)
+    c.setMode('range'); c.fillSourceDays()
+    c.inputValidity('first', false); c.setCondition({ first: 77 })
+    assert.equal(c.canApply.value, true)
+    const retained = json(c.draft.value.range)
+    c.setMode('condition'); c.setCondition({ operator: 'between' })
+    c.inputValidity('start', false); c.setRange({ startDate: 33 })
+    assert.equal(c.dirty.value, false)
+    assert.deepEqual(json(c.draft.value.range), retained)
+    assert.equal(f.history(), 0)
+  } finally { ui.stop(); f.dispose() }
 })

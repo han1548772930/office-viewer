@@ -1,3 +1,5 @@
+import { assertDocumentArchivedTableContent } from '../src/features/document/model/document-table-row-revisions.ts'
+import { documentImageAtom, setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { FDocument } from '../src/api/facade.ts'
@@ -174,6 +176,8 @@ for (const story of [false, true]) test(`native whole-table marks retain all row
   const { model, native } = fixture(story)
   const blocks = blocksIn(model, story), block = blocks[0], ref = block.metadata.sourceRefs[0]
   blocks.push({ ...createParagraph('Surviving paragraph'), id: 'after-table' })
+  const picture = archivedTablePicture('native-table-picture')
+  tableForBlock(block).rows[1].cells[0].blocks[0].runs.push(picture)
   const authors = ['Min', 'Tao', 'Ai']
   block.metadata.source.details.nativeTableProperties.wholeDeletion = authors.map((author, sourceIndex) => ({
     sourceIndex, beforeIndex: 0, marker: { sourceId: String(sourceIndex + 1), author, sourceAuthorId: 'source-' + author },
@@ -186,6 +190,7 @@ for (const story of [false, true]) test(`native whole-table marks retain all row
   applyImportedDocumentRevisions(model, native, normalize)
   const state = documentRevisionState(model), [change] = state.tableDeletions
   assert.deepEqual(state.unresolved, [])
+  assert.deepEqual(documentImageAtom(tableForBlock(change.block).rows[1].cells[0].blocks[0].runs.at(-1)), documentImageAtom(picture))
   assert.deepEqual(change.rows.map(row => row.author), authors)
   assert.deepEqual(change.rows.map(row => row.sourceAuthorId), authors.map(author => 'source-' + author))
   assert.deepEqual(readDocumentReview(model, actor, true).items.filter(item => item.scope === 'tableRow')
@@ -684,3 +689,153 @@ for (const story of [false, true]) for (const scope of ['table', 'grid', 'row', 
     assert.doesNotThrow(() => resolveDocumentRevisions(model, 'accept', { id: change.id }, actor))
   })
 }
+
+
+test('an embedded picture stays with its deleted row through preview, undo and review', () => {
+  const { model } = fixture()
+  const picture = createRun('')
+  const image = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
+    width: 45, height: 30, alt: 'row picture', wrappingStyle: 'inline' }
+  setDocumentImageAtom(picture, 'row-picture', image)
+  tableForBlock(model.blocks[0]).rows[1].cells[0].blocks[0].runs.push(picture)
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const owner = value => tableForBlock(value.blocks[0]).rows.find(row => row.id === 'row-1')
+  const atom = row => documentImageAtom(row.cells[0].blocks[0].runs.at(-1))
+  try {
+    const point = { blockId: 'table', row: 1, col: 0, cellBlockId: 'cell-p-1', offset: 0 }
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows' }, { anchor: point, focus: point }).changed, true)
+    assert.equal(studio.editor.history.units[model.id].undo.length, 1)
+    const edited = api.getModel(), [change] = documentRevisionState(edited).tableRows
+    assert.equal(owner(edited), undefined)
+    assert.deepEqual(atom(change.row), documentImageAtom(picture))
+    assert.deepEqual(atom(owner(createDocumentRevisionPreview(edited, 'original'))).image, image)
+    studio.undo('document', model.id)
+    assert.equal(atom(owner(api.getModel())).runId, picture.id)
+    studio.redo('document', model.id)
+    const accepted = cloneModel(api.getModel()), rejected = cloneModel(accepted)
+    resolveDocumentRevisions(accepted, 'accept', { id: change.id }, actor)
+    assert.equal(owner(accepted), undefined)
+    assert.equal(documentRevisionState(accepted).tableRows?.length ?? 0, 0)
+    resolveDocumentRevisions(rejected, 'reject', { id: change.id }, actor)
+    assert.deepEqual(atom(owner(rejected)), documentImageAtom(picture))
+    const duplicate = cloneModel(api.getModel())
+    tableForBlock(duplicate.blocks[0]).rows[0].cells[0].blocks[0].runs.push(cloneModel(picture))
+    assert.throws(() => resolveDocumentRevisions(duplicate, 'reject', { id: change.id }, actor))
+  } finally { studio.dispose() }
+})
+
+
+test('review restores the exact tab run in a deleted row without spreading its leader', () => {
+  const { model } = fixture()
+  const aligned = createRun('\t'), ordinary = createRun('\t')
+  const declaration = { alignment: 2, relativeTo: 'indent', leader: 2 }
+  aligned.metadata = { ...aligned.metadata, univerTextStyle: { positionedTab: declaration } }
+  const owner = value => tableForBlock(value.blocks[0]).rows.find(row => row.id === 'row-1')
+  owner(model).cells[0].blocks[0].runs = [createRun('A😀'), aligned, ordinary, createRun('B')]
+  const assertRuns = row => {
+    const runs = row.cells[0].blocks[0].runs
+    assert.equal(runs.map(run => run.text).join(''), 'A😀\t\tB')
+    assert.deepEqual(runs.find(run => run.id === aligned.id).metadata.univerTextStyle.positionedTab, declaration)
+    assert.equal(runs.find(run => run.id === ordinary.id).metadata?.univerTextStyle?.positionedTab, undefined)
+  }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  try {
+    const point = { blockId: 'table', row: 1, col: 0, cellBlockId: 'cell-p-1', offset: 0 }
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows' }, { anchor: point, focus: point }).changed, true)
+    const edited = api.getModel(), [change] = documentRevisionState(edited).tableRows
+    assertRuns(change.row)
+    assertRuns(owner(createDocumentRevisionPreview(edited, 'original')))
+    const rejected = cloneModel(edited)
+    resolveDocumentRevisions(rejected, 'reject', { id: change.id }, actor)
+    assertRuns(owner(rejected))
+    studio.undo('document', model.id)
+    assertRuns(owner(api.getModel()))
+  } finally { studio.dispose() }
+})
+
+
+function archivedTablePicture(id) {
+  const run = createRun('')
+  setDocumentImageAtom(run, id, {
+    src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
+    width: 40, height: 30, alt: id, wrappingStyle: 'inline',
+  })
+  return run
+}
+
+for (const story of [false, true]) test(`whole-table images follow the chosen physical row and retain their host (story=${story})`, () => {
+  const { model } = fixture(story)
+  const blocks = blocksIn(model, story), table = tableForBlock(blocks[0])
+  blocks.push({ ...createParagraph('Survivor'), id: 'after-table' })
+  const first = archivedTablePicture('first-picture'), last = archivedTablePicture('last-picture')
+  table.rows[0].cells[0].blocks[0].runs.push(first)
+  table.rows[2].cells[0].blocks[0].runs = [last]
+  const atom = row => documentImageAtom(row.cells[0].blocks[0].runs.at(-1))
+  const rows = value => tableForBlock(blocksIn(value, story)[0]).rows
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  try {
+    const command = story ? { id: 'doc.command.table-delete-rows', tableId: 'table', host,
+      range: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 } } : { id: 'doc.command.table-delete' }
+    assert.equal(api.executeCommand(command, { anchor: point, focus: point }).changed, true)
+    const changed = api.getModel(), [entry] = documentRevisionState(changed).tableDeletions
+    assert.deepEqual(atom(tableForBlock(entry.block).rows[0]), documentImageAtom(first))
+    assert.deepEqual(atom(rows(createDocumentRevisionPreview(changed, 'original'))[2]), documentImageAtom(last))
+    assert.equal(atom(rows(createDocumentRevisionPreview(changed, 'markup'))[2]).imageId, 'last-picture')
+    assert.equal(blocksIn(createDocumentRevisionPreview(changed, 'final'), story)[0].id, 'after-table')
+    assert.equal(studio.editor.history.units[model.id].undo.length, 1)
+    studio.undo('document', model.id)
+    assert.deepEqual(atom(rows(api.getModel())[2]), documentImageAtom(last))
+    studio.redo('document', model.id)
+    const restored = cloneModel(api.getModel()), accepted = cloneModel(restored), partial = cloneModel(restored)
+    resolveDocumentRevisions(restored, 'reject', { id: entry.id }, actor)
+    assert.deepEqual(atom(rows(restored)[0]), documentImageAtom(first))
+    assert.deepEqual(atom(rows(restored)[2]), documentImageAtom(last))
+    resolveDocumentRevisions(accepted, 'accept', { id: entry.id }, actor)
+    assert.equal(documentRevisionState(accepted).tableDeletions, undefined)
+    assert.equal(blocksIn(accepted, story)[0].id, 'after-table')
+    resolveDocumentRevisions(partial, 'reject', { id: entry.id + '/row/row-0' }, actor)
+    assert.equal(rows(partial).length, 1)
+    assert.deepEqual(atom(rows(partial)[0]), documentImageAtom(first))
+    const pending = documentRevisionState(partial).tableRows.find(row => row.rowId === 'row-2')
+    assert.deepEqual(atom(pending.row), documentImageAtom(last))
+    resolveDocumentRevisions(partial, 'reject', { id: pending.id }, actor)
+    assert.deepEqual(atom(rows(partial).at(-1)), documentImageAtom(last))
+    for (const kind of ['image', 'run', 'group']) {
+      const conflict = cloneModel(api.getModel())
+      if (kind === 'image') conflict.blocks[0].runs.push(archivedTablePicture('last-picture'))
+      if (kind === 'run') conflict.blocks[0].runs.push({ ...createRun('occupied'), id: last.id })
+      if (kind === 'group') conflict.drawingState = { groups: [{ id: 'retained', members: [{ kind: 'image', id: 'last-picture' }] }] }
+      const original = cloneModel(conflict)
+      assert.throws(() => createDocumentRevisionPreview(conflict, 'original'), /冲突|组合/)
+      assert.throws(() => resolveDocumentRevisions(conflict, 'reject', { id: entry.id }, actor), /冲突|组合/)
+      assert.deepEqual(conflict, original)
+    }
+  } finally { studio.dispose() }
+})
+
+
+test('archived pictures may border field results but cannot belong to local or multi-paragraph caches', () => {
+  const left = createParagraph('A😀'), right = createParagraph('2026')
+  left.runs.push(archivedTablePicture('before-date'))
+  right.runs.push(archivedTablePicture('after-date'))
+  const date = { id: 'archived-date', field: 'DATE', instruction: 'DATE', startOffset: 0, endOffset: 4, locked: true }
+  right.metadata.documentTextFields = { version: 1, fields: [date] }
+  assert.doesNotThrow(() => assertDocumentArchivedTableContent([left, right], true))
+  date.endOffset = 5
+  assert.throws(() => assertDocumentArchivedTableContent([left, right], true), /图片不能位于字段结果内/)
+  delete right.metadata.documentTextFields
+  left.metadata.documentTextFields = { version: 1, fields: [{ ...date, startOffset: 3, endBlockId: right.id, endOffset: 4 }] }
+  assert.throws(() => assertDocumentArchivedTableContent([left, right], true), /图片不能位于字段结果内/)
+  left.metadata.documentTextFields.fields[0].startOffset = 4
+  assert.doesNotThrow(() => assertDocumentArchivedTableContent([left, right], true))
+})

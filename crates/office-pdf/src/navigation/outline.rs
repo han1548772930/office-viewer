@@ -736,7 +736,7 @@ mod tests {
     fn named_and_action_destinations_expose_precise_view_components() {
         let mut document = Document::new();
         let page = document
-            .add_object(dictionary! { "Type" => "Page", "MediaBox" => vec![0, 0, 600, 800] });
+            .add_object(dictionary! { "Type" => "Page", "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()] });
         let destination = document.add_object(Object::Array(vec![
             page.into(),
             Object::from("XYZ"),

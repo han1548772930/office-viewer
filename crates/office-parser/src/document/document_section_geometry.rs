@@ -146,3 +146,35 @@ mod tests{
         }
     }
 }
+
+
+#[cfg(test)]
+#[test]
+fn doc_grid_stays_in_native_section_properties_across_two_edited_exports() {
+    use serde_json::{Value, json};
+
+    let xml = r#"<w:sectPr><w:docGrid w:type="snapToChars" w:linePitch="360" w:charSpace="-4096"/></w:sectPr>"#;
+    let mut model = json!({
+        "kind":"document", "name":"grid",
+        "blocks":[{"id":"body","type":"paragraph","runs":[{"id":"run","text":"initial"}]}],
+        "metadata":{"source":{"sectionLayout":[{"sectionPropertiesXml":xml}]},
+            "officeSectionLayoutOwners":{"version":1,"ids":["first"]}}
+    });
+    for (text, width) in [("edit one", 620), ("edit two", 640)] {
+        model["blocks"][0]["runs"][0]["text"] = json!(text);
+        model["sectionSetup"] = json!({"width":width,"columnCount":2});
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).unwrap();
+        let dto = crate::parser::parse_document_bytes(&bytes, "grid.docx").unwrap();
+        let mut dto = serde_json::to_value(dto).unwrap();
+        let layout = dto["payload"]["data"]["sectionLayout"].take();
+        let section = &layout[0];
+        assert_eq!(section["geometry"]["columnCount"], 2);
+        assert_eq!(section["geometry"]["width"].as_f64(), Some(f64::from(width)));
+        let xml = section["sectionPropertiesXml"].as_str().unwrap();
+        for value in ["snapToChars", "-4096", "360"] {
+            assert!(xml.contains(value));
+        }
+        assert_ne!(layout, Value::Null);
+        model["metadata"]["source"]["sectionLayout"] = layout;
+    }
+}

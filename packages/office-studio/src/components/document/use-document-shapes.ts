@@ -134,6 +134,10 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     assertDocumentShapeRequestData(value)
     const {placement:_placement,geometry,clear,...fields}=value,patch:DocumentShapePatch={...fields,...(clear?{clear:clear.filter((key):key is 'name'|'description'|'shapeData'=>['name','description','shapeData'].includes(key))}:{})}
     const projected=projection.value
+    if (geometry && instance.value && !projected) {
+      error.value = '形状的排版位置已变化，请重新选择后调整。'
+      return false
+    }
     if(geometry&&projected){const command=documentShapeGestureCommand({target:capture()!,shape:projected,start:{x:0,y:0},pointerId:-1},geometry)
       if(command.id==='doc.command.update-shape-data')return commit({...command,patch:{...command.patch,...patch}})}
     return commit({id:'doc.command.update-shape-data',shapeId:selected.value.id,patch:{...patch,...(geometry?{geometry}:{})}})

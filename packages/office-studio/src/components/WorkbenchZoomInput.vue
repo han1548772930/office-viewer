@@ -30,8 +30,8 @@ function key(event: KeyboardEvent): void {
 const menu = computed(() => {
   const owner = props.getOwner()
   return {
-    items: props.presets.map(value => ({ key: value, label: value + '%' })),
-    selectable: true, selectedKeys: [props.value],
+    items: props.presets.map(value => ({ key: String(value), label: value + '%' })),
+    selectable: true, selectedKeys: [String(props.value)],
     onClick: ({ key }: { key: string | number }) => {
       open.value = false
       const value = Number(key)

@@ -1,4 +1,4 @@
-use super::{Element, Package, REL, Value, WorkbookInput, cache, invalid, node, part, update};
+use super::{Element, Value, WorkbookInput, cache, invalid, node};
 use crate::ExportError;
 use office_io_common::{conditional_format_xml as xml, sheet_shape::{Affine, geometry}};
 
@@ -93,65 +93,13 @@ fn marker(value: &Value, name: &str) -> Result<Element, ExportError> {
     Ok(result)
 }
 
-pub(super) fn write(
+pub(super) fn anchor(
     workbook: &WorkbookInput,
     view: &Value,
     sheet: usize,
-    _index: usize,
+    id: u32,
     name: &str,
-    package: &mut Package,
-) -> Result<(), ExportError> {
-    let path = format!("xl/drawings/drawing{}.xml", sheet + 1);
-    if package.xml_bytes(&path)?.is_none() {
-        package.add_xml(
-            &path,
-            "application/vnd.openxmlformats-officedocument.drawing+xml",
-            Element::new(XDR, "wsDr").render(),
-        )?;
-        let sheet_path = format!("xl/worksheets/sheet{}.xml", sheet + 1);
-        package.add_relationship(
-            Some(&sheet_path),
-            "rIdDrawing",
-            &format!("{REL}/drawing"),
-            &format!("../drawings/drawing{}.xml", sheet + 1),
-            false,
-        )?;
-        update(package, &sheet_path, |root| {
-            let mut drawing = Element::new(super::MAIN, "drawing");
-            drawing.set_attr("xmlns:r", REL);
-            drawing.set_attr_ns(REL, "r:id", "rIdDrawing");
-            root.insert_before(
-                |child| {
-                    [
-                        "legacyDrawing",
-                        "legacyDrawingHF",
-                        "drawingHF",
-                        "picture",
-                        "oleObjects",
-                        "controls",
-                        "tableParts",
-                        "extLst",
-                    ]
-                    .contains(&child.name.as_str())
-                },
-                drawing,
-            );
-            Ok(())
-        })?;
-    }
-    let existing = part(package, &path)?;
-    let id = existing
-        .descendants("cNvPr")
-        .iter()
-        .filter_map(|node| {
-            node.attrs
-                .get("id")
-                .and_then(|value| value.parse::<u32>().ok())
-        })
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| invalid("drawing ID overflow"))?;
+) -> Result<Element, ExportError> {
     let layout = &view["layout"];
     let host = &workbook.sheets[sheet];
     let left = layout["left"].as_f64().map(|x| x - 44.0).unwrap_or(
@@ -286,8 +234,5 @@ pub(super) fn write(
     alternate.push(Element::new(MC, "Fallback"));
     anchor.push(alternate);
     anchor.push(Element::new(XDR, "clientData"));
-    update(package, &path, |root| {
-        root.push(anchor);
-        Ok(())
-    })
+    Ok(anchor)
 }

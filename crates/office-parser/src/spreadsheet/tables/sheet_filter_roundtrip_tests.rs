@@ -107,7 +107,12 @@ fn table_filter_snapshot_keeps_multiple_colors_while_native_xml_uses_real_dxf_an
     let edited = parsed(&edited);
     assert_eq!(edited["payload"]["data"]["tables"][0]["autoFilter"]["columns"]["1"]["cellFillColors"], json!(["#00FF00"]));
     let unavailable = rewrite_part(&bytes, "xl/tables/table1.xml", |xml| xml.replace("dxfId=\"0\"", "dxfId=\"900000\""));
+    let missing_format = rewrite_part(&unavailable, "xl/tables/table1.xml", |xml| {
+        xml.replacen("<table ", "<table dataDxfId=\"900000\" ", 1)
+    });
+    assert!(parse_office_bytes(&missing_format, "missing-format.xlsx").is_err());
     let unavailable = parsed(&unavailable);
+    assert!(unavailable["payload"]["data"]["tables"][0]["officeSource"]["xml"].as_str().unwrap().contains("900000"));
     assert!(unavailable["payload"]["data"]["tables"][0].get("autoFilter").is_none());
     assert_eq!(unavailable["payload"]["data"]["sheets"][0]["hiddenRows"], json!([2, 3, 5]));
 }

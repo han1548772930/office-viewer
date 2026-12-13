@@ -112,7 +112,9 @@ export function insertPdfAnnotation(page: FPdfPage, options: PdfAnnotationInsert
 
 /** Live annotation handle. The existing getAnnotations API still returns data records. */
 export class FPdfAnnotation {
-  constructor(private readonly page: FPdfPage, private readonly id: string) {}
+  private readonly page: FPdfPage
+  private readonly id: string
+  constructor(page: FPdfPage, id: string) { this.page = page; this.id = id }
   getId(): string { return this.id }
   getType(): 'annotation' { return 'annotation' }
   getData(): Readonly<PdfAnnotation> {

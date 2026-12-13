@@ -33,8 +33,9 @@ const pickerLabels: Record<OfficeLocale, readonly [customSize: string, extended:
   'sk-SK': ['Vlastná veľkosť', 'Rozšírené možnosti vkladania'], 'vi-VN': ['Kích thước tùy chỉnh', 'Tùy chọn chèn mở rộng'],
   'zh-CN': ['自定义尺寸', '扩展插入选项'], 'zh-HK': ['自訂尺寸', '擴充插入選項'], 'zh-TW': ['自訂尺寸', '進階插入選項'],
 }
-export const documentTableInsertLocales: Record<OfficeLocale, Record<string, string>> = Object.fromEntries(
-  (Object.keys(labels) as OfficeLocale[]).map(locale => [locale, { ...labels[locale],
-    'doc.table-insert.custom-size': pickerLabels[locale][0], 'doc.table-insert.extended': pickerLabels[locale][1],
-  }]),
-) as Record<OfficeLocale, Record<string, string>>
+for (const locale of Object.keys(labels) as OfficeLocale[]) {
+  const [customSize, extended] = pickerLabels[locale]
+  labels[locale]['doc.table-insert.custom-size'] = customSize
+  labels[locale]['doc.table-insert.extended'] = extended
+}
+export const documentTableInsertLocales = labels

@@ -498,3 +498,23 @@ test('cell section provenance permits matching tables while differing retained s
   resolveDocumentRevisions(left, 'reject', { all: true }, context)
   assert.deepEqual(cellTexts(left), ['First draft', 'Second'])
 })
+
+
+test('comparison transfers positioned tab formatting without retaining foreign style identities', () => {
+  for (const mode of ['direct', 'inherited', 'cleared']) {
+    const original = document('original', 'A😀B'), revised = document('revised', '')
+    const tab = createRun('\t'), declaration = { alignment: 3, relativeTo: 'indent', leader: 6 }
+    tab.metadata = { univerTextStyleResolution: { version: 1, inherited: { positionedTab: declaration } },
+      ...(mode === 'inherited' ? {} : { univerTextStyle: { positionedTab: mode === 'cleared' ? null : declaration } }) }
+    revised.blocks[0].runs = [createRun('A😀'), tab, createRun('B')]
+    applyDocumentComparison(original, revised, 'compare', { granularity: 'character' }, context, date)
+    const accepted = cloneModel(original)
+    resolveDocumentRevisions(accepted, 'accept', { all: true }, context)
+    const inserted = accepted.blocks[0].runs.find(run => run.text === '\t')
+    assert.deepEqual(inserted.metadata.univerTextStyle.positionedTab, mode === 'cleared' ? null : declaration)
+    assert.equal(inserted.metadata.univerTextStyleResolution, undefined)
+    assert.notEqual(inserted.id, tab.id)
+    resolveDocumentRevisions(original, 'reject', { all: true }, context)
+    assert.equal(text(original), 'A😀B')
+  }
+})

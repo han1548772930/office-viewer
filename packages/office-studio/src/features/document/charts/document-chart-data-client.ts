@@ -26,8 +26,9 @@ export class DocumentChartDataPreparation {
   private pending?: Pending
   private generation = 0
   private disposed = false
-  constructor(private readonly workerFactory: () => Worker = () => new Worker(new URL('./document-chart-data.worker.ts', import.meta.url),
-    { type: 'module', name: 'office-document-chart-data' })) {}
+  private readonly workerFactory: () => Worker
+  constructor(workerFactory: () => Worker = () => new Worker(new URL('./document-chart-data.worker.ts', import.meta.url),
+    { type: 'module', name: 'office-document-chart-data' })) { this.workerFactory = workerFactory }
   cancel(error: Error = new DOMException('图表默认数据读取已取消。', 'AbortError')): void {
     this.generation++
     const pending = this.pending

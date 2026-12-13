@@ -1,10 +1,11 @@
+import { documentChartAtom } from '../charts/document-chart-atom'
 import type { DocumentBlock, DocumentModel, DocumentPermissionAction, DocumentPermissionRule, DocumentPermissionScope } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
-import type { DocumentSelection, TextTarget } from '../model/document-model'
+import type { DocumentSelection, DocumentTableViewSelection, TextTarget } from '../model/document-model'
 import { documentBlockAncestry, findDocumentBlock, orderedSelection, tableForBlock, textTargets } from '../model/document-model'
 import { documentBlockHostForId, documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentTableGrid } from '../model/document-table-grid'
-import { documentTableSelectedBlockIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
+import { documentTableDescendantIds, documentTableSelectedBlockIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { documentBlockChildContainers, isDocumentStructuredBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
 import { flattenDocumentBody } from '../services/document-facade'
@@ -33,6 +34,30 @@ function addHostEntityTarget(result: Map<string, DocumentPermissionTarget>, host
   if (!host) return
   const encoded = getDocumentEntityPermissionObjectId(documentBlockHostId(host), type, id)
   result.set(`entity:${encoded}`, { scope: 'entity', id: encoded })
+}
+
+function addDrawingPermissionTarget(result: Map<string, DocumentPermissionTarget>, model: DocumentModel,
+  host: DocumentAuxiliaryBlockHost | undefined, id: string): void {
+  result.set(`entity:${id}`, { scope: 'entity', id })
+  addHostEntityTarget(result, host, 'drawing', id)
+  // A linked header/footer is displayed in a different section from the author.
+  // Keep both scopes even in an isolated editor without the other stored hosts.
+  if (host?.kind !== 'story' || documentEditingBlockHost(model)?.kind !== 'story') return
+  const source = model.metadata?.documentEditingBlockSourceHost
+  if (!source || typeof source !== 'object' || Reflect.get(source, 'kind') !== 'story'
+    || Reflect.get(source, 'story') !== host.story) return
+  const sectionId: unknown = Reflect.get(source, 'sectionId')
+  if (typeof sectionId === 'string' && sectionId !== host.sectionId) addHostEntityTarget(result, { ...host, sectionId }, 'drawing', id)
+}
+
+export function permissionTargetsForAnchoredDrawing(model: DocumentModel, id: string, paragraphId?: string,
+  authorHost?: DocumentAuxiliaryBlockHost): DocumentPermissionTarget[] {
+  const result = new Map<string, DocumentPermissionTarget>()
+  if (paragraphId) addBlockPermissionTargets(model, paragraphId, result)
+  const host = documentEditingBlockHost(model) ?? (paragraphId ? documentBlockHostForId(model, paragraphId) : undefined)
+  addDrawingPermissionTarget(result, model, host, id)
+  addHostEntityTarget(result, authorHost, 'drawing', id)
+  return [...result.values()]
 }
 
 export interface DocumentPermissionContext {
@@ -135,18 +160,20 @@ export function assertDocumentPermission(
   if (!decision.allowed) throw new DocumentPermissionError(decision)
 }
 
-export function permissionTargetsForSelection(model: DocumentModel, selection: DocumentSelection): DocumentPermissionTarget[] {
-  if (selection.tableSelection) {
-    const view = resolveDocumentTableViewSelection(model, selection.tableSelection), block = findDocumentBlock(model, view.tableId)!
-    const ids = documentTableSelectedBlockIds(documentTableGrid(tableForBlock(block)!), view.range), result = new Map<string, DocumentPermissionTarget>()
-    addBlockPermissionTargets(model, view.tableId, result)
-    for (const id of ids) {
-      addBlockPermissionTargets(model, id, result)
-      const child = findDocumentBlock(model, id)
-      if (child) addInlineImagePermissionTargets(model, child, 0, Number.POSITIVE_INFINITY, result)
-    }
-    return [...result.values()]
+export function permissionTargetsForTableView(model: DocumentModel, selection: DocumentTableViewSelection): DocumentPermissionTarget[] {
+  const view = resolveDocumentTableViewSelection(model, selection), block = findDocumentBlock(model, view.tableId)!
+  const ids = documentTableSelectedBlockIds(documentTableGrid(tableForBlock(block)!), view.range), result = new Map<string, DocumentPermissionTarget>()
+  addBlockPermissionTargets(model, view.tableId, result)
+  for (const id of ids) {
+    addBlockPermissionTargets(model, id, result)
+    const child = findDocumentBlock(model, id)
+    if (child) addInlineDrawingPermissionTargets(model, child, 0, Number.POSITIVE_INFINITY, result)
   }
+  return [...result.values()]
+}
+
+export function permissionTargetsForSelection(model: DocumentModel, selection: DocumentSelection): DocumentPermissionTarget[] {
+  if (selection.tableSelection) return permissionTargetsForTableView(model, selection.tableSelection)
   const { start, end } = orderedSelection(model, selection)
   const targets = textTargets(model)
   const firstIndex = targets.findIndex(target => samePoint(target, start))
@@ -157,7 +184,7 @@ export function permissionTargetsForSelection(model: DocumentModel, selection: D
   for (const target of targets.slice(firstIndex, endIndex + 1)) {
     addBlockPermissionTargets(model, target.cellBlockId ?? target.blockId, result)
     const block = findDocumentBlock(model, target.cellBlockId ?? target.blockId)
-    if (block) addInlineImagePermissionTargets(model, block, samePoint(target, start) ? start.offset : 0,
+    if (block) addInlineDrawingPermissionTargets(model, block, samePoint(target, start) ? start.offset : 0,
       samePoint(target, end) ? end.offset : Number.POSITIVE_INFINITY, result)
   }
   return [...result.values()]
@@ -175,19 +202,27 @@ export function permissionTargetsForRange(model: DocumentModel, startOffset: num
     if (intersects) {
       addBlockPermissionTargets(model, segment.cellBlockId ?? segment.blockId, result)
       const block = findDocumentBlock(model, segment.cellBlockId ?? segment.blockId)
-      if (block) addInlineImagePermissionTargets(model, block, Math.max(0, start - segment.startOffset), end - segment.startOffset, result)
+      if (block) addInlineDrawingPermissionTargets(model, block, Math.max(0, start - segment.startOffset), end - segment.startOffset, result)
     }
   }
   return [...result.values()]
 }
 
-function addInlineImagePermissionTargets(model: DocumentModel, block: DocumentBlock, start: number, end: number, result: Map<string, DocumentPermissionTarget>): void {
-  const host = documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id)
+/** Include only placeholders actually covered by the half-open source range.
+ * Whole-block callers have already collected the owning paragraph and section. */
+export function addInlineDrawingPermissionTargets(model: DocumentModel, block: DocumentBlock, start: number, end: number,
+  result: Map<string, DocumentPermissionTarget>): void {
+  if (end <= start) return
   let offset = 0
   for (const run of block.runs) {
-    const next = offset + run.text.length, atom = documentImageAtom(run),shape=documentShapeAtom(run)
-    if (atom && start < next && end > offset) { result.set(`entity:${atom.imageId}`, { scope: 'entity', id: atom.imageId }); addHostEntityTarget(result, host, 'drawing', atom.imageId) }
-    if (shape && start < next && end > offset) { result.set(`entity:${shape.shapeId}`, { scope: 'entity', id: shape.shapeId }); addHostEntityTarget(result, host, 'drawing', shape.shapeId) }
+    if (offset >= end) break
+    const next = offset + run.text.length
+    if (start < next && run.text.length) {
+      const shape = documentShapeAtom(run), chart = documentChartAtom(run), image = documentImageAtom(run)
+      const id = image?.imageId ?? shape?.shapeId ?? chart?.chartId
+      if (image && (shape || chart) || shape && chart) throw new TypeError('文档绘图字符不能同时属于多个对象。')
+      if (id) addDrawingPermissionTarget(result, model, documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id), id)
+    }
     offset = next
   }
 }
@@ -225,7 +260,8 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
     }
     if (isPermissionEntity(ancestor)) {
       result.set(`entity:${ancestor.id}`, { scope: 'entity', id: ancestor.id })
-      addHostEntityTarget(result, host, ancestor.type === 'image' ? 'drawing' : ancestor.type, ancestor.id)
+      if (ancestor.type === 'image') addDrawingPermissionTarget(result, model, host, ancestor.id)
+      else addHostEntityTarget(result, host, ancestor.type, ancestor.id)
     }
   }
 }
@@ -285,6 +321,8 @@ export function permissionTargetsForTableRowRevision(model: DocumentModel, chang
   addBlockPermissionTargets(model, change.tableId, targets)
   for (const id of documentTableDescendantIds([...documentTableRowRevisionBlocks(owner.block, row), ...affected])) {
     addBlockPermissionTargets(model, id, targets)
+    const block = findDocumentBlock({ blocks: [owner.block] }, id)
+    if (block) addInlineDrawingPermissionTargets(model, block, 0, Number.POSITIVE_INFINITY, targets)
   }
   if (change.kind === 'deletion') addArchivedTableBlockTargets(targets, owner.host, documentArchivedTableRowBlocks(change))
   return [...targets.values()]
@@ -370,8 +408,7 @@ export function permissionTargetsForImage(model: DocumentModel, imageId: string)
   for (const block of allPermissionBlocks(model).values()) {
     if (block.type === 'image' && block.id === imageId || block.runs.some(run => documentImageAtom(run)?.imageId === imageId)) {
       addBlockPermissionTargets(model, block.id, result)
-      result.set(`entity:${imageId}`, { scope: 'entity', id: imageId })
-      addHostEntityTarget(result, documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id), 'drawing', imageId)
+      addDrawingPermissionTarget(result, model, documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id), imageId)
     }
   }
   return [...result.values()]
@@ -401,22 +438,30 @@ export function permissionTargetsForChangedBlocks(before: DocumentModel, after: 
     addBlockPermissionTargets(before, id, result)
     addBlockPermissionTargets(after, id, result)
   }
-  const images = (blocks: Map<string, DocumentBlock>) => {
-    const entries = new Map<string, { blockId: string; value: string }>()
+  // Compare individual objects, not the surrounding text. Editing an adjacent
+  // word must not claim unchanged drawings in that paragraph.
+  const drawings = (blocks: Map<string, DocumentBlock>) => {
+    const entries = new Map<string, { id: string; blockId: string; value: string }>()
     for (const block of blocks.values()) for (const run of block.runs) {
-      const atom = documentImageAtom(run)
-      if (atom) entries.set(atom.imageId, { blockId: block.id, value: JSON.stringify({ image: atom.image, metadata: run.metadata,
-        fontFamily: run.fontFamily, fontSize: run.fontSize, verticalAlign: run.verticalAlign }) })
+      const shape = documentShapeAtom(run), chart = documentChartAtom(run), image = documentImageAtom(run)
+      const id = image?.imageId ?? shape?.shapeId ?? chart?.chartId
+      if (!id) continue
+      const key = `${image ? 'image' : shape ? 'shape' : 'chart'}:${id}`
+      if (entries.has(key) || image && (shape || chart) || shape && chart) throw new TypeError('文档绘图字符归属冲突。')
+      entries.set(key, { id, blockId: block.id, value: JSON.stringify(run) })
     }
     return entries
   }
-  const previousImages = images(beforeBlocks), nextImages = images(afterBlocks)
-  for (const id of new Set([...previousImages.keys(), ...nextImages.keys()])) {
-    const previous = previousImages.get(id), next = nextImages.get(id)
+  const previousDrawings = drawings(beforeBlocks), nextDrawings = drawings(afterBlocks)
+  for (const key of new Set([...previousDrawings.keys(), ...nextDrawings.keys()])) {
+    const previous = previousDrawings.get(key), next = nextDrawings.get(key)
     if (previous?.blockId === next?.blockId && previous?.value === next?.value) continue
-    result.set(`entity:${id}`, { scope: 'entity', id })
-    if (previous) addBlockPermissionTargets(before, previous.blockId, result)
-    if (next) addBlockPermissionTargets(after, next.blockId, result)
+    for (const [model, entry] of [[before, previous], [after, next]] as const) {
+      if (!entry) continue
+      for (const target of permissionTargetsForAnchoredDrawing(model, entry.id, entry.blockId)) {
+        result.set(`${target.scope}:${target.id}`, target)
+      }
+    }
   }
   // Binding properties and backing XML can change without changing a paragraph's
   // displayed text. Publish/undo/redo must protect those same block scopes.

@@ -1,9 +1,12 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
+import { documentImageAtom } from '../images/document-image-atom'
+import { normalizeDocumentImage } from '../images/document-image-model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentEditingBlockHost, documentStoredBlockHosts } from './document-block-host'
 import { createParagraph, findDocumentBlock, tableForBlock, type DocumentCell, type DocumentTable, type DocumentTableContinuationContent, type DocumentTableRow } from './document-model'
 import { supportedRevisionParagraph, validateDeletedParagraphRevisionChildren } from './document-paragraph-revisions'
 import { validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
+import type { DocumentDeletedTableRevision } from './document-deleted-tables'
 import type { DocumentTrackedRevision } from './document-revisions'
 import { documentBlockChildContainers, visitDocumentBlocks } from './document-structural-blocks'
 import { documentTableGrid, type DocumentTableGrid } from './document-table-grid'
@@ -61,16 +64,79 @@ export function documentArchivedTableParagraphs(blocks: readonly DocumentBlock[]
   return result
 }
 
-export function assertDocumentArchivedTableContent(blocks: DocumentBlock[]): void {
+export function assertDocumentArchivedTableContent(blocks: DocumentBlock[], allowPictures = false): void {
+  const pictures = new Set<string>(), owners = new Set<string>()
+  const positions: number[] = []
+  let paragraphStart = 0
   visitDocumentBlocks(blocks, block => {
     const table = tableForBlock(block)
     if (table) { documentTableGrid(table); return }
     const { documentTextFields: _fields, ...metadata } = block.metadata
-    if (!supportedRevisionParagraph({ ...block, metadata })) {
+    let offset = paragraphStart
+    const runs = allowPictures ? block.runs.filter(run => {
+      const start = offset
+      offset += run.text.length
+      const atom = documentImageAtom(run)
+      if (!atom) return true
+      const { imageAtom: _image, ...rest } = run.metadata ?? {}
+      if (!run.id || atom.runId !== run.id || !atom.imageId.trim() || pictures.has(atom.imageId) || owners.has(run.id)
+        || !/^data:image\/(?:png|jpe?g|gif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/iu.test(atom.image.src)
+        || atom.image.wrappingStyle && atom.image.wrappingStyle !== 'inline'
+        || rest.officeEmbeddedDocInline || rest.officeNativeEmbeddedSource
+        || !supportedRevisionParagraph({ ...block, metadata, runs: [{ ...run, text: '', metadata: rest }] })) {
+        throw new RangeError('归档图片缺少独立的嵌入资源或行内宿主。')
+      }
+      normalizeDocumentImage(atom.image)
+      pictures.add(atom.imageId); owners.add(run.id)
+      positions.push(start)
+      return false
+    }) : block.runs
+    paragraphStart = offset + 1
+    if (!supportedRevisionParagraph({ ...block, metadata, runs })) {
       throw new RangeError('归档表格包含无法单独恢复的内容。')
     }
   })
-  documentTextFieldRanges({ blocks })
+  // Same half-open UTF-16 coordinates and paragraph separators as documentTextFieldRanges.
+  for (const range of documentTextFieldRanges({ blocks })) {
+    let low = 0, high = positions.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (positions[mid]! < range.absoluteStart) low = mid + 1
+      else high = mid
+    }
+    if (low < positions.length && positions[low]! < range.absoluteEnd) {
+      throw new RangeError('归档图片不能位于字段结果内。')
+    }
+  }
+}
+
+/** Archived images are absent from live drawing indexes until rejection. */
+export function assertArchivedRowPictureOwners(model: DocumentModel, rows: readonly DocumentTableRowRevision[],
+  tables: readonly DocumentDeletedTableRevision[] = []): void {
+  const ids = new Set<string>(), runs = new Set<string>()
+  function collect(blocks: DocumentBlock[]) {
+    visitDocumentBlocks(blocks, block => {
+      for (const run of block.runs) {
+        const atom = documentImageAtom(run)
+        if (!atom) continue
+        if (ids.has(atom.imageId) || runs.has(run.id)) throw new RangeError('表格修订重复持有图片。')
+        ids.add(atom.imageId); runs.add(run.id)
+      }
+    })
+  }
+  for (const row of rows) if (row.kind === 'deletion') collect(documentArchivedTableRowBlocks(row))
+  for (const table of tables) collect([table.block])
+  if (!ids.size) return
+  for (const blocks of [model.blocks, ...Array.from(documentStoredBlockHosts(model), owner => owner.blocks)]) {
+    visitDocumentBlocks(blocks, block => {
+      if (block.type === 'image' && ids.has(block.id) || block.runs.some(run => runs.has(run.id) || ids.has(documentImageAtom(run)?.imageId ?? ''))) {
+        throw new RangeError('归档图片与当前正文对象冲突。')
+      }
+    })
+  }
+  if (model.drawingState?.groups?.some(group => group.members.some(item => item.kind === 'image' && ids.has(item.id)))) {
+    throw new RangeError('请先解除行内图片的绘图组合。')
+  }
 }
 
 export function validateDocumentArchivedTableRevisions(change: DocumentDeletedTableRowRevision, ids?: Set<string>,
@@ -115,7 +181,7 @@ export function validateDocumentArchivedTableRow(table: DocumentTable, at: numbe
     || change.continuations !== undefined && !Array.isArray(change.continuations)) {
     throw new RangeError('归档表格行的内容或标识无效。')
   }
-  assertDocumentArchivedTableContent(documentArchivedTableRowBlocks(change))
+  assertDocumentArchivedTableContent(documentArchivedTableRowBlocks(change), true)
   validateDocumentArchivedTableRevisions(change)
   const grid = documentTableGrid(table), coverage = new Map<string, DocumentTableArchivedContinuation>()
   const rowGrid = documentTableGrid({ rows: [{ ...change.row, cells: [...change.row.cells, ...(change.continuations ?? []).map(entry => ({
@@ -227,7 +293,7 @@ export function supportsDocumentTableRowRevision(block: DocumentBlock, row: numb
   const table = tableForBlock(block)
   if (!table?.rows[row] || table.rows.length < 2) return false
   try {
-    assertDocumentArchivedTableContent(documentTableRowRevisionBlocks(block, row))
+    assertDocumentArchivedTableContent(documentTableRowRevisionBlocks(block, row), true)
     return true
   } catch (error) {
     if (!(error instanceof TypeError || error instanceof RangeError)) throw error

@@ -20,7 +20,7 @@ export function formulaBroadcastArguments(name: string, count: number): number[]
   if (['LARGE', 'SMALL', 'PERCENTILE', 'PERCENTILE.INC', 'PERCENTILE.EXC', 'QUARTILE', 'QUARTILE.INC', 'QUARTILE.EXC'].includes(name)) return count > 1 ? [1] : []
   if (['PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC'].includes(name)) return all().filter(index => index > 0)
   if (['RANK', 'RANK.EQ', 'RANK.AVG'].includes(name)) return all().filter(index => index === 0 || index === 2)
-  if (name === 'MATCH' || name === 'VLOOKUP' || name === 'HLOOKUP' || name === 'XMATCH' || name === 'XLOOKUP' || name === 'LOOKUP') return count ? [0] : []
+  if (name === 'XMATCH' || name === 'XLOOKUP' || name === 'LOOKUP') return count ? [0] : []
   if (name === 'WORKDAY' || name === 'NETWORKDAYS' || name === 'WORKDAY.INTL' || name === 'NETWORKDAYS.INTL') return all().filter(index => index < (name.endsWith('.INTL') ? 3 : 2))
   if (category === 'date' || category === 'engineering' && !aggregateEngineering.has(name) || category === 'math' && !aggregateMath.has(name)
     || category === 'financial' && !aggregateFinancial.has(name) || category === 'text' && !aggregateText.has(name)

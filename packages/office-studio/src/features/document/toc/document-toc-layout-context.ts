@@ -19,12 +19,40 @@ export function documentTocDefaultTabStop(model: Pick<DocumentModel, 'metadata'>
   return pixels
 }
 
+function characterGrid(style: Record<string, unknown>): number | undefined {
+  if (style.gridType !== 2 && style.gridType !== 3) return undefined
+  const width = style.charSpace ?? 0
+  return typeof width === 'number' && Number.isFinite(width) && width >= 0 ? width : undefined
+}
+
+/** Local section ids belong to the block tree. A section without a character
+ * grid resets its predecessor, even on the same physical page. Child layout
+ * flows have their own synthetic first section, so bind once at the owner. */
+export function documentSectionTabDisplay(display: DocumentTextLayoutDisplay, sectionId: string): DocumentTextLayoutDisplay {
+  const { sectionTabGrids, ...local } = display
+  if (!sectionTabGrids) return display
+  return { ...local, tabCharacterGrid: sectionTabGrids.has(sectionId) ? sectionTabGrids.get(sectionId) : display.tabCharacterGrid }
+}
+
 /** One transient native TOC context serves body, cell, story and inspection layout. */
-export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'tocNoTabHangIndent' | 'tocDefaultTabStop' | 'tabCharacterGrid'> {
+export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'tocNoTabHangIndent' | 'tocDefaultTabStop' | 'tabCharacterGrid' | 'sectionTabGrids'> {
   const noTabHangIndent = documentNoTabHangIndent(model)
   const source = record(model.metadata?.source), style = record(model.metadata?.documentStyle ?? source.documentStyle)
-  const charSpace = style.charSpace === undefined ? 0 : style.charSpace, useGrid = style.gridType === 2 || style.gridType === 3
+  const sectionTabGrids = new Map<string, number | undefined>()
+  const legacy = characterGrid(style)
+  const add = (id: string, value: unknown) => {
+    const section = record(value)
+    if (section.gridType !== undefined || section.charSpace !== undefined) sectionTabGrids.set(id, characterGrid(section))
+  }
+  add('first', model.metadata?.univerBodyFirstSectionSource)
+  for (const block of model.blocks) if (block.type === 'sectionBreak') add(block.id, block.metadata.univerBodySectionSource)
+  const initial = sectionTabGrids.has('first') ? sectionTabGrids.get('first') : legacy
+  if (sectionTabGrids.size) {
+    if (!sectionTabGrids.has('first')) sectionTabGrids.set('first', legacy)
+    for (const block of model.blocks) if (block.type === 'sectionBreak' && !sectionTabGrids.has(block.id)) sectionTabGrids.set(block.id, legacy)
+  }
   return { tocTitleTabOffsets: documentTocTitleTabOffsets(model), tocDefaultTabStop: documentTocDefaultTabStop(model),
-    ...(useGrid && typeof charSpace === 'number' && Number.isFinite(charSpace) && charSpace >= 0 ? { tabCharacterGrid: charSpace } : {}),
+    ...(initial === undefined ? {} : { tabCharacterGrid: initial }),
+    ...(sectionTabGrids.size ? { sectionTabGrids } : {}),
     ...(noTabHangIndent === undefined ? {} : { tocNoTabHangIndent: noTabHangIndent }) }
 }

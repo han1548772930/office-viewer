@@ -5,12 +5,12 @@ import { documentTableDescendantIds } from '../model/document-table-selection'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentContentControlNoteBoundaryRanks } from '../model/content-control-note-boundary'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
-import { documentRunHasNoteReference, documentNoteReferenceRunMatches } from '../model/document-note-reference'
+import { documentRunHasNoteReference, documentNoteReferenceRunMatches, materializeDocumentNoteReferenceMarker } from '../model/document-note-reference'
 import { createRun } from '../model/document-model'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs } from '../model/document-story'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
-import { permissionTargetsForBlock, type DocumentPermissionTarget } from './document-permissions'
+import { addInlineDrawingPermissionTargets, permissionTargetsForBlock, type DocumentPermissionTarget } from './document-permissions'
 
 /** Resolve one editing host before calling. A fallback paragraph never narrows an owned range. */
 export function documentContentControlPermissionTargets(model: DocumentModel, control: DocumentContentControl,
@@ -29,8 +29,38 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
   for (const id of blocks) add(permissionTargetsForBlock(model, id))
   const hosts = new Map(documentTextFieldParagraphs(model).map(paragraph => [paragraph.block.id, { block: paragraph.block, model }]))
   const inline = !control.blockRange && !control.tableRowRange
+  for (const id of owned) {
+    const block = hosts.get(id)?.block
+    if (block) addInlineDrawingPermissionTargets(model, block, inline ? control.startOffset : 0,
+      inline ? control.endOffset : Number.POSITIVE_INFINITY, result)
+  }
   const inlineRuns = inline && hosts.get(control.blockId)?.block.runs
-  const references = inlineRuns ? documentNoteReferenceOffsets(inlineRuns) : []
+  // Preview the same legacy markers as renumberDocumentNotes without changing
+  // the source model or its history just to resolve a permission target.
+  const legacy = new Map<string, typeof notes>()
+  if (inlineRuns) for (const entry of notes) {
+    const id = entry.note.referenceRunId
+    if (!id) continue
+    const owners = legacy.get(id) ?? []
+    owners.push(entry)
+    legacy.set(id, owners)
+  }
+  const seenRuns = new Set<string>()
+  const rankedRuns = inlineRuns && inlineRuns.map(run => {
+    if (seenRuns.has(run.id)) throw new RangeError('内容控件段落包含重复的字符身份。')
+    seenRuns.add(run.id)
+    if (documentRunHasNoteReference(run)) return run
+    const alias = run.metadata?.officeStoryRunSourceId
+    const matches = new Set(legacy.get(run.id))
+    if (typeof alias === 'string') for (const entry of legacy.get(alias) ?? []) matches.add(entry)
+    if (matches.size > 1) throw new RangeError('旧式注释引用无法区分脚注或尾注归属。')
+    for (const { note, kind } of matches) {
+      const copy = { ...run }
+      if (materializeDocumentNoteReferenceMarker(copy, note, kind === 'footnotes' ? 'footnote' : 'endnote')) return copy
+    }
+    return run
+  })
+  const references = rankedRuns ? documentNoteReferenceOffsets(rankedRuns) : []
   const bounds = inlineRuns ? documentContentControlNoteBoundaryRanks(control, references) : undefined
   const ownedReferences = bounds && new Set(references.slice(bounds.start, bounds.end).map(reference => reference.runId))
   const defaults = documentDefaultStyle(resources)
@@ -50,18 +80,8 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
         throw new RangeError('注释引用没有唯一的真实字符身份：' + note.id)
       }
       if (inline && owner.block.id === control.blockId) {
-        let offset = 0
-        const included = owner.block.runs.some(run => {
-          const start = offset, end = start + run.text.length
-          offset = end
-          if (!documentNoteReferenceRunMatches(run, note, noteKind)) return false
-          // Multiple empty labels can occupy the same UTF-16 offset. Cumulative
-          // ranks already distinguish their two sides, including visible labels.
-          if (documentRunHasNoteReference(run)) return ownedReferences?.has(run.id) === true
-          // Legacy ID-only references have no atom rank until migration.
-          return start === end ? start > control.startOffset && end < control.endOffset
-            : start >= control.startOffset && end <= control.endOffset
-        })
+        const included = owner.block.runs.some(run => ownedReferences?.has(run.id)
+          && documentNoteReferenceRunMatches(run, note, noteKind))
         if (!included) continue
       }
       visited.add(key)
@@ -75,6 +95,7 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
         documentEditingSectionId: permissionTargetsForBlock(owner.model, owner.block.id).find(target => target.scope === 'section')?.id } }
       for (const paragraph of documentTextFieldParagraphs(noteModel)) {
         if (hosts.has(paragraph.block.id)) throw new RangeError('注释内容块被多个内容区共享：' + paragraph.block.id)
+        addInlineDrawingPermissionTargets(noteModel, paragraph.block, 0, Number.POSITIVE_INFINITY, result)
         hosts.set(paragraph.block.id, { block: paragraph.block, model: noteModel })
       }
       for (const id of documentTableDescendantIds(noteModel.blocks)) {

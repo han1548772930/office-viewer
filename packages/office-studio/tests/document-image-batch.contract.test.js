@@ -1,5 +1,5 @@
 import { documentImageInstanceKey } from '../src/features/document/layout/document-image-layout.ts'
-import { documentDrawingCanvasObjects } from '../src/features/document/controllers/document-drawing-canvas.ts'
+import { captureDocumentDrawingInstances, documentDrawingCanvasObjects, documentDrawingSelectionInstances } from '../src/features/document/controllers/document-drawing-canvas.ts'
 import { documentPrintSelectionPlan, projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
 import { snapshotDocumentPrintInstances } from '../src/features/document/printing/document-print-drawings.ts'
 import assert from 'node:assert/strict'
@@ -307,10 +307,12 @@ test('the shared scene previews every member with the same local rotation and di
     near(command.y, offset.y + (rectangle.y + (rectangle.height - rectangle.paintHeight) / 2) * 1.5)
     near(command.rotation ?? 0, current[index].image.angle ?? 0)
   }
-  const color = 'rgb(22, 119, 255)'
+  const color = '#1677ff'
   const outlines = scene.commands.filter(command => command.kind === 'rect' && command.fill === 'transparent' && command.stroke === color)
   const edges = scene.commands.filter(command => command.kind === 'line' && command.color === color)
   assert.equal(outlines.length * 4 + edges.length, 16, 'each member and the group retain the same four-edge transformer outline')
+  assert.ok(outlines.every(command => command.pixelSnap && command.strokeWidth === 1))
+  assert.ok(edges.every(command => command.width === 1))
   assert.equal(scene.commands.some(command => command.kind === 'line' && command.color === '#24569c'), false)
   assert.deepEqual(model, before)
 })
@@ -425,4 +427,30 @@ test('physical addresses are canonical and a map must agree with its own iterate
     ...malformed.map(key => new Map([['image:a', { page: 1, key }]]))]) {
     assert.throws(() => snapshotDocumentPrintInstances(roots, map), error => error.code === 'DOC_PRINT_INVALID_SELECTION')
   }
+})
+
+
+test('a table bitmap can follow its sole surviving column for editing without changing its captured print address', () => {
+  const model = document(), layout = controlledLayout(model)
+  const initial = { ...layout.images[0], column: 1, sectionId: 's', sectionFragment: 2, tableRootId: 'table',
+    tableCellId: 'cell', repeatedHeader: true, anchor: { startOffset: 3, endOffset: 4 } }
+  const preferred = new Map([['image:a', { page: 0, key: documentImageInstanceKey(initial) }]])
+  const moved = { ...initial, column: 3, x: 234 }
+  layout.images = [{ ...initial, repeatedHeader: false }, moved]
+  const selected = () => documentImageBatchMembers(model, layout, ['a'], 0, preferred)[0].rectangle
+  assert.deepEqual(selected(), moved)
+  const objects = documentDrawingCanvasObjects(model, layout)
+  assert.equal(documentDrawingSelectionInstances(objects, preferred)[0].x, moved.x)
+  assert.throws(() => captureDocumentDrawingInstances(objects, [{ kind: 'image', id: 'a' }], preferred))
+  for (const patch of [{ tableRootId: 'other' }, { sectionId: 'other' }, { tableCellId: 'other' },
+    { sectionFragment: 1 }, { repeatedHeader: false }, { anchor: { startOffset: 4, endOffset: 5 } }]) {
+    layout.images = [{ ...moved, ...patch }]
+    assert.throws(selected)
+  }
+  layout.images = [moved, { ...moved, column: 4 }]
+  assert.throws(selected)
+  layout.images = [moved, { ...moved }]
+  assert.throws(selected)
+  layout.images.push(initial)
+  assert.deepEqual(selected(), initial)
 })

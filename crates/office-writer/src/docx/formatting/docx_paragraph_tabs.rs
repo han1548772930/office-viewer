@@ -14,6 +14,51 @@ fn invalid(detail: &str) -> ExportError {
     ExportError::invalid(format!("DOCX_PARAGRAPH_TABS_INVALID: {detail}"))
 }
 
+/// A direct null clears a tab inherited from a resolved character style.
+pub(super) fn positioned(run: &Value) -> Option<&Value> {
+    let meta = get(run, "metadata");
+    get(meta, "univerTextStyle").get("positionedTab").or_else(|| {
+        let resolution = get(meta, "univerTextStyleResolution");
+        if resolution.get("version")?.as_u64()? != 1 { return None; }
+        resolution.get("inherited")?.get("positionedTab")
+    }).filter(|tab| !tab.is_null())
+}
+
+pub(super) fn run_tab(run: &Value) -> Result<String, ExportError> {
+    let Some(tab) = positioned(run) else { return Ok("<w:tab/>".into()); };
+    let alignment = match tab.get("alignment").and_then(Value::as_u64) {
+        Some(0 | 1) => "left",
+        Some(2) => "center",
+        Some(3) => "right",
+        _ => return Err(invalid("invalid positioned tab alignment")),
+    };
+    let relative = tab.get("relativeTo").and_then(Value::as_str)
+        .filter(|reference| matches!(*reference, "margin" | "indent"))
+        .ok_or_else(|| invalid("invalid positioned tab reference"))?;
+    let leader = match tab.get("leader") {
+        None => "none",
+        Some(value) => match value.as_u64() {
+            Some(0 | 1) => "none",
+            Some(2) => "dot",
+            Some(3) => "hyphen",
+            Some(4) => "underscore",
+            Some(6) => "middleDot",
+            _ => return Err(invalid("unsupported positioned tab leader")),
+        },
+    };
+    Ok(format!(r#"<w:ptab w:alignment="{alignment}" w:relativeTo="{relative}" w:leader="{leader}"/>"#))
+}
+
+pub(super) fn supported_positioned_source(node: &Element) -> bool {
+    node.namespace == source_xml::WORD_NAMESPACE && node.local == "ptab" && node.content.is_empty()
+        && node.attributes.iter().all(|attr| attr.name == "xmlns" || attr.name.starts_with("xmlns:")
+            || attr.namespace == source_xml::WORD_NAMESPACE
+                && matches!(attr.local.as_str(), "alignment" | "relativeTo" | "leader"))
+        && matches!(node.attribute("alignment"), Some("left" | "center" | "right"))
+        && matches!(node.attribute("relativeTo"), Some("indent" | "margin"))
+        && matches!(node.attribute("leader"), Some("none" | "dot" | "hyphen" | "underscore" | "middleDot"))
+}
+
 /// Follow the same source precedence as the Docs layout context. A paragraph
 /// override cannot become the document-wide setting for unrelated paragraphs.
 pub(super) fn document_settings(model: &Value) -> Result<String, ExportError> {

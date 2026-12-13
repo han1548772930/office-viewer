@@ -1,5 +1,17 @@
 import { newSheetThreadId, SHEET_CELL_THREAD_TEXT_LIMIT, type SheetCellThreadMention,
-  type SheetCellThreadPerson } from '../../domain/sheet-cell-threads.ts'
+  type SheetCellThread, type SheetCellThreadPerson } from '../../domain/sheet-cell-threads.ts'
+
+/** Resolve the actual author in the current authorized directory, never by label. */
+export function sheetThreadAuthorReply(thread: SheetCellThread | undefined, messageId: string,
+  people: readonly SheetCellThreadPerson[], makeId = newSheetThreadId) {
+  if (!thread || thread.resolved) return
+  const message = thread.root.id === messageId ? thread.root : thread.replies?.find(item => item.id === messageId)
+  if (!message) return
+  const author = message.author
+  const person = people.find(item => item.id === author.id)
+  if (!person || person.userId !== author.userId || person.providerId !== author.providerId) return
+  return insertSheetThreadMention('', [], 0, 0, person, makeId)
+}
 
 // The browser textarea exposes LF offsets even when an imported message still contains CRLF.
 export function sheetThreadTextOffset(text: string, offset: number): number {

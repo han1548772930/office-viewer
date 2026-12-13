@@ -158,6 +158,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   }
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
     codeTabGrid } : {}), ...(paragraphTabs ? { paragraphTabGrid: paragraphTabs.grid,
+    positionedTabFrame: { width: tabFrame?.widthPx ?? available, indentStart: geometry.indent, indentEnd: geometry.rightIndent },
     paragraphTabOffsets: new Set([...paragraphTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),
     ...(code || paragraphTabs ? { tabOriginPx: tabOrigin } : {}), maximumImageHeight,
     direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset,

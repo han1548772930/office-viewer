@@ -1,3 +1,4 @@
+import { connectionFixtureIds, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
 import { OfficeComputeClient } from '../src/compute/client.ts'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
@@ -11,6 +12,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
 import { defaultCellStyle } from '../src/domain/model.ts'
 import { createSheetPrintPageScene } from '../src/features/sheet-print/sheet-print-scene.ts'
+import { sheetCellBodyFixture, sheetImageAt, sheetImageFixture } from './fixtures/sheet-image-fixture.js'
 import { nativeHeaderSample } from './fixtures/sheet-print-native-header.js'
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 function sample() {
@@ -473,4 +475,153 @@ test('appendix owners are reauthorized before handoff and cannot be reassigned b
     deny = true
     assert.throws(() => commentLabels(prepared, page), /revoked at draw/)
   } finally { prepared.dispose() }
+})
+
+test('appendix authorization never selects grid resources or lends mutable ranges to the host', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.hiddenRows = [0]
+  sheet.cellNotes = [{ row: 7, col: 3, visible: false, text: 'appendix author' }]
+  settings.sheets = { s: { cellComments: 'atEnd' } }
+  const targets = []
+  const prepared = await prepareSheetPrint(workbook, settings, { assertPrintTargets(ranges) {
+    for (const target of ranges) { targets.push(target.range.startRow); target.range.startRow = 99 }
+  } })
+  try {
+    assert.ok(prepared.plan.pages.every(page => !page.fragments.length))
+    assert.equal(prepared.plan.targets[0].range.startRow, 7)
+    assert.ok(commentLabels(prepared, prepared.plan.pages[0]).includes('appendix author'))
+    assert.ok(targets.length > 1 && targets.every(row => row === 7))
+    assert.equal(readSheetImageResources.mock.calls.length, 0)
+  } finally { prepared.dispose() }
+})
+
+
+test('printing resolves the second public body picture even when the first picture is hidden', async () => {
+  const { workbook, sheet, settings } = sample()
+  const cell = sheetCellBodyFixture()
+  const { first, second } = cell.metadata.publicBody.drawings
+  first.visible = false
+  const resource = { ...second.officeSheetImageResource, id: 'second-print' }
+  second.source = resource.source
+  second.officeSheetImageResource = resource
+  sheet.cells['0:0'] = cell
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    assert.equal(readSheetImageResources.mock.calls.length, 1)
+    assert.deepEqual(readSheetImageResources.mock.calls[0][0].map(image => image.id), ['second-print'])
+    assert.equal(prepared.imageSource(resource)?.src, 'decoded')
+  } finally { prepared.dispose() }
+})
+
+test('a non-selected worksheet cannot force an unrelated drawing scene into a print request', async () => {
+  const { workbook, sheet, settings } = sample()
+  const other = { ...structuredClone(sheet), id: 'other', name: 'Other' }
+  other.shapes = [{ id: 'foreign', sheetId: 'foreign-host' }]
+  workbook.sheets.push(other)
+  settings.layout.area = 'CurrentSheet'
+  const prepared = await prepareSheetPrint(workbook, settings, { activeSheetId: 's' })
+  try {
+    const page = prepared.plan.pages[0]
+    assert.equal(page.sheetId, 's')
+    assert.equal(prepared.plan.sourceSheets.find(source => source.id === 'other').cells.A1.rawValue, 'Data')
+    const denied = { ...prepared, assertOverlays: () => { throw new Error('revoked overlay') } }
+    assert.throws(() => createSheetPrintPageScene(denied, page), /revoked overlay/)
+    createSheetPrintPageScene(denied, { ...page, fragments: [] }).dispose()
+  } finally { prepared.dispose() }
+  await assert.rejects(prepareSheetPrint(workbook, settings, { activeSheetId: other.id }), /SHEET_SHAPE_INVALID/)
+})
+
+test('automatic print range skips hidden drawings and still respects an explicit print area', async () => {
+  const { settings } = sample(), { workbook, sheet, axes } = sheetImageFixture()
+  sheet.cells['0:0'] = createCell(0, 0, 'visible')
+  sheet.images = [sheetImageAt('far', axes, { left: 800, top: 820, width: 80, height: 40 }, { visible: false })]
+  settings.layout.area = 'CurrentSheet'
+  const hidden = await prepareSheetPrint(workbook, settings)
+  assert.deepEqual(hidden.plan.sheets.get(sheet.id).ranges, [{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }])
+  assert.equal(decodeSheetImageSource.mock.calls.length, 0); hidden.dispose()
+  sheet.images[0].visible = true
+  const shown = await prepareSheetPrint(workbook, settings)
+  const area = shown.plan.sheets.get(sheet.id).ranges[0]
+  assert.ok(area.endRow > 0 && area.endCol > 0); shown.dispose()
+  sheet.images[0].visible = false
+  settings.sheets = { [sheet.id]: { printAreas: [area] } }
+  const explicit = await prepareSheetPrint(workbook, settings)
+  assert.deepEqual(explicit.plan.sheets.get(sheet.id).ranges, [area]); explicit.dispose()
+})
+
+
+test('page rendering reauthorizes the original grid and rejects spatial reassignment before drawing', async () => {
+  const { workbook, settings } = sample()
+  let denied = false
+  const output = await prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    if (denied) throw new Error('grid access withdrawn')
+    targets[0].range.startRow = 99
+  } })
+  try {
+    const page = output.plan.pages[0]
+    assert.equal(page.fragments[0].range.startRow, 0)
+    createSheetPrintPageScene(output, page).dispose()
+    const altered = structuredClone(page)
+    altered.fragments[0].sourceY += 20
+    assert.throws(() => createSheetPrintPageScene(output, altered), error => error.code === 'SHEET_PRINT_STALE')
+    denied = true
+    assert.throws(() => createSheetPrintPageScene(output, page), /grid access withdrawn/)
+    await assert.rejects(output.prepareConditionalPage(page), /grid access withdrawn/)
+  } finally { output.dispose() }
+})
+
+test('nested group visibility controls print extent, media loading and final page projection together', async () => {
+  const { settings } = sample(), { workbook, sheet, axes } = sheetImageFixture()
+  const frame = { width: 80, height: 40, matrix: { a: 1, b: 0, c: 0, d: 1, e: 600, f: 900 } }
+  sheet.cells['0:0'] = createCell(0, 0, 'visible')
+  sheet.images = [sheetImageAt('nested', axes, { left: 600, top: 900, width: 80, height: 40 })]
+  sheet.drawingState = { version: 1, revision: 0, rootOrder: [{ kind: 'group', id: 'outer' }], groups: [
+    { id: 'outer', visible: false, frame, members: [{ kind: 'group', id: 'inner' }] },
+    { id: 'inner', frame, members: [{ kind: 'image', id: 'nested' }] },
+  ] }
+  settings.layout.area = 'CurrentSheet'
+  const output = await prepareSheetPrint(workbook, settings)
+  try {
+    assert.equal(output.plan.sheets.get(sheet.id).ranges[0].endRow, 0)
+    assert.equal(decodeSheetImageSource.mock.calls.length, 0)
+    const product = createSheetPrintPageScene(output, output.plan.pages[0])
+    assert.ok(!product.scene.commands.some(command => command.kind === 'image'))
+    product.dispose()
+  } finally { output.dispose() }
+})
+
+test('a change to the slicer cache after the member request invalidates prepared print labels', async () => {
+  const { settings } = sample(), workbook = slicerConnectionsWorkbook(), ids = connectionFixtureIds
+  const view = workbook.slicers.find(item => item.id === ids.slicer)
+  const cache = workbook.slicerCaches.find(item => item.id === view.cacheId)
+  settings.layout.area = 'CurrentSelection'
+  const prepared = await prepareSheetPrint(workbook, settings, { activeSheetId: ids.host,
+    selections: [{ sheetId: ids.host, ranges: [{ startRow: 4, endRow: 6, startCol: 1, endCol: 2 }] }],
+    slicerMemberQueryService: { getSourceMetadata: async () => ({ total: 0 }), getDisplayMemberWindow: async () => ({ items: [], total: 0 }) },
+  })
+  try {
+    cache.revision++
+    assert.throws(() => createSheetPrintPageScene(prepared, prepared.plan.pages[0]), error => error.code === 'SHEET_PRINT_STALE')
+  } finally { prepared.dispose() }
+})
+
+
+test('a partially visible picture must be authorized to its far edge before decode and on each page', async () => {
+  const { settings } = sample(), { workbook, sheet, axes } = sheetImageFixture()
+  sheet.cells['0:0'] = createCell(0, 0, 'visible')
+  sheet.images = [sheetImageAt('wide', axes, { left: 2, top: 2, width: 640, height: 60 })]
+  settings.layout.area = 'CurrentSelection'
+  const options = { activeSheetId: sheet.id, selections: [{ sheetId: sheet.id,
+    ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }] }], assertPrintTargets(targets) {
+    if (deny && targets.some(target => target.range.endCol > 0)) throw new Error('denied far edge')
+  } }
+  let deny = true
+  await assert.rejects(prepareSheetPrint(workbook, settings, options), /denied far edge/)
+  assert.equal(decodeSheetImageSource.mock.calls.length, 0)
+  deny = false
+  const output = await prepareSheetPrint(workbook, settings, options)
+  try {
+    deny = true
+    assert.throws(() => createSheetPrintPageScene(output, output.plan.pages[0]), /denied far edge/)
+  } finally { output.dispose() }
 })

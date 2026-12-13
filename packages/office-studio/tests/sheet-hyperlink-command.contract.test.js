@@ -417,3 +417,121 @@ test('crop reopen closes only the captured session and observes synchronous canc
     assert.notEqual(current, replacement)
   } finally { studio.dispose() }
 })
+
+test('picture links retain independent identity across command dispatch, undo and removal', async () => {
+  const { sheetCellBodyFixture } = await server.ssrLoadModule('/packages/office-studio/tests/fixtures/sheet-image-fixture.js')
+  const studio = new apiModule.OfficeStudio({ bindServerIdentityOnFirstLogin: true }), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'links', name: 'Links' }] })
+    const unitId = workbook.getId(), range = workbook.getActiveSheet().getRange('A1')
+    studio.commitWorkbook(unitId, 'mixed cell', model => { model.sheets[0].cells['0:0'] = sheetCellBodyFixture() })
+    const [first, second] = range.getPictureHyperLinks()
+    assert.equal(first.pictureId, 'first')
+    assert.equal(second.expectedTarget, null)
+    assert.equal(await range.setPictureHyperLink(second, first.expectedTarget), true)
+    const after = range.getPictureHyperLinks()
+    assert.equal(after[1].expectedTarget, first.expectedTarget)
+    assert.deepEqual(after[0], first)
+    assert.throws(() => range.cancelPictureHyperLink(second))
+    assert.equal(range.cancelPictureHyperLink(after[1]), true)
+    assert.equal(range.getPictureHyperLinks()[1].expectedTarget, null)
+    assert.equal(range.getValue(), 'ABCD')
+    await api.undo()
+    assert.deepEqual(range.getPictureHyperLinks(), after)
+    let received
+    const owner = apiModule.bindSheetHyperlinkUiHost(studio, unitId, { id: 'pictures', active: () => true,
+      focused: () => true, selectionKey: () => 'A1', run(_, input) { received = input; return true } })
+    try {
+      const command = 'sheet.operation.open-cell-hyperlink'
+      assert.equal(studio.executeCommandSync(command, { unitId, pictureId: 'second' }), true)
+      assert.equal(received.pictureId, 'second')
+      assert.throws(() => studio.executeCommandSync(command, { unitId, pictureId: 'second', offset: 1 }))
+      const area = workbook.getActiveSheet().getRange('A1:B2')
+      studio.commitWorkbook(unitId, 'hide A1', model => {
+        model.sheets[0].rangeProtectionRules = [{ id: 'hidden', permissionId: 'private', ownerUserId: studio.currentUserId,
+          ranges: [{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }]
+      })
+      assert.equal(studio.bindAuthenticatedServerIdentity('other-user'), true)
+      received = undefined
+      for (const read of [() => range.getPictureHyperLinks(), () => range.getCellData(), () => range.getBackground(),
+        () => area.getValues(), () => area.getCellDatas(), () => area.getNumberFormats(),
+        () => studio.executeCommandSync(command, { unitId, pictureId: 'second' })]) assert.throws(read, /查看权限/)
+      assert.equal(received, undefined)
+      assert.equal(workbook.getActiveSheet().getRange('B2').getValue(), null)
+    } finally { owner.dispose() }
+  } finally { studio.dispose() }
+})
+
+
+test('editing the winning picture link keeps lower layers and neighbouring text through undo and redo', async () => {
+  const { sheetCellBodyFixture } = await server.ssrLoadModule('/packages/office-studio/tests/fixtures/sheet-image-fixture.js')
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'layers', name: 'Layers' }] })
+    const unitId = workbook.getId(), range = workbook.getActiveSheet().getRange('A1')
+    studio.commitWorkbook(unitId, 'overlapping links', model => {
+      const cell = sheetCellBodyFixture()
+      cell.metadata.publicBody.body.customRanges.push({ rangeType: 0, startIndex: 1, endIndex: 1, rangeId: 'link',
+        properties: { url: 'https://example.test/upper', tooltip: 'picture', vendorUpper: 12 } })
+      model.sheets[0].cells['0:0'] = cell
+    })
+    const [upper, neighbour] = range.getPictureHyperLinks()
+    expectUpper(upper)
+    function expectUpper(current) {
+      assert.deepEqual(current, { pictureId: 'first', linkId: 'link', expectedTarget: 'https://example.test/upper' })
+    }
+    const original = range.getRichTextHyperLinks()
+    assert.equal(await range.setPictureHyperLink(upper, 'https://example.test/changed'), true)
+    const [changed] = range.getPictureHyperLinks()
+    assert.notEqual(changed.linkId, upper.linkId)
+    assert.equal(changed.expectedTarget, 'https://example.test/changed')
+    assert.throws(() => range.cancelPictureHyperLink(upper))
+    assert.equal(range.cancelPictureHyperLink(changed), true)
+    const [lower, other] = range.getPictureHyperLinks()
+    assert.equal(lower.expectedTarget, 'https://example.test/link')
+    assert.deepEqual(other, neighbour)
+    assert.deepEqual(range.getRichTextHyperLinks(), original)
+    await api.undo()
+    assert.deepEqual(range.getPictureHyperLinks()[0], changed)
+    await api.undo()
+    expectUpper(range.getPictureHyperLinks()[0])
+    await api.redo(); await api.redo()
+    assert.deepEqual(range.getPictureHyperLinks()[0], lower)
+  } finally { studio.dispose() }
+})
+
+
+test('legacy picture selections enumerate visible slots only and keep the caption link across history', async () => {
+  const { sheetCellBodyFixture } = await server.ssrLoadModule('/packages/office-studio/tests/fixtures/sheet-image-fixture.js')
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'legacy', name: 'Legacy' }] })
+    const sheet = workbook.getActiveSheet(), range = sheet.getRange('A1'), target = 'https://example.test/legacy'
+    studio.commitWorkbook(workbook.getId(), 'legacy image cells', model => {
+      for (let row = 0; row < 3; row++) {
+        const cell = sheetCellBodyFixture(row)
+        cell.metadata = { hyperlinkTooltip: 'caption' }
+        delete cell.richText
+        cell.image.id = ['first', 'hidden', 'unlinked'][row]
+        cell.hyperlink = row === 2 ? null : target
+        if (row === 1) cell.image.metadata = { ...cell.image.metadata, publicDrawing: { visible: false } }
+        model.sheets[0].cells[`${row}:0`] = cell
+      }
+    })
+    const original = { pictureId: 'first', expectedTarget: target }
+    assert.deepEqual(range.getPictureHyperLinks(), [original])
+    assert.deepEqual(sheet.getRange('A2').getPictureHyperLinks(), [])
+    assert.deepEqual(sheet.getRange('A3').getPictureHyperLinks(), [{ pictureId: 'unlinked', expectedTarget: null }])
+    assert.equal(range.cancelPictureHyperLink(original), true)
+    assert.deepEqual(range.getPictureHyperLinks(), [{ pictureId: 'first', expectedTarget: null }])
+    assert.equal(range.getRichTextHyperLinks()[0].target, target)
+    assert.equal(range.getRichTextHyperLinks()[0].tooltip, 'caption')
+    assert.equal(range.getValue(), 'ABCD')
+    await api.undo()
+    assert.deepEqual(range.getPictureHyperLinks(), [original])
+    assert.deepEqual(range.getRichTextHyperLinks(), [])
+    await api.redo()
+    assert.equal(range.getPictureHyperLinks()[0].expectedTarget, null)
+    assert.equal(range.getRichTextHyperLinks()[0].target, target)
+  } finally { studio.dispose() }
+})

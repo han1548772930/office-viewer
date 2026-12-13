@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../features/sheet-workbench/sheet-worksheet-visibility.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { PivotTableModel, WorkbookModel } from '../domain/model.ts'
@@ -104,7 +105,7 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
   const filter = commandId === SHEET_PIVOT_TABLE_UI_COMMANDS.openFilter
   if (!unitId || (filter ? input.row === undefined || input.col === undefined : !input.pivotTableId)) return
   const source = api.getWorkbookModel(unitId), sheetId = input.subUnitId ?? input.sheetId ?? source?.activeSheetId
-  const sheet = source?.sheets.find(item => item.id === sheetId && item.visible !== false && !item.chartSheet)
+  const sheet = source?.sheets.find(item => item.id === sheetId && isVisibleSheetGrid(item))
   const candidates = source?.pivotTables?.filter(item => item.anchor.subUnitId === sheetId
     && (input.pivotTableId === undefined || item.id === input.pivotTableId)) ?? []
   const matches = filter ? candidates.flatMap(report => {

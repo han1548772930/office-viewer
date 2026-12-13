@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { shallowRef } from 'vue'
 import type { DocumentModel } from '../../../domain/model.ts'
-import { sameTarget, type RunPatch } from '../model/document-model.ts'
+import { sameTarget, textTargets, type RunPatch } from '../model/document-model.ts'
 import { cloneDocumentInputLocation, cloneDocumentInputMarks, cloneDocumentInputSession, documentInputLocationCollapsed,
-  mergeDocumentInputMarks, sameDocumentNoteObjectFocus, sameDocumentInputLocation, sameDocumentInputMarks, sanitizeDocumentInputSelection,
-  type DocumentInputLocation, type DocumentInputSession, type DocumentNoteObjectFocus } from '../model/document-input-session.ts'
+  mergeDocumentInputMarks, sameDocumentNoteTableFocus, sameDocumentNoteObjectFocus, sameDocumentInputLocation, sameDocumentInputMarks, sanitizeDocumentInputSelection,
+  documentNoteTableEditSession, type DocumentNoteTableEditResult, type DocumentInputLocation, type DocumentInputSession, type DocumentNoteTableFocus, type DocumentNoteObjectFocus } from '../model/document-input-session.ts'
 import { rebaseDocumentTableViewSelection } from '../model/document-table-selection.ts'
 import { sameDocumentBlockHost } from '../model/document-block-host.ts'
 import { documentModelForBlockHost, documentModelForStoredBlockHost } from '../services/document-block-host.ts'
@@ -13,7 +13,7 @@ import { normalizeDocumentHeadingSelection } from '../headings/heading-collapse'
 /** Typing preferences belong to a document session and never enter its content snapshot or undo stack. */
 export const useDocumentInputStore = defineStore('document-input', () => {
   const units = shallowRef<Record<string, DocumentInputSession>>({})
-  const noteRenewals = new Map<string, { focus: DocumentNoteObjectFocus; revision: number; generation: number }>()
+  const noteRenewals = new Map<string, { focus: DocumentNoteObjectFocus | DocumentNoteTableFocus; revision: number; generation: number }>()
   const advances = new Map<string, { location: DocumentInputLocation; modelRevision: number; generation: number; sourceRevision: number; sourceValid: boolean }>()
   const revalidatedSources = new Map<string, { location: DocumentInputLocation; modelRevision: number; generation: number }>()
   const read = (unitId: string) => Object.hasOwn(units.value, unitId) ? units.value[unitId] : undefined
@@ -35,10 +35,26 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       generation: (previous?.generation ?? 0) + 1, valid: true } }
     return !previous || !previous.valid || !sameDocumentInputLocation(previous.location, location) || Object.keys(previous.marks).length > 0
   }
+  function canSelectNote(unitId: string, modelRevision: number, generation: number): boolean {
+    const state = read(unitId)
+    return !!state && state.generation === generation && state.modelRevision === modelRevision
+      && !!(state.valid || state.noteObject || state.noteTable || state.noteFocusCleared)
+  }
+  /** A clear during the invalidation/renewal gap must also revoke the pending edit. */
+  function clearNoteFocus(unitId: string): boolean {
+    const previous = read(unitId)
+    if (!previous || previous.valid || !previous.noteObject && !previous.noteTable && !noteRenewals.has(unitId)) return false
+    noteRenewals.delete(unitId)
+    advances.delete(unitId)
+    revalidatedSources.delete(unitId)
+    units.value = { ...units.value, [unitId]: { location: cloneDocumentInputLocation(previous.location), marks: {},
+      valid: false, noteFocusCleared: true, generation: previous.generation + 1, modelRevision: previous.modelRevision } }
+    return true
+  }
   /** Caller resolves the live note and checks view access before changing focus. */
   function selectNoteObject(unitId: string, focus: DocumentNoteObjectFocus, modelRevision: number): boolean {
     const previous = read(unitId)
-    if (!previous || !previous.valid && !previous.noteObject || previous.modelRevision !== modelRevision) return false
+    if (!previous || !canSelectNote(unitId, modelRevision, previous.generation)) return false
     advances.delete(unitId)
     noteRenewals.delete(unitId)
     revalidatedSources.delete(unitId)
@@ -47,13 +63,24 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       generation: previous.generation + 1, valid: false } }
     return true
   }
+  /** Table focus has no insertion point. The previous location is only a return address. */
+  function selectNoteTable(unitId: string, focus: DocumentNoteTableFocus, modelRevision: number): boolean {
+    const previous = read(unitId)
+    if (!previous || !canSelectNote(unitId, modelRevision, previous.generation)) return false
+    advances.delete(unitId)
+    noteRenewals.delete(unitId)
+    revalidatedSources.delete(unitId)
+    units.value = { ...units.value, [unitId]: cloneDocumentInputSession({ location: previous.location,
+      noteTable: focus, marks: {}, modelRevision, generation: previous.generation + 1, valid: false }) }
+    return true
+  }
   /** Consume the invalidation from one successful object edit. Any intervening
    * selection or focus reset revokes the authorization, even for the same ID. */
   function renewNoteObject(unitId: string, focus: DocumentNoteObjectFocus, modelRevision: number, previousGeneration: number): boolean {
     const previous = read(unitId), ticket = noteRenewals.get(unitId)
     if (!previous || previous.valid || previousGeneration !== previous.generation || previous.modelRevision + 1 !== modelRevision) return false
     const original = previous.noteObject ?? (ticket?.generation === previousGeneration && ticket.revision === previous.modelRevision ? ticket.focus : undefined)
-    if (!sameDocumentNoteObjectFocus(original, focus)) return false
+    if (!original || !('imageId' in original) || !sameDocumentNoteObjectFocus(original, focus)) return false
     advances.delete(unitId)
     noteRenewals.delete(unitId)
     revalidatedSources.delete(unitId)
@@ -61,8 +88,31 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       noteObject: { host: { ...focus.host }, imageId: focus.imageId }, modelRevision, generation: previousGeneration + 1 } }
     return true
   }
+  /** Merge and split can change the kind and extent. The original ticket
+   * authenticates the old range. The caller resolves the new range against
+   * the committed note before renewing this session. */
+  function renewNoteTable(unitId: string, previousFocus: DocumentNoteTableFocus, focus: DocumentNoteTableFocus,
+    modelRevision: number, previousGeneration: number): boolean {
+    if (!sameDocumentBlockHost(previousFocus.host, focus.host) || previousFocus.tableSelection.tableId !== focus.tableSelection.tableId) return false
+    return renewNoteTableEdit(unitId, previousFocus, { kind: 'table', tableSelection: focus.tableSelection }, modelRevision, previousGeneration)
+  }
+  /** Caller has validated the destination against the committed host. A blur or
+   * even reselecting the same table while publishing cancels this transition. */
+  function renewNoteTableEdit(unitId: string, focus: DocumentNoteTableFocus, result: DocumentNoteTableEditResult,
+    modelRevision: number, previousGeneration: number): boolean {
+    const previous = read(unitId), ticket = noteRenewals.get(unitId)
+    if (!previous || previous.valid || previous.generation !== previousGeneration || previous.modelRevision + 1 !== modelRevision) return false
+    const original = previous.noteTable ?? (ticket?.generation === previousGeneration && ticket.revision === previous.modelRevision ? ticket.focus : undefined)
+    if (!original || !('tableSelection' in original) || !sameDocumentNoteTableFocus(original, focus)) return false
+    const next = documentNoteTableEditSession(previous, original, result, modelRevision)
+    advances.delete(unitId)
+    noteRenewals.delete(unitId)
+    revalidatedSources.delete(unitId)
+    units.value = { ...units.value, [unitId]: next }
+    return true
+  }
   function format(unitId: string, location: DocumentInputLocation, patch: RunPatch, modelRevision: number): boolean {
-    if (read(unitId)?.noteObject || noteRenewals.has(unitId)) return false
+    if (read(unitId)?.noteFocusCleared || read(unitId)?.noteObject || read(unitId)?.noteTable || noteRenewals.has(unitId)) return false
     if (!documentInputLocationCollapsed(location)) throw new RangeError('待输入格式需要折叠的文字选区。')
     const previous = read(unitId), marks = mergeDocumentInputMarks(getMarks(unitId, modelRevision, location), patch)
     if (previous?.valid && previous.modelRevision === modelRevision && sameDocumentInputLocation(previous.location, location)
@@ -78,11 +128,16 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   function invalidate(unitId: string): boolean {
     advances.delete(unitId)
     const previous = read(unitId)
-    if (previous?.noteObject) {
-      noteRenewals.set(unitId, { focus: previous.noteObject, revision: previous.modelRevision, generation: previous.generation })
+    if (previous?.noteTable || previous?.noteObject) {
+      noteRenewals.set(unitId, { focus: previous.noteTable ?? previous.noteObject!, revision: previous.modelRevision, generation: previous.generation })
       revalidatedSources.delete(unitId)
       units.value = { ...units.value, [unitId]: { location: previous.location, marks: {}, valid: false,
         generation: previous.generation, modelRevision: previous.modelRevision } }
+      return true
+    }
+    if (previous?.noteFocusCleared) {
+      const { noteFocusCleared: _cleared, ...rest } = previous
+      units.value = { ...units.value, [unitId]: { ...rest, generation: previous.generation + 1 } }
       return true
     }
     if (!previous?.valid) return false
@@ -92,7 +147,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   /** Model replacement keeps surviving structural and continuation targets addressable. */
   function revalidateModel(unitId: string, model: DocumentModel, previousModel?: DocumentModel): boolean {
     const previous = read(unitId)
-    if (previous?.noteObject) return invalidate(unitId)
+    if (previous?.noteObject || previous?.noteTable || previous?.noteFocusCleared) return invalidate(unitId)
     if (!previous || previous.location.kind !== 'body') return false
     const host = previous.location.host
     let currentScope = model, previousScope = previousModel
@@ -108,7 +163,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     }
     // An emptied note/embedded host has no valid caret. Keep the last real
     // coordinates while invalid instead of publishing clampPoint's empty ID.
-    if (!currentScope.blocks.length) return invalidate(unitId)
+    if (!currentScope.blocks.length || host?.kind === 'note' && !textTargets(currentScope).length) return invalidate(unitId)
     const selection = previous.location.selection
     let view = selection.tableSelection
     if (view && previousScope) {
@@ -132,7 +187,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   /** Only a checked, committed input may authorize recovery of the stale draft. */
   function allowAdvance(unitId: string, location: DocumentInputLocation, modelRevision: number, generation: number): boolean {
     const previous = read(unitId)
-    if (!previous || previous.noteObject || noteRenewals.has(unitId) || previous.generation !== generation
+    if (!previous || previous.noteFocusCleared || previous.noteObject || previous.noteTable || noteRenewals.has(unitId) || previous.generation !== generation
       || (previous.valid ? modelRevision !== previous.modelRevision || documentInputLocationCollapsed(previous.location) : modelRevision !== previous.modelRevision + 1)
       || !documentInputLocationCollapsed(location) || previous.location.kind !== location.kind
       || location.kind === 'body' && (previous.location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))
@@ -144,7 +199,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   }
   function advance(unitId: string, location: DocumentInputLocation, modelRevision: number): boolean {
     const previous = read(unitId), ticket = advances.get(unitId)
-    if (!previous || previous.noteObject || !ticket || ticket.modelRevision !== modelRevision || ticket.generation !== previous.generation
+    if (!previous || previous.noteObject || previous.noteTable || !ticket || ticket.modelRevision !== modelRevision || ticket.generation !== previous.generation
       || ticket.sourceRevision !== previous.modelRevision || ticket.sourceValid !== previous.valid
       || modelRevision !== previous.modelRevision + (previous.valid ? 0 : 1) || !sameDocumentInputLocation(ticket.location, location)) return false
     advances.delete(unitId)
@@ -157,7 +212,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   /** Body input publishes its new caret and overrides in one reactive assignment. */
   function completeInput(unitId: string, location: DocumentInputLocation, marks: RunPatch, modelRevision: number, generation: number | undefined): boolean {
     const previous = read(unitId)
-    if (previous?.noteObject || noteRenewals.has(unitId) || previous?.generation !== generation || previous && (previous.valid || previous.modelRevision >= modelRevision)
+    if (previous?.noteFocusCleared || previous?.noteObject || previous?.noteTable || noteRenewals.has(unitId) || previous?.generation !== generation || previous && (previous.valid || previous.modelRevision >= modelRevision)
       || !documentInputLocationCollapsed(location)
       || previous?.location.kind === 'body' && (location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))) return false
     const preparedMarks = mergeDocumentInputMarks({}, marks)
@@ -175,7 +230,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     const revalidated = revalidatedSources.get(unitId)
     const sourceLocation = previous && revalidated && revalidated.generation === previous.generation && revalidated.modelRevision === previous.modelRevision
       ? revalidated.location : previous?.location
-    if (!source.valid || !previous || previous.noteObject || noteRenewals.has(unitId) || previous.valid || modelRevision !== source.modelRevision + 1
+    if (!source.valid || !previous || previous.noteFocusCleared || previous.noteObject || previous.noteTable || noteRenewals.has(unitId) || previous.valid || modelRevision !== source.modelRevision + 1
       || previous.modelRevision !== source.modelRevision || previous.generation !== source.generation
       || location.kind !== source.location.kind
       || !sourceLocation || !sameDocumentInputLocation(sourceLocation, source.location) || !sameDocumentInputMarks(previous.marks, source.marks)) return false
@@ -197,7 +252,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     revalidatedSources.delete(unitId)
     const previous = read(unitId)
     if (!previous) return false
-    if (previous.noteObject) {
+    if (previous.noteObject || previous.noteTable || previous.noteFocusCleared) {
       units.value = { ...units.value, [unitId]: { location: previous.location, modelRevision: previous.modelRevision,
         valid: false, marks: {}, generation: previous.generation + 1 } }
       return true
@@ -214,5 +269,5 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     const next = { ...units.value }; delete next[unitId]; units.value = next
   }
   function clear(): void { noteRenewals.clear(); advances.clear(); revalidatedSources.clear(); units.value = {} }
-  return { units, get, getMarks, select, selectNoteObject, renewNoteObject, format, invalidate, revalidateModel, allowAdvance, advance, completeInput, completeUnchangedSelection, clearMarks, removeUnit, clear }
+  return { units, get, getMarks, select, canSelectNote, clearNoteFocus, selectNoteObject, selectNoteTable, renewNoteObject, renewNoteTable, renewNoteTableEdit, format, invalidate, revalidateModel, allowAdvance, advance, completeInput, completeUnchangedSelection, clearMarks, removeUnit, clear }
 })

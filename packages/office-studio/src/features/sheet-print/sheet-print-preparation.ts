@@ -1,3 +1,5 @@
+import { printableFrame, sheetPrintVisibility } from './sheet-print-drawings.ts'
+import { sheetImageFrame } from '../sheet-images/sheet-image-placement.ts'
 import type { DocumentTextWorkerFactories } from '../document/layout/document-text-preparation.ts'
 import type { CellRange, SparklineSpec, WorkbookModel } from '../../domain/model.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
@@ -20,7 +22,7 @@ import { ChartStatisticsService, prepareChartReadPermissionGuard, type ChartRead
 import { chartDrawingWorldBounds } from '../charts/chart-drawing-affine.ts'
 import { assertSlicerSourceReadPermission } from '../slicer/slicer-permissions.ts'
 import { SlicerMemberQueryService, type SlicerDisplayMember } from '../slicer/slicer-member-query.ts'
-import { slicerDrawingGeometry } from '../slicer/slicer-drawing.ts'
+import { resolveSlicerBounds, slicerDrawingGeometry } from '../slicer/slicer-drawing.ts'
 import { slicerMemberViewport } from '../slicer/slicer-member-viewport.ts'
 import { slicerObjectDrawCommands, slicerObjectLayouts, type SlicerCanvasControl } from '../slicer/slicer-renderer.ts'
 import { SparklineSamplesService } from '../sparkline/sparkline-samples-service.ts'
@@ -38,11 +40,8 @@ import { readLegacyPrintFields } from '../../parser/workbookPrintSettings.ts'
 import { unresolvedSheetPrintSource, sheetPrintNativeHeader } from './sheet-print-office-source.ts'
 import { nativePrintHeaderFont, nativePrintHeaderResources, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
-import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
-import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
-import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
-import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
-import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import { sheetShapeDrawingGeometry, sheetShapeFrame } from '../sheet-shapes/sheet-shape-placement.ts'
+import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
 import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
 import { readOfficeOleResource } from '../attachments/office-ole-resource'
 import { readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
@@ -71,8 +70,13 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
   if (!Number.isSafeInteger(maximum) || maximum < 1024 * 1024) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印工作内存预算无效或过小。')
   const now = new Date(), plan = await planSheetPrint(workbook, settings, options), userId = options.userId ?? 'local-user', user = normalizeSheetWatermarkUser(options.user ?? { name: userId, uid: userId })
-  const drawingScenes = new Map(workbook.sheets.map(sheet => [sheet.id, createSheetDrawingScene(workbook, sheet.id)])), drawingVisible = (sheetId: string, ref: SheetDrawingRef) => effectiveSheetDrawingProperties(drawingScenes.get(sheetId)!, ref).visible !== false
-  options.assertPrintTargets?.(plan.targets); assertSheetPrintTask(options)
+  const visibility = new Map<string, ReturnType<typeof sheetPrintVisibility>>()
+  const visible = (sheetId: string) => {
+    let predicate = visibility.get(sheetId)
+    if (!predicate) { predicate = sheetPrintVisibility(workbook, sheetId); visibility.set(sheetId, predicate) }
+    return predicate
+  }
+  options.assertPrintTargets?.(plan.targets.map(target => ({ ...target, range: { ...target.range } }))); assertSheetPrintTask(options)
   const sources = new Map<string, HTMLImageElement>(), ownedImages = new Set<HTMLImageElement>(), tiles = new Map<SheetWatermarkModel, SheetWatermarkRasterTile>(),
     pageTiles = new Map<string, SheetWatermarkRasterTile>(), overlays = new Map<string, DrawCommand[]>(), media = new Map<string, SheetImageResource>(), fonts = new Set<string>(['13px Arial']), shapeCanvases = new Set<HTMLCanvasElement>(),
     shapes: Array<{ sheetId: string; shape: NonNullable<WorkbookModel['sheets'][number]['shapes']>[number] }> = []
@@ -92,6 +96,37 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   if (options.signal?.aborted) abortMedia()
   const current = () => !disposed && !options.signal?.aborted && (!options.current || options.current())
   const chartReadGuards: ChartReadPermissionGuard[] = []
+  const slicerGuards = new Map<string, Array<() => void>>()
+  const overlayRanges = new Map<string, CellRange[]>()
+  const captureOverlay = (sheetId: string, range: CellRange) => {
+    options.assertPrintTargets?.([{ sheetId, range: { ...range } }])
+    assertCurrent()
+    assertRead(sheetId, range)
+    const ranges = overlayRanges.get(sheetId) ?? []
+    ranges.push({ ...range }); overlayRanges.set(sheetId, ranges)
+  }
+  // Freeze the authorized spatial identity independently of the public plan.
+  // Header numbering and appendix pagination may change during preparation.
+  const pageKey = (page: SheetPrintPage) => JSON.stringify([page.sheetId, page.scale, page.fragments])
+  const pageBindings = new Map<string, string>()
+  const assertGrid = (page: SheetPrintPage) => {
+    assertCurrent()
+    if (pageBindings.get(page.id) !== pageKey(page)) throw new SheetPrintError('SHEET_PRINT_STALE', '打印页网格或来源已改变。')
+    options.assertPrintTargets?.(page.fragments.map(fragment => ({ sheetId: page.sheetId, range: { ...fragment.range } })))
+    if (pageBindings.get(page.id) !== pageKey(page)) throw new SheetPrintError('SHEET_PRINT_STALE', '打印页网格或来源已改变。')
+    for (const fragment of page.fragments) assertRead(page.sheetId, fragment.range)
+    assertCurrent()
+  }
+  const assertOverlays = (sheetId: string) => {
+    assertCurrent()
+    const ranges = overlayRanges.get(sheetId)
+    if (ranges?.length) {
+      options.assertPrintTargets?.(ranges.map(range => ({ sheetId, range: { ...range } })))
+      for (const range of ranges) assertRead(sheetId, range)
+    }
+    for (const guard of slicerGuards.get(sheetId) ?? []) guard()
+    assertCurrent()
+  }
   const task = { ...options, signal: mediaController.signal, current }, assertCurrent = () => {
     assertSheetPrintTask(task)
     options.assertSparklineCurrent?.()
@@ -113,7 +148,10 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     const source = external?.formulaWorkbook?.sheets.find(item => item.id === sheet.id) ?? external?.sheets.find(item => item.id === sheet.id)
     return !!source && canViewWorksheetProtection(source, userId) && canViewProtectedRanges(source, [range], userId)
   }
-  const selected = (sheetId: string, range: CellRange) => plan.targets.some(target => target.sheetId === sheetId && intersects(target.range, range))
+  // An appendix-only sheet uses one owner as an authorization target. It
+  // has no grid fragments and must not start cell, drawing or statistics jobs.
+  const grids = new Set(plan.pages.filter(page => page.fragments.length).map(page => page.sheetId))
+  const selected = (sheetId: string, range: CellRange) => grids.has(sheetId) && plan.targets.some(target => target.sheetId === sheetId && intersects(target.range, range))
   const budget = (bytes: number) => { if (!Number.isSafeInteger(bytes) || bytes < 0 || residentBytes + bytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '字体、图片、图表或水印超过打印内存预算。') }
   const client = () => localClient ??= options.computeClientFactory?.({ memoryBudgetBytes: maximum }) ?? new OfficeComputeClient({ memoryBudgetBytes: maximum })
   const charts = () => {
@@ -128,7 +166,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     disposed = true; for (const image of ownedImages) image.src = ''; ownedImages.clear(); sources.clear()
     for (const tile of tiles.values()) tile.canvas.width = tile.canvas.height = 1; tiles.clear(); pageTiles.clear(); overlays.clear()
     for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
-    chartReadGuards.length = 0
+    chartReadGuards.length = 0; slicerGuards.clear(); visibility.clear(); overlayRanges.clear(); pageBindings.clear()
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
     nativeHeaders.clear(); nativeErrorText.clear(); commentPages?.clear()
@@ -136,6 +174,12 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
+    for (const page of plan.pages) {
+      if (!page.fragments.length) continue
+      const key = pageKey(page), bytes = key.length * 2
+      budget(bytes); residentBytes += bytes
+      pageBindings.set(page.id, key)
+    }
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
       const native = sheetPrintNativeHeader(workbook, sheetId, settings, true)
@@ -153,6 +197,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         }
         for (const sections of Object.values(native.header.sections)) for (const runs of sections) for (const run of runs) fonts.add(nativePrintHeaderFont(run))
       }
+      if (!grids.has(sheetId)) continue
       const statistics = await prepareConditionalFormatStatistics(sheet.sheet, {
         documentId: workbook.id ?? sheetId, modelRevision: options.modelRevision ?? 0, signal: mediaController.signal,
         assertCurrent, compute: client, memoryBudgetBytes: Math.max(1, maximum - residentBytes),
@@ -173,19 +218,27 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         if (sheet.geometry.rows.offset(range.endRow + 1) === sheet.geometry.rows.offset(range.startRow) || sheet.geometry.columns.offset(range.endCol + 1) === sheet.geometry.columns.offset(range.startCol)) continue
         fonts.add(sheetCellTextFont(cell).font)
         for (const run of cell.richText ?? []) fonts.add(sheetCellTextFont(sheetCellRichTextRunView(cell, run)).font)
-        const image = effectiveFormulaImage(cell, formulaImageCellId(sheetId, position.row, position.column))
-        if (image) media.set(resourceKey(image.resource), image.resource)
+        const body = sheetCellBodyContent(cell)
+        if (body) {
+          for (const picture of body.images) {
+            if ((picture.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) continue
+            media.set(resourceKey(picture.resource), picture.resource)
+          }
+        } else {
+          const image = effectiveFormulaImage(cell, formulaImageCellId(sheetId, position.row, position.column))
+          if (image) media.set(resourceKey(image.resource), image.resource)
+        }
         if (cell.sparkline) {
           const requested = sparklineRequests.get(sheetId) ?? new Set<SparklineSpec>()
           requested.add(cell.sparkline); sparklineRequests.set(sheetId, requested)
         }
       }
       for (const shape of workbook.sheets.find(item => item.id === sheetId)?.shapes ?? []) {
-        if (!drawingVisible(sheetId,{kind:'shape',id:shape.id})) continue
-        const model = workbook.sheets.find(item => item.id === sheetId)!, geometry = sheetShapeDrawingGeometry(shape, sheetClipboardObjectAxes(workbook, model)), bounds = drawingAffineBounds(geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
+        if (!visible(sheetId)('shape', shape) || !printableFrame(sheetShapeFrame(shape, sheet.geometry))) continue
+        const geometry = sheetShapeDrawingGeometry(shape, sheet.geometry), bounds = drawingAffineBounds(geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
           startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
         if (!selected(sheetId, range)) continue
-        assertRead(sheetId, range)
+        captureOverlay(sheetId, range)
         shapes.push({ sheetId, shape: { ...shape, geometry } })
         const collectFonts = (data: typeof shape.shapeData) => {
           if (data?.text) for (const run of data.text.runs?.length ? data.text.runs : [data.text]) fonts.add(`${(run.italic ?? data.text.italic) ? 'italic ' : ''}${(run.bold ?? data.text.bold) ? 'bold ' : ''}${run.fontSize ?? data.text.fontSize ?? 14}px ${run.fontFamily ?? data.text.fontFamily ?? 'Arial'}`)
@@ -195,10 +248,10 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         else { collectFonts(shape.shapeData); for (const resource of sheetShapePictureResources([shape])) media.set(resourceKey(resource), resource) }
       }
       for (const image of sheet.sheet.images ?? []) {
-        if (!drawingVisible(sheetId,{kind:'image',id:image.id})) continue
+        if (!visible(sheetId)('image', image) || !printableFrame(sheetImageFrame(image, sheet.geometry))) continue
         const range = sheetImageGeometryRange(sheet.geometry, image)
         if (!selected(sheetId, range)) continue
-        assertRead(sheetId, range); media.set(resourceKey(image.resource), image.resource)
+        captureOverlay(sheetId, range); media.set(resourceKey(image.resource), image.resource)
       }
     }
     if (sparklineRequests.size) {
@@ -239,20 +292,20 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       options.onProgress?.('media', ++completed, media.size); await yieldSheetPrint(task)
     }
     for (const { sheetId, shape } of shapes) {
-      const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = sheetClipboardObjectAxes(workbook, model), projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
+      const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = plan.sheets.get(sheetId)!.geometry, projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
       const occurrence = readOfficeOleOccurrence(shape.metadata), oleFile = occurrence?.attachmentId ? readOfficeOleResource(workbook).files[occurrence.attachmentId] : undefined
       const rendered = await prepareSheetPrintShapeAsync(shape, maximum - residentBytes, { computeClientFactory: options.computeClientFactory, oleFile, signal: mediaController.signal, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
       assertCurrent()
       overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
     for (const chart of workbook.charts ?? []) {
-      if (!drawingVisible(chart.sheetId,{kind:'chart',id:chart.id})) continue
+      if (!grids.has(chart.sheetId) || !visible(chart.sheetId)('chart', chart)) continue
       const sheet = plan.sheets.get(chart.sheetId); if (!sheet) continue
       const bounds = chartDrawingWorldBounds(chart), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top - GRID_HEADER_HEIGHT)),
-        endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - GRID_HEADER_HEIGHT)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left - GRID_HEADER_WIDTH)),
-        endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - GRID_HEADER_WIDTH)) }
+        endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - GRID_HEADER_HEIGHT - 1e-7)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left - GRID_HEADER_WIDTH)),
+        endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - GRID_HEADER_WIDTH - 1e-7)) }
       if (!selected(chart.sheetId, range)) continue
-      assertRead(chart.sheetId, range)
+      captureOverlay(chart.sheetId, range)
       const guard = await prepareChartReadPermissionGuard(workbook, chart, userId, { signal: mediaController.signal,
         assertCurrent: () => assertSheetPrintTask(task), memoryBudgetBytes: Math.max(1, maximum - residentBytes) })
       budget(guard.estimatedBytes)
@@ -272,14 +325,25 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       budget(commands.length * 512); residentBytes += commands.length * 512; overlays.set(chart.sheetId, [...overlays.get(chart.sheetId) ?? [], ...commands]); await yieldSheetPrint(task)
     }
     for (const slicer of workbook.slicers ?? []) {
-      if (!drawingVisible(slicer.hostSheetId,{kind:slicer.type,id:slicer.id})) continue
-      const sheet = plan.sheets.get(slicer.hostSheetId); if (!sheet) continue
+      if (!grids.has(slicer.hostSheetId) || !visible(slicer.hostSheetId)(slicer.type, slicer)) continue
+      const sheet = plan.sheets.get(slicer.hostSheetId); if (!sheet || !printableFrame(resolveSlicerBounds(slicer, sheet.geometry))) continue
       const frame = slicerDrawingGeometry(slicer, sheet.geometry), bounds = drawingAffineBounds(frame), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)),
         endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
       if (!selected(slicer.hostSheetId, range)) continue
-      assertRead(slicer.hostSheetId, range)
-      assertSlicerSourceReadPermission(workbook, slicer, userId)
-      const context = { unitId: workbook.id!, baseRevision: options.modelRevision ?? 0, locale: options.locale, assertCurrent }, query = slicers(),
+      const { hostSheetId, revision, cacheId } = slicer
+      captureOverlay(hostSheetId, range)
+      const cache = workbook.slicerCaches?.find(candidate => candidate.id === cacheId)
+      const cacheRevision = cache?.revision
+      const guard = () => {
+        if (slicer.hostSheetId !== hostSheetId || slicer.cacheId !== cacheId || slicer.revision !== revision
+          || cache && (!workbook.slicerCaches?.includes(cache) || cache.revision !== cacheRevision)
+          || !workbook.slicers?.includes(slicer)) throw new SheetPrintError('SHEET_PRINT_STALE', '打印切片器已变化。')
+        assertRead(hostSheetId, range)
+        assertSlicerSourceReadPermission(workbook, slicer, userId)
+      }
+      const assertSlicerCurrent = () => { assertCurrent(); guard() }
+      assertSlicerCurrent()
+      const context = { unitId: workbook.id!, baseRevision: options.modelRevision ?? 0, locale: options.locale, assertCurrent: assertSlicerCurrent }, query = slicers(),
         metadata = await query.getSourceMetadata(workbook, slicer, context, options.signal),
         initialViewport = slicerMemberViewport(slicer, frame.width, frame.height), items: SlicerDisplayMember[] = []
       let total = 0
@@ -294,6 +358,9 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
           items.push(...window.items); if (window.items.length < count) break
         }
       }
+      assertSlicerCurrent()
+      const guards = slicerGuards.get(hostSheetId) ?? []
+      guards.push(guard); slicerGuards.set(hostSheetId, guards)
       const control: SlicerCanvasControl = { model: slicer, items: [], styleOwner: workbook, timeline: metadata.timeline,
         memberWindow: { start: viewport.start, total, items }, dataStatus: { pending: false, total, metadata } },
         commands = slicerObjectDrawCommands(slicerObjectLayouts(sheet.geometry, [control], workbook.date1904 ?? false, options.locale))
@@ -320,9 +387,10 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       for (const item of items) assertRead(item.sheetId, item.range)
       assertCurrent()
     }
-    options.assertPrintTargets?.(plan.targets); assertCurrent()
+    options.assertPrintTargets?.(plan.targets.map(target => ({ ...target, range: { ...target.range } }))); assertCurrent()
     for (const items of commentPages.values()) authorizeComments(items)
-    return { workbook, plan, now, get estimatedWorkingBytes() { return residentBytes + conditionalReserved }, locale: options.locale, imageSource: resource => {
+    for (const sheetId of new Set([...slicerGuards.keys(), ...overlayRanges.keys()])) assertOverlays(sheetId)
+    return { workbook, plan, now, assertGrid, assertOverlays, get estimatedWorkingBytes() { return residentBytes + conditionalReserved }, locale: options.locale, imageSource: resource => {
       const source = sources.get(resourceKey(resource))
       if (!source && media.has(resourceKey(resource))) throw new SheetPrintError('SHEET_PRINT_MEDIA', '打印所需图片尚未准备完成。')
       return source
@@ -345,6 +413,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const run = conditionalQueue.then(async () => {
           assertCurrent()
           const sheet = plan.sheets.get(page.sheetId), rules = sheet?.sheet.conditionalFormats ?? []
+          if (page.fragments.length) assertGrid(page)
           if (!sheet || !page.fragments.length || !rules.some(rule => conditionalRuleExpressions(rule).length)) return () => undefined
           if (conditionalSheet !== page.sheetId || !conditionalExpressions) {
             conditionalExpressions?.dispose()

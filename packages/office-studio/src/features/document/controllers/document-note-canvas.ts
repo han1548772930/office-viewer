@@ -1,9 +1,11 @@
 import type { DocumentModel } from '../../../domain/model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
-import { collapsedSelection, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentPoint } from '../model/document-model'
+import { sameDocumentNoteTableFocus, sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentNoteTableFocus, type DocumentInputSession } from '../model/document-input-session'
+import { collapsedSelection, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentTableViewSelection, type DocumentPoint } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
+import { documentStructuredChildContainers, isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import { documentNoteTablePosition } from './document-note-navigation'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentNoteKind } from '../notes/document-note-types'
@@ -13,7 +15,7 @@ import { permissionTargetsForSelection, resolveDocumentPermission, type Document
 
 export type DocumentNoteCanvasNavigationRequest = {
   source: DocumentModel; originHost?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession
-} & ({ type: 'note'; kind: DocumentNoteKind; noteId: string; toReference: boolean; point?: DocumentPoint; imageId?: string }
+} & ({ type: 'note'; kind: DocumentNoteKind; noteId: string; toReference: boolean; point?: DocumentPoint; imageId?: string; tableSelection?: DocumentTableViewSelection }
   | { type: 'body'; point: DocumentPoint })
 
 export interface DocumentNoteCanvasContext {
@@ -21,16 +23,44 @@ export interface DocumentNoteCanvasContext {
   permission?: DocumentPermissionContext
 }
 
+/** The properties dialog observes an existing structural selection. Neither
+ * expanding a merged axis nor inventing a text target is valid here. */
+export function documentNoteTablePropertiesMatch(view: DocumentTableViewSelection, input: {
+  tableId?: string; range?: DocumentTableViewSelection['range']; kind?: string
+}): boolean {
+  if (input.kind === 'move' || input.tableId !== undefined && input.tableId !== view.tableId) return false
+  const range = input.range
+  return range === undefined || range.startRow === view.range.startRow && range.endRow === view.range.endRow
+    && range.startColumn === view.range.startColumn && range.endColumn === view.range.endColumn
+}
+
+/** Only acknowledge the synchronous clear of this exact input session. */
+export function documentNoteClearCurrent(before: DocumentInputSession, current: DocumentInputSession | undefined): boolean {
+  return !before.valid && !!(before.noteTable || before.noteObject) && !!current?.noteFocusCleared
+    && current.generation === before.generation + 1 && current.modelRevision === before.modelRevision
+    && !current.valid && !current.noteObject && !current.noteTable && sameDocumentInputLocation(before.location, current.location)
+}
+
 /** The navigation itself changes the input generation. Only a live session in
  * the intended note at the same document revision can accept its next action. */
 export function documentNoteArrivalCurrent(host: Extract<DocumentAuxiliaryBlockHost, { kind: 'note' }>,
   before: DocumentInputSession | undefined, current: DocumentInputSession | undefined, imageId?: string): boolean {
   if (!before) return !current
-  if (!current || before.modelRevision !== current.modelRevision || !before.valid && !before.noteObject) return false
+  if (!current || before.modelRevision !== current.modelRevision || !before.valid && !before.noteObject && !before.noteTable && !before.noteFocusCleared) return false
   if (current.noteObject) return !current.valid && !!imageId && current.generation === before.generation + 1
     && sameDocumentNoteObjectFocus(current.noteObject, { host, imageId })
-  return current.valid
+  return current.valid && current.generation === before.generation + 1
     && current.location.kind === 'body' && !current.location.stored && sameDocumentBlockHost(host, current.location.host)
+}
+
+/** Reusing a selected header or cell does not issue a second focus operation. */
+export function documentNoteTableContextCurrent(focus: DocumentNoteTableFocus, before: DocumentInputSession | undefined,
+  current: DocumentInputSession | undefined): boolean {
+  if (!before) return !current
+  if (!current || current.valid || current.noteObject || current.noteFocusCleared || !sameDocumentNoteTableFocus(focus, current.noteTable)
+    || !before.valid && !before.noteObject && !before.noteTable && !before.noteFocusCleared
+    || before.modelRevision !== current.modelRevision || !sameDocumentInputLocation(before.location, current.location)) return false
+  return current.generation === before.generation + (sameDocumentNoteTableFocus(before.noteTable, focus) ? 0 : 1)
 }
 
 function validPoint(model: DocumentModel, point: DocumentPoint): boolean {
@@ -47,9 +77,14 @@ export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavi
   if (captured) {
     if (!current || captured.generation !== current.generation || captured.modelRevision !== current.modelRevision
       || !sameDocumentInputLocation(captured.location, current.location)) return false
-    if (captured.noteObject || current.noteObject) {
+    if (captured.noteTable || current.noteTable) {
+      if (captured.valid || current.valid || captured.noteObject || current.noteObject || !sameDocumentNoteTableFocus(captured.noteTable, current.noteTable)
+        || !sameDocumentBlockHost(context.host, current.noteTable?.host)) return false
+    } else if (captured.noteObject || current.noteObject) {
       if (captured.valid || current.valid || !sameDocumentNoteObjectFocus(captured.noteObject, current.noteObject)
         || !sameDocumentBlockHost(context.host, current.noteObject?.host)) return false
+    } else if (captured.noteFocusCleared || current.noteFocusCleared) {
+      if (!captured.noteFocusCleared || !current.noteFocusCleared || captured.valid || current.valid || context.host || request.type !== 'note') return false
     } else if (!captured.valid || !current.valid) return false
   }
   const permission = context.permission ?? { documentId: context.source.id ?? '', userId: 'local-user' }
@@ -58,6 +93,8 @@ export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavi
       permissionTargetsForSelection(context.source, collapsedSelection(request.point))).allowed
   const note = (request.kind === 'footnote' ? context.source.footnotes : context.source.endnotes)?.[request.noteId]
   if (!note) return false
+  if (request.tableSelection !== undefined) return !!request.tableSelection && !request.toReference && !request.point && request.imageId === undefined
+    && !!documentNoteTablePosition(context.source, { kind: 'note', noteKind: request.kind, noteId: request.noteId }, permission, request.tableSelection)
   if (request.toReference) {
     const location = documentNoteReferenceLocation(context.source, request.kind, request.noteId)
     if (!location) return false
@@ -98,6 +135,11 @@ export function documentNotePreview(model: DocumentModel, kind: DocumentNoteKind
       const table = tableForBlock(block)
       if (table) {
         for (const row of table.rows) for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) {
+          visit(content, depth + 1)
+          if (stopped) return
+        }
+      } else if (isDocumentStructuredBlock(block)) {
+        for (const content of documentStructuredChildContainers(block)) {
           visit(content, depth + 1)
           if (stopped) return
         }

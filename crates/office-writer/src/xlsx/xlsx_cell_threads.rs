@@ -13,13 +13,22 @@ use crate::{ExportError, opc::Package};
 const PERSON_PATH: &str = "xl/persons/person.xml";
 const PERSON_CONTENT: &str = "application/vnd.ms-excel.person+xml";
 const THREAD_CONTENT: &str = "application/vnd.ms-excel.threadedcomments+xml";
-const XML_LIMIT: usize = 16 * 1024 * 1024;
+const XML_LIMIT: usize = threads::MAX_PART_BYTES;
 
-fn add_person<'a>(people: &mut BTreeMap<String, &'a Person>, person: &'a Person) -> Result<(), ExportError> {
+fn add_person<'a>(people: &mut BTreeMap<String, &'a Person>, person: &'a Person, bytes: &mut usize) -> Result<(), ExportError> {
     let id = threads::normalize_id(&person.id).ok_or_else(|| ExportError::invalid("Invalid XLSX discussion person GUID"))?;
-    if let Some(existing) = people.insert(id, person) && (existing.display_name != person.display_name
-        || existing.user_id != person.user_id || existing.provider_id != person.provider_id)
-    { return Err(ExportError::invalid("One XLSX discussion person ID has conflicting identities")); }
+    if let Some(existing) = people.get(&id) {
+        if existing.display_name != person.display_name || existing.user_id != person.user_id
+            || existing.provider_id != person.provider_id {
+            return Err(ExportError::invalid("One XLSX discussion person ID has conflicting identities"));
+        }
+        return Ok(());
+    }
+    *bytes = bytes.saturating_add(person.projected_bytes());
+    if people.len() >= threads::MAX_MESSAGES || *bytes > threads::MAX_BYTES {
+        return Err(ExportError::invalid("XLSX discussion person directory exceeds the workbook budget"));
+    }
+    people.insert(id, person);
     Ok(())
 }
 
@@ -40,8 +49,8 @@ pub(super) fn collect_people(workbook: &WorkbookInput) -> Result<BTreeMap<String
                 if !message_ids.insert(id) || message_ids.len() > threads::MAX_MESSAGES || bytes > threads::MAX_BYTES {
                     return Err(ExportError::invalid("Duplicate XLSX discussion IDs or the workbook discussion budget was exceeded"));
                 }
-                add_person(&mut people, &message.author)?;
-                for mention in &message.mentions { add_person(&mut people, &mention.person)?; }
+                add_person(&mut people, &message.author, &mut bytes)?;
+                for mention in &message.mentions { add_person(&mut people, &mention.person, &mut bytes)?; }
             }
         }
     }
@@ -63,6 +72,11 @@ pub(super) fn write_people(people: BTreeMap<String, &Person>, package: &mut Pack
         if xml.len() > XML_LIMIT { return Err(ExportError::invalid("XLSX person XML exceeds the part budget")); }
     }
     xml.push_str("</personList>");
+    // The workbook directory is emitted after the worksheet parts. Count
+    // escaped XML and closing tags as the reader sees them, without a copy.
+    let parts = package.proof_parts().filter(|(_, kind, _)| *kind == THREAD_CONTENT)
+        .map(|(_, _, data)| data.len());
+    check_xml_budget(xml.len(), parts)?;
     package.add_xml(PERSON_PATH, PERSON_CONTENT, xml)?;
     package.add_relationship(Some("xl/workbook.xml"), "rIdCommentPeople", threads::PERSON_REL, "persons/person.xml", false)
 }
@@ -134,8 +148,48 @@ pub(super) fn write_sheet(records: &[CellThread], index: usize, package: &mut Pa
         placeholders.push(compatibility_note(thread, &canonical_id(&thread.root.id)?));
     }
     xml.push_str("</ThreadedComments>");
+    if xml.len() > XML_LIMIT { return Err(ExportError::invalid("XLSX discussion XML exceeds the part budget")); }
     let filename = format!("threadedComment{}.xml", index + 1);
     package.add_xml(&format!("xl/threadedComments/{filename}"), THREAD_CONTENT, xml)?;
     package.add_relationship(Some(owner), "rIdCellThreads", threads::THREAD_REL, &format!("../threadedComments/{filename}"), false)?;
     Ok(placeholders)
+}
+
+fn check_xml_budget(directory: usize, sheets: impl Iterator<Item = usize>) -> Result<(), ExportError> {
+    let mut total = 0usize;
+    for size in std::iter::once(directory).chain(sheets) {
+        total = total.saturating_add(size);
+        if size > XML_LIMIT || total > threads::MAX_BYTES {
+            return Err(ExportError::invalid("XLSX discussion XML exceeds the part or workbook budget"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_counts_the_closed_directory_and_all_worksheets() {
+        assert!(check_xml_budget(XML_LIMIT, [XML_LIMIT; 3].into_iter()).is_ok());
+        assert!(check_xml_budget(1, [XML_LIMIT; 4].into_iter()).is_err());
+        assert!(check_xml_budget(XML_LIMIT + 1, std::iter::empty()).is_err());
+    }
+
+    #[test]
+    fn a_reused_person_has_only_one_directory_cost() {
+        let raw = "abcdefab-1234-4000-8000-000000000001";
+        let person = Person::new(raw.into(), "李".into(), None, None);
+        let mut canonical = person.clone();
+        canonical.id = canonical_id(raw).unwrap();
+        let mut bytes = threads::MAX_BYTES - canonical.projected_bytes();
+        let mut people = BTreeMap::new();
+        add_person(&mut people, &person, &mut bytes).unwrap();
+        add_person(&mut people, &canonical, &mut bytes).unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(bytes, threads::MAX_BYTES);
+        let other = Person::new("abcdefab-1234-4000-8000-000000000002".into(), "李".into(), None, None);
+        assert!(add_person(&mut people, &other, &mut bytes).is_err());
+    }
 }

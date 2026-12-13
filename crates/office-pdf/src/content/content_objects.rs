@@ -1917,6 +1917,18 @@ fn object_form(
     } else {
         0.0
     };
+    // The outer form allows for a horizontal advance in readers that test
+    // rotated text before projecting its bounds. Clip the paint separately.
+    let [a, b, c, d, ..] = placement.matrix;
+    let padding = if resources.has(b"Font") && (a < 0.0 || d < 0.0 || b != 0.0 || c != 0.0) {
+        let origin = -padding;
+        let width = w + 2.0 * padding;
+        let height = h + 2.0 * padding;
+        output = format!("q\n{origin:.9} {origin:.9} {width:.9} {height:.9} re W n\n{output}Q\n");
+        padding + w.hypot(h)
+    } else {
+        padding
+    };
     Ok(Stream::new(
         dictionary! {
             "Type" => "XObject", "Subtype" => "Form", "FormType" => 1,
@@ -2692,10 +2704,14 @@ mod tests {
 
     /// Decode native text-show operations through their selected font, not as ASCII.
     fn shown_text(document: &Document, form: &Stream) -> String {
+        shown_strings(document, form).concat()
+    }
+
+    fn shown_strings(document: &Document, form: &Stream) -> Vec<String> {
         let resources = child_dict(document, &form.dict, b"Resources").unwrap();
         let fonts = child_dict(document, resources, b"Font").unwrap();
         let mut encoding = None;
-        let mut text = String::new();
+        let mut text = Vec::new();
         for op in content_operations(form).operations {
             match op.operator.as_str() {
                 "Tf" => {
@@ -2706,8 +2722,8 @@ mod tests {
                             .unwrap(),
                     );
                 }
-                "Tj" => text.push_str(
-                    &encoding
+                "Tj" => text.push(
+                    encoding
                         .as_ref()
                         .unwrap()
                         .bytes_to_string(op.operands[0].as_str().unwrap())
@@ -2833,46 +2849,13 @@ mod tests {
                 .get_deref(b"Form", &reopened)
                 .and_then(Object::as_stream)
                 .expect("load independently rendered Form");
-            content_operations(stream)
+            stream
         };
-        let text = |content: &Content<Vec<lopdf::content::Operation>>| {
-            content
-                .operations
-                .iter()
-                .filter(|operation| operation.operator == "Tj")
-                .map(|operation| {
-                    operation.operands[0]
-                        .as_str()
-                        .expect("native text byte string")
-                        .to_vec()
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            text(&native(0)),
-            [b"PDF paragraph".to_vec(), b"Second block".to_vec()]
-        );
-        assert_eq!(
-            text(&native(1)),
-            [
-                b"7.".to_vec(),
-                b"List parent".to_vec(),
-                b"7.1.".to_vec(),
-                b"List child".to_vec(),
-                b"Plain paragraph".to_vec(),
-                b"8.".to_vec(),
-                b"Next root".to_vec()
-            ]
-        );
-        let table = native(2);
-        assert_eq!(
-            text(&table),
-            [
-                b"Merged heading".to_vec(),
-                b"Visible cell".to_vec(),
-                b"Another cell".to_vec()
-            ]
-        );
+        assert_eq!(shown_strings(&reopened, native(0)), ["PDF paragraph", "Second block"]);
+        assert_eq!(shown_strings(&reopened, native(1)),
+            ["7.", "List parent", "7.1.", "List child", "Plain paragraph", "8.", "Next root"]);
+        let table = content_operations(native(2));
+        assert_eq!(shown_strings(&reopened, native(2)), ["Merged heading", "Visible cell", "Another cell"]);
         assert!(
             table
                 .operations
@@ -2880,11 +2863,20 @@ mod tests {
                 .any(|operation| operation.operator == "f"),
             "cell colors paint real PDF paths"
         );
-        let boundaries = table
-            .operations
-            .iter()
-            .filter(|operation| operation.operator == "S")
-            .count();
+        // The 13pt cell also paints an underline and a strikeout. Separate
+        // those strokes by their physical width from the grid itself.
+        let mut width = 0.0;
+        let mut boundaries = 0;
+        let mut decorations = 0;
+        for op in &table.operations {
+            match op.operator.as_str() {
+                "w" => width = op.operands[0].as_float_f64().unwrap() * 2.0,
+                "S" if (width - 13.0 * 0.055).abs() < 1e-6 => decorations += 1,
+                "S" => boundaries += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(decorations, 2);
         assert_eq!(
             boundaries, 11,
             "the shared grid paints one edge per visible segment and skips the covered interior border"
@@ -3018,13 +3010,13 @@ mod tests {
             serde_json::json!({"styleId":"author.palette","options":{"firstRow":true,"bandRow":false},
                 "snapshot":{"id":"author.palette","name":"Author palette",
                     "wholeTable":{"fill":[0.2,0.3,0.4],"fontFamily":"Courier","bold":false,
-                        "borders":{"bottom":{"color":[1,0,0],"width":2}}},
-                    "firstRow":{"fill":[0.1,0.2,0.3],"fontColor":[1,1,1]}}}),
+                        "borders":{"bottom":{"color":[1.0,0.0,0.0],"width":2.0}}},
+                    "firstRow":{"fill":[0.1,0.2,0.3],"fontColor":[1.0,1.0,1.0]}}}),
         ];
         let expected: Vec<_> = themes.into_iter().map(|theme| serde_json::json!({
-            "kind":"table","rowCount":2,"columnCount":2,"rowSizes":[1,1],"columnSizes":[1,1],
+            "kind":"table","rowCount":2,"columnCount":2,"rowSizes":[1.0,1.0],"columnSizes":[1.0,1.0],
             "cells":[{"id":"heading","text":"Heading"},{"id":"covered","text":"Retain after split"},
-                {"id":"body","text":"Body"},{"id":"local","text":"Local","style":{"fill":[0.9,0.8,0.7],"fontColor":[1,0,0]}}],
+                {"id":"body","text":"Body"},{"id":"local","text":"Local","style":{"fill":[0.9,0.8,0.7],"fontColor":[1.0,0.0,0.0]}}],
             "merges":[{"top":0,"left":0,"bottom":0,"right":1}],
             "defaultCellStyle":{"padding":{"top":4.5,"right":4.5,"bottom":4.5,"left":4.5}},"theme":theme
         })).collect();
@@ -3103,7 +3095,7 @@ mod tests {
                     .operations
                     .iter()
                     .any(|operation| operation.operator == "w"
-                        && (operation.operands[0].as_float_f64().unwrap() - expected_width).abs()
+                        && (operation.operands[0].as_float_f64().unwrap() * 2.0 - expected_width).abs()
                             < 1e-6),
                 "PDF point border widths survive the appearance writer"
             );
@@ -3389,7 +3381,7 @@ mod tests {
         assert!(legacy.get_deref(b"Form", &reopened).unwrap().as_stream().is_ok());
         legacy.remove(b"Visible");
         legacy.remove(b"Locked");
-        let old = read_spec(&reopened, &legacy).unwrap();
+        let old = super::read_spec(&reopened, &legacy).unwrap();
         assert!(old.visible && !old.locked);
     }
 

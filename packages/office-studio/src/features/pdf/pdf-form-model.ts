@@ -336,13 +336,18 @@ export function applyPdfFormOverrides(
   pages: readonly PdfPage[],
   fields: readonly NativePdfFormField[],
   changes: ReadonlyMap<string, PdfFormValueSpec>,
+  hidden: ReadonlyMap<string, { readonly value: PdfFormValue; readonly sourceIndices: readonly number[]; readonly hiddenResetValue: PdfFormValue }> = new Map(),
 ): readonly PdfPage[] {
   const overrides = new Map(pdfFormOverrides(pages))
   const original = nativeFormFieldsById(fields)
   for (const [id, entry] of changes) {
     const widgets = original.get(id)
-    if (!widgets?.length) throw new RangeError('PDF form field not found.')
-    if (samePdfFormValue(widgets[0]!.value, entry.value)) overrides.delete(id)
+    const target = hidden.get(id)
+    const source = widgets?.[0]?.value ?? target?.value
+    if (!source || target && (widgets || !entry.reset || !samePdfFormValue(target.hiddenResetValue, entry.value))) {
+      throw new RangeError('Invalid PDF form field change.')
+    }
+    if (samePdfFormValue(source, entry.value)) overrides.delete(id)
     else overrides.set(id, entry)
   }
   const fieldsByPage = new Map<number, Set<string>>()
@@ -350,6 +355,14 @@ export function applyPdfFormOverrides(
     const ids = fieldsByPage.get(field.sourceIndex) ?? new Set<string>()
     ids.add(field.fieldId)
     fieldsByPage.set(field.sourceIndex, ids)
+  }
+  for (const [id, field] of hidden) {
+    if (!overrides.has(id)) continue
+    for (const index of field.sourceIndices) {
+      const ids = fieldsByPage.get(index) ?? new Set<string>()
+      ids.add(id)
+      fieldsByPage.set(index, ids)
+    }
   }
   const next = pages.map(page => {
     if (page.sourceIndex === null) return page

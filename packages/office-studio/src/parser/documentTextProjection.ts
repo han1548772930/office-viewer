@@ -1,7 +1,7 @@
 import type { DocumentBlock, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
-import { runText, tableForBlock } from '../features/document/model/document-model'
-import { documentTableCellContentContainers } from '../features/document/model/document-table-continuations'
+import { runText } from '../features/document/model/document-model'
+import { visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from '../features/document/model/document-note-boundary'
 import { setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource, type DocumentNoteBodyMarkerCollection } from '../features/document/model/document-note-body-marker'
@@ -187,14 +187,10 @@ export function parsedDocumentTextProjection(block: DocumentBlock): ParsedDocume
  * including fields whose result ends in another paragraph or a table cell. */
 export function projectParsedDocumentFieldRanges(blocks: readonly DocumentBlock[]): void {
   const paragraphs = new Map<string, DocumentBlock>()
-  const visit = (items: readonly DocumentBlock[]) => {
-    for (const block of items) {
-      if (paragraphs.has(block.id)) throw new TypeError('原生字段文字投影的块身份重复。')
-      paragraphs.set(block.id, block)
-      for (const row of tableForBlock(block)?.rows ?? []) for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) visit(content)
-    }
-  }
-  visit(blocks)
+  visitDocumentBlocks(blocks, block => {
+    if (paragraphs.has(block.id)) throw new TypeError('原生字段文字投影的块身份重复。')
+    paragraphs.set(block.id, block)
+  })
   const projections = new Map(Array.from(paragraphs, ([id, block]) => [id, parsedDocumentTextProjection(block)]))
   const sourceIds = new Map<string, string | undefined>()
   for (const block of paragraphs.values()) {

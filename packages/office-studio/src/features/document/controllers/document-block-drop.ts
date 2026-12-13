@@ -34,7 +34,7 @@ export function documentBlockDropBands(model: DocumentModel, layout: Pick<Docume
   }
   for (const line of layout.lines) if (!line.repeatedHeader) add(line.target.cellBlockId ?? line.target.blockId, line)
   for (const block of layout.containers ?? []) if (block.kind !== 'columns') add(block.blockId, block)
-  for (const table of layout.tableFragments) add(table.tableId, table)
+  for (const table of layout.tableFragments ?? []) add(table.tableId, table)
   return [...bands.values()].sort((a, b) => a.y - b.y || a.x - b.x)
 }
 

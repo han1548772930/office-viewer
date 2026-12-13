@@ -11,7 +11,7 @@ const MAX_WORKING_BYTES = 64 * 1024 * 1024
 const MAX_PRESENTATION_BYTES = 3 * 1024 * 1024
 
 export async function documentOlePngPresentation(child: OfficeStudio, model: DocumentModel, signal: AbortSignal,
-  isCurrent: () => boolean, mimeType: 'image/png' | 'image/jpeg' = 'image/png'): Promise<OfficeOleFile | undefined> {
+  isCurrent: () => boolean, mimeType: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png'): Promise<OfficeOleFile | undefined> {
   const unitId = model.id
   if (!unitId || typeof document === 'undefined') return undefined
   child.assertCanExportDocument(unitId)
@@ -48,7 +48,7 @@ export async function documentOlePngPresentation(child: OfficeStudio, model: Doc
     const bytes = new Uint8Array(await waitForDocumentPrint(blob.arrayBuffer(), prepared.options))
     const sha256 = await officeOleDigest(bytes)
     signal.throwIfAborted()
-    return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'document-preview.jpg' : 'document-preview.png', mimeType, size: bytes.byteLength, sha256,
+    return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'document-preview.jpg' : mimeType === 'image/webp' ? 'document-preview.webp' : 'document-preview.png', mimeType, size: bytes.byteLength, sha256,
       dataBase64: officeOleBase64(bytes) })
   } finally {
     released = true

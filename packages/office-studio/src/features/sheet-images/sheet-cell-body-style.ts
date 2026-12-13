@@ -108,6 +108,29 @@ function sameLinkFields(left: Record<string, unknown>, right: Record<string, unk
     && (left[key] === right[key] || JSON.stringify(left[key]) === JSON.stringify(right[key])))
 }
 
+// Only the winning hyperlink is represented by a text run. Keep the complete
+// author list if the visible targets still match, including equal-start ties.
+function keepOriginalLinks(body: Record<string, unknown>, stream: string, links: Record<string, unknown>[]): boolean {
+  if (!Array.isArray(body.customRanges)) return false
+  const source = body.customRanges.map(object).filter(item => item.rangeType === 0)
+    .sort((a, b) => Number(a.startIndex) - Number(b.startIndex))
+  if (!source.length) return false
+  const active: Record<string, unknown>[] = []
+  let index = 0, run = 0
+  for (let offset = 0; offset < stream.length; offset++) {
+    if (stream[offset] === '\u0008') continue
+    while (index < source.length && Number(source[index]!.startIndex) <= offset) active.push(source[index++]!)
+    while (active.length && Number(active.at(-1)!.endIndex) < offset) active.pop()
+    while (run < links.length && Number(links[run]!.endIndex) < offset) run++
+    const left = active.at(-1), right = run < links.length && Number(links[run]!.startIndex) <= offset ? links[run] : undefined
+    if (!left || !right) { if (left !== right) return false; continue }
+    if (typeof left.rangeId === 'string' && left.rangeId !== right.rangeId) return false
+    const a = object(left.properties), b = object(right.properties)
+    if (a.url !== b.url || sheetBodyLinkTooltip(a) !== sheetBodyLinkTooltip(b)) return false
+  }
+  return true
+}
+
 /** Current canonical runs replace known public font fields while retaining unknown source attributes. */
 export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown>, richText: ReadonlyArray<Record<string, unknown>> | null | undefined): void {
   if (!richText?.length) return
@@ -171,6 +194,7 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
     }
   }
   body.textRuns = textRuns.sort((left, right) => Number(left.st) - Number(right.st))
+  if (keepOriginalLinks(body, stream, links)) { value.body = body; return }
   const otherRanges = (Array.isArray(body.customRanges) ? body.customRanges : []).filter(raw => object(raw).rangeType !== 0)
   for (const [index, range] of sheetBodyPictureLinks(body)) links.push({ ...range, startIndex: index, endIndex: index })
   const joined: Record<string, unknown>[] = []

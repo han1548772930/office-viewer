@@ -7,7 +7,7 @@ import { columnLabel } from '../../rendering/spreadsheet/layout.ts'
 import { sheetImageDrawCommands, sheetImagePaneLayouts } from '../sheet-images/sheet-image-layout.ts'
 import { drawingPaintOrder } from '../drawing-groups/index.ts'
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
-import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
+import { sheetPrintVisibility } from './sheet-print-drawings.ts'
 import { paintSheetWatermarkViewport, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
 import { sheetPrintHeaderFooterCommands } from './sheet-print-header-footer.ts'
 import { nativePrintHeaderCommands, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
@@ -30,6 +30,8 @@ export interface SheetPrintSceneResources {
   conditionalStatistics?: ReadonlyMap<string, ConditionalFormatStatistics>
   prepareConditionalPage?(page: SheetPrintPage): Promise<ConditionalFormatFormulaReader>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
+  assertGrid?(page: SheetPrintPage): void
+  assertOverlays?(sheetId: string): void
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
   commentCommands?(page: SheetPrintPage): readonly DrawCommand[]
   nativeErrorText?: ReadonlyMap<string, string>
@@ -55,8 +57,14 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
   assertSheetPrintTask(options)
   const sheet = resources.plan.sheets.get(page.sheetId)
   if (!sheet) throw new SheetPrintError('SHEET_PRINT_SOURCE', '分页对应的工作表不存在。')
+  if (page.fragments.length) {
+    resources.assertOverlays?.(page.sheetId)
+    resources.assertGrid?.(page)
+  }
   const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
-    drawings = createSheetDrawingScene(resources.workbook, page.sheetId), drawingOrder = drawingPaintOrder(drawings)
+    drawings = page.fragments.length ? createSheetDrawingScene(resources.workbook, page.sheetId) : undefined,
+    visible = sheetPrintVisibility(resources.workbook, page.sheetId),
+    drawingOrder = drawings && drawingPaintOrder(drawings)
   if (page.fragments.length && resources.prepareConditionalPage && !options.conditionalFormatFormulas && sheet.sheet.conditionalFormats?.some(rule => conditionalRuleExpressions(rule).length)) {
     throw new SheetPrintError('SHEET_PRINT_STALE', '打印页面的条件格式公式尚未准备。')
   }
@@ -68,7 +76,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     if (cells > 250000) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单页可见单元格超过绘制预算，请调整适页或打印区域。')
     const from = { x: geometry.headerWidth, y: geometry.headerHeight, width: fragment.rect.width, height: fragment.rect.height },
       viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
-      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => effectiveSheetDrawingProperties(drawings, {kind:'image',id:layout.image.id}).visible !== false), resources.imageSource),
+      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => visible('image', layout.image)), resources.imageSource),
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
         printing: true, printErrorText: resources.nativeErrorText?.get(page.sheetId),
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),

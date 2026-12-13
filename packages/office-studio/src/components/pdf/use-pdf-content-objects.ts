@@ -1,5 +1,5 @@
 import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { insertPdfDivider } from '../../api/pdf-divider.ts'
 import { PDF_DIVIDER_DEFAULT_WIDTH } from '../../features/pdf/pdf-divider-properties.ts'
@@ -286,7 +286,7 @@ export function usePdfContentObjects(options: {
     if (!imageTask && (imageRequest.value && !owns(imageRequest.value.owner) || stagedImage && !owns(stagedImage.owner))) cancelImage()
   })
   watch(mode, value => { if (!value) clearSelection() })
-  onBeforeUnmount(cancelImage)
+  onScopeDispose(cancelImage)
   return { mode, objects, selected, selectedCell, panelOpen, focusText, activate, select, selectCell, create, insertDivider, patch, transform, remove, layer, nudge, stop,
     imageRequest, imageBusy, imageError, chooseImage, confirmImage, cancelImage, imageDialogClosed }
 }

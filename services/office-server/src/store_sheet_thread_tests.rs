@@ -281,3 +281,71 @@ fn a_scoped_commenter_can_author_a_discussion_without_gaining_cell_edit() {
     assert_eq!(thread["replies"][0]["text"], "Reply");
     assert_eq!(thread["resolved"], false);
 }
+
+#[test]
+fn rebased_reply_validates_shared_people_and_utf16_before_publishing() {
+    let mut fixture = Fixture::new();
+    let store = fixture.store();
+    let author = json!({"id":"AA000000-0000-0000-0000-000000000001","displayName":"Writer"});
+    let person = json!({"id":"bb000000-0000-0000-0000-000000000002","displayName":"Reader"});
+    let root = |number: u8| {
+        json!({"row":0,"col":0,"resolved":false,"root":{
+      "id":format!("00000000-0000-0000-0000-{number:012}"),"author":author,"text":"Topic"}})
+    };
+    store.create_unit("owner",CreateUnit { protocol_version:PROTOCOL_VERSION,unit_id:Some("book".into()),
+      model: json!({"id":"book","kind":"workbook","sheets":[
+        {"id":"sheet","cells":{},"cellThreads":[root(1)]},{"id":"other","cells":{},"cellThreads":[root(2)]}]})
+    }).unwrap();
+    let insert = |sheet: &str, number: u8, who: &str, start: u64| {
+        let mut target = person.clone();
+        target["displayName"] = json!(who);
+        let root = if sheet == "sheet" {
+            THREAD.to_owned()
+        } else {
+            THREAD.replace("001", "002")
+        };
+        Mutation::Insert {
+            path: vec![
+                key("sheets"),
+                id(sheet),
+                key("cellThreads"),
+                id(&root),
+                key("replies"),
+            ],
+            before_id: None,
+            value: json!({"id":format!("00000000-0000-0000-0000-{number:012}"),"author":author,"text":"😀Reader",
+          "mentions":[{"id":"00000000-0000-0000-0000-000000000009","person":target,"start":start,"length":6}]}),
+        }
+    };
+    let mut remote = request("other-reply", 0, vec![insert("other", 3, "Reader", 2)]);
+    remote.client_id = "other-client".into();
+    store.commit("book", "owner", remote).unwrap();
+    for (name, who, start) in [
+        ("conflict", "Renamed", 2),
+        ("split", "Reader", 1),
+        ("outside", "Reader", 3),
+    ] {
+        let result = store.commit(
+            "book",
+            "owner",
+            request(name, 0, vec![insert("sheet", 4, who, start)]),
+        );
+        assert_eq!(result.unwrap_err().code, "INVALID_INPUT");
+    }
+    store
+        .commit(
+            "book",
+            "owner",
+            request("valid-reply", 0, vec![insert("sheet", 4, "Reader", 2)]),
+        )
+        .unwrap();
+    fixture.reopen();
+    let snapshot = fixture.store().snapshot("book", "owner", None).unwrap();
+    assert_eq!(snapshot.revision, 2);
+    for sheet in snapshot.model["sheets"].as_array().unwrap() {
+        let replies = sheet["cellThreads"][0]["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["mentions"][0]["person"], person);
+        assert_eq!(replies[0]["mentions"][0]["start"], 2);
+    }
+}

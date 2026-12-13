@@ -50,7 +50,7 @@ export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
     || typeof input.matchCase !== 'boolean' || typeof input.wholeWord !== 'boolean'
     || input.occurrence !== undefined && (!Number.isSafeInteger(input.occurrence) || input.occurrence < 0 || input.occurrence >= 16_000)
     || input.expectedCount !== undefined && (!Number.isSafeInteger(input.expectedCount) || input.expectedCount < 1 || input.expectedCount > 16_000)
-    || input.joinAdjacentShows !== undefined && (input.joinAdjacentShows !== true || input.unmanagedSourceOnly !== true)
+    || input.joinAdjacentShows !== undefined && (input.joinAdjacentShows !== true || input.unmanagedSourceOnly !== true && input.occurrence === undefined)
     || input.unmanagedSourceOnly !== undefined && (input.unmanagedSourceOnly !== true || input.occurrence !== undefined)) {
     throw new TypeError('Invalid native PDF text replacement.')
   }

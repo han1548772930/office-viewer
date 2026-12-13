@@ -331,7 +331,7 @@ fn paragraph_patch(root: &Element) -> ParagraphPatch {
                 match node.name.as_str() {
                     "rPr" | "instrText" | "delText" => {}
                     "t" => text.push_str(&node.text),
-                    "tab" => text.push('\t'),
+                    "tab" | "ptab" => text.push('\t'),
                     "br" | "cr" => text.push('\n'),
                     "noBreakHyphen" => text.push('\u{2011}'),
                     "softHyphen" => text.push('\u{ad}'),

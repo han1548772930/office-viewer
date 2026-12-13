@@ -5,10 +5,11 @@ import { drawingAffineFromFrame } from '../src/domain/drawing-affine.ts'
 import { createDocumentChartGridWorkbook, readDocumentChartGridWorkbook } from '../src/features/document/charts/document-chart-grid.ts'
 import { normalizeDocumentCharts, setDocumentChartAtom } from '../src/features/document/charts/document-chart-model.ts'
 import { documentChartReplacementPatch } from '../src/features/document/charts/document-chart-settings.ts'
-import { canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData, refreshDocumentChartFromWorkbook } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
+import { canEditDocumentChartEmbeddedWorkbook, openDocumentChartEmbeddedWorkbook, applyDocumentChartEmbeddedWorkbook, canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData, refreshDocumentChartFromWorkbook } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { FOffice } from '../src/api/facade.ts'
 
 function chartAndDocument() {
@@ -353,4 +354,307 @@ test('embedded refresh follows the currently bound relationship and rejects swit
   assert.equal(can(), true)
   source.package.parts.push({ ...book, partName: 'word/embeddings/%4Detrics.xlsx' })
   assert.equal(can(), false)
+})
+
+test('pre-ID workbook refresh honours both the story and chart edges when present', async () => {
+  const { chart } = refreshFixture()
+  const source = chart.metadata.officeDocumentChartSource
+  const ns = 'http://purl.oclc.org/ooxml/officeDocument/relationships'
+  const book = { partName: 'word/embeddings/Metrics.xlsx', dataBase64: 'AQIDBA==',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  const active = { id: 'active', external: false, kind: `${ns}/package`, target: '../embeddings/Metrics.xlsx' }
+  const root = { partName: 'word/charts/chart1.xml', contentType: 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml',
+    relationships: [active] }
+  const story = { id: 'story', external: false, kind: `${ns}/chart`, target: 'charts/%63hart1.xml' }
+  const packet = { version: 1, ownerPart: 'word/header1.xml', relationships: [story], parts: [book, root] }
+  Object.assign(source, { version: 1, chartPartName: root.partName, embeddedWorkbookPartName: book.partName, package: packet })
+  const can = () => canRefreshDocumentChartFromEmbeddedWorkbook(chart)
+  assert.equal(can(), true)
+  for (const patch of [{ external: true }, { target: 'charts/other.xml' }, { kind: `${ns}/image` }]) {
+    packet.relationships = [{ ...story, ...patch }]
+    assert.equal(can(), false)
+  }
+  packet.relationships = [story]
+  for (const patch of [{ external: true }, { target: '../embeddings/old.xlsx' }, { kind: `${ns}/image` }, { id: '' }]) {
+    root.relationships = [{ ...active, ...patch }]
+    assert.equal(can(), false)
+  }
+  root.relationships = [active, { ...active, id: 'duplicate', target: '/word/embeddings/%4Detrics.xlsx' }]
+  assert.equal(can(), false)
+  let opened = false
+  await assert.rejects(loadDocumentChartEmbeddedWorkbookData(chart, () => { opened = true }, 'en-US'), RangeError)
+  assert.equal(opened, false)
+  source.embeddedWorkbookRelationshipId = 'active'
+  assert.equal(can(), true)
+  root.relationships = [active, { ...active, kind: `${ns}/image` }]
+  assert.equal(can(), false)
+  delete source.embeddedWorkbookRelationshipId
+  delete source.chartPartName
+  delete packet.relationships
+  delete packet.ownerPart
+  assert.equal(can(), false)
+  packet.parts = [book]
+  assert.equal(can(), true)
+})
+
+function editableEmbeddedBook() {
+  const { chart, model, workbook } = refreshFixture()
+  const source = chart.metadata.officeDocumentChartSource
+  const base = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+  const book = { partName: 'word/embeddings/Metrics.xlsx', dataBase64: 'AQIDBA==',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  const root = { partName: 'word/charts/chart.xml', contentType: 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml',
+    relationships: [{ id: 'book', external: false, kind: base + 'package', target: '../embeddings/Metrics.xlsx' }] }
+  Object.assign(source, { version: 1, baseline: { data: chart.data }, nativeChartXml: '<chartSpace/>',
+    chartPartName: root.partName, embeddedWorkbookPartName: book.partName, embeddedWorkbookRelationshipId: 'book',
+    package: { version: 1, ownerPart: 'word/document.xml', parts: [root, book],
+      relationships: [{ id: 'chart', external: false, kind: base + 'chart', target: 'charts/chart.xml' }] } })
+  return { chart, model, workbook, source, root, book }
+}
+
+test('editing an actual XLSX refreshes from the exported bytes and retains original relationship identity', async () => {
+  const { chart, workbook, source, book } = editableEmbeddedBook()
+  const reads = [], released = []
+  const parser = () => ({ async parse(file) {
+    reads.push([...new Uint8Array(await file.arrayBuffer())])
+    return { kind: 'workbook', model: workbook, fileName: file.name }
+  }, dispose() { released.push('parser') } })
+  const writer = () => ({ async exportModel(kind, model, options) {
+    assert.equal(kind, 'workbook'); assert.equal(model, workbook); assert.equal(options.format, 'xlsx')
+    return { bytes: Uint8Array.of(5, 6, 7, 8), warnings: [] }
+  }, dispose() { released.push('writer') } })
+  assert.equal(canEditDocumentChartEmbeddedWorkbook(chart), true)
+  const actual = await openDocumentChartEmbeddedWorkbook(chart, parser)
+  actual.sheets[0].cells['1:1'] = createCell(1, 1, 0.875)
+  const edited = await applyDocumentChartEmbeddedWorkbook(chart, actual, parser, writer, 'en-US')
+  assert.equal(edited.data.records[0][1], 0.875)
+  const next = edited.metadata.officeDocumentChartSource
+  assert.equal(next.package.parts[1].dataBase64, 'BQYHCA==')
+  assert.equal(next.embeddedWorkbookEdit.partName, book.partName)
+  assert.equal(next.embeddedWorkbookRelationshipId, source.embeddedWorkbookRelationshipId)
+  assert.equal(book.dataBase64, 'AQIDBA==')
+  assert.deepEqual(reads, [[1, 2, 3, 4], [5, 6, 7, 8]])
+  assert.deepEqual(released, ['parser', 'parser', 'writer'])
+})
+
+test('workbook editing rejects shared bindings, abort, warnings and loss of edit permission before readback', async () => {
+  const { chart, workbook, root, book } = editableEmbeddedBook()
+  root.relationships.push({ ...root.relationships[0], id: 'duplicate' })
+  assert.equal(canEditDocumentChartEmbeddedWorkbook(chart), false)
+  root.relationships.pop()
+  let released = 0, allowed = true
+  const parser = () => assert.fail('must not parse')
+  await assert.rejects(openDocumentChartEmbeddedWorkbook(chart, parser, { signal: AbortSignal.abort() }))
+  for (const warn of [true, false]) {
+    const writer = () => ({ async exportModel() { allowed = warn; return { warnings: warn ? [{ message: 'lossy' }] : [], bytes: Uint8Array.of(1) } },
+      dispose() { released++ } })
+    await assert.rejects(applyDocumentChartEmbeddedWorkbook(chart, workbook, parser, writer, 'en-US',
+      { assertCurrent() { if (!allowed) throw new Error('access revoked') } }), warn ? /lossy/ : /access revoked/)
+  }
+  assert.equal(released, 2)
+  assert.equal(book.dataBase64, 'AQIDBA==')
+})
+
+function embeddedEditSession({ shared = false, beforeExport } = {}) {
+  const { model, chart, workbook, root } = editableEmbeddedBook()
+  if (shared) root.relationships.push({ ...root.relationships[0], id: 'other' })
+  const calls = { reads: [], writes: [], disposed: [] }
+  let exported
+  const studio = new OfficeStudio({ document: model,
+    parserFactory: () => ({
+      async parse(file, context) {
+        const bytes = [...new Uint8Array(await file.arrayBuffer())]
+        calls.reads.push(bytes)
+        assert.equal(file.name, 'Metrics.xlsx')
+        assert.equal(context.unitId, model.id)
+        const parsed = structuredClone(bytes[0] === 1 ? workbook : exported)
+        return { kind: 'workbook', model: { ...parsed, id: context.unitId }, fileName: file.name, size: file.size,
+          format: 'xlsx', parserVersion: 'draft', capabilities: [], diagnostics: [], stats: {} }
+      },
+      dispose() { calls.disposed.push('parser') },
+    }),
+    writerFactory: () => ({
+      async exportModel(kind, draft, options) {
+        assert.equal(kind, 'workbook')
+        assert.equal(options.format, 'xlsx')
+        calls.writes.push(options.modelRevision)
+        exported = structuredClone(draft)
+        await beforeExport?.(options)
+        return { bytes: Uint8Array.of(5, 6, 7, 8), warnings: [],
+          context: createWasmTaskControl('export', crypto.randomUUID(), draft.id, options.modelRevision, options.budget),
+          metrics: { elapsedMs: 0,
+            boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0, rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 },
+            transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 0 } } }
+      },
+      dispose() { calls.disposed.push('writer') },
+    }),
+  })
+  studio.activateDocument(model.id)
+  const document = FOffice.newAPI(studio).getDocument(model.id)
+  const current = () => document.getModel().charts[0]
+  return { document, native: document.getChart(chart.id), current, calls,
+    bytes: () => current().metadata.officeDocumentChartSource.package.parts[1].dataBase64,
+    history: () => studio.editor.history.units[model.id]?.undo.length ?? 0, dispose: () => studio.dispose() }
+}
+
+test('FDocumentChart edits a detached embedded workbook through the host writer in one undoable transaction', async () => {
+  const session = embeddedEditSession(), controller = new AbortController()
+  const { native, document, current, history, calls, bytes } = session
+  try {
+    const revision = document.getModelRevision()
+    assert.equal(native.canEditEmbeddedWorkbook(), true)
+    assert.deepEqual(calls.reads, [])
+    let draft
+    const applied = await native.editEmbeddedWorkbook(async workbook => {
+      draft = workbook
+      assert.equal(workbook.sheets[0].name, 'Data')
+      assert.equal(workbook.metadata.definedNames[0].name, 'LiveValues')
+      workbook.sheets[0].cells['1:1'] = createCell(1, 1, 0.875)
+      await Promise.resolve()
+      assert.equal(history(), 0)
+      assert.equal(current().data.records[0][1], 0.25)
+      assert.equal(bytes(), 'AQIDBA==')
+    }, { signal: controller.signal })
+    assert.equal(applied, true)
+    draft.sheets[0].cells['1:1'] = createCell(1, 1, 42)
+    assert.equal(history(), 1)
+    assert.equal(current().data.records[0][1], 0.875)
+    assert.equal(bytes(), 'BQYHCA==')
+    assert.equal(current().metadata.officeDocumentChartSource.embeddedWorkbookRelationshipId, 'book')
+    assert.deepEqual(calls.disposed, ['parser', 'writer', 'parser'])
+    document.undo()
+    assert.equal(history(), 0)
+    assert.equal(bytes(), 'AQIDBA==')
+    assert.equal(current().data.records[0][1], 0.25)
+    document.redo()
+    assert.equal(history(), 1)
+    assert.equal(bytes(), 'BQYHCA==')
+    assert.equal(current().data.records[0][1], 0.875)
+    assert.deepEqual(calls.writes, [revision])
+    assert.deepEqual(calls.reads, [[1, 2, 3, 4], [5, 6, 7, 8]])
+  } finally { session.dispose() }
+})
+
+test('FDocumentChart refuses shared XLSX edits and legacy unproven owners before opening a draft', async () => {
+  for (const session of [embeddedEditSession({ shared: true }), embeddedChartSession()]) {
+    try {
+      assert.equal(session.native.canEditEmbeddedWorkbook(), false)
+      await assert.rejects(session.native.editEmbeddedWorkbook(() => assert.fail('unbound callback')), /嵌入工作簿/)
+      assert.equal(session.calls.opened ?? session.calls.reads.length, 0)
+      assert.equal(session.history(), 0)
+    } finally { session.dispose() }
+  }
+})
+
+test('FDocumentChart discards false, throwing, aborted and stale callbacks before dispatching the writer', async () => {
+  const session = embeddedEditSession(), { native, document, current, calls, history } = session
+  try {
+    const revision = document.getModelRevision()
+    await assert.rejects(native.editEmbeddedWorkbook(() => assert.fail('aborted callback'), { signal: AbortSignal.abort() }))
+    assert.equal(calls.reads.length, 0)
+    assert.equal(await native.editEmbeddedWorkbook(async workbook => {
+      workbook.sheets[0].cells['1:1'] = createCell(1, 1, 123)
+      return false
+    }), false)
+    await assert.rejects(native.editEmbeddedWorkbook(async () => { throw new Error('discard draft') }), /discard draft/)
+    const abort = new AbortController()
+    await assert.rejects(native.editEmbeddedWorkbook(async () => {
+      await Promise.resolve()
+      abort.abort()
+    }, { signal: abort.signal }), error => error.name === 'AbortError')
+    assert.equal(document.getModelRevision(), revision)
+    assert.equal(history(), 0)
+    await assert.rejects(native.editEmbeddedWorkbook(async () => { await native.setSize(412, 250) }), /版本已变化/)
+    assert.equal(current().geometry.width, 412)
+    assert.equal(history(), 1)
+    assert.equal(session.bytes(), 'AQIDBA==')
+    assert.equal(current().data.records[0][1], 0.25)
+    assert.deepEqual(calls.writes, [])
+    assert.deepEqual(calls.disposed, Array(4).fill('parser'))
+  } finally { session.dispose() }
+})
+
+test('FDocumentChart abort during host export discards a late XLSX response without parsing or committing it', async () => {
+  const start = Promise.withResolvers(), finish = Promise.withResolvers(), abort = new AbortController()
+  const session = embeddedEditSession({ beforeExport(options) { start.resolve(options.signal); return finish.promise } })
+  try {
+    const pending = session.native.editEmbeddedWorkbook(async workbook => {
+      workbook.sheets[0].cells['1:1'] = createCell(1, 1, 123)
+    }, { signal: abort.signal })
+    const backend = await Promise.race([start.promise, pending.then(() => assert.fail('early commit'))])
+    const cancelled = assert.rejects(pending, error => error.code === 'CANCELLED')
+    abort.abort()
+    finish.resolve()
+    await cancelled
+    assert.equal(backend.aborted, true)
+    assert.deepEqual(session.calls.disposed, ['parser', 'writer'])
+    assert.equal(session.calls.reads.length, 1)
+    assert.equal(session.history(), 0)
+    assert.equal(session.bytes(), 'AQIDBA==')
+  } finally { finish.resolve(); session.dispose() }
+})
+
+test('FDocumentChart drops an exported workbook when the document changes while writing', async () => {
+  const start = Promise.withResolvers(), finish = Promise.withResolvers()
+  const session = embeddedEditSession({ beforeExport() { start.resolve(); return finish.promise } })
+  try {
+    const pending = session.native.editEmbeddedWorkbook(async workbook => {
+      workbook.sheets[0].cells['1:1'] = createCell(1, 1, 12)
+    })
+    await Promise.race([start.promise, pending.then(() => assert.fail('early commit'))])
+    await session.native.setSize(412, 250)
+    const rejected = assert.rejects(pending, error => error.code === 'EXPORT_STALE_RESULT')
+    finish.resolve()
+    await rejected
+    assert.equal(session.current().geometry.width, 412)
+    assert.equal(session.current().data.records[0][1], 0.25)
+    assert.equal(session.history(), 1)
+    assert.equal(session.bytes(), 'AQIDBA==')
+    assert.equal(session.calls.reads.length, 1)
+    assert.deepEqual(session.calls.disposed, ['parser', 'writer'])
+  } finally { finish.resolve(); session.dispose() }
+})
+
+
+test('embedded chart rename follows the original sheet id, including workbook qualifiers and escaped names', async () => {
+  const session = embeddedEditSession()
+  const { native, document, current, history } = session
+  try {
+    const original = current().metadata.officeDocumentChartSource.dataReferences.map(item => item.formula)
+    assert.equal(await native.editEmbeddedWorkbook(async workbook => {
+      const [sheet] = workbook.sheets
+      sheet.name = "Q1 O'Brien"
+      // The callback controls formulas and defined names in the workbook itself.
+      workbook.metadata.definedNames[0].refersTo = "='Q1 O''Brien'!$B$2:$B$3"
+      const replacement = structuredClone(sheet)
+      replacement.id = 'different-owner'
+      replacement.name = 'Data'
+      replacement.cells['1:0'] = createCell(1, 0, 'wrong sheet')
+      workbook.sheets.push(replacement)
+    }), true)
+    const source = current().metadata.officeDocumentChartSource
+    assert.equal(history(), 1)
+    assert.equal(current().data.records[0][0], 'East')
+    assert.deepEqual(source.dataReferences.map(item => item.formula), [
+      "'[Metrics.xlsx]Q1 O''Brien'!$B$1", 'Metrics.xlsx!LiveValues', "'Q1 O''Brien'!$A$2:$A$3",
+    ])
+    assert.deepEqual(source.embeddedWorkbookEdit.formulaRenames.map(item => item.original), [original[0], original[2]])
+    document.undo()
+    assert.deepEqual(current().metadata.officeDocumentChartSource.dataReferences.map(item => item.formula), original)
+    document.redo()
+    assert.deepEqual(current().metadata.officeDocumentChartSource.dataReferences, source.dataReferences)
+  } finally { session.dispose() }
+})
+
+test('an identically named replacement cannot take ownership of native chart references', async () => {
+  const session = embeddedEditSession()
+  try {
+    await assert.rejects(session.native.editEmbeddedWorkbook(workbook => {
+      workbook.sheets[0].id = 'replacement'
+      workbook.activeSheetId = 'replacement'
+    }), /工作表已删除/)
+    assert.deepEqual(session.calls.writes, [])
+    assert.equal(session.history(), 0)
+    assert.equal(session.bytes(), 'AQIDBA==')
+  } finally { session.dispose() }
 })

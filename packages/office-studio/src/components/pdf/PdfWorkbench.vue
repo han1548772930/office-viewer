@@ -44,6 +44,11 @@ import { RibbonEditorFocusScopeKey } from '../../platform/ribbon/ribbon-popup-sc
 import { OfficeFontListKey } from '../../platform/ribbon/ribbon-fonts.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL } from '../../platform/ribbon/workbench-operations'
 import PdfInformationDialog from './PdfInformationDialog.vue'
+import { OFFICE_PLATFORM_SERVICES } from '../../api/office-platform-services.ts'
+import { officePluginsFor } from '../../api/office-plugins.ts'
+import type { PdfRecordingParameter } from '../../features/pdf/pdf-recording-parameters.ts'
+import { editPdfRecording } from '../../features/pdf/pdf-command-sequence.ts'
+import PdfRecordingDialog from './PdfRecordingDialog.vue'
 import PdfCertificateDialog from './PdfCertificateDialog.vue'
 import PdfChartDialog from './PdfChartDialog.vue'
 import PdfHistoryDialog from './PdfHistoryDialog.vue'
@@ -91,7 +96,7 @@ import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
 import { bindPdfRibbonPlacementDrag } from './pdf-ribbon-text-drag.ts'
 import { projectAnnotationGesture } from './use-pdf-page-pointer.ts'
-import { movedObjectBounds, pdfPlacementBounds, type PdfPlacement, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { pdfPlacementBounds, type PdfPlacement, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfAppendPlacement } from './pdf-page-file-plan.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS as actions, type PdfPageLayout, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
 import type { PdfWorkbenchHost } from '../../features/pdf/pdf-workbench-hosts.ts'
@@ -120,6 +125,83 @@ import { usePdfSanitize } from './use-pdf-sanitize.ts'
 import { usePdfSignature } from './use-pdf-signature.ts'
 
 defineOptions({ inheritAttrs: false })
+const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
+  [actions.first]: actions.goToPage, [actions.previous]: actions.goToPage,
+  [actions.next]: actions.goToPage, [actions.last]: actions.goToPage,
+  [actions.fitPage]: actions.setZoom, [actions.fitWidth]: actions.setZoom,
+  [actions.zoomIn]: actions.setZoom, [actions.zoomOut]: actions.setZoom,
+  [actions.save]: PDF_COMMANDS.export, [actions.saveCopy]: PDF_COMMANDS.export,
+  [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
+  [actions.startRecording]: PDF_COMMANDS.startRecording, [actions.stopRecording]: PDF_COMMANDS.stopRecording,
+  [actions.cancelRecording]: PDF_COMMANDS.cancelRecording, [actions.replayRecording]: PDF_COMMANDS.runSequence,
+  [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
+  [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
+  [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
+  [actions.find]: PDF_COMMANDS.search, [actions.selectAllText]: PDF_COMMANDS.readText, [actions.copyText]: PDF_COMMANDS.readText,
+  [actions.findNext]: actions.goToPage, [actions.findPrevious]: actions.goToPage,
+  [actions.toggleReplace]: PDF_COMMANDS.replaceText,
+  [actions.cut]: PDF_COMMANDS.removeContentObject, [actions.paste]: PDF_COMMANDS.pasteContentObject,
+  [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
+  [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
+  [actions.splitTextRecord]: PDF_COMMANDS.updateContentObject, [actions.navigateTextRecord]: PDF_COMMANDS.updateContentObject,
+  [actions.deleteTextRecordBoundary]: PDF_COMMANDS.updateContentObject,
+  [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
+  [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject,
+  [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject,
+  [actions.textSubscript]: PDF_COMMANDS.updateContentObject, [actions.textSuperscript]: PDF_COMMANDS.updateContentObject,
+  [actions.textColor]: PDF_COMMANDS.updateContentObject, [actions.textBackgroundColor]: PDF_COMMANDS.updateContentObject,
+  [actions.textAlign]: PDF_COMMANDS.updateContentObject, [actions.textOrderList]: PDF_COMMANDS.updateContentObject,
+  [actions.textBulletList]: PDF_COMMANDS.updateContentObject,
+  [actions.moveStamp]: PDF_COMMANDS.updateAnnotation, [actions.editAnnotation]: PDF_COMMANDS.updateAnnotation, [actions.removeAnnotation]: PDF_COMMANDS.removeAnnotation,
+  [actions.replyAnnotation]: PDF_COMMANDS.addAnnotation, [actions.resolveAnnotation]: PDF_COMMANDS.addAnnotation,
+  [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
+  [actions.copyPage]: PDF_COMMANDS.copyPage,
+  [actions.rotateLeft]: PDF_COMMANDS.changePages, [actions.rotateRight]: PDF_COMMANDS.changePages, [actions.remove]: PDF_COMMANDS.changePages,
+  [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
+  [actions.reorderPages]: PDF_COMMANDS.changePages,
+  [actions.pageNumbers]: PDF_COMMANDS.pageNumbers,
+  [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
+  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.moveLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
+  [actions.addBookmark]: PDF_COMMANDS.editOutline,
+  [actions.addChildBookmark]: PDF_COMMANDS.editOutline, [actions.editBookmark]: PDF_COMMANDS.editOutline,
+  [actions.moveBookmark]: PDF_COMMANDS.editOutline, [actions.removeBookmark]: PDF_COMMANDS.editOutline,
+  [actions.appendPdf]: PDF_COMMANDS.appendPages, [actions.appendBefore]: PDF_COMMANDS.appendPages, [actions.appendAfter]: PDF_COMMANDS.appendPages,
+  [actions.extractPages]: PDF_COMMANDS.export, [actions.splitPdf]: PDF_COMMANDS.export,
+  [actions.downloadFormats]: PDF_COMMANDS.downloadAs,
+  [actions.protect]: PDF_COMMANDS.protect, [actions.removeProtection]: PDF_COMMANDS.removeProtection, [actions.sanitizePdf]: PDF_COMMANDS.sanitize,
+  [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
+  [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
+  [actions.annotationOrder]: PDF_COMMANDS.moveAnnotation,
+  [actions.annotationTransform]: PDF_COMMANDS.updateAnnotation,
+  [actions.annotationState]: PDF_COMMANDS.updateAnnotation,
+  [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
+  [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
+  [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
+  [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertParagraph]: PDF_COMMANDS.addContentObject,
+  [actions.insertWordArt]: PDF_COMMANDS.addContentObject,
+  [actions.editTextBox]: PDF_COMMANDS.updateContentObject,
+  [actions.insertChart]: PDF_COMMANDS.addContentObject, [actions.editChart]: PDF_COMMANDS.updateContentObject,
+  [actions.insertTable]: PDF_COMMANDS.addContentObject, [actions.insertContentList]: PDF_COMMANDS.addContentObject,
+  [actions.insertRectangle]: PDF_COMMANDS.addContentObject, [actions.insertDivider]: PDF_COMMANDS.addContentObject,
+  [actions.insertEllipse]: PDF_COMMANDS.addContentObject, [actions.insertLine]: PDF_COMMANDS.addContentObject,
+  [actions.insertImage]: PDF_COMMANDS.addImage, [actions.replaceImage]: PDF_COMMANDS.replaceImage,
+  [actions.tableTheme]: PDF_COMMANDS.updateContentObject, [actions.tableVerticalAlign]: PDF_COMMANDS.updateContentObject, [actions.tableCellFill]: PDF_COMMANDS.updateContentObject,
+  [actions.objectState]: PDF_COMMANDS.updateContentObject,
+  [actions.cropImage]: PDF_COMMANDS.cropImage,
+  [actions.rotateImageLeft]: PDF_COMMANDS.updateContentObject, [actions.rotateImageRight]: PDF_COMMANDS.updateContentObject,
+  [actions.flipImageHorizontal]: PDF_COMMANDS.updateContentObject, [actions.flipImageVertical]: PDF_COMMANDS.updateContentObject,
+  [actions.navigateTableCell]: PDF_COMMANDS.updateContentObject,
+  [actions.nudgeObject]: PDF_COMMANDS.updateContentObject,
+  [actions.objectFront]: PDF_COMMANDS.moveContentObject, [actions.objectBack]: PDF_COMMANDS.moveContentObject,
+  [actions.objectForward]: PDF_COMMANDS.moveContentObject, [actions.objectBackward]: PDF_COMMANDS.moveContentObject,
+  [actions.removeObject]: PDF_COMMANDS.removeContentObject, [actions.clearFields]: PDF_COMMANDS.clearFormFields, [actions.resetFields]: PDF_COMMANDS.resetFormFields,
+  [actions.submitForm]: PDF_COMMANDS.submitForm,
+  [actions.designForm]: PDF_COMMANDS.designFormFields, [actions.insertFormText]: PDF_COMMANDS.designFormFields,
+  [actions.insertCheckbox]: PDF_COMMANDS.designFormFields, [actions.insertRadio]: PDF_COMMANDS.designFormFields,
+  [actions.insertDropdown]: PDF_COMMANDS.designFormFields, [actions.insertList]: PDF_COMMANDS.designFormFields,
+  [actions.removeFormField]: PDF_COMMANDS.designFormFields, [actions.redactApply]: PDF_COMMANDS.applyRedactions,
+}
+
 const props = withDefaults(defineProps<{ pdf: FPdf; studio: OfficeStudio; ribbonVariant?: RibbonVariant; showHeader?: boolean; ocrLanguages?: readonly PdfOcrLanguage[] }>(), {
   ribbonVariant: 'classic', showHeader: false,
   ocrLanguages: () => [{ value: 'eng', label: '英语' }, { value: 'chi_sim', label: '简体中文' }],
@@ -134,10 +216,12 @@ const unitId = computed(() => props.pdf.getId())
 const remotePdf = computed(() => pdfServerUnitsFor(props.studio).binding(unitId.value))
 const signatureReportOpen = ref(false)
 const versionsOpen = ref(false)
-type AuxiliaryModal = 'chart' | 'certificate' | 'history'
+type AuxiliaryModal = 'recording' | 'chart' | 'certificate' | 'history'
 const modalRestoreFocus = new Map<AuxiliaryModal, () => void>()
 const historyOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId,
   session: remotePdf.value?.session }))
+const pendingCopies = shallowRef<ReadonlySet<object>>(new Set())
+const copyingFromServer = computed(() => !!remotePdf.value?.session && pendingCopies.value.has(remotePdf.value.session))
 const pendingSaves = shallowRef<ReadonlySet<object>>(new Set())
 const savingToServer = computed(() => !!remotePdf.value?.session && pendingSaves.value.has(remotePdf.value.session))
 const uiHost = computed(() => props.studio.isDisposed ? undefined : props.studio.workbenchUiHost(unitId.value))
@@ -172,8 +256,9 @@ const currentId = ref('')
 const revision = ref(0)
 const name = ref('')
 const canView = ref(false)
+const signingAvailable = ref(false)
 const certificateRequest = computed(() => signatureReportOpen.value && canView.value
-  ? { pdf: props.pdf, revision: revision.value, studio: props.studio, userId: props.studio.currentUserId } : undefined)
+  ? { pdf: props.pdf, revision: revision.value, studio: props.studio, userId: props.studio.currentUserId, canSign: signingAvailable.value } : undefined)
 const canEdit = ref(false)
 const canAssemble = ref(false)
 const canAnnotate = ref(false)
@@ -213,6 +298,19 @@ const shortcutPanelOpen = ref(false)
 const recording = computed(() => props.pdf.isRecording())
 let recordingOwner: FPdf | undefined
 const recordedSteps = shallowRef<ReturnType<FPdf['stopRecording']>>([])
+const recordingDraft = shallowRef<ReturnType<FPdf['stopRecording']>>()
+const recordingError = ref('')
+function saveRecordingSteps(order: number[], edits: PdfRecordingParameter[]) {
+  const draft = recordingDraft.value
+  if (!draft || draft !== recordedSteps.value || !commandHost.current() || !props.studio.pdfCommandRecording
+    || !canCopy.value || !props.pdf.can('copy') || recording.value || actionLocked(actions.editRecording)) return
+  try {
+    const edited = editPdfRecording(draft, order, edits)
+    if (recordingDraft.value !== draft || recordedSteps.value !== draft || !commandHost.current()) return
+    recordedSteps.value = edited
+    closeAuxiliaryModal('recording')
+  } catch (reason) { recordingError.value = reason instanceof Error ? reason.message : '录制步骤无效。' }
+}
 const zoom = ref<PdfZoom>(props.studio.pdfEditorEnabled ? 'fit-page' : 'fit-width')
 const layout = ref<PdfPageLayout>('continuous')
 const editingMode = ref(props.studio.pdfEditorEnabled)
@@ -272,7 +370,8 @@ const form = usePdfFormFill({
   pdf: () => props.pdf, studio: () => props.studio, revision, pageId: currentId, enabled: canFillForms, active: fillMode,
   permitted: () => props.pdf.can('fill'),
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
-  hasSubmitAction: pageId => submitActions.value.some(action => !action.diagnostic && (pageId === undefined || action.pageId === pageId)),
+  hasSubmitAction: pageId => formActions.value.some(action => !action.diagnostic && (pageId === undefined || action.pageId === pageId)
+    && (action.actionType === 'SubmitForm' || canResetAction(action.id))),
   navigationLocked: () => actionLocked(actions.goToPage),
   navigate: pageId => execute(actions.goToPage, { pageId }), focus, captureFocus: captureWorkbenchFocus, report,
   stopOtherTools: () => { redactions.stopDrawing(); objectMode.value = null; cancelLink(false); annotation.stop(); annotationPanelOpen.value = false; findOpen.value = false; text.clear() },
@@ -411,7 +510,7 @@ const signature = usePdfSignature({
   select: id => { if (!content.select(id, false)) focus() },
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
-const otherModalOpen = computed(() => !!(versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
+const otherModalOpen = computed(() => !!(recordingDraft.value || versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
   || pageFileDialog.value || imageStamp.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
 const modalOpen = computed(() => organizerOpen.value || otherModalOpen.value)
@@ -495,7 +594,14 @@ const clipboard = usePdfClipboard({
 })
 type PdfHostInput = { kind: 'copy'; event: ClipboardEvent } | { kind: 'paste'; content: PdfBrowserClipboardContent } | { kind: 'follow-page-edit' | 'pan-thumbnail' }
 const hostInputs = new WeakMap<Readonly<PdfWorkbenchActionParams>, PdfHostInput>()
-watch(canCopy, value => { if (!value && isPdfMarker(annotationMode.value)) annotation.stop() })
+watch([canCopy, canView, recording], ([copy, view, active]) => {
+  if (!copy || !view || active) {
+    recordingDraft.value = undefined
+    recordedSteps.value = []
+    modalRestoreFocus.delete('recording')
+  }
+  if (!copy && isPdfMarker(annotationMode.value)) annotation.stop()
+}, { flush: 'sync' })
 const canvasInteractionOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId }))
 const redactionReveal = usePdfPanelReveal(() => viewport.value)
 const contentPropertyGeneration = ref(0)
@@ -552,6 +658,7 @@ function refresh(pdf: FPdf): void {
     name.value = pdf.getName()
     revision.value = pdf.getRevision()
     canView.value = true
+    signingAvailable.value = pdf.canSignCopy()
     canEdit.value = pdf.can('edit')
     canAssemble.value = pdf.can('assemble')
     canAnnotate.value = pdf.can('annotate')
@@ -566,6 +673,7 @@ function refresh(pdf: FPdf): void {
       scrollRequest.value++
     }
   } catch (reason) {
+    signingAvailable.value = false
     canView.value = canEdit.value = canAssemble.value = canAnnotate.value = canFillForms.value = canSave.value = false
     canCopy.value = canExport.value = canPrint.value = false
     pages.value = []
@@ -584,6 +692,7 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
   chartRequest.value = undefined
   versionsOpen.value = false
   signatureReportOpen.value = false
+  recordingDraft.value = undefined
   recordingOwner = undefined
   recordedSteps.value = []
   const changed = !previous || pdf !== previous[0] || studio !== previous[1]
@@ -603,9 +712,13 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
   refresh(pdf)
   if (changed && canEditContent.value) objectMode.value = 'select-object'
   let release: ReturnType<FPdf['subscribe']> | undefined
+  const signer = officePluginsFor(studio.authority).onServiceChanged(OFFICE_PLATFORM_SERVICES.pdfSigner, () => {
+    signingAvailable.value = pdf.canSignCopy()
+  })
   try { release = pdf.subscribe(() => refresh(pdf)) }
   catch (reason) { if (canView.value) report(reason) }
   cleanup(() => {
+    signer.dispose()
     release?.dispose()
     if (recordingOwner === pdf && pdf.isRecording()) {
       try { pdf.cancelRecording() } catch { /* The document may already have closed. */ }
@@ -1343,8 +1456,12 @@ function formActionTitle(action: PdfFormAction): string {
   return action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
 }
 
+function canResetAction(id: string): boolean {
+  try { return props.pdf.canResetFormByAction(id) } catch { return false }
+}
+
 function formActionDisabled(action: PdfFormAction): boolean {
-  if (action.actionType === 'ResetForm') return !!action.diagnostic || !canFillForms.value || !editableFields.value.length
+  if (action.actionType === 'ResetForm') return !!action.diagnostic || !canFillForms.value || !canResetAction(action.id)
     || formSubmitting.value || fieldComposing.value || actionLocked(actions.resetFields)
   return !!action.diagnostic || !canFillForms.value || formSubmitting.value || fieldComposing.value || actionLocked(actions.submitForm)
     || action.format === 'pdf' && (!canExport.value || actionLocked(PDF_COMMANDS.export))
@@ -1641,14 +1758,25 @@ function saveCurrent(): boolean {
   return true
 }
 
+function downloadSignedCopy(file: File, request: NonNullable<typeof certificateRequest.value>): void {
+  if (certificateRequest.value !== request || props.studio.currentUserId !== request.userId
+    || props.pdf !== request.pdf || !request.pdf.canSignCopy() || request.pdf.getRevision() !== request.revision) return
+  officeConversionFor(request.studio).downloadFile(file, file.name.replace(/\.pdf$/i, ''), 'pdf')
+}
+
 function downloadCopy(): boolean {
   const { pdf, studio, session, current } = captureOutputHost()
   const allowed = () => current() && pdf.can('export') && !actionLocked(actions.saveCopy)
-  if (!allowed() || !prepareCurrentInput() || !allowed()) return false
+  if (copyingFromServer.value || !allowed() || !prepareCurrentInput() || !allowed() || copyingFromServer.value) return false
   if (!session) { emit('saveCopy'); return true }
-  void pdfServerUnitsFor(studio).export(pdf.getId()).then(file => {
+  pendingCopies.value = new Set([...pendingCopies.value, session])
+  void pdfServerUnitsFor(studio).export(pdf.getId(), { asCopy: true }).then(file => {
     if (allowed()) officeConversionFor(studio).downloadFile(file, file.name.replace(/\.pdf$/i, ''), 'pdf')
-  }).catch(reason => { if (current()) report(reason) })
+  }).catch(reason => { if (current()) report(reason) }).finally(() => {
+    const remaining = new Set(pendingCopies.value)
+    remaining.delete(session)
+    pendingCopies.value = remaining
+  })
   return true
 }
 function save(): void { execute(actions.save) }
@@ -1743,7 +1871,10 @@ function pageOrganizerClosed(): void {
 }
 
 function closeAuxiliaryModal(kind: AuxiliaryModal): void {
-  if (kind === 'chart') {
+  if (kind === 'recording') {
+    if (!recordingDraft.value) return
+    recordingDraft.value = undefined
+  } else if (kind === 'chart') {
     if (!chartRequest.value) return
     chartRequest.value = undefined
   } else if (kind === 'certificate') {
@@ -1757,7 +1888,7 @@ function closeAuxiliaryModal(kind: AuxiliaryModal): void {
 }
 
 function auxiliaryModalClosed(kind: AuxiliaryModal): void {
-  if (kind === 'chart' ? chartRequest.value : kind === 'certificate' ? signatureReportOpen.value : versionsOpen.value) return
+  if (kind === 'recording' ? recordingDraft.value : kind === 'chart' ? chartRequest.value : kind === 'certificate' ? signatureReportOpen.value : versionsOpen.value) return
   const restore = modalRestoreFocus.get(kind)
   modalRestoreFocus.delete(kind)
   restore?.()
@@ -2321,8 +2452,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!recording.value || !props.pdf.cancelRecording()) return false
       recordingOwner = undefined
       return true
+    case actions.editRecording:
+      if (!prepareTool(command, () => props.studio.pdfCommandRecording && canCopy.value && !recording.value && !!recordedSteps.value.length)) return false
+      modalRestoreFocus.delete('recording')
+      recordingError.value = ''
+      recordingDraft.value = recordedSteps.value
+      return true
     case actions.replayRecording: {
-      if (!canCopy.value || recording.value || !recordedSteps.value.length) return false
+      if (!prepareTool(command, () => canCopy.value && !recording.value && !!recordedSteps.value.length)) return false
       const owner = canvasInteractionOwner.value
       const result = owner.pdf.runSequence(recordedSteps.value)
       if (owner !== canvasInteractionOwner.value) return false
@@ -2330,7 +2467,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       return result.result
     }
     case actions.inspectSignatures:
-      if (!prepareTool(command, () => !!sourceInformation.value && canView.value)) return false
+      if (!prepareTool(command, () => (!!sourceInformation.value || signingAvailable.value) && canView.value)) return false
       modalRestoreFocus.delete('certificate'); signatureReportOpen.value = true; return true
     case actions.versionHistory: {
       const session = remotePdf.value?.session
@@ -2913,85 +3050,7 @@ function item(id: string, title: string, icon: Component, disabled = false, show
   return { id, title, icon, disabled: disabled || actionLocked(id), showLabel, type: 'button', commandId: id, params: { unitId: unitId.value } }
 }
 
-const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
-  [actions.first]: actions.goToPage, [actions.previous]: actions.goToPage,
-  [actions.next]: actions.goToPage, [actions.last]: actions.goToPage,
-  [actions.fitPage]: actions.setZoom, [actions.fitWidth]: actions.setZoom,
-  [actions.zoomIn]: actions.setZoom, [actions.zoomOut]: actions.setZoom,
-  [actions.save]: PDF_COMMANDS.export, [actions.saveCopy]: PDF_COMMANDS.export,
-  [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
-  [actions.startRecording]: PDF_COMMANDS.startRecording, [actions.stopRecording]: PDF_COMMANDS.stopRecording,
-  [actions.cancelRecording]: PDF_COMMANDS.cancelRecording, [actions.replayRecording]: PDF_COMMANDS.runSequence,
-  [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
-  [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
-  [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
-  [actions.find]: PDF_COMMANDS.search, [actions.selectAllText]: PDF_COMMANDS.readText, [actions.copyText]: PDF_COMMANDS.readText,
-  [actions.findNext]: actions.goToPage, [actions.findPrevious]: actions.goToPage,
-  [actions.toggleReplace]: PDF_COMMANDS.replaceText,
-  [actions.cut]: PDF_COMMANDS.removeContentObject, [actions.paste]: PDF_COMMANDS.pasteContentObject,
-  [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
-  [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
-  [actions.splitTextRecord]: PDF_COMMANDS.updateContentObject, [actions.navigateTextRecord]: PDF_COMMANDS.updateContentObject,
-  [actions.deleteTextRecordBoundary]: PDF_COMMANDS.updateContentObject,
-  [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
-  [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject,
-  [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject,
-  [actions.textSubscript]: PDF_COMMANDS.updateContentObject, [actions.textSuperscript]: PDF_COMMANDS.updateContentObject,
-  [actions.textColor]: PDF_COMMANDS.updateContentObject, [actions.textBackgroundColor]: PDF_COMMANDS.updateContentObject,
-  [actions.textAlign]: PDF_COMMANDS.updateContentObject, [actions.textOrderList]: PDF_COMMANDS.updateContentObject,
-  [actions.textBulletList]: PDF_COMMANDS.updateContentObject,
-  [actions.moveStamp]: PDF_COMMANDS.updateAnnotation, [actions.editAnnotation]: PDF_COMMANDS.updateAnnotation, [actions.removeAnnotation]: PDF_COMMANDS.removeAnnotation,
-  [actions.replyAnnotation]: PDF_COMMANDS.addAnnotation, [actions.resolveAnnotation]: PDF_COMMANDS.addAnnotation,
-  [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
-  [actions.copyPage]: PDF_COMMANDS.copyPage,
-  [actions.rotateLeft]: PDF_COMMANDS.changePages, [actions.rotateRight]: PDF_COMMANDS.changePages, [actions.remove]: PDF_COMMANDS.changePages,
-  [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
-  [actions.reorderPages]: PDF_COMMANDS.changePages,
-  [actions.pageNumbers]: PDF_COMMANDS.pageNumbers,
-  [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
-  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.moveLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
-  [actions.addBookmark]: PDF_COMMANDS.editOutline,
-  [actions.addChildBookmark]: PDF_COMMANDS.editOutline, [actions.editBookmark]: PDF_COMMANDS.editOutline,
-  [actions.moveBookmark]: PDF_COMMANDS.editOutline, [actions.removeBookmark]: PDF_COMMANDS.editOutline,
-  [actions.appendPdf]: PDF_COMMANDS.appendPages, [actions.appendBefore]: PDF_COMMANDS.appendPages, [actions.appendAfter]: PDF_COMMANDS.appendPages,
-  [actions.extractPages]: PDF_COMMANDS.export, [actions.splitPdf]: PDF_COMMANDS.export,
-  [actions.downloadFormats]: PDF_COMMANDS.downloadAs,
-  [actions.protect]: PDF_COMMANDS.protect, [actions.removeProtection]: PDF_COMMANDS.removeProtection, [actions.sanitizePdf]: PDF_COMMANDS.sanitize,
-  [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
-  [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
-  [actions.annotationOrder]: PDF_COMMANDS.moveAnnotation,
-  [actions.annotationTransform]: PDF_COMMANDS.updateAnnotation,
-  [actions.annotationState]: PDF_COMMANDS.updateAnnotation,
-  [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
-  [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
-  [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
-  [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertParagraph]: PDF_COMMANDS.addContentObject,
-  [actions.insertWordArt]: PDF_COMMANDS.addContentObject,
-  [actions.editTextBox]: PDF_COMMANDS.updateContentObject,
-  [actions.insertChart]: PDF_COMMANDS.addContentObject, [actions.editChart]: PDF_COMMANDS.updateContentObject,
-  [actions.insertTable]: PDF_COMMANDS.addContentObject, [actions.insertContentList]: PDF_COMMANDS.addContentObject,
-  [actions.insertRectangle]: PDF_COMMANDS.addContentObject, [actions.insertDivider]: PDF_COMMANDS.addContentObject,
-  [actions.insertEllipse]: PDF_COMMANDS.addContentObject, [actions.insertLine]: PDF_COMMANDS.addContentObject,
-  [actions.insertImage]: PDF_COMMANDS.addImage, [actions.replaceImage]: PDF_COMMANDS.replaceImage,
-  [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
-  [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject, [actions.textAlign]: PDF_COMMANDS.updateContentObject,
-  [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject, [actions.textColor]: PDF_COMMANDS.updateContentObject,
-  [actions.tableTheme]: PDF_COMMANDS.updateContentObject, [actions.tableVerticalAlign]: PDF_COMMANDS.updateContentObject, [actions.tableCellFill]: PDF_COMMANDS.updateContentObject,
-  [actions.objectState]: PDF_COMMANDS.updateContentObject,
-  [actions.cropImage]: PDF_COMMANDS.cropImage,
-  [actions.rotateImageLeft]: PDF_COMMANDS.updateContentObject, [actions.rotateImageRight]: PDF_COMMANDS.updateContentObject,
-  [actions.flipImageHorizontal]: PDF_COMMANDS.updateContentObject, [actions.flipImageVertical]: PDF_COMMANDS.updateContentObject,
-  [actions.navigateTableCell]: PDF_COMMANDS.updateContentObject,
-  [actions.nudgeObject]: PDF_COMMANDS.updateContentObject,
-  [actions.objectFront]: PDF_COMMANDS.moveContentObject, [actions.objectBack]: PDF_COMMANDS.moveContentObject,
-  [actions.objectForward]: PDF_COMMANDS.moveContentObject, [actions.objectBackward]: PDF_COMMANDS.moveContentObject,
-  [actions.removeObject]: PDF_COMMANDS.removeContentObject, [actions.clearFields]: PDF_COMMANDS.clearFormFields, [actions.resetFields]: PDF_COMMANDS.resetFormFields,
-  [actions.submitForm]: PDF_COMMANDS.submitForm,
-  [actions.designForm]: PDF_COMMANDS.designFormFields, [actions.insertFormText]: PDF_COMMANDS.designFormFields,
-  [actions.insertCheckbox]: PDF_COMMANDS.designFormFields, [actions.insertRadio]: PDF_COMMANDS.designFormFields,
-  [actions.insertDropdown]: PDF_COMMANDS.designFormFields, [actions.insertList]: PDF_COMMANDS.designFormFields,
-  [actions.removeFormField]: PDF_COMMANDS.designFormFields, [actions.redactApply]: PDF_COMMANDS.applyRedactions,
-}
+
 
 const pageCopy = usePdfPageCopy({
   context: () => ({ pdf: props.pdf, studio: props.studio, user: props.studio.currentUserId, revision: revision.value,
@@ -3136,7 +3195,7 @@ const tabs = computed<RibbonTab[]>(() => {
     { id: 'file', title: '文件', order: 5, hidden: auxiliaryTab.value !== 'file', contextual: true, groups: [
       { id: 'pdf-file-output', title: '保存与打印', items: [
         item(actions.save, '保存 PDF', Save, remotePdf.value?.session ? savingToServer.value || !canView.value : !canSave.value, true),
-        item(actions.saveCopy, '下载 PDF 副本', Download, !nativeExportEnabled.value, true),
+        item(actions.saveCopy, '下载 PDF 副本', Download, copyingFromServer.value || !nativeExportEnabled.value, true),
         item(actions.downloadFormats, '下载内容', Download, !nativeDownloadEnabled.value, true),
         item(actions.print, '打印 PDF', Printer, !printEnabled.value || printBlocked.value, true),
         item(actions.quickPrint, '快速打印', Printer, !printEnabled.value || printBlocked.value, true),
@@ -3144,7 +3203,7 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-file-protection', title: '文档保护', items: [
         item(actions.protect, sourceEncrypted.value ? '更改 PDF 保护' : '设置 PDF 保护', LockKeyhole, !canProtect.value, true),
         { ...item(actions.removeProtection, '解除 PDF 保护', ShieldOff, !canRemoveProtection.value, true), hidden: !sourceEncrypted.value },
-        { ...item(actions.inspectSignatures, '查看数字签名', Signature, !canView.value, true), hidden: !sourceInformation.value },
+        { ...item(actions.inspectSignatures, signingAvailable.value ? '数字签名' : '查看数字签名', Signature, !canView.value, true), hidden: !sourceInformation.value && !signingAvailable.value },
       ] },
       { id: 'pdf-file-information', title: '文件属性', items: [
         item(actions.information, '文档信息', Info, !canView.value, true),
@@ -3155,6 +3214,7 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.startRecording, '开始录制', Circle, !canCopy.value || actionLocked(PDF_COMMANDS.stopRecording), true), hidden: recording.value },
         { ...item(actions.stopRecording, '停止录制', Square, !canCopy.value, true), hidden: !recording.value },
         { ...item(actions.cancelRecording, '取消录制', Undo2, false, true), hidden: !recording.value },
+        item(actions.editRecording, '编辑录制步骤', SquarePen, recording.value || !canCopy.value || !recordedSteps.value.length, true),
         item(actions.replayRecording, '回放录制', Redo2, recording.value || !canCopy.value || !recordedSteps.value.length, true),
       ] }] : []),
       { id: 'pdf-page-files', title: '页面文件', items: [item(actions.appendPdf, '合并 PDF', Files, !nativeAppendEnabled.value, true),
@@ -3708,7 +3768,9 @@ defineExpose({ save, saveCopy, focus })
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
         @close="closeAuxiliaryModal('history')" @closed="auxiliaryModalClosed('history')" />
-      <PdfCertificateDialog :request="certificateRequest"
+      <PdfRecordingDialog :fields="formFields" :steps="recordingDraft" :error="recordingError" :locked="!canCopy || actionLocked(actions.editRecording)"
+        @save="saveRecordingSteps" @change="recordingError = ''" @close="closeAuxiliaryModal('recording')" @closed="auxiliaryModalClosed('recording')" />
+      <PdfCertificateDialog :request="certificateRequest" @signed="downloadSignedCopy"
         @close="closeAuxiliaryModal('certificate')" @closed="auxiliaryModalClosed('certificate')" />
       <PdfChartDialog :request="chartRequest" :error="chartError" @apply="applyChart"
         :locked="actionLocked(chartRequest?.objectId ? actions.editChart : actions.insertChart)"

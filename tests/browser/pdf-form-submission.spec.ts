@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'reset' | 'password'): Buffer {
+function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'reset' | 'resetChain' | 'hiddenReset' | 'password'): Buffer {
   const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
@@ -19,10 +19,16 @@ function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'r
   if (variant) {
     objects[5] = objects[5]!.replace('/T (Name)', '/T (Name) /TM (customer.name) /DV (Initial)')
     objects[7] = objects[7]!.replace('/T (Send)', '/T (Send) /TM (Apply)')
+    if (variant === 'hiddenReset') {
+      objects[6] = objects[6]!.replace('/Ff 4', '/Ff 4 /DV (Hidden default)')
+      objects[9] = '<< /S /ResetForm /Fields [(Private)] >>'
+    }
     if (variant === 'password') objects[5] = objects[5]!.replace('/Ff 2 ', '/Ff 8192 ')
-    if (variant === 'reset') {
+    if (variant === 'reset' || variant === 'resetChain') {
       objects[7] = objects[7]!.replace('(Send application)', '(Restore name)')
-      objects[9] = '<< /S /ResetForm /Fields [6 0 R] >>'
+      objects[9] = variant === 'resetChain'
+        ? '<< /S /ResetForm /Fields [6 0 R] /Next [<< /S /ResetForm /Fields [(Private)] >> << /S /ResetForm /Fields [6 0 R] >>] >>'
+        : '<< /S /ResetForm /Fields [6 0 R] >>'
       objects[6] = objects[6]!.replace('/F 2 /Ff 4', '/Ff 4 /DV (Private default)')
     }
   }
@@ -162,7 +168,7 @@ test('whole-PDF SubmitForm posts the native edited file once and respects export
 })
 
 
-for (const variant of ['mapped', 'reset'] as const) {
+for (const variant of ['mapped', 'reset', 'resetChain'] as const) {
   test(`native PDF ${variant} action respects field identity, user activation and native saving`, async ({ page }) => {
     const requests: string[] = []
     await page.route('https://forms.example.test/**', async route => {
@@ -194,12 +200,16 @@ for (const variant of ['mapped', 'reset'] as const) {
       expect(Math.abs(Number(query.get('Apply.x')) - 12)).toBeLessThanOrEqual(1)
       expect(Math.abs(Number(query.get('Apply.y')) - 8)).toBeLessThanOrEqual(1)
     } else {
+      const local = viewport.getByRole('textbox', { name: 'Private', exact: true })
       await viewport.getByRole('button', { name: 'Restore name' }).click()
       await expect(input).toHaveValue('Initial')
+      await expect(local).toHaveValue(variant === 'resetChain' ? 'Private default' : 'keep local')
       expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())).toBe(true)
       await expect(input).toHaveValue('A & B')
+      await expect(local).toHaveValue('keep local')
       expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())).toBe(true)
       await expect(input).toHaveValue('Initial')
+      await expect(local).toHaveValue(variant === 'resetChain' ? 'Private default' : 'keep local')
     }
     const downloading = page.waitForEvent('download')
     await viewport.press('ControlOrMeta+s')
@@ -211,12 +221,12 @@ for (const variant of ['mapped', 'reset'] as const) {
       finally { officeAPI.closePdf(copy.getId()) }
     }, Array.from(await readFile(path)))
     expect(reopened.fields.find(field => field.name === 'Name')).toMatchObject({ mappingName: 'customer.name',
-      value: { kind: 'text', text: variant === 'reset' ? 'Initial' : 'A & B' } })
-    if (variant === 'reset') {
-      expect(reopened.fields.find(field => field.name === 'Private')).toMatchObject({ noExport: true, value: { text: 'keep local' } })
+      value: { kind: 'text', text: variant !== 'mapped' ? 'Initial' : 'A & B' } })
+    if (variant !== 'mapped') {
+      expect(reopened.fields.find(field => field.name === 'Private')).toMatchObject({ noExport: true, value: { text: variant === 'resetChain' ? 'Private default' : 'keep local' } })
       expect(reopened.actions).toMatchObject([{ actionType: 'ResetForm', diagnostic: null }])
     } else expect(reopened.actions).toMatchObject([{ actionType: 'SubmitForm', requiresCoordinates: true }])
-    expect(requests).toHaveLength(variant === 'reset' ? 0 : 1)
+    expect(requests).toHaveLength(variant !== 'mapped' ? 0 : 1)
   })
 }
 
@@ -238,3 +248,40 @@ for (const variant of ['password', 'reset'] as const) {
     expect(result).toEqual({ started: true, edited: true, rejected: true, recording: false })
   })
 }
+
+test('a reset-only button updates a hidden field without exposing an editable widget', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({
+    name: 'hidden-reset.pdf', mimeType: 'application/pdf', buffer: submissionFixture(0, true, 'hiddenReset'),
+  })
+  const bench = page.locator('.pdf-workbench')
+  await bench.getByRole('tab', { name: '插入', exact: true }).click()
+  await bench.getByRole('button', { name: '表单工具', exact: true }).click()
+  await bench.getByRole('button', { name: '开始填写', exact: true }).click()
+  await expect(bench.getByRole('textbox', { name: 'Private' })).toHaveCount(0)
+  await bench.locator('.pdf-viewport').getByRole('button', { name: 'Send application' }).click()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const id = pdf.getFormActions()[0]!.id
+    return [pdf.resetFormByAction(id), pdf.undo(), pdf.redo(), pdf.resetFormByAction(id)]
+  })).toEqual([false, true, true, false])
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const snapshot = officeAPI.getActivePdf()!.save()
+    const copy = await officeAPI.restorePdf(snapshot, { id: 'hidden-reset-snapshot', makeCurrent: false })
+    try {
+      const action = copy.getFormActions()[0]!
+      return [copy.resetFormByAction(action.id), copy.save().pages[0]?.formValues?.length]
+    } finally { officeAPI.closePdf(copy.getId()) }
+  })).toEqual([false, 1])
+  const downloading = page.waitForEvent('download')
+  await bench.locator('.pdf-viewport').press('ControlOrMeta+s')
+  const path = await (await downloading).path()
+  if (!path) throw new Error('Expected saved AcroForm')
+  expect(await evaluateWorkbench(page, async ({ officeAPI }, data) => {
+    const copy = await officeAPI.openPdf(new File([new Uint8Array(data)], 'hidden.pdf', { type: 'application/pdf' }), { makeCurrent: false })
+    try {
+      const id = copy.getFormActions()[0]!.id
+      return [copy.canResetFormByAction(id), copy.resetFormByAction(id), copy.getFormFields().some(field => field.name === 'Private')]
+    } finally { officeAPI.closePdf(copy.getId()) }
+  }, Array.from(await readFile(path)))).toEqual([true, false, false])
+})

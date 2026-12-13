@@ -359,7 +359,9 @@ pub(super) fn graphic(
         if source.get("version").and_then(Value::as_u64) != Some(1) {
             return Err(invalid("invalid native document chart source version"));
         }
-        if source.get("baseline").map(content) == Some(content(author)) {
+        if source.get("baseline").map(content) == Some(content(author))
+            && source["embeddedWorkbookEdit"].get("formulaRenames").is_none()
+        {
             let mut projection = native_merge::replay(source)?;
             native_package::bind(
                 context,

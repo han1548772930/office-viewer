@@ -1,3 +1,4 @@
+import { mergePdfTableCellStyle } from '../../features/pdf/pdf-table-theme.ts'
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { normalizePdfStructuredContent, pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
@@ -37,7 +38,7 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
   if (!record) return object
   if (body.kind === 'table') {
     const cell = body.cells.find(cell => cell.id === id)!
-    const style = layout?.cellStyle ?? { ...body.defaultCellStyle, ...cell.style }, fill = style.fill
+    const style = layout?.cellStyle ?? mergePdfTableCellStyle(body.defaultCellStyle, cell.style ?? {}), fill = style.fill
     return { ...object, body, text: cell.text, alignment: style.horizontalAlignment ?? object.alignment,
       fontName: style.fontFamily ?? object.fontName, fontSize: style.fontSize ?? object.fontSize,
       horizontalScale: style.horizontalScale ?? object.horizontalScale, charSpacing: style.charSpacing ?? object.charSpacing,

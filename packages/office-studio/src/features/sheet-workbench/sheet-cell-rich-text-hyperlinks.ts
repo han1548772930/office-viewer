@@ -27,6 +27,12 @@ export function sheetRichTextHyperlinks(runs: ReadonlyArray<Record<string, unkno
 
 export function withoutSheetRichTextHyperlink(run: Record<string, unknown>): Record<string, unknown> {
   const { hyperlink: _link, hyperlinkId: _id, hyperlinkTooltip: _tip, ...plain } = run
+  const metadata = plain.metadata
+  if (metadata && typeof metadata === 'object' && Object.hasOwn(metadata, 'sheetCellBodyHyperlinkRange')) {
+    const { sheetCellBodyHyperlinkRange: _range, ...rest } = metadata as Record<string, unknown>
+    if (Object.keys(rest).length) plain.metadata = rest
+    else delete plain.metadata
+  }
   return plain
 }
 
@@ -58,6 +64,7 @@ export function editSheetRichTextHyperlink(text: string, runs: ReadonlyArray<Rec
     if (!content || offset <= start || first >= stop) { result.push(run); continue }
     const from = Math.max(start - first, 0), to = Math.min(stop - first, content.length)
     const selected: Record<string, unknown> = { ...withoutSheetRichTextHyperlink(run), text: content.slice(from, to) }
+    if (id !== undefined && run.hyperlinkId === id && run.metadata !== undefined) selected.metadata = run.metadata
     if (from > 0) {
       result.push({ ...run, text: content.slice(0, from) })
       delete selected.id

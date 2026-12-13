@@ -27,6 +27,38 @@ export function currentSheetAxisInterval(sheet: SpreadsheetSheet, axis: SheetAxi
   return undefined
 }
 
+/** A review decision may explain an axis shift, but never an unrelated
+ * reorder, extra insertion or a dropped original interval. */
+export function matchesReviewAxisIdentities(sheet: SpreadsheetSheet, edits: readonly Extract<SheetAxisEdit, { kind: 'insert' | 'delete' }>[]): boolean {
+  const state = sheet.metadata?.[metadataKey] as SheetAxisIdentityState | undefined
+  if (!edits.length) return !state
+  if (state?.version !== 1) return false
+  return (['row', 'column'] as const).every(axis => {
+    const changes = edits.filter(edit => edit.axis === axis), actual = state[axis]
+    if (!changes.length) return actual === undefined
+    if (!Array.isArray(actual)) return false
+    const limit = sheetAxisMaximum(axis)
+    let expected = [{ origin: 'original', first: 0, length: limit }]
+    for (const [step, edit] of changes.entries()) {
+      if (!Number.isSafeInteger(edit.start) || edit.start < 0 || !Number.isSafeInteger(edit.count)
+        || edit.count < 1 || edit.start + edit.count > limit) return false
+      expected = transformIdentityRuns(expected, edit, () => `review-${step}`)
+    }
+    // Generated IDs are opaque. Check a one-to-one correspondence including
+    // offsets when a later operation leaves only part of a generated run.
+    const origins = new Map([['original', 'original']]), assigned = new Set(['original'])
+    return expected.length === actual.length && expected.every((run, index) => {
+      const saved = actual[index]
+      if (!saved || typeof saved.origin !== 'string' || !saved.origin || saved.first !== run.first || saved.length !== run.length) return false
+      if (origins.has(run.origin)) return origins.get(run.origin) === saved.origin
+      if (assigned.has(saved.origin)) return false
+      origins.set(run.origin, saved.origin)
+      assigned.add(saved.origin)
+      return true
+    })
+  })
+}
+
 /** Project the original indices into the current bounded axis. Inserted and
  * copied positions have independent identities. */
 export function originalSheetAxisPositions(sheet: SpreadsheetSheet, axis: SheetAxisEdit['axis'], count: number): Map<number, number> {
@@ -49,11 +81,16 @@ export function originalSheetAxisPositions(sheet: SpreadsheetSheet, axis: SheetA
  * can represent the whole grid. Moved portions retain their origin offsets. */
 export function transformSheetAxisIdentities(sheet: SpreadsheetSheet, edit: SheetAxisEdit): void {
   const limit = sheetAxisMaximum(edit.axis)
-  const permutation = sheetAxisEditSegments(edit)
-  if (permutation.length === 1 && permutation[0]?.start === 0 && permutation[0].end === limit - 1 && !permutation[0].offset) return
   const stored = sheet.metadata?.[metadataKey] as SheetAxisIdentityState | undefined
   const state: SheetAxisIdentityState = stored?.version === 1 ? stored : { version: 1 }
   const old = state[edit.axis] ?? [{ origin: 'original', first: 0, length: limit }]
+  const next = transformIdentityRuns(old, edit, () => crypto.randomUUID())
+  if (next !== old) sheet.metadata = { ...sheet.metadata, [metadataKey]: { ...state, [edit.axis]: next } }
+}
+
+function transformIdentityRuns(old: AxisIdentityRun[], edit: SheetAxisEdit, newOrigin: () => string): AxisIdentityRun[] {
+  const limit = sheetAxisMaximum(edit.axis), permutation = sheetAxisEditSegments(edit)
+  if (permutation.length === 1 && permutation[0]?.start === 0 && permutation[0].end === limit - 1 && !permutation[0].offset) return old
   const spans: Array<{ at: number; run: AxisIdentityRun }> = []
   let position = 0
   for (const run of old) {
@@ -79,10 +116,10 @@ export function transformSheetAxisIdentities(sheet: SpreadsheetSheet, edit: Shee
   }
   position = 0
   for (const { at, run } of spans) {
-    if (at > position) append({ origin: crypto.randomUUID(), first: 0, length: at - position })
+    if (at > position) append({ origin: newOrigin(), first: 0, length: at - position })
     append(run)
     position = at + run.length
   }
-  if (position < limit) append({ origin: crypto.randomUUID(), first: 0, length: limit - position })
-  sheet.metadata = { ...sheet.metadata, [metadataKey]: { ...state, [edit.axis]: next } }
+  if (position < limit) append({ origin: newOrigin(), first: 0, length: limit - position })
+  return next
 }

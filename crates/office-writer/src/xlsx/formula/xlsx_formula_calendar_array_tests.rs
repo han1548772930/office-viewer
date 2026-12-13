@@ -149,3 +149,23 @@ fn authored_array_references_the_entire_calculation_result() {
         );
     }
 }
+
+
+#[test]
+fn retained_calendar_spill_source_and_helper_have_separate_spellings() {
+    let mut workbook = array_workbook(true, false);
+    let original = "=SUM(B2#)+N(\"B2#\")";
+    workbook.sheets[0].cells.insert("1:4".into(), json!({
+        "row": 1, "col": 4, "formula": original, "value": 60, "cachedDataType": "number",
+        "metadata": {"chartDependencyFormulaSource": {
+            "version": 1, "formula": original, "date1904": false, "dateResult": false
+        }}
+    }));
+    let source = prepare(&mut workbook, &mut Vec::new()).unwrap().unwrap();
+    let consumer = source.sheets[0].cells.iter().find(|cell| cell.row == 1 && cell.col == 4).unwrap();
+    assert_eq!(consumer.formula_source.as_ref().unwrap()["formula"], original);
+    let emitted = "=SUM(_xlfn.ANCHORARRAY('_ovcal1900_1'!B2))+N(\"B2#\")";
+    assert_eq!(consumer.calculation_formula.as_deref(), Some(emitted));
+    assert_eq!(workbook.sheets[1].cells["1:4"]["formula"], emitted);
+    assert_eq!(workbook.sheets[1].cells["1:4"]["value"].as_f64(), Some(60.0));
+}

@@ -826,7 +826,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         if (host.sameTarget() && task === requestNumber) report(result)
       }
       if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
-        && !imageSource(content) && (mode === 'all' || mode === 'exceptBorders')) void pasteFiles(host, content.files, task, content).catch(failed)
+        && !imageSource(content) && mode === 'all') void pasteFiles(host, content.files, task, content).catch(failed)
       else if (content?.html && /<img\b/i.test(content.html)) void prepareContent(host, content, task).then(apply).catch(failed)
       else void apply(content).catch(failed)
     } catch (error) { failed(error) }

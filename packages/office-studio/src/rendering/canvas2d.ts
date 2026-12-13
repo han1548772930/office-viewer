@@ -5,7 +5,7 @@ import { dashedStrokeLines } from './dashed-stroke'
 import { SHEET_PATTERN_TILE_SIZE, sheetPatternTile } from './pattern-tile.ts'
 
 export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
-  const context = canvas.getContext('2d', { alpha: false })
+  const context = canvas.getContext('2d', { alpha: true })
   if (!context) throw new Error('无法创建 Canvas2D 绘图上下文')
   let scaleX = 1, scaleY = 1, backingRatio = 1
   let backgroundCanvas: HTMLCanvasElement | undefined, backgroundDriver: RenderDriver | undefined

@@ -76,7 +76,7 @@ test('a refused default insertion retains the file dialog and its retry feedback
   expect(f.content.imageRequest.value).toBeUndefined()
 })
 
-test.each(['cancel', 'hide', 'user', 'page', 'permission', 'dispose'] as const)('a late image does not restore a stale UI after %s', async (change, context) => {
+test.for(['cancel', 'hide', 'user', 'page', 'permission', 'dispose'] as const)('a late image does not restore a stale UI after %s', async (change, context) => {
   const f = fixture(context.onTestFinished)
   f.content.chooseImage(); f.content.confirmImage(f.file)
   if (change === 'cancel') f.content.cancelImage()

@@ -1,3 +1,4 @@
+import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, type DocumentNoteDecorationHost } from '../model/document-block-host'
@@ -5,11 +6,10 @@ import { documentDefaultStyle } from '../model/document-default-style'
 import { createRun } from '../model/document-model'
 import { documentStoryParagraphs } from '../model/document-story'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
-import { documentTableDescendantIds } from '../model/document-table-selection'
 import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import type { DocumentNoteKind } from '../notes/document-note-types'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from '../services/section-header-footer'
-import { permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionTarget } from './document-permissions'
+import { addInlineDrawingPermissionTargets, permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionTarget } from './document-permissions'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentRevisionState } from '../model/document-revisions'
@@ -67,7 +67,10 @@ export function documentNoteDecorationPermissionTargets(model: DocumentModel, ho
   const add = (target: DocumentPermissionTarget) => { result.set(`${target.scope}:${target.id}`, target) }
   add({ scope: 'entity', id: documentBlockHostId(host) })
   for (const id of documentSectionIds(model)) add({ scope: 'section', id })
-  for (const id of documentTableDescendantIds(scoped.blocks)) for (const target of permissionTargetsForBlock(scoped, id)) add(target)
+  visitDocumentBlocks(scoped.blocks, block => {
+    for (const target of permissionTargetsForBlock(scoped, block.id)) add(target)
+    addInlineDrawingPermissionTargets(scoped, block, 0, Number.POSITIVE_INFINITY, result)
+  })
   return [...result.values()]
 }
 
@@ -90,7 +93,10 @@ export function documentNotePermissionTargets(model: DocumentModel, kind: Docume
     const legacy = note.content ?? { runs: [createRun(note.text, defaults.text)], paragraphs: documentStoryParagraphs(note.text, defaults.paragraph) }
     const content = migrateDocumentStoryBlocks(cloneModel(legacy), [], host, defaults)
     const scoped = { ...model, blocks: content.blocks!, metadata: { ...model.metadata, documentEditingBlockHost: host, documentEditingSectionId: sectionId } }
-    for (const blockId of documentTableDescendantIds(scoped.blocks)) for (const target of permissionTargetsForBlock(scoped, blockId)) add(target)
+    visitDocumentBlocks(scoped.blocks, block => {
+      for (const target of permissionTargetsForBlock(scoped, block.id)) add(target)
+      addInlineDrawingPermissionTargets(scoped, block, 0, Number.POSITIVE_INFINITY, result)
+    })
     for (const nested of references) if (nested.host?.kind === 'note' && nested.host.noteKind === current.kind && nested.host.noteId === current.id) pending.push({ kind: nested.kind, id: nested.note.id })
   }
   return [...result.values()]

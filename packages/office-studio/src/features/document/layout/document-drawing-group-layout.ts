@@ -38,6 +38,8 @@ export function documentDrawingInstanceKey(line: LayoutLine, glyph: LayoutGlyph)
     line.column, line.tableCellId, !!line.repeatedHeader, line.rowKey, line.fragmentIndex, glyph.offset, glyph.drawingSourceX ?? glyph.x, glyph.drawingSourceY ?? glyph.y])
 }
 
+export { documentDrawingReflowKey, sameDocumentDrawingFlowAddress } from './document-drawing-affinity'
+
 export interface DocumentGroupLayoutInstance {group:DocumentShapeLayoutGroup;line:LayoutLine;glyph:LayoutGlyph;origin:{x:number;y:number};scale:number}
 export function documentLayoutGroupInstances(layout:DocumentLayout,
   lines:readonly LayoutLine[]=[...layout.lines,...(layout.auxiliaryContent??[]).flatMap(content=>content.lines),...(layout.noteDecorations??[]).flatMap(content=>content.lines)],

@@ -3,7 +3,7 @@ import { executeDocumentTableCommand } from '../commands/table-commands'
 import { findDocumentBlock, runText } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { createDocumentTableViewSelection } from '../model/document-table-selection'
-import { documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner, restoreDocumentArchivedTableRow,
+import { assertArchivedRowPictureOwners, documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner, restoreDocumentArchivedTableRow,
   supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { assertDocumentPermission, permissionTargetsForTableRowRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -39,6 +39,7 @@ export function assertDocumentTableRowReviewAllowed(model: DocumentModel, change
 
 export function rejectDocumentTableRowRevisions(model: DocumentModel, rows: readonly DocumentTableRowRevision[],
   ids: ReadonlySet<string>, permission: DocumentPermissionContext) {
+  assertArchivedRowPictureOwners(model, rows)
   let pending = [...rows]
   const removedBlockIds: string[] = []
   // First make archived rows live. Re-anchor earlier archives sharing the

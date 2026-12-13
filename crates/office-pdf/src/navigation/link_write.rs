@@ -509,7 +509,7 @@ pub(crate) fn write_links(
 
 #[cfg(test)]
 mod tests {
-    use lopdf::{self, Dictionary, Document, Object, ObjectId, Stream, dictionary};
+    use lopdf::{self, Document, Object, ObjectId, Stream, dictionary};
 
     use super::{PdfLinkSpec, PdfLinkTargetSpec, write_links};
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};

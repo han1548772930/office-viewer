@@ -40,14 +40,16 @@ export function sheetCellCommentAt<T extends SheetCellCommentPoint>(comments: re
     ?? comments?.find(item => item.row >= range.startRow && item.row <= range.endRow && item.col >= range.startCol && item.col <= range.endCol)
 }
 
-const personBytes = (person: SheetCellThreadPerson) => 150 + peopleBytes.encode(person.displayName).length
+// The native reader reserves fixed metadata and a canonical, braced GUID.
+const messageBytes = 200, mentionBytes = 150
+const personBytes = (person: SheetCellThreadPerson) => 110 + 38 + peopleBytes.encode(person.displayName).length
   + peopleBytes.encode(person.userId ?? '').length + peopleBytes.encode(person.providerId ?? '').length
 
 export function measureSheetCellThread(thread: SheetCellThread): { bytes: number; messages: number } {
   let bytes = 0
   for (const message of sheetThreadMessages(thread)) {
-    bytes += 170 + peopleBytes.encode(message.text).length + personBytes(message.author)
-    for (const mention of message.mentions ?? []) bytes += 140 + personBytes(mention.person)
+    bytes += messageBytes + peopleBytes.encode(message.text).length + personBytes(message.author)
+    for (const mention of message.mentions ?? []) bytes += mentionBytes + personBytes(mention.person)
   }
   return { bytes, messages: 1 + (thread.replies?.length ?? 0) }
 }
@@ -126,13 +128,22 @@ export function normalizeSheetCellThreads(value: unknown): SheetCellThread[] {
 
 /** The native compatibility carrier has joint occupancy with a legacy Note. */
 export function assertWorkbookCellThreadBudget(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[]): void {
+  measureWorkbookCellThreads(sheets)
+}
+
+export function measureWorkbookCellThreads(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[]) {
   let bytes = 0
   const messageIds = new Set<string>(), people = new Map<string, SheetCellThreadPerson>()
   const countPerson = (person: SheetCellThreadPerson) => {
     const prior = people.get(person.id)
     if (prior && !equivalentModelData(prior, person)) throw new TypeError('同一人员 GUID 对应了不同的人员信息。')
-    if (!prior) people.set(person.id, person)
-    bytes += personBytes(person)
+    const size = personBytes(person)
+    if (!prior) {
+      if (people.size >= SHEET_CELL_THREAD_MESSAGE_LIMIT) throw new RangeError('工作簿单元格评论人员数量超出上限。')
+      people.set(person.id, person)
+      bytes += size // one directory entry for the whole workbook
+    }
+    bytes += size // one projected copy per author or mention
   }
   for (const sheet of sheets) {
     if (!sheet.cellThreads?.length) continue
@@ -145,12 +156,13 @@ export function assertWorkbookCellThreadBudget(sheets: readonly Pick<Spreadsheet
       for (const message of sheetThreadMessages(thread)) {
         if (messageIds.has(message.id)) throw new TypeError('工作簿的评论消息 GUID 重复。')
         messageIds.add(message.id); countPerson(message.author)
-        bytes += 170 + peopleBytes.encode(message.text).length
-        for (const mention of message.mentions ?? []) { bytes += 140; countPerson(mention.person) }
+        bytes += messageBytes + peopleBytes.encode(message.text).length
+        for (const mention of message.mentions ?? []) { bytes += mentionBytes; countPerson(mention.person) }
         if (bytes > SHEET_CELL_THREAD_BYTE_LIMIT || messageIds.size > SHEET_CELL_THREAD_MESSAGE_LIMIT) throw new RangeError('工作簿单元格评论超出内容上限。')
       }
     }
   }
+  return { bytes, messages: messageIds.size, people: people.size }
 }
 
 /** A copied discussion is independent, but its people remain the same. */

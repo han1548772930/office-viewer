@@ -68,8 +68,9 @@ afterAll(() => vite.close())
 
 test('Canvas2D uses the effective rounded backing-store scale after resize', () => {
   const transforms = []
-  const fills = []
+  const fills = [], clears = []
   const context = {
+    clearRect(...values) { clears.push(values) },
     setTransform(...values) { transforms.push(values) },
     fillRect(...values) { fills.push(values) },
     save() {},
@@ -80,7 +81,7 @@ test('Canvas2D uses the effective rounded backing-store scale after resize', () 
     height: 150,
     getContext(kind, options) {
       assert.equal(kind, '2d')
-      assert.deepEqual(options, { alpha: false })
+      assert.deepEqual(options, { alpha: true })
       return context
     },
   }
@@ -91,7 +92,8 @@ test('Canvas2D uses the effective rounded backing-store scale after resize', () 
   assert.equal(canvas.height, 60)
   driver.render({ width: 100.25, height: 40.25, background: '#eee', commands: [] })
 
-  assert.deepEqual(transforms, [[150 / 100.25, 0, 0, 60 / 40.25, 0, 0]])
+  assert.deepEqual(clears, [[0, 0, 150, 60]])
+  assert.deepEqual(transforms, [[1, 0, 0, 1, 0, 0], [150 / 100.25, 0, 0, 60 / 40.25, 0, 0]])
   assert.deepEqual(fills, [[0, 0, 100.25, 40.25]])
   driver.dispose()
   assert.equal(canvas.width, 1)
@@ -101,7 +103,7 @@ test('Canvas2D uses the effective rounded backing-store scale after resize', () 
 test('Canvas2D retains cell drawing across moving overlays and invalidates on owner, DPR, background and fonts', () => {
   const created = [], fontListeners = new Set(), draws = []
   const context = canvas => ({
-    setTransform() {}, fillRect() {}, save() {}, restore() {},
+    setTransform() {}, clearRect() {}, fillRect() {}, save() {}, restore() {},
     drawImage(source) { draws.push([canvas, source]) },
   })
   globalThis.document = {
@@ -157,22 +159,27 @@ test('WebGPU retains cells in a GPU attachment while moving charts only uploads 
   })
   const textures = [], writes = [], passes = [], fontListeners = new Set()
   let screenFrames = 0, imageUploads = 0, cellReads = 0
+  const clearValues = [], uploads = [], blends = [], bound = []
   const pipeline = { getBindGroupLayout() { return {} } }
   const device = {
     limits: { maxTextureDimension2D: 4096 }, lost: new Promise(() => {}),
-    createShaderModule() { return {} }, async createRenderPipelineAsync() { return pipeline },
-    createSampler() { return {} }, createBindGroup() { return {} }, addEventListener() {}, destroy() {},
+    createShaderModule() { return {} }, async createRenderPipelineAsync(options) { blends.push(options.fragment.targets[0].blend); return pipeline },
+    createSampler() { return {} }, createBindGroup(options) { return options.entries[0].resource.texture }, addEventListener() {}, destroy() {},
     createTexture(options) {
       const texture = { options, destroyed: false, createView() { return { texture } }, destroy() { texture.destroyed = true } }
       textures.push(texture); return texture
     },
     createBuffer() { return { destroy() {} } },
-    queue: { writeTexture() {}, copyExternalImageToTexture() { imageUploads++ },
-      writeBuffer(_buffer, _offset, data) { writes.push(data.byteLength) }, submit() {} },
+    queue: { writeTexture() {}, copyExternalImageToTexture(_, destination) { uploads.push(destination.premultipliedAlpha); imageUploads++ },
+      writeBuffer(_buffer, _offset, data) { writes.push(data.byteLength) }, submit() {
+        assert.ok(bound.every(texture => !texture.destroyed), 'all referenced versions survive until queue submission')
+        bound.length = 0
+      } },
     createCommandEncoder() {
       return { finish() { return {} }, beginRenderPass(options) {
         passes.push(options.colorAttachments[0].view)
-        return { setPipeline() {}, setVertexBuffer() {}, setScissorRect() {}, setBindGroup() {}, draw() {}, end() {} }
+        clearValues.push(options.colorAttachments[0].clearValue)
+        return { setPipeline() {}, setVertexBuffer() {}, setScissorRect() {}, setBindGroup(_, texture) { bound.push(texture) }, draw() {}, end() {} }
       } }
     },
   }
@@ -213,6 +220,15 @@ test('WebGPU retains cells in a GPU attachment while moving charts only uploads 
     render(22); assert.ok(cellReads > afterResize)
     assert.equal(textures.filter(texture => texture.options.label === 'office-retained-cells').length, afterResizeTextureCount,
       'a font change repaints cells in the existing attachment')
+    driver.render({ width: 600.25, height: 400.25, background: 'rgba(255,0,0,0.5)', retainedBackground, commands: cells })
+    assert.deepEqual(clearValues.slice(-2), [{ r: 0.5, g: 0, b: 0, a: 0.5 }, { r: 0, g: 0, b: 0, a: 0 }])
+    assert.deepEqual(uploads, [true])
+    assert.equal(blends[0].color.srcFactor, 'one')
+    assert.equal(blends[0].color.dstFactor, 'one-minus-src-alpha')
+    driver.render({ width: 600.25, height: 400.25, commands: [1, 2, 3].map(sourceVersion =>
+      ({ kind: 'image', source, sourceVersion, x: sourceVersion * 30, y: 10, width: 30, height: 30 })) })
+    const rasters = textures.filter(texture => texture.options.label === 'office-raster-texture')
+    assert.deepEqual(rasters.map(texture => texture.destroyed), [true, true, false])
   } finally { driver.dispose() }
   assert.equal(fontListeners.size, 0)
   assert.ok(textures.every(texture => texture.destroyed))

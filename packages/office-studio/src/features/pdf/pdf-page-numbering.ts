@@ -55,7 +55,7 @@ export function selectPdfPageNumberIds(target: PdfPageNumberTarget, scope: PdfPa
   return pdfPrintPages(target.pages, { scope, currentPageId: target.currentPageId, pageRanges: ranges }).map(page => page.id)
 }
 
-function validateSettings(settings: PdfPageNumberSettings, count: number): void {
+export function validatePdfPageNumberSettings(settings: PdfPageNumberSettings, count: number): void {
   if (!settings || !Number.isSafeInteger(settings.start) || settings.start < 1
     || !Number.isSafeInteger(settings.start + (count - 1)) || !positions.includes(settings.position)
     || !formats.includes(settings.format) || !Number.isFinite(settings.fontSize) || settings.fontSize < 1 || settings.fontSize > 288) {
@@ -103,7 +103,7 @@ export function changePdfPageNumbers(pages: readonly PdfPage[], change: PdfPageN
   nativeObjectsBySource: ReadonlyMap<number, readonly NativePdfContentObject[]>): readonly PdfPage[] {
   if (!change || change.type !== 'apply' && change.type !== 'remove') throw new TypeError('PDF 页码操作无效。')
   const selected = selectedPages(pages, change.pageIds)
-  if (change.type === 'apply') validateSettings(change.settings, selected.length)
+  if (change.type === 'apply') validatePdfPageNumberSettings(change.settings, selected.length)
   const updated = new Map<string, PdfPage>()
   for (const [index, page] of selected.entries()) {
     const objects = storedContentObjects(page, page.sourceIndex === null ? [] : nativeObjectsBySource.get(page.sourceIndex) ?? [])

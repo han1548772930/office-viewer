@@ -1,6 +1,6 @@
 import { shallowReactive, type Component } from 'vue'
 import { assertOfficeDataSourceService } from './office-data-source-services.ts'
-import { assertOfficePlatformService } from './office-platform-services.ts'
+import { assertOfficePlatformService, OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import type { Disposable } from './events'
 import type { OfficeStudio, OfficeCommandHandler } from './office-studio'
 import { workbenchMenuRegistryFor, type WorkbenchUiPart } from '../platform/ribbon/workbench-menu-registry'
@@ -82,6 +82,8 @@ export class OfficePluginRegistry {
   readonly errors: unknown[] = []
   private readonly plugins = new Map<string, Installed>()
   private readonly services = shallowReactive(new Map<OfficeServiceKey, readonly Service[]>())
+  private readonly inherited = shallowReactive(new Map<OfficeServiceKey, Service>())
+  private readonly transportLinks: Disposable[] = []
   private readonly serviceObservers = new Map<OfficeServiceKey, Set<() => void>>()
   private disposed = false
   private readonly studio: OfficeStudio
@@ -89,16 +91,38 @@ export class OfficePluginRegistry {
     this.studio = studio
   }
   private alive(): void { if (this.disposed || this.studio.isDisposed) throw new Error('插件实例已释放。') }
+  private effectiveService(key: OfficeServiceKey): Service | undefined {
+    return this.services.get(key)?.at(-1) ?? this.inherited.get(key)
+  }
+  /** Only raw transport factories cross independent document boundaries. A
+   * child's own stack wins even when a parent plugin is replaced or unloaded. */
+  inheritTransports(parent: OfficePluginRegistry): void {
+    this.alive(); parent.alive()
+    if (this === parent || this.transportLinks.length) throw new Error('嵌入工作台的传输服务已绑定。')
+    for (const key of [OFFICE_PLATFORM_SERVICES.parser, OFFICE_PLATFORM_SERVICES.writer,
+      OFFICE_PLATFORM_SERVICES.computeWorker, OFFICE_PLATFORM_SERVICES.auxiliaryWorker]) {
+      const sync = () => {
+        if (this.disposed || this.studio.isDisposed) return
+        const previous = this.serviceOwner(key)
+        const entry = parent.disposed || parent.studio.isDisposed ? undefined : parent.effectiveService(key)
+        if (entry) this.inherited.set(key, entry)
+        else this.inherited.delete(key)
+        if (previous !== this.serviceOwner(key)) this.notifyService(key)
+      }
+      this.transportLinks.push(parent.onServiceChanged(key, sync))
+      sync()
+    }
+  }
   findService<T>(key: OfficeServiceKey<T>): T | undefined {
-    this.alive(); return this.services.get(key)?.at(-1)?.value as T | undefined
+    this.alive(); return this.effectiveService(key)?.value as T | undefined
   }
   getService<T>(key: OfficeServiceKey<T>): T {
-    this.alive(); const entry = this.services.get(key)?.at(-1)
+    this.alive(); const entry = this.effectiveService(key)
     if (!entry) throw new Error(`服务未注册：${String(key)}`)
     return entry.value as T
   }
   /** Identity changes even if two plugin owners supply the same factory. */
-  serviceOwner(key: OfficeServiceKey): symbol | undefined { return this.services.get(key)?.at(-1)?.owner }
+  serviceOwner(key: OfficeServiceKey): symbol | undefined { return this.effectiveService(key)?.owner }
   onServiceChanged(key: OfficeServiceKey, listener: () => void): Disposable {
     this.alive()
     const listeners = this.serviceObservers.get(key) ?? new Set<() => void>()
@@ -184,8 +208,9 @@ export class OfficePluginRegistry {
   dispose(): void {
     if (this.disposed) return; this.disposed = true
     for (const [id, state] of [...this.plugins].reverse()) this.release(id, state)
-    const keys = [...this.services.keys()]
-    this.services.clear()
+    for (const link of this.transportLinks.splice(0)) link.dispose()
+    const keys = new Set([...this.services.keys(), ...this.inherited.keys()])
+    this.services.clear(); this.inherited.clear()
     for (const key of keys) this.notifyService(key)
     this.serviceObservers.clear()
   }

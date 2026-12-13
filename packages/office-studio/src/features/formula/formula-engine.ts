@@ -1,5 +1,5 @@
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
-import { resolveFormulaExternalSheet } from './formula-external-sources.ts'
+import { bindCachedIndirect, cachedSheetDirectory, resolveCapturedSheet, resolveFormulaExternalName, resolveFormulaExternalSheet } from './formula-external-sources.ts'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { createCell } from '../../domain/model.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
@@ -62,6 +62,7 @@ interface FormulaArgumentObservation {
   values: Map<number, RuntimeValue>
   bindings: Map<number, string>
 }
+const cachedIndirectStack = new WeakMap<FormulaValueResolver, Set<string>>()
 const argumentObservations = new WeakMap<FormulaValueResolver, FormulaArgumentObservation>()
 
 const ERROR_CODES = new Set(['#DIV/0!', '#N/A', '#NAME?', '#NULL!', '#NUM!', '#REF!', '#VALUE!', '#CIRCULAR!', '#SPILL!', '#CALC!', '#GETTING_DATA'])
@@ -279,7 +280,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       if (!source || source.cell.value === null || source.cell.value === undefined) return
       initialCached.add(key)
       const footprint = readFormulaSpill(source.cell)
-      if (footprint) initialSpills.set(key, { sheet: source.sheet,
+      if (footprint && source.cell.metadata?.formulaSpillBlocked !== source.cell.formula) initialSpills.set(key, { sheet: source.sheet,
         address: { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, footprint })
     },
     completed: (keys, iterations, converged) => {
@@ -312,7 +313,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       initialCached.add(key)
       if (formulaReadCellAllowed(sheet, cell.row, cell.col, options)) memo.set(key, rawCellValue(cell))
       const footprint = readFormulaSpill(cell)
-      if (footprint && cell.row + footprint.rows <= 1_048_576 && cell.col + footprint.columns <= 16_384) initialSpills.set(key, { sheet, address, footprint })
+      if (footprint && cell.metadata?.formulaSpillBlocked !== cell.formula && cell.row + footprint.rows <= 1_048_576 && cell.col + footprint.columns <= 16_384) initialSpills.set(key, { sheet, address, footprint })
     }
     if (!initialCached.has(key) && !isNativeFixedArrayFormula(cell) && (isNativeDynamicArrayFormula(cell)
       || maySpillFormula(cell.formula, workbook, sheet, names, { row: cell.row, column: cell.col }))) {
@@ -895,6 +896,13 @@ export function evaluateFormulaReference(formula: string, workbook: WorkbookMode
 export function formulaValueToDisplay(value: FormulaValue): string { return displayFormulaValue(value) }
 export function formulaErrorCode(error: FormulaErrorValue): string { return error.code }
 
+// Bound work across sibling calls as well as the normal recursion depth.
+// Weak ownership isolates simultaneous Worker and foreground evaluations.
+// Resolving a delayed edge can produce a closure used later by MAP, a LET
+// alias or another LAMBDA. Charge the actual invocation in all of those paths.
+const recursiveExternalClosures = new WeakSet<RangeValue>()
+const externalLambdaWork = new WeakMap<FormulaValueResolver, { remaining: number; definitions: Map<string, FormulaNode> }>()
+
 function evaluateNode(
   node: FormulaNode,
   currentSheet: SpreadsheetSheet,
@@ -924,7 +932,10 @@ function evaluateNode(
     }
     case 'unary': {
       const input = evaluate(node.operand)
-      if (node.operator === '@') return implicitIntersection(input, resolveCell, formulaCell)
+      if (node.operator === '@') {
+        const cached = 'externalIntersection' in node && node.externalIntersection === true
+        return implicitIntersection(input, resolveCell, cached ? undefined : formulaCell, cached)
+      }
       return runtimeFunctionResult(broadcastFormulaMatrices([runtimeMatrix(input, resolveCell)], ([value]) => {
         const number = numericCoercion(value!)
         return isFormulaError(number) ? number : finiteResult(node.operator === '-' ? -number : number)
@@ -954,16 +965,42 @@ function evaluateNode(
     case 'function': {
       const id = boundFormulaSheetId(node)
       const context = id && id !== currentSheet.id ? workbook.sheets.find(candidate => candidate.id === id) : currentSheet
-      return context ? evaluateFunction(node.name, node.arguments, context, resolveCell, workbook, sheetsByName, formulaCell, evaluationTime, aliases, lexical, depth + 1)
-        : formulaError('#REF!')
+      const external = 'externalCache' in node && node.externalCache === true
+      if (!context) return formulaError('#REF!')
+      const root = external && !externalLambdaWork.has(resolveCell)
+      if (root) externalLambdaWork.set(resolveCell, { remaining: 65_536, definitions: new Map() })
+      try {
+        return evaluateFunction(node.name, node.arguments, context, resolveCell, workbook, sheetsByName, formulaCell, evaluationTime, aliases,
+          external && !('externalLocals' in node && node.externalLocals === true) ? new Map() : lexical, depth + 1, external,
+          external && 'externalScope' in node && typeof node.externalScope === 'string' ? node.externalScope : undefined)
+      } finally {
+        if (root) externalLambdaWork.delete(resolveCell)
+      }
     }
-    case 'name': return !node.sheetName && lexical.has(node.name.toUpperCase()) ? lexical.get(node.name.toUpperCase())! : formulaError('#NAME?')
+    case 'name': {
+      if ('externalLambda' in node && node.externalLambda === true && node.sheetName) {
+        const definitions = externalLambdaWork.get(resolveCell)?.definitions
+        const key = JSON.stringify([node.sheetName, node.name])
+        const target = definitions?.get(key) ?? resolveFormulaExternalName(workbook, node.sheetName, node.name)
+        definitions?.set(key, target)
+        // A LET, alias or conditional can return a closure as well. Evaluate
+        // it under its declaration's scope before accepting a recursive call.
+        const result = evaluateNode(target, currentSheet, resolveCell, workbook, sheetsByName,
+          undefined, evaluationTime, aliases, new Map(), depth + 1)
+        if (isFormulaError(result)) return result
+        if (!isRangeValue(result) || !lambdaValues.has(result)) return formulaError('#REF!')
+        recursiveExternalClosures.add(result)
+        return result
+      }
+      return !node.sheetName && lexical.has(node.name.toUpperCase()) ? lexical.get(node.name.toUpperCase())! : formulaError('#NAME?')
+    }
     case 'array': {
       if (node.rows.length * node.rows[0]!.length > MAX_FORMULA_ARRAY_CELLS) return formulaError('#NUM!')
       return runtimeFunctionResult(formulaArray(node.rows.length, node.rows[0]!.length, node.rows.flatMap(row => row.map(child => normalizeResult(evaluate(child), resolveCell)))))
     }
     case 'invocation': {
       const callee = evaluate(node.callee)
+      if (isFormulaError(callee) && node.callee.kind === 'name' && 'externalLambda' in node.callee && node.callee.externalLambda === true) return callee
       const values = node.arguments.map(argument => evaluateBindingValue(argument, currentSheet, resolveCell, workbook,
         sheetsByName, formulaCell, evaluationTime, aliases, lexical, depth + 1))
       return invokeLambda(callee, values, currentSheet, resolveCell, workbook, sheetsByName, formulaCell, evaluationTime, aliases, depth + 1)
@@ -1030,6 +1067,8 @@ function evaluateFunction(
   aliases?: FormulaImportAliases,
   lexical: FormulaLexicalScope = new Map(),
   depth = 0,
+  externalCache = false,
+  externalScope?: string,
 ): RuntimeValue {
   if (depth > 256) return formulaError('#NUM!')
   const observed = argumentObservations.get(resolve)
@@ -1048,7 +1087,7 @@ function evaluateFunction(
     || argument.kind === 'binary' && argument.operator === ':' || argument.kind === 'function' && ['INDEX', 'INDIRECT', 'OFFSET', 'ANCHORARRAY'].includes(argument.name)
     ? (() => { if (!arrayMemo.has(argument)) arrayMemo.set(argument, evaluateReferenceOperand(argument, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1)); return observeArgument(argument, arrayMemo.get(argument)!) })()
     : evaluateArgument(argument)
-  const custom = !lexical.has(name) ? resolve.customFunctions?.find(entry => entry.name === name) : undefined
+  const custom = !externalCache && !lexical.has(name) ? resolve.customFunctions?.find(entry => entry.name === name) : undefined
   if (custom && resolve.customKernel) {
     const values = args.map(argument => exportCustomArgument(evaluateArrayArgument(argument), resolve))
     return runtimeFunctionResult(resolve.customKernel({ functionId: custom.id, name, sheetId: sheet.id,
@@ -1076,13 +1115,16 @@ function evaluateFunction(
         const scope = new Map(lexical), children: FormulaNode[] = []
         for (let index = 0; index < args.length; index++) {
           const matrix = matrices.get(index), token = `_BROADCAST_ARG${index}`
-          if (matrix) scope.set(token, (matrix.rows !== 1 && row >= matrix.rows || matrix.columns !== 1 && column >= matrix.columns) ? formulaError('#N/A')
-            : matrix.at(matrix.rows === 1 ? 0 : row, matrix.columns === 1 ? 0 : column))
+          if (matrix) {
+            const item = (matrix.rows !== 1 && row >= matrix.rows || matrix.columns !== 1 && column >= matrix.columns) ? formulaError('#N/A')
+              : matrix.at(matrix.rows === 1 ? 0 : row, matrix.columns === 1 ? 0 : column)
+            scope.set(token, name === 'COUNTIF' && index === 1 && matrix.referenced && item === null ? 0 : item)
+          }
           else { if (!inputs.has(index)) inputs.set(index, evaluateArrayArgument(args[index]!)); scope.set(token, inputs.get(index)!) }
           children.push({ kind: 'name', name: token })
         }
         try {
-          const value = evaluateFunction(name, children, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1)
+          const value = evaluateFunction(name, children, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1, externalCache, externalScope)
           const presentation = runtimeMatrix(value, resolve).presentationAt?.(0, 0)
           if (presentation) presentations[output.length] = presentation
           output.push(normalizeResult(value, resolve))
@@ -1118,6 +1160,10 @@ function evaluateFunction(
   }
   const namedLambda = lexical.get(name)
   if (namedLambda) return invokeLambda(namedLambda, args.map(evaluateArrayArgument), sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1)
+  if (name === 'MATCH' || name === 'VLOOKUP' || name === 'HLOOKUP') {
+    const values = args.map(evaluateArrayArgument)
+    return name === 'MATCH' ? evaluateMatch(values, resolve) : evaluateTableLookup(values, resolve, name === 'VLOOKUP')
+  }
   if (name === 'CUBE') {
     if (args.length < 1 || args.length > 255) return formulaError('#N/A')
     const values = args.map(evaluateArrayArgument), error = values.find(isFormulaError)
@@ -1154,7 +1200,7 @@ function evaluateFunction(
     sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1), (aggregator, values) => {
       const scope = new Map(lexical), arguments_: FormulaNode[] = []
       for (let index = 0; index < values.length; index++) { const name = `_ARG${index}`; scope.set(name, values[index]!); arguments_.push({ kind: 'name', name }) }
-      return evaluateFunction(aggregator, arguments_, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1)
+      return evaluateFunction(aggregator, arguments_, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1, externalCache, externalScope)
     })
   if (['COMPARE', 'DIVIDED', 'MINUS', 'MULTIPLY', 'PLUS'].includes(name)) {
     if (args.length !== 2) return formulaError('#N/A')
@@ -1181,17 +1227,28 @@ function evaluateFunction(
     const a1 = typeof mode === 'string' ? /^(?:TRUE|FALSE)$/i.test(mode) ? mode.toUpperCase() === 'TRUE'
       : Number.isFinite(Number(mode)) ? Number(mode) !== 0 : formulaError('#VALUE!') : booleanCoercion(mode)
     if (isFormulaError(a1)) return a1
-    const refText = remapDynamicFormulaReference(scalarToText(text).trim(), aliases, a1)
+    const raw = scalarToText(text).trim()
+    const refText = externalCache ? raw : remapDynamicFormulaReference(raw, aliases, a1)
     if (!refText || refText.startsWith('=')) return formulaError('#REF!')
+    if (externalCache && !externalScope) return formulaError('#REF!')
+    const active = externalScope ? cachedIndirectStack.get(resolve) ?? new Set<string>() : undefined
+    const key = active ? JSON.stringify([externalScope, a1, refText]) : ''
+    if (active?.has(key)) return formulaError('#CIRCULAR!')
+    if (active) { active.add(key); cachedIndirectStack.set(resolve, active) }
     try {
-      const parsed = parseDynamicFormulaReference(refText, a1, formulaCell)
+      // A cached name has no source cell for relative R1C1 offsets.
+      const parsed = parseDynamicFormulaReference(refText, a1, externalScope ? undefined : formulaCell)
       if (parsed.kind === 'error') return formulaError(parsed.code)
-      const bound = bindFormulaReferences(parsed, workbook, sheet, indexFormulaDefinedNames(workbook), formulaCell)
+      const bound = externalScope ? bindCachedIndirect(workbook, externalScope, parsed)
+        : bindFormulaReferences(parsed, workbook, sheet, indexFormulaDefinedNames(workbook), formulaCell)
       const result = evaluateReferenceOperand(bound, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1)
       return isFormulaError(result) && (result.code === '#VALUE!' || result.code === '#NAME?') ? formulaError('#REF!') : result
     } catch (error) {
       toFormulaError(error) // Propagate pending kernels, cycle retries and cancellation.
       return formulaError('#REF!')
+    } finally {
+      active?.delete(key)
+      if (active?.size === 0) cachedIndirectStack.delete(resolve)
     }
   }
   if (name === 'OFFSET') {
@@ -1927,14 +1984,23 @@ function evaluateFunction(
     return formulaError('#N/A')
   }
 
-  if (name === 'SHEETS') return args.length === 0 ? workbook.sheets.length : formulaError('#N/A')
-  if (name === 'SHEET') {
-    if (args.length > 1) return formulaError('#N/A')
-    if (args.length === 0) return workbook.sheets.findIndex(candidate => candidate.id === sheet.id) + 1
+  if (name === 'SHEET' || name === 'SHEETS') {
+    if (args.length > (name === 'SHEET' ? 1 : 0)) return formulaError('#N/A')
+    const directory = externalCache ? cachedSheetDirectory(workbook, externalScope) : undefined
+    if (externalCache && !directory) return formulaError('#REF!')
+    if (name === 'SHEETS') return directory?.count ?? workbook.sheets.length
+    if (!args.length) {
+      const index = directory?.owner ?? workbook.sheets.findIndex(candidate => candidate.id === sheet.id)
+      return index < 0 ? formulaError('#REF!') : index + 1
+    }
     const value = evaluateArrayArgument(args[0]!)
     if (isFormulaError(value)) return value
-    if (isRangeValue(value)) return workbook.sheets.findIndex(candidate => candidate.id === value.sheet.id) + 1
-    const index = workbook.sheets.findIndex(candidate => candidate.name.toLocaleLowerCase() === String(value).toLocaleLowerCase())
+    if (isRangeValue(value)) {
+      if (formulaCalculatedArray(value.sheet) || lambdaValues.has(value)) return formulaError('#N/A')
+      const index = directory?.referenceIndex(value.sheet) ?? workbook.sheets.findIndex(candidate => candidate.id === value.sheet.id)
+      return index < 0 ? formulaError('#REF!') : index + 1
+    }
+    const index = directory?.indexOf(String(value)) ?? workbook.sheets.findIndex(candidate => candidate.name.toLocaleLowerCase() === String(value).toLocaleLowerCase())
     return index < 0 ? formulaError('#N/A') : index + 1
   }
 
@@ -2093,9 +2159,6 @@ function evaluateFunction(
     return ['LEFT', 'RIGHT', 'MID', 'WEEKDAY', 'VALUE', 'LEN', 'UPPER', 'LOWER', 'TRIM'].includes(name) ? singleRangeValue(value, resolve) : value
   })
   if (name === 'COUNTBLANK' || name === 'COUNTA') return evaluateCountValue(name, evaluated, args, resolve)
-  if (name === 'MATCH') return evaluateMatch(evaluated, args.length, resolve)
-  if (name === 'VLOOKUP') return evaluateVlookup(evaluated, args.length, resolve)
-  if (name === 'HLOOKUP') return evaluateHlookup(evaluated, args.length, resolve)
   if (name === 'ROWS' || name === 'COLUMNS') return evaluateDimension(name, evaluated)
   if (name === 'PMT' || name === 'PV' || name === 'FV' || name === 'NPER' || name === 'RATE' || name === 'IPMT' || name === 'PPMT') return evaluateFinancialValue(name, evaluated)
   if (name === 'FVSCHEDULE') return evaluateFutureValueSchedule(evaluated, sheet, resolve)
@@ -2555,6 +2618,7 @@ function evaluateFunction(
     if (lengthArg < 1 || count < 0) return formulaError('#VALUE!')
     return text.slice(lengthArg - 1, lengthArg - 1 + count)
   }
+  if (externalCache) return formulaError('#NAME?')
   const defined = resolveFormulaDefinedName(indexFormulaDefinedNames(workbook), name, sheet.id)
   if (defined?.expression !== undefined) {
     const owner = defined.owner ? workbook.sheets.find(candidate => candidate.id === defined.owner) ?? sheet : sheet
@@ -2605,94 +2669,111 @@ function indexReference(values: RuntimeValue[], argumentCount: number): RangeVal
 }
 
 
-function evaluateMatch(values: RuntimeValue[], argumentCount: number, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): FormulaValue {
-  if (argumentCount < 2 || argumentCount > 3 || !isRangeValue(values[1]!)) return formulaError('#VALUE!')
-  const lookup = scalarValue(values[0]!)
-  const matchType = argumentCount === 3 ? numericCoercion(values[2]!) : 1
-  if (isFormulaError(lookup)) return lookup
-  if (isFormulaError(matchType)) return matchType
-  if (![-1, 0, 1].includes(matchType)) return formulaError('#VALUE!')
-  const range = values[1] as RangeValue
-  const minRow = Math.min(range.reference.start.row, range.reference.end.row)
-  const maxRow = Math.max(range.reference.start.row, range.reference.end.row)
-  const minColumn = Math.min(range.reference.start.column, range.reference.end.column)
-  const maxColumn = Math.max(range.reference.start.column, range.reference.end.column)
-  if (maxRow > minRow && maxColumn > minColumn) return formulaError('#N/A')
-  const length = Math.max(maxRow - minRow + 1, maxColumn - minColumn + 1)
-  let best = -1
-  for (let index = 0; index < length; index += 1) {
-    const row = maxRow === minRow ? minRow : minRow + index
-    const column = maxColumn === minColumn ? minColumn : minColumn + index
-    const cell = range.sheet.cells[cellKey(row, column)]
-    const value = cell ? resolve(range.sheet, row, column) : null
-    if (isFormulaError(value)) { if (matchType === 0) return value; continue }
-    const ordering = compare(value, lookup, '=') ? 0 : compare(value, lookup, '<') ? -1 : 1
-    if (matchType === 0 && ordering === 0) return index + 1
-    if (matchType === 1 && ordering <= 0) best = index
-    if (matchType === -1 && ordering >= 0 && best < 0) best = index
-  }
-  return best >= 0 ? best + 1 : formulaError('#N/A')
+function evaluateMatch(values: RuntimeValue[], resolve: FormulaValueResolver): RuntimeValue {
+  if (values.length < 2 || values.length > 3) return formulaError('#VALUE!')
+  if (isFormulaError(values[0])) return values[0]
+  if (isFormulaError(values[1])) return formulaError('#REF!')
+  if (!isRangeValue(values[1]!)) return formulaError('#VALUE!')
+  const vector = runtimeMatrix(values[1]!, resolve)
+  if (vector.rows > 1 && vector.columns > 1) return formulaError('#N/A')
+  const mode = values.length === 3 ? runtimeMatrix(values[2]!, resolve).at(0, 0) : 1
+  if (isFormulaError(mode)) return formulaError('#N/A')
+  if (typeof mode === 'string') return formulaError('#VALUE!')
+  const matchType = Number(mode) > 0 ? 1 : Number(mode)
+  if (matchType !== 0 && matchType !== 1 && matchType !== -1) return formulaError('#VALUE!')
+  const length = Math.max(vector.rows, vector.columns)
+  return runtimeFunctionResult(broadcastFormulaMatrices([runtimeMatrix(values[0]!, resolve)], ([item]) => {
+    const lookup = item ?? 0
+    if (isFormulaError(lookup)) return lookup
+    let best = -1, distance = Infinity
+    for (let index = 0; index < length; index++) {
+      const value = vector.rows === 1 ? vector.at(0, index) : vector.at(index, 0)
+      if (isFormulaError(value) || value === null || typeof value !== typeof lookup) continue
+      if (compare(value, lookup, '=')) return index + 1
+      if (!matchType || !compare(value, lookup, matchType === 1 ? '<' : '>')) continue
+      const delta = Math.abs(Number(value) - Number(lookup))
+      if (best < 0 || delta <= distance) { best = index; distance = delta }
+    }
+    return best >= 0 ? best + 1 : formulaError('#N/A')
+  }))
 }
 
-function evaluateVlookup(values: RuntimeValue[], argumentCount: number, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): FormulaValue {
-  if ((argumentCount !== 3 && argumentCount !== 4) || !isRangeValue(values[1]!)) return formulaError('#VALUE!')
-  const lookup = scalarValue(values[0]!)
-  const columnNumber = numericCoercion(values[2]!)
-  const approximate = argumentCount === 3 ? true : booleanCoercion(values[3]!)
-  if (isFormulaError(lookup)) return lookup
-  if (isFormulaError(columnNumber)) return columnNumber
-  if (isFormulaError(approximate)) return approximate
-  if (!Number.isInteger(columnNumber) || columnNumber < 1) return formulaError('#VALUE!')
-  const range = values[1] as RangeValue
-  const minRow = Math.min(range.reference.start.row, range.reference.end.row)
-  const maxRow = Math.max(range.reference.start.row, range.reference.end.row)
-  const minColumn = Math.min(range.reference.start.column, range.reference.end.column)
-  const maxColumn = Math.max(range.reference.start.column, range.reference.end.column)
-  const width = maxColumn - minColumn + 1
-  if (columnNumber > width) return formulaError('#REF!')
-  let bestRow = -1
-  for (let row = minRow; row <= maxRow; row += 1) {
-    const first = range.sheet.cells[cellKey(row, minColumn)]
-    const value = first ? resolve(range.sheet, row, minColumn) : null
-    if (isFormulaError(value)) { if (!approximate) return value; continue }
-    if (compare(value, lookup, '=')) { bestRow = row; break }
-    if (approximate && compare(value, lookup, '<')) bestRow = row
-    else if (approximate && compare(value, lookup, '>')) break
+function evaluateTableLookup(values: RuntimeValue[], resolve: FormulaValueResolver, vertical: boolean): RuntimeValue {
+  if (values.length !== 3 && values.length !== 4) return formulaError('#VALUE!')
+  if (isFormulaError(values[0])) return values[0]
+  if (isFormulaError(values[1])) return vertical ? values[1] : formulaError('#REF!')
+  if (!isRangeValue(values[1]!)) return formulaError(vertical ? '#VALUE!' : '#N/A')
+  if (isFormulaError(values[2])) return values[2]
+  if (isFormulaError(values[3])) return vertical ? values[3] : formulaError('#N/A')
+  const keys = runtimeMatrix(values[0]!, resolve), table = runtimeMatrix(values[1]!, resolve)
+  const indices = runtimeMatrix(values[2]!, resolve), modes = runtimeMatrix(values.length === 4 ? values[3]! : true, resolve)
+  const length = vertical ? table.rows : table.columns, width = vertical ? table.columns : table.rows
+  const at = (index: number, offset: number) => vertical ? table.at(index, offset) : table.at(offset, index)
+  // Approximate lookup searches the original order within the key's type
+  // partition, not a sorted copy. Keep only offsets into the lazy table.
+  let positions: { text: number[]; numeric: number[] } | undefined
+  const search = (key: FormulaValue, approximate: boolean): number | FormulaErrorValue => {
+    if (!approximate) {
+      const lookup = vertical && key === null ? 0 : key
+      for (let index = 0; index < length; index++) {
+        const value = at(index, 0)
+        if (isFormulaError(value)) return value
+        if (typeof value === typeof lookup && compare(value, lookup, '=')) return index
+      }
+      return formulaError('#N/A')
+    }
+    if (!positions) {
+      positions = { text: [], numeric: [] }
+      for (let index = 0; index < length; index++) {
+        const value = at(index, 0)
+        if (value !== null && !isFormulaError(value)) (typeof value === 'string' ? positions.text : positions.numeric).push(index)
+      }
+    }
+    const offsets = typeof key === 'string' ? positions.text : positions.numeric
+    const numeric = Number(key)
+    let low = 0, high = offsets.length - 1
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2), offset = offsets[middle]!, value = at(offset, 0)
+      const order = Number.isNaN(numeric) ? String(value).toLocaleLowerCase().localeCompare(String(key).toLocaleLowerCase())
+        : Number(value) - numeric
+      if (order === 0) return offset
+      if (order < 0) low = middle + 1
+      else high = middle - 1
+    }
+    return offsets[high] ?? formulaError('#N/A')
   }
-  if (bestRow < 0) return formulaError('#N/A')
-  const resultCell = range.sheet.cells[cellKey(bestRow, minColumn + columnNumber - 1)]
-  return resultCell ? resolve(range.sheet, bestRow, minColumn + columnNumber - 1) : null
-}
-
-function evaluateHlookup(values: RuntimeValue[], argumentCount: number, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): FormulaValue {
-  if ((argumentCount !== 3 && argumentCount !== 4) || !isRangeValue(values[1]!)) return formulaError('#VALUE!')
-  const lookup = scalarValue(values[0]!)
-  const rowNumber = numericCoercion(values[2]!)
-  const approximate = argumentCount === 3 ? true : booleanCoercion(values[3]!)
-  if (isFormulaError(lookup)) return lookup
-  if (isFormulaError(rowNumber)) return rowNumber
-  if (isFormulaError(approximate)) return approximate
-  if (!Number.isInteger(rowNumber) || rowNumber < 1) return formulaError('#VALUE!')
-  const range = values[1] as RangeValue
-  const minRow = Math.min(range.reference.start.row, range.reference.end.row)
-  const maxRow = Math.max(range.reference.start.row, range.reference.end.row)
-  const minColumn = Math.min(range.reference.start.column, range.reference.end.column)
-  const maxColumn = Math.max(range.reference.start.column, range.reference.end.column)
-  if (rowNumber > maxRow - minRow + 1) return formulaError('#REF!')
-  let bestColumn = -1
-  for (let column = minColumn; column <= maxColumn; column += 1) {
-    const cell = range.sheet.cells[cellKey(minRow, column)]
-    const value = cell ? resolve(range.sheet, minRow, column) : null
-    if (isFormulaError(value)) { if (!approximate) return value; continue }
-    if (compare(value, lookup, '=')) { bestColumn = column; break }
-    if (approximate && compare(value, lookup, '<')) bestColumn = column
-    else if (approximate && compare(value, lookup, '>')) break
+  const resultAt = (key: FormulaValue, mode: FormulaValue, index: FormulaValue, cached?: () => number | FormulaErrorValue): FormulaValue => {
+    if (isFormulaError(key)) return key
+    if (isFormulaError(mode)) return mode
+    if (typeof mode === 'string' || index === null || index === false || isFormulaError(index)) return formulaError('#VALUE!')
+    const position = Math.floor(Number(index))
+    if (!Number.isFinite(position)) return formulaError('#VALUE!')
+    const approximate = mode !== false && mode !== 0
+    const hit = cached ? cached() : search(key, approximate)
+    if (isFormulaError(hit)) return hit
+    if (position < 1 || position > width) return formulaError(position < 1 ? '#VALUE!' : '#REF!')
+    return at(hit, position - 1) ?? 0
   }
-  if (bestColumn < 0) return formulaError('#N/A')
-  const resultCell = range.sheet.cells[cellKey(minRow + rowNumber - 1, bestColumn)]
-  return resultCell ? resolve(range.sheet, minRow + rowNumber - 1, bestColumn) : null
+  // VLOOKUP with one key and one mode expands the column selector. An error
+  // in this form aborts the entire result, even after earlier columns matched.
+  if (vertical && keys.rows * keys.columns === 1 && modes.rows * modes.columns === 1 && indices.rows * indices.columns > 1) {
+    if (indices.rows * indices.columns > MAX_FORMULA_ARRAY_CELLS) return formulaError('#NUM!')
+    const key = keys.at(0, 0), mode = modes.at(0, 0), output: FormulaValue[] = []
+    let hit: number | FormulaErrorValue | undefined
+    const find = () => hit ??= search(key, mode !== false && mode !== 0)
+    for (let row = 0; row < indices.rows; row++) for (let column = 0; column < indices.columns; column++) {
+      const result = resultAt(key, mode, indices.at(row, column), find)
+      if (isFormulaError(result)) return result
+      output.push(result)
+    }
+    return runtimeFunctionResult(formulaArray(indices.rows, indices.columns, output))
+  }
+  const index = indices.at(0, 0)
+  // HLOOKUP expands only the lookup value. For VLOOKUP, row and column
+  // vectors supplied as keys and modes form a two-dimensional spill.
+  return runtimeFunctionResult(broadcastFormulaMatrices(vertical ? [keys, modes] : [keys], items =>
+    resultAt(items[0]!, vertical ? items[1]! : modes.at(0, 0), index)))
 }
-
 
 function evaluateAddress(args: FormulaNode[], evaluateArgument: (argument: FormulaNode) => RuntimeValue): FormulaValue {
   if (args.length < 2 || args.length > 5) return formulaError('#VALUE!')
@@ -3238,11 +3319,12 @@ function conditionalRange(value: RuntimeValue, resolve: FormulaValueResolver,
   const rows = expandTo?.rows ?? endRow - startRow + 1, columns = expandTo?.columns ?? endCol - startCol + 1
   const bounds = { startRow, startCol, endRow: startRow + rows - 1, endCol: startCol + columns - 1 }
   if (bounds.endRow >= 1_048_576 || bounds.endCol >= 16_384) return formulaError('#REF!')
-  const calculated = formulaCalculatedArray(value.sheet)
-  if (calculated && (bounds.endRow >= calculated.rows || bounds.endCol >= calculated.columns)) return formulaError('#VALUE!')
+  // A spill reference has worksheet coordinates. A literal array or a
+  // calculated matrix has no worksheet range to authorize or expand.
+  if (formulaCalculatedArray(value.sheet)) return formulaError('#VALUE!')
   // The authored target can be a single cell. Authorize and observe the
   // effective rectangle, including its empty cells, before matching criteria.
-  if (expandTo && !calculated && resolve.canReadRange?.(value.sheet, bounds) === false) return formulaError('#REF!')
+  if (expandTo && resolve.canReadRange?.(value.sheet, bounds) === false) return formulaError('#REF!')
   const effective: RangeValue = { ...value, reference: formulaRangeReference(bounds, value.sheet.name) }
   return {
     rows, columns,
@@ -3279,7 +3361,9 @@ function evaluateConditionalAggregate(name: string, values: RuntimeValue[], args
     if (isFormulaError(area)) return area
     if (!base) base = area
     else if (multi && (area.rows !== base.rows || area.columns !== base.columns)) return formulaError('#VALUE!')
-    criteriaPairs.push({ area, matches: compileCriterion(singleRangeValue(values[index + 1]!, resolve), workbook) })
+    const input = values[index + 1]!, criterion = singleRangeValue(input, resolve)
+    const blankReference = name === 'COUNTIF' && criterion === null && isRangeValue(input) && !formulaCalculatedArray(input.sheet)
+    criteriaPairs.push({ area, matches: compileCriterion(blankReference ? 0 : criterion, workbook) })
   }
   if (!base || !criteriaPairs.length) return formulaError('#VALUE!')
   let target: ConditionalRange | undefined
@@ -3689,13 +3773,14 @@ function runtimeArrayResult(value: RuntimeValue, resolve: FormulaValueResolver):
   if (calculated && bounds.startRow === 0 && bounds.startCol === 0 && bounds.endRow === calculated.rows - 1 && bounds.endCol === calculated.columns - 1) return calculated
   return materializeFormulaMatrix(runtimeMatrix(value, resolve))
 }
-function implicitIntersection(value: RuntimeValue, resolve: FormulaValueResolver, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): FormulaValue {
+function implicitIntersection(value: RuntimeValue, resolve: FormulaValueResolver, cell?: Pick<FormulaCellAddress, 'row' | 'column'>, cached = false): FormulaValue {
   if (!isRangeValue(value)) return value
   const bounds = referenceBounds(value.reference)
   if (lambdaValues.has(value)) return formulaError('#CALC!')
   if (multiAreaValues.has(value)) return formulaError('#VALUE!')
   if (formulaCalculatedArray(value.sheet)) return resolve(value.sheet, bounds.startRow, bounds.startCol)
   if (bounds.startRow === bounds.endRow && bounds.startCol === bounds.endCol) return resolve(value.sheet, bounds.startRow, bounds.startCol)
+  if (cached && (bounds.startCol === bounds.endCol || bounds.startRow === bounds.endRow)) return formulaError('#REF!')
   if (cell && bounds.startCol === bounds.endCol && cell.row >= bounds.startRow && cell.row <= bounds.endRow) return resolve(value.sheet, cell.row, bounds.startCol)
   if (cell && bounds.startRow === bounds.endRow && cell.column >= bounds.startCol && cell.column <= bounds.endCol) return resolve(value.sheet, bounds.startRow, cell.column)
   return formulaError('#VALUE!')
@@ -3714,7 +3799,15 @@ function invokeLambda(callee: RuntimeValue, values: RuntimeValue[], sheet: Sprea
   if (depth > 256) return formulaError('#NUM!')
   const scope = new Map(lambda.scope)
   lambda.parameters.forEach((parameter, index) => scope.set(parameter, values[index]!))
-  return evaluateBindingValue(lambda.body, lambda.sheet ?? sheet, resolve, workbook, byName, cell, time, aliases, scope, depth + 1)
+  const recursive = isRangeValue(callee) && recursiveExternalClosures.has(callee)
+  const active = recursive ? externalLambdaWork.get(resolve) : undefined
+  if (active && --active.remaining < 0) return formulaError('#NUM!')
+  if (recursive && !active) externalLambdaWork.set(resolve, { remaining: 65_535, definitions: new Map() })
+  try {
+    return evaluateBindingValue(lambda.body, lambda.sheet ?? sheet, resolve, workbook, byName, cell, time, aliases, scope, depth + 1)
+  } finally {
+    if (recursive && !active) externalLambdaWork.delete(resolve)
+  }
 }
 function createFunctionContext(args: FormulaNode[], evaluate: (node: FormulaNode) => RuntimeValue, resolve: FormulaValueResolver, workbook: WorkbookModel,
   sheet: SpreadsheetSheet, evaluationTime: Date, invoke: (callee: RuntimeValue, values: RuntimeValue[]) => RuntimeValue,
@@ -3817,24 +3910,46 @@ function exportCustomArgument(value: RuntimeValue, resolve: FormulaValueResolver
   const lambda = lambdaValues.get(value)
   if (!lambda) return runtimeArrayResult(value, resolve)
   if (depth > 64) throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '自定义函数词法闭包超过传输深度预算')
-  return { kind: 'customLambda', parameters: [...lambda.parameters], body: lambda.body, depth: lambda.depth,
-    captures: [...lambda.scope].map(([name, captured]) => ({ name, value: isRangeValue(captured) && !lambdaValues.has(captured)
-      && !formulaCalculatedArray(captured.sheet) && !multiAreaValues.has(captured)
-      ? { kind: 'capturedReference', sheetId: captured.sheet.id, reference: captured.reference }
-      : exportCustomArgument(captured, resolve, depth + 1) })) }
+  const capture = (captured: RuntimeValue): FormulaCustomCapture => {
+    if (!isRangeValue(captured) || lambdaValues.has(captured) || formulaCalculatedArray(captured.sheet)) {
+      return exportCustomArgument(captured, resolve, depth + 1)
+    }
+    const areas = multiAreaValues.get(captured)
+    const captureArea = (area: RangeValue) => ({ sheetId: area.sheet.id,
+      reference: area.reference.sheetName || !workbookLinkQualifier(area.sheet.name) ? area.reference : { ...area.reference, sheetName: area.sheet.name } })
+    return { kind: 'capturedReference', ...captureArea(captured),
+      ...(areas ? { additionalAreas: areas.slice(1).map(captureArea) } : {}) }
+  }
+  return { kind: 'customLambda', ...(lambda.sheet ? { sheetId: lambda.sheet.id } : {}),
+    parameters: [...lambda.parameters], body: lambda.body, depth: lambda.depth,
+    captures: [...lambda.scope].map(([name, captured]) => ({ name, value: capture(captured) })) }
 }
 function importCustomCapture(value: FormulaCustomCapture, workbook: WorkbookModel, sheet: SpreadsheetSheet,
   resolve: FormulaValueResolver, depth = 0): RuntimeValue {
   if (value === null || typeof value !== 'object' || value.kind === 'error') return value
   if (value.kind === 'array') return runtimeFunctionResult(value)
   if (value.kind === 'capturedReference') {
-    const target = workbook.sheets.find(item => item.id === value.sheetId)
-    return target ? checkedReference({ kind: 'rangeValue', sheet: target, reference: value.reference }, resolve) : formulaError('#REF!')
+    if ((value.additionalAreas?.length ?? 0) > 254) return formulaError('#N/A')
+    const areas: RangeValue[] = []
+    for (const area of [value, ...value.additionalAreas ?? []]) {
+      const target = resolveCapturedSheet(workbook, area.sheetId, area.reference)
+      if (!target || [area.reference.start, area.reference.end].some(point => !Number.isSafeInteger(point.row)
+        || point.row < 0 || point.row >= 1_048_576 || !Number.isSafeInteger(point.column) || point.column < 0 || point.column >= 16_384)) return formulaError('#REF!')
+      const checked = checkedReference({ kind: 'rangeValue', sheet: target, reference: area.reference }, resolve)
+      if (isFormulaError(checked)) return checked
+      areas.push(checked)
+    }
+    if (!value.additionalAreas) return areas[0]!
+    const container = { ...areas[0]! }
+    multiAreaValues.set(container, areas)
+    return container
   }
   if (depth > 64) throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '自定义函数词法闭包超过执行深度预算')
   const carrier = runtimeFunctionResult(formulaArray(1, 1, [null])) as RangeValue
-  lambdaValues.set(carrier, { parameters: value.parameters, body: value.body, depth: value.depth,
-    scope: new Map(value.captures.map(entry => [entry.name, importCustomCapture(entry.value, workbook, sheet, resolve, depth + 1)])) })
+  const owner = value.sheetId === undefined ? sheet : workbook.sheets.find(item => item.id === value.sheetId)
+  if (!owner) return formulaError('#REF!')
+  lambdaValues.set(carrier, { sheet: owner, parameters: value.parameters, body: value.body, depth: value.depth,
+    scope: new Map(value.captures.map(entry => [entry.name, importCustomCapture(entry.value, workbook, owner, resolve, depth + 1)])) })
   return carrier
 }
 function formulaMemoState(memo: ReadonlyMap<string, FormulaValue>, arrayAt: (key: string) => FormulaArrayResult | undefined,
@@ -3866,6 +3981,9 @@ export function formulaHasArrayShape(node: FormulaNode): boolean {
     if (arrayOutputFunctions.has(node.name) || !registeredFormulaNames.has(node.name)) return true
     if (node.name === 'LAMBDA' || node.name === 'HYPERLINK') return false
     if (node.name === 'LET') return true
+    if (node.name === 'MATCH' || node.name === 'HLOOKUP' || node.name === 'VLOOKUP') {
+      return node.arguments.some((argument, index) => (index === 0 || node.name === 'VLOOKUP' && (index === 2 || index === 3)) && shape(argument))
+    }
     if (['IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH', 'IMAGE', 'ROW', 'COLUMN'].includes(node.name)) return node.arguments.some(shape)
     return formulaBroadcastArguments(node.name, node.arguments.length).some(index => shape(node.arguments[index]!))
   }

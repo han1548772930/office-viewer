@@ -55,7 +55,8 @@ test('ink points scale with their frame on rotated pages and a locked or rewritt
     ink: { paths: [[[50, 25], [150, 75]]], stroke: { color: '#aabbcc', width: 4, opacity: .4 } } })
   expect(ink.getData().strokes).toEqual([[[.125, .125], [.375, .375]]])
   ink.setPosition(100, 50).setSize(200, 100)
-  expect(ink.getInk()).toEqual({ paths: [[[100, 50], [300, 150]]], stroke: { color: '#aabbcc', width: 4, opacity: .4 } })
+  expect(ink.getInk()).toEqual({ paths: [[[100, 50], [300, 150]]], stroke: { color: '#aabbcc', width: 4, opacity: .4,
+    dash: [], dashPhase: 0, lineCap: 'round', lineJoin: 'round', miterLimit: 10 } })
   expect(ink.getMarkup()).toBeNull()
   const before = pdf.getRevision(), lock = studio.acquireCommandLock([PDF_COMMANDS.updateAnnotation],
     { id: 'annotation-lock', message: 'locked' }, { unitId: pdf.getId() })

@@ -34,7 +34,7 @@ impl ThreadBudget {
     ) -> Result<Element, String> {
         let limit = threads::MAX_BYTES
             .saturating_sub(self.xml_bytes)
-            .min(16 * 1024 * 1024);
+            .min(threads::MAX_PART_BYTES);
         let text = parts::required_xml_part_bounded(archive, path, limit as u64)?;
         self.xml_bytes += text.len();
         xml::parse(&text).map_err(|error| format!("Invalid XLSX discussion part {path}: {error}"))
@@ -171,7 +171,7 @@ fn message(
             notes::decode_text(node.text.strip_suffix('\n').unwrap_or(&node.text))
         })
         .unwrap_or_default();
-    budget.add_bytes(200 + text.len())?;
+    budget.add_bytes(threads::MESSAGE_BYTES + text.len())?;
     let mut mentions = Vec::new();
     if let Some(list) = children(node, "mentions").next() {
         for mention in children(list, "mention") {
@@ -189,7 +189,7 @@ fn message(
                     .and_then(|value| value.parse::<u32>().ok())
                     .ok_or("Invalid XLSX discussion mention position")
             };
-            budget.add_bytes(150)?;
+            budget.add_bytes(threads::MENTION_BYTES)?;
             mentions.push(Mention::new(
                 id,
                 target,
@@ -311,6 +311,27 @@ mod tests {
     use crate::parse_office_bytes;
 
     #[test]
+    fn projected_budget_counts_directory_once_and_every_author_and_mention() {
+        use super::{People, Person, ThreadBudget, message, threads, xml};
+        let id = "{ABCDEFAA-1234-4000-8000-000000000001}";
+        let person = Person::new(id.into(), "李".into(), None, None);
+        let directory = person.projected_bytes();
+        let people = People::from([(id.to_string(), person)]);
+        let raw = format!(r#"<threadedComment xmlns="{}" personId="{id}"><text>@李</text>
+            <mentions><mention mentionId="abcdefab-1234-4000-8000-000000000003" mentionPersonId="{id}" startIndex="0" length="2"/></mentions></threadedComment>"#, threads::NAMESPACE);
+        let node = xml::parse(&raw).unwrap();
+        let mut budget = ThreadBudget::default();
+        budget.add_bytes(directory).unwrap();
+        let record = message(&node, id.into(), &people, &mut budget).unwrap();
+        assert_eq!(budget.projection_bytes, directory + record.projected_bytes());
+        budget.projection_bytes = threads::MAX_BYTES - record.projected_bytes();
+        message(&node, id.into(), &people, &mut budget).unwrap();
+        assert_eq!(budget.projection_bytes, threads::MAX_BYTES);
+        budget.projection_bytes -= record.projected_bytes() - 1;
+        assert!(message(&node, id.into(), &people, &mut budget).is_err());
+    }
+
+    #[test]
     fn unbraced_discussion_ids_share_one_canonical_directory_and_carrier() {
         let author = json!({"id":"abcdefab-1234-4000-8000-000000000001","displayName":"Li"});
         let root = "abcdefab-1234-4000-8000-000000000002";
@@ -334,6 +355,33 @@ mod tests {
         let thread = &opened["payload"]["data"]["sheets"][0]["cellThreads"][0];
         assert_eq!(thread["root"]["id"], "{ABCDEFAB-1234-4000-8000-000000000002}");
         assert_eq!(thread["replies"][0]["author"], thread["root"]["mentions"][0]["person"]);
+    }
+
+    #[test]
+    fn reply_mentions_reopen_with_one_directory_and_distinct_namesakes() {
+        let first = json!({"id":"{10000000-0000-4000-8000-000000000001}","displayName":"Li🧮","providerId":"OfficeViewer","userId":"first"});
+        let second = json!({"id":"{10000000-0000-4000-8000-000000000002}","displayName":"Li🧮","providerId":"OfficeViewer","userId":"second"});
+        let root = "{10000000-0000-4000-8000-000000000003}";
+        let thread = json!({"row":0,"col":0,"resolved":true,"root":{"id":root,"author":first,"text":"Question"},
+            "replies":[{"id":"{10000000-0000-4000-8000-000000000004}","author":second,"text":"🧮\n@Li🧮 answer\n",
+            "mentions":[{"id":"{10000000-0000-4000-8000-000000000005}","person":first,"start":3,"length":5}]}]});
+        let other = json!({"row":1,"col":1,"resolved":false,"root":{"id":"{10000000-0000-4000-8000-000000000006}","author":second,"text":"Another"}});
+        let book = json!({"kind":"workbook","sheets":[
+            {"id":"a","name":"A","cells":{},"cellThreads":[thread]},
+            {"id":"b","name":"B","cells":{},"cellThreads":[other]}
+        ]});
+        let (bytes, _) = office_writer::export_xlsx_bytes(&book.to_string()).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("xl/persons/person.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert_eq!(xml.matches("<person ").count(), 2);
+        xml.clear();
+        zip.by_name("xl/threadedComments/threadedComment1.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert!(xml.contains(&format!("parentId=\"{root}\"")));
+        let opened = serde_json::to_value(parse_office_bytes(&bytes, "reply.xlsx").unwrap()).unwrap();
+        let sheets = &opened["payload"]["data"]["sheets"];
+        assert_eq!(sheets[0]["cellThreads"][0], thread);
+        assert_eq!(sheets[1]["cellThreads"][0]["root"]["author"], second);
     }
 
     #[test]

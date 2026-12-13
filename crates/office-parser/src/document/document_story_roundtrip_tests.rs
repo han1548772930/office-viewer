@@ -230,6 +230,9 @@ fn normalize_run(raw: &Value, id: String) -> Value {
     run["text"] = raw["text"].clone();
     run["metadata"] =
         json!({ "source": raw, "officeStoryStyleBaseline": text_style(&raw["style"]) });
+    if let Some(tab) = raw["sourceFormat"].get("positionedTab") {
+        run["metadata"]["univerTextStyle"] = json!({"positionedTab": tab});
+    }
     if let Some(link) = raw["link"].as_str() {
         run["metadata"]["link"] = json!(link);
     }
@@ -326,6 +329,9 @@ fn editable_story(story: &Value, story_key: &str) -> (Value, Vec<Value>) {
             let mut run = run.clone();
             if let Some(link) = run["metadata"]["link"].as_str().map(str::to_owned) {
                 run["href"] = json!(link);
+            }
+            if let Some(tab) = run["metadata"]["univerTextStyle"].get("positionedTab").cloned() {
+                run["positionedTab"] = tab;
             }
             let object = run.as_object_mut().unwrap();
             object.remove("id");
@@ -890,5 +896,119 @@ fn dormant_first_and_even_stories_reopen_before_their_options_are_enabled() {
             }
         }
         model = editable_all_stories(&data);
+    }
+}
+
+#[test]
+fn native_first_page_flags_are_independent_of_linked_and_dormant_stories() {
+    let mut model = json!({"kind": "document", "blocks": [
+        {"id":"a","type":"paragraph","runs":[{"text":"A"}]},
+        {"id":"second","type":"sectionBreak","sectionBreak":{"type":"nextPage"},"runs":[]},
+        {"id":"b","type":"paragraph","runs":[{"text":"B"}]},
+        {"id":"third","type":"sectionBreak","sectionBreak":{"type":"continuous"},"runs":[]},
+        {"id":"c","type":"paragraph","runs":[{"text":"C"}]}
+    ], "sectionHeaderFooters": {
+        "first":{"firstPageHeader":"Stored cover"},
+        "second":{"linkToPrevious":true},
+        "third":{"linkToPrevious":true,"storyLinkToPrevious":{"firstPageFooter":false},"firstPageFooter":"Local cover"}
+    }});
+    for flags in [[true, false, true], [false, true, false]] {
+        for (id, enabled) in ["first", "second", "third"].into_iter().zip(flags) {
+            model["sectionHeaderFooters"][id]["differentFirstPage"] = json!(enabled);
+        }
+        let bytes = export(&model);
+        let xml = read_part(&bytes, "word/document.xml");
+        let document = office_io_common::conditional_format_xml::parse(&xml).unwrap();
+        let sections = document.descendants("sectPr");
+        assert_eq!(sections.len(), flags.len());
+        let dto = reopen(&bytes);
+        let layout = dto["sectionLayout"].as_array().unwrap();
+        assert_eq!(layout.len(), flags.len());
+        for (index, enabled) in flags.into_iter().enumerate() {
+            assert_eq!(sections[index].descendants("titlePg").len(), usize::from(enabled));
+            assert_eq!(layout[index]["differentFirstPage"], enabled);
+        }
+        assert!(sections[1].descendants("headerReference").is_empty());
+        assert!(sections[1].descendants("footerReference").is_empty());
+        for (index, key, text) in [(0, "headerSections", "Stored cover"), (2, "footerSections", "Local cover")] {
+            let story = layout[index][key].as_array().unwrap().iter()
+                .find(|story| story["referenceType"] == "first").unwrap();
+            assert_eq!(story["storyText"]["text"], text);
+        }
+    }
+}
+
+#[test]
+fn unchanged_title_page_spelling_survives_two_exports_and_the_current_switch_wins() {
+    for (value, enabled) in [("0", false), ("off", false), ("false", false), ("1", true), ("on", true), ("true", true)] {
+        let leaf = format!(r#"<w:titlePg w:val="{value}"/>"#);
+        let mut model = json!({"kind":"document", "name":"title-value",
+            "blocks":[{"type":"paragraph","id":"body","runs":[{"text":"body"}]}],
+            "sectionHeaderFooters":{"first":{"differentFirstPage":enabled,"firstPageHeader":"Cover"}},
+            "metadata":{"source":{"sectionLayout":[{"sectionPropertiesXml":format!("<w:sectPr>{leaf}</w:sectPr>")}]}}});
+        for round in 0..2 {
+            model["blocks"][0]["runs"][0]["text"] = json!(format!("edited {round}"));
+            let bytes = export(&model);
+            let xml = read_part(&bytes, "word/document.xml");
+            assert!(xml.contains(&leaf));
+            let dto = reopen(&bytes);
+            assert_eq!(dto["sectionLayout"][0]["differentFirstPage"], enabled);
+            model["metadata"]["source"]["sectionLayout"] = dto["sectionLayout"].clone();
+        }
+        model["sectionHeaderFooters"]["first"]["differentFirstPage"] = json!(!enabled);
+        let bytes = export(&model);
+        let xml = read_part(&bytes, "word/document.xml");
+        assert!(!xml.contains(&leaf));
+        assert_eq!(xml.contains("<w:titlePg/>"), !enabled);
+        assert_eq!(reopen(&bytes)["sectionLayout"][0]["differentFirstPage"], !enabled);
+    }
+}
+
+#[test]
+fn positioned_tab_reopens_at_utf16_offset_and_survives_a_style_only_header_edit() {
+    let initial = json!({"alignment":3,"relativeTo":"indent","leader":6});
+    let changed = json!({"alignment":2,"relativeTo":"margin","leader":2});
+    let runs = json!([
+        {"id":"a","text":"A😀"},
+        {"id":"positioned","text":"\t","metadata":{"univerTextStyle":{"positionedTab":initial}}},
+        {"id":"regular","text":"\t"}, {"id":"b","text":"B"}
+    ]);
+    let mut model = json!({"kind":"document","name":"ptab",
+        "blocks":[{"id":"body","type":"paragraph","runs":runs}],
+        "sectionHeaderFooters":{"first":{"header":"A😀\t\tB","footer":"","pageFields":[],
+            "storyContent":{"header":{"runs":runs,"paragraphs":[{"startOffset":0,"endOffset":6,"style":{"align":"left"}}]}}}}});
+    for (expected, alignment, leader) in [(&initial, "right", "middleDot"), (&changed, "center", "dot")] {
+        let bytes = export(&model);
+        for part in ["word/document.xml", "word/header1.xml"] {
+            let xml = read_part(&bytes, part);
+            assert_eq!(xml.matches("<w:ptab ").count(), 1, "{xml}");
+            assert!(xml.contains(&format!("w:alignment=\"{alignment}\"")), "{xml}");
+            assert!(xml.contains(&format!("w:leader=\"{leader}\"")), "{xml}");
+            assert!(xml.contains("<w:tab/>"), "{xml}");
+        }
+        let data = reopen(&bytes);
+        let body = &data["blocks"][0];
+        assert_eq!(body["content"], "A😀\t\tB");
+        assert_ne!(body["details"]["nativeComplexInlineBreak"], true);
+        let inlines = body["details"]["inlines"].as_array().unwrap();
+        let story = parsed_story(&data);
+        assert_eq!(story["text"], "A😀\t\tB");
+        for items in [inlines, story["runs"].as_array().unwrap()] {
+            let tabs: Vec<_> = items.iter().filter(|run| run["sourceFormat"].get("positionedTab").is_some()).collect();
+            assert_eq!(tabs.len(), 1, "{items:?}");
+            assert_eq!(tabs[0]["text"], "\t");
+            assert_eq!(&tabs[0]["sourceFormat"]["positionedTab"], expected);
+        }
+        let tab = inlines.iter().find(|run| run["sourceFormat"]["positionedTab"].is_object()).unwrap();
+        assert_eq!(tab["start"], 3);
+        assert_eq!(tab["end"], 4);
+        model = editable_model(&data);
+        model["blocks"][0]["runs"] = Value::Array(inlines.iter().enumerate()
+            .map(|(i, run)| normalize_run(run, format!("body-{i}"))).collect());
+        for path in ["/blocks/0/runs", "/sectionHeaderFooters/first/storyContent/header/runs"] {
+            let run = model.pointer_mut(path).unwrap().as_array_mut().unwrap().iter_mut()
+                .find(|run| run["metadata"]["univerTextStyle"]["positionedTab"].is_object()).unwrap();
+            run["metadata"]["univerTextStyle"]["positionedTab"] = changed.clone();
+        }
     }
 }

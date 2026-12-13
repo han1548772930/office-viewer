@@ -189,12 +189,20 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}
         let path=xlsx_parts::resolve_target(&part.path,&relation.target).ok_or_else(||contract::invalid("drawing escapes the OPC package"))?;
         let mut drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
-        if let Some(source) = &workbook.native_slicers {
-            source.remove_controls(&path, &mut drawing);
-        }
+        let control_order = workbook.native_slicers.as_ref().and_then(|_| {
+            crate::native_slicer_source::ControlOrder::read(&drawing, part.office_sheet_id)
+        });
+        let legacy_roots = vml_roots.len();
+        let legacy_groups = vml_groups.len();
         let drawing_relations=self::relations(&mut archive,&path)?;
         let group_author=saved.as_ref().and_then(|s|s.groups.iter().find(|g|g.office_sheet_id==part.office_sheet_id));
-        let group_fresh=if let Some(group)=group_author{
+        let includes_controls = group_author.is_some_and(|group| group.state.get("controlBindings").is_some());
+        // Older projections predate native control composition and fingerprint
+        // the remaining objects only. New ones cover the entire drawing.
+        if !includes_controls && let Some(source) = &workbook.native_slicers {
+            source.remove_controls(&path, &mut drawing);
+        }
+        let mut group_fresh=if let Some(group)=group_author{
             let mut observed=drawing.clone();
             observed.replace_children(|anchor|{
                 contract::native::native_id(anchor).is_ok_and(|id|watermark.contains(&(part.office_sheet_id,id))&&workbook.watermark.is_some())
@@ -205,6 +213,19 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
             observed.fingerprint()==group.fingerprint&&proof==expected
                 &&saved.as_ref().unwrap().projections.iter().filter(|p|p.office_sheet_id==part.office_sheet_id).all(|p|p.theme_fingerprint.as_ref().is_none_or(|fingerprint|Some(fingerprint)==theme_fingerprint.as_ref()))
         }else{false};
+        let mut restored_state = group_author.filter(|_| group_fresh).map(|group| group.state.clone());
+        if includes_controls {
+            if group_fresh {
+                group_fresh = workbook.native_slicers.as_mut().is_some_and(|source| {
+                    restored_state.as_mut().is_some_and(|state| {
+                        source.bind_group_controls(&path, part.office_sheet_id, state).is_some()
+                    })
+                });
+            }
+            if let Some(source) = &workbook.native_slicers {
+                source.remove_controls(&path, &mut drawing);
+            }
+        }
         let mut ids=BTreeMap::new();
         let mut chart_owners=BTreeMap::new();
         for(index,reference)in crate::sheet_chart_source::chart_references(&drawing)?.into_iter().enumerate(){
@@ -244,7 +265,7 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
                 if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("restored grouped shape authors exceed budget"));}
                 workbook.sheets[sheet_index].shapes.push(value);
             }
-            workbook.sheets[sheet_index].drawing_state=Some(group_author.unwrap().state.clone());
+            workbook.sheets[sheet_index].drawing_state=restored_state;
             if let Some(source)=&image_source{for image in source.projections.iter().filter(|image|image.office_sheet_id==part.office_sheet_id&&image.parent_native_id.is_some()){
                 if drawing.children.iter().any(|anchor|contract::native::anchor_ids(anchor).is_ok_and(|ids|image.parent_native_id.is_some_and(|parent|ids.first()==Some(&parent))&&ids.contains(&image.native_id))){workbook.sheets[sheet_index].images.push(image.author.clone());}
             }}
@@ -348,6 +369,22 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
             workbook.sheets[sheet_index].shapes.push(value);
             current_roots.push(json!({"kind":"shape","id":shape.id}));
         }
+        }
+        if !group_fresh && let Some(order) = control_order && let Some(source) = workbook.native_slicers.as_mut() {
+            let mut roots = current_roots.split_off(legacy_roots);
+            let mut groups = current_groups.split_off(legacy_groups);
+            let prior_count = groups.len();
+            if order.restore(source, &path, &mut roots, &mut groups).is_some() {
+                count += groups.len().saturating_sub(prior_count);
+                let bytes = serde_json::to_vec(&(&roots, &groups)).map_err(|error| contract::invalid(&error.to_string()))?;
+                if count > contract::MAX_SHAPES || bytes.len() > contract::MAX_BYTES {
+                    return Err(contract::limit("worksheet control groups exceed drawing budget"));
+                }
+            } else {
+                warnings.push(format!("SHEET_NATIVE_CONTROL_ORDER: {} ambiguous group owners, retaining standalone controls", part.name));
+            }
+            current_roots.extend(roots);
+            current_groups.extend(groups);
         }
         if group_fresh {
             if let Some(state)=workbook.sheets[sheet_index].drawing_state.as_mut() {

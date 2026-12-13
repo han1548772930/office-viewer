@@ -259,7 +259,7 @@ function mutation(id: DocumentContentControlRibbonCommandId, control: DocumentCo
   const update = (patch: Record<string, unknown>) => ({ params: { patch } })
   const commands = DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS
   if (id === commands.checkboxStyle) {
-    if (control.type !== 'checkbox' || !isContentControlCheckboxStyle(input.value)) return undefined
+    if (control.type !== 'checkbox' || typeof input.value !== 'string' || !isContentControlCheckboxStyle(input.value)) return undefined
     return update({ checkbox: { ...control.checkbox, checked: control.checked ?? control.checkbox?.checked ?? false,
       ...cloneModel(CONTENT_CONTROL_CHECKBOX_STYLES[input.value]) }, metadata: { ...control.metadata, checkboxStyle: input.value } })
   }

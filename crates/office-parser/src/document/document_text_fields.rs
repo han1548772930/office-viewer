@@ -60,6 +60,7 @@ struct Reader {
     identities: HashMap<String, String>,
     id_prefix: String,
     capture_paused: usize,
+    archived_row: bool,
 }
 
 fn namespaces(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -201,7 +202,12 @@ impl Reader {
                 self.code(&xml[node.start..node.end], properties, false, at, true);
                 return Ok(());
             }
-            "t" | "tab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" | "sym" | "footnoteReference" | "endnoteReference" => {
+            "t" | "tab" | "ptab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" | "sym" | "footnoteReference" | "endnoteReference" => {
+                // A field may precede or follow a deleted-row picture. A pending
+                // instruction or cached result cannot own its drawing resource.
+                if self.archived_row && !self.pending.is_empty() && node.attribute("shapeRef").is_some() {
+                    return Err("An archived field overlaps a drawing marker.".into());
+                }
                 self.code(&xml[node.start..node.end], properties, false, at, true);
                 let hidden = self.pending.iter().any(|field| field.result.is_none());
                 if matches!(node.name.as_str(), "footnoteReference" | "endnoteReference") {
@@ -209,7 +215,13 @@ impl Reader {
                     projection.note_reference_count = projection.note_reference_count.checked_add(1).ok_or("Native note reference count overflow")?;
                 }
                 let wrapped = format!("<w:r>{}</w:r>", &xml[node.start..node.end]);
-                let value = duke_pages::parse::parse_run_text_tokens(&wrapped).into_iter().map(|token| token.text).collect::<String>();
+                let positioned = if node.name == "ptab" {
+                    if hidden { return Err("A positioned tab cannot be projected in a field instruction.".into()); }
+                    Some(crate::parser::positioned_tab::read(xml, node, &scope)?)
+                } else { None };
+                let value = if positioned.is_some() { "\t".to_owned() } else {
+                    duke_pages::parse::parse_run_text_tokens(&wrapped).into_iter().map(|token| token.text).collect::<String>()
+                };
                 let end = at.offset + value.encode_utf16().count();
                 if !value.is_empty() {
                     for field in self.pending.iter_mut().filter(|field| field.result.is_none()) { field.has_instruction_text = true; }
@@ -222,6 +234,7 @@ impl Reader {
                     let mut format = json!({ "version": 1, "namespaces": scope });
                     if !properties.is_empty() { format["propertiesXml"] = json!(properties); }
                     if let Some(style) = paragraph_style { format["paragraphStyleId"] = json!(style); }
+                    if let Some(tab) = positioned { format["positionedTab"] = tab; }
                     projection.spans.push(RunSpan { start: at.offset, end, format });
                     projection.text.push_str(&value);
                     projection.offset = end;
@@ -363,7 +376,7 @@ fn inline_sources(details: &mut Value, spans: &[RunSpan]) -> Result<(), String> 
         boundaries.sort_unstable(); boundaries.dedup();
         if start == end {
             let mut value = inline.clone();
-            if let Some(span) = spans.iter().find(|span| span.start <= start && span.end >= end) { value["sourceFormat"] = span.format.clone(); }
+            if let Some(span) = spans.iter().find(|span| span.start <= start && span.end >= end && span.format.get("positionedTab").is_none()) { value["sourceFormat"] = span.format.clone(); }
             result.push(value); continue;
         }
         for pair in boundaries.windows(2) {
@@ -433,7 +446,7 @@ fn restore_story(document: &mut StructuredDocument, story: &crate::document_stor
         let id_prefix = if let Some(archive) = archive_prefix { format!("word-field:{archive}:") }
             else if story.story == "body" { "word-field-".into() }
             else { format!("word-field:{}:{}:{}:", story.story, story.part, story.note_id.map(|id| id.to_string()).unwrap_or_default()) };
-        let mut reader = Reader { identities: identities.clone(), id_prefix, ..Reader::default() }; let mut projections = HashMap::new();
+        let mut reader = Reader { identities: identities.clone(), id_prefix, archived_row: archive_prefix.is_some(), ..Reader::default() }; let mut projections = HashMap::new();
         let mut already_hidden = HashMap::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {
             let xml = paragraph.source.source_xml.as_deref().ok_or("A native field paragraph has no source XML.")?;

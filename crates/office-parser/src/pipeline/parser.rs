@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 pub(crate) mod document_revisions;
 #[path = "../document/document_section_geometry.rs"]
 pub(crate) mod section_geometry;
+#[path = "../document/document_section_scope.rs"]
+mod section_scope;
 
 #[cfg(test)]
 #[path = "../document/formatting/document_manual_break_tests.rs"]
@@ -469,7 +471,17 @@ fn parse_document_impl(
         .and_then(|names| names.get("document"))
         .map(String::as_str)
         .unwrap_or("word/document.xml");
-    // Retain only the section convention before releasing the parsed packages.
+    let native_sections = docx_package
+        .as_ref()
+        .and_then(|package| package.parts.get(body_part))
+        .map(|part| {
+            let fragments = source_model.metadata.sections.iter().flatten()
+                .filter_map(|section| section.section_properties_xml.as_deref());
+            section_scope::from_body(&part.content, fragments)
+        })
+        .transpose()
+        .map_err(ParseFailure::office_file)?
+        .flatten();
     let closing_section_types = !is_docx
         || (!watermark_restoration.main_page_flow_changed
             && docx_package.as_ref().is_some_and(|package| {
@@ -585,31 +597,26 @@ fn parse_document_impl(
         .footnote
         .as_ref()
         .and_then(|settings| settings.properties.column_count);
-    let mut section_notes = source_model
-        .metadata
-        .sections
-        .iter()
-        .flatten()
-        .map(|section| {
-            crate::document_notes::read_section(
-                section.section_properties_xml.as_deref(),
-                &note_scope,
-                body_part,
-                document_note_columns,
-            )
-        })
+    let sections = source_model.metadata.sections.as_deref().unwrap_or_default();
+    let mut matched = native_sections.map(Vec::into_iter);
+    let mut remaining = office_io_common::chart_xml::MAX_XML_BYTES;
+    let section_sources = sections.iter().map(|section| {
+        let Some(xml) = section.section_properties_xml.as_deref().filter(|xml| !xml.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let retained = match &mut matched {
+            Some(fragments) => fragments.next().ok_or("DOCX_SECTION_LAYOUT: missing matched section")?,
+            None => section_scope::retain(xml, &note_scope, remaining)?,
+        };
+        remaining = remaining.checked_sub(retained.len()).ok_or("DOCX_SECTION_LAYOUT: section budget exceeded")?;
+        Ok(Some(retained))
+    }).collect::<Result<Vec<_>, String>>().map_err(ParseFailure::office_file)?;
+    let mut section_notes = section_sources.iter()
+        .map(|xml| crate::document_notes::read_section(xml.as_deref(), &BTreeMap::new(), body_part, document_note_columns))
         .collect::<Result<Vec<_>, _>>()
         .map_err(ParseFailure::office_file)?;
-    let sections = source_model
-        .metadata
-        .sections
-        .as_deref()
-        .unwrap_or_default();
-    let section_geometries = sections
-        .iter()
-        .map(|section| {
-            section_geometry::read(section.section_properties_xml.as_deref(), &note_scope)
-        })
+    let section_geometries = section_sources.iter()
+        .map(|xml| section_geometry::read(xml.as_deref(), &BTreeMap::new()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(ParseFailure::office_file)?;
     for (_, _, warnings) in &mut section_notes {
@@ -668,19 +675,17 @@ fn parse_document_impl(
         .iter()
         .zip(section_notes)
         .zip(section_geometries)
-        .map(|((section, notes), geometry)| {
+        .zip(section_sources)
+        .map(|(((section, notes), geometry), section_properties_xml)| {
             let (note_properties, suppress_endnotes, _) = notes;
-            let (margin_header, margin_footer) = story_distances(
-                section
-                    .section_properties_xml
-                    .as_deref()
-                    .unwrap_or_default(),
-            );
-            DocumentSectionLayoutPayload {
+            let (margin_header, margin_footer) = story_distances(section_properties_xml.as_deref().unwrap_or_default());
+            let different_first_page = section_title_page(section_properties_xml.as_deref())?;
+            Ok(DocumentSectionLayoutPayload {
                 margin_header,
                 margin_footer,
                 start_node_index: section.start_node_index,
-                section_properties_xml: section.section_properties_xml.clone(),
+                section_properties_xml,
+                different_first_page,
                 header_sections: section
                     .header_sections
                     .iter()
@@ -694,9 +699,10 @@ fn parse_document_impl(
                 note_properties,
                 suppress_endnotes,
                 geometry,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(ParseFailure::office_file)?;
     let dormant_story_owners = story_owners
         .owners
         .into_iter()
@@ -866,6 +872,77 @@ fn parse_document_impl(
     })
 }
 
+/// CT_SectPr/titlePg is a current-section switch. Old values in sectPrChange
+/// and similarly named extension nodes do not select the first-page story.
+fn section_title_page(xml: Option<&str>) -> Result<bool, String> {
+    use office_io_common::chart_xml;
+    use office_io_common::document_content_controls::{word, word_attribute};
+
+    let Some(xml) = xml.filter(|xml| xml.contains("titlePg")) else {
+        return Ok(false);
+    };
+    let root = chart_xml::parse(xml)?;
+    if !word(&root, "sectPr") {
+        return Err("DOCX_SECTION_LAYOUT: invalid section root".into());
+    }
+    let mut switches = root.children.iter().filter(|node| word(node, "titlePg"));
+    let Some(switch) = switches.next() else {
+        return Ok(false);
+    };
+    if switches.next().is_some() {
+        return Err("DOCX_SECTION_LAYOUT: duplicate titlePg".into());
+    }
+    match word_attribute(switch, "val").map(str::trim) {
+        None | Some("1" | "true" | "on") => Ok(true),
+        Some("0" | "false" | "off") => Ok(false),
+        _ => Err("DOCX_SECTION_LAYOUT: invalid titlePg value".into()),
+    }
+}
+
+#[test]
+fn title_page_uses_only_the_current_word_switch() {
+    use office_io_common::document_content_controls::{STRICT_WORD_NAMESPACE, WORD_NAMESPACE};
+
+    for namespace in [WORD_NAMESPACE, STRICT_WORD_NAMESPACE] {
+        let read = |body: &str| {
+            let xml = format!(r#"<d:sectPr xmlns:d="{namespace}" xmlns:e="urn:other">
+                <e:titlePg/>{body}<d:sectPrChange><d:sectPr><d:titlePg/></d:sectPr></d:sectPrChange>
+            </d:sectPr>"#);
+            section_title_page(Some(&xml))
+        };
+        assert!(!read("").unwrap());
+        assert!(read("<d:titlePg/>").unwrap());
+        assert!(read(r#"<d:titlePg e:val="false"/>"#).unwrap());
+        for value in ["0", "false", "off"] {
+            assert!(!read(&format!(r#"<d:titlePg d:val="{value}"/>"#)).unwrap());
+        }
+        assert!(read("<d:titlePg/><d:titlePg/>").is_err());
+        assert!(read(r#"<d:titlePg d:val="unknown"/>"#).is_err());
+    }
+}
+
+#[test]
+fn retained_section_binds_inherited_aliases_without_overwriting_local_names() {
+    fn retained_section_xml(xml: &str, scope: &BTreeMap<String, String>) -> Result<String,String> {
+        section_scope::retain(xml, scope, office_io_common::chart_xml::MAX_XML_BYTES)
+    }
+    let word = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let scope = BTreeMap::from([
+        ("doc".into(), word.into()),
+        ("ext".into(), "urn:ancestor".into()),
+        ("unused".into(), "urn:unrelated".into()),
+    ]);
+    let xml = r#"<doc:sectPr xmlns:ext="urn:local"><doc:docGrid doc:linePitch="240"/><ext:docGrid/></doc:sectPr>"#;
+    let retained = retained_section_xml(xml, &scope).unwrap();
+    let namespaces = crate::document_native_xml::opening_namespaces(&retained).unwrap();
+    assert_eq!(namespaces["doc"], word);
+    assert_eq!(namespaces["ext"], "urn:local");
+    assert!(!namespaces.contains_key("unused"));
+    assert_eq!(retained_section_xml(&retained, &scope).unwrap(), retained);
+    let empty = retained_section_xml("<sectPr/>", &BTreeMap::from([(String::new(), word.into())])).unwrap();
+    assert_eq!(crate::document_native_xml::opening_namespaces(&empty).unwrap()[""], word);
+}
+
 fn page_fields_for_story_nodes(
     source_model: &duke_pages::DocModel,
     part_name: &str,
@@ -961,34 +1038,15 @@ fn push_page_field(instruction: &str, output: &mut Vec<String>) {
 }
 
 fn story_distances(xml: &str) -> (Option<f64>, Option<f64>) {
-    let mut reader = Reader::from_str(xml);
-    let mut depth = 0usize;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element))
-                if depth == 1 && local_name(element.name().as_ref().as_bytes()) == b"pgMar" =>
-            {
-                let (mut header, mut footer) = (None, None);
-                for attr in element.attributes().flatten() {
-                    let pixels = attr
-                        .normalized_value(XmlVersion::Implicit1_0)
-                        .ok()
-                        .and_then(|value| value.parse::<u32>().ok())
-                        .map(|twips| f64::from(twips) / 15.0);
-                    match local_name(attr.key.as_ref().as_bytes()) {
-                        b"header" => header = pixels,
-                        b"footer" => footer = pixels,
-                        _ => {}
-                    }
-                }
-                return (header, footer);
-            }
-            Ok(Event::Start(_)) => depth += 1,
-            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
-            Ok(Event::Eof) | Err(_) => return (None, None),
-            _ => {}
-        }
-    }
+    use office_io_common::document_content_controls::{word, word_attribute};
+    let Ok(root) = office_io_common::chart_xml::parse(xml) else { return (None, None); };
+    let Some(margins) = root.children.iter().find(|node| word(node, "pgMar")) else {
+        return (None, None);
+    };
+    let distance = |name| word_attribute(margins, name)
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|twips| f64::from(twips) / 15.0);
+    (distance("header"), distance("footer"))
 }
 
 fn uses_legacy_project_layout(scope: &BTreeMap<String, String>) -> bool {
@@ -1090,6 +1148,9 @@ fn paragraph_break_target<'a>(
     None
 }
 
+#[path = "../document/formatting/document_positioned_tab.rs"]
+pub(crate) mod positioned_tab;
+
 fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duke_pages::DocModel) {
     for story in crate::document_story_source::stories(source_model) {
         for (address, paragraph) in crate::document_story_source::collect(&story).paragraphs {
@@ -1097,7 +1158,7 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
                 continue;
             };
             let breaks = match word_breaks(xml) {
-                Ok(breaks) if breaks.requires_native_semantics => breaks,
+                Ok(breaks) if breaks.requires_native_semantics || breaks.positioned_tabs != 0 => breaks,
                 Ok(_) => continue,
                 Err(()) => {
                     document.warnings.push(format!(
@@ -1114,11 +1175,16 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
                 let Some(properties) = details.as_object_mut() else {
                     continue;
                 };
+                if !breaks.requires_native_semantics && properties.get("inlines")
+                    .and_then(serde_json::Value::as_array).into_iter().flatten()
+                    .filter(|run| run["text"] == "\t" && run["sourceFormat"]["positionedTab"].is_object())
+                    .count() == breaks.positioned_tabs
+                { continue; }
                 // Duke projects all run break types to LF. Keep them out of
                 // operations that would reserialize their text as an ordinary break.
                 properties.insert("nativeComplexInlineBreak".into(), json!(true));
                 if let Some(break_type) = breaks.visible_structure {
-                    if block.content.trim().is_empty() {
+                    if breaks.positioned_tabs == 0 && block.content.trim().is_empty() {
                         properties.insert(break_type.into(), json!(true));
                         block.content.clear();
                         block.words = None;
@@ -1190,6 +1256,7 @@ fn body_block_position(document: &StructuredDocument, node_index: usize) -> Opti
 struct WordBreaks {
     visible_structure: Option<&'static str>,
     requires_native_semantics: bool,
+    positioned_tabs: usize,
 }
 
 // ONLYOFFICE core 17bd0351, Logic/RunContent.cpp CBr and BinaryWriterD.cpp:
@@ -1216,6 +1283,7 @@ fn word_breaks(xml: &str) -> Result<WordBreaks, ()> {
             }
             Event::Start(element) | Event::Empty(element) => {
                 match element.name().as_ref().as_bytes() {
+                    b"w:ptab" if removed_depth == 0 => breaks.positioned_tabs += 1,
                     b"w:ptab" => breaks.requires_native_semantics = true,
                     b"w:br" => {
                         for attribute in element.attributes() {
@@ -1479,18 +1547,25 @@ fn parse_workbook(
     validation_sidecar.warn_unmatched_rules();
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
+    let (external_links, name_attributes) = if format == "xlsx" {
+        crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)?
+    } else {
+        Default::default()
+    };
+    let (native_slicers, unbound_slicer_sources) = if format == "xlsx" {
+        crate::native_slicer_source::read(bytes).map_err(|details| {
+            ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve the XLSX slicer and timeline parts",
+                Some(details),
+            )
+        })?
+    } else {
+        Default::default()
+    };
     let mut payload = WorkbookPayload {
-        native_slicers: if format == "xlsx" {
-            crate::native_slicer_source::read(bytes).map_err(|details| {
-                ParseFailure::new(
-                    crate::model::ParseErrorCode::InvalidOfficeFile,
-                    "Could not preserve the XLSX slicer and timeline parts",
-                    Some(details),
-                )
-            })?
-        } else {
-            None
-        },
+        native_slicers,
+        unbound_slicer_sources,
         native_cell_metadata: formula_source.native_cell_metadata.take(),
         native_workbook_views: if format == "xlsx" {
             crate::sheet_native_protection::workbook_views(bytes, &sheets)
@@ -1503,11 +1578,7 @@ fn parse_workbook(
         } else {
             None
         },
-        external_links: if format == "xlsx" {
-            crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)?
-        } else {
-            None
-        },
+        external_links,
         native_protection: if format == "xlsx" {
             crate::sheet_native_protection::workbook(bytes).map_err(ParseFailure::office_file)?
         } else {
@@ -1554,6 +1625,8 @@ fn parse_workbook(
             .map(|(name, refers_to)| crate::model::DefinedNamePayload {
                 name: name.clone(),
                 refers_to: refers_to.clone(),
+                hidden: None,
+                comment: None,
             })
             .collect(),
         local_defined_names: metadata
@@ -1563,6 +1636,8 @@ fn parse_workbook(
                 sheet: name.sheet.clone(),
                 name: name.name.clone(),
                 refers_to: name.refers_to.clone(),
+                hidden: None,
+                comment: None,
             })
             .collect(),
         properties: WorkbookPropertiesPayload {
@@ -1578,6 +1653,7 @@ fn parse_workbook(
         structure_protected: metadata.structure_protected,
         text_truncated: metadata.text_truncated,
     };
+    name_attributes.restore(&mut payload);
     let mut warnings = validation_sidecar.warnings;
     warnings.extend(formula_source.metadata_warning);
     warnings.extend(sparkline_sidecar.warnings);
@@ -2482,7 +2558,7 @@ mod tests {
 
     #[test]
     fn reads_current_section_story_distances_not_historical_properties() {
-        let xml = r#"<w:sectPr><w:sectPrChange><w:sectPr><w:pgMar w:header="720"/></w:sectPr></w:sectPrChange><w:pgMar w:header="375" w:footer="0"/></w:sectPr>"#;
+        let xml = r#"<w:sectPr xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:e="urn:foreign"><e:pgMar w:header="300"/><w:sectPrChange><w:sectPr><w:pgMar w:header="720"/></w:sectPr></w:sectPrChange><w:pgMar w:header="375" w:footer="0" e:header="150"/></w:sectPr>"#;
         assert_eq!(super::story_distances(xml), (Some(25.0), Some(0.0)));
         assert_eq!(super::story_distances("<w:sectPr/>"), (None, None));
     }
@@ -2679,6 +2755,8 @@ mod tests {
             .as_array()
             .expect("section layout is exposed");
         assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0]["differentFirstPage"], false);
+        assert_eq!(sections[1]["differentFirstPage"], true);
         assert_eq!(sections[0]["marginHeader"].as_f64(), Some(383.0 / 15.0));
         assert_eq!(sections[0]["marginFooter"].as_f64(), Some(30.0));
         assert_eq!(sections[1]["marginHeader"].as_f64(), Some(48.0));

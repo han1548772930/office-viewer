@@ -2,7 +2,7 @@ import { OfficeChatSession } from './office-chat-session.ts'
 import { OfficeMembersSession } from './office-members-session'
 import { bindDocumentPermissionMembers } from '../../api/document-permission'
 import type { OfficeServerIdentity } from './office-external-access'
-import { OfficeStudio } from '../../api/office-studio'
+import { createEmbeddedOfficeStudio, type OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
 import { shallowRef, watch, type Ref } from 'vue'
@@ -592,7 +592,7 @@ export class OfficeServerPlugin implements Disposable {
     if (embedding.childId === unitId || this.embeddingAncestors.includes(embedding.childId)) {
       throw new OfficeServerError('EMBED_HOST_MISMATCH', '嵌入文档不能再次打开当前文档或其上层宿主。')
     }
-    const child = new OfficeStudio({ currentUserId: this.studio.currentUserId })
+    const child = createEmbeddedOfficeStudio(this.studio)
     const applyDisplayTarget = (model?: WorkbookModel) => {
       if (!model?.id) return
       const sheetId = historyDefaultWorksheetId(model, child.currentUserId, displayTarget?.subUnitId)

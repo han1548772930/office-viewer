@@ -4,6 +4,7 @@ import { Alert, Button, Empty, Form, FormItem, Listy, Modal, Pagination, Spin } 
 import type { OfficeStudio } from '../../../api/office-studio.ts'
 import type { OfficeServerPlugin } from '../../collaboration/office-server-plugin.ts'
 import { officeServerPluginForUnit } from '../../collaboration/office-server-plugin.ts'
+import type { SyncVersion } from '../../collaboration/office-server-protocol.ts'
 import type { SyncUnitSession } from '../../collaboration/sync-unit-session.ts'
 import OfficeHistoryViewer from './OfficeHistoryViewer.vue'
 
@@ -55,8 +56,8 @@ void refresh()
     <Form layout="inline"><FormItem><Button size="small" :loading="busy" :disabled="!current()" @click="refresh">刷新版本</Button></FormItem></Form>
     <Spin v-if="busy && !versions.length" />
     <Empty v-else-if="!versions.length" description="没有历史版本" />
-    <Listy v-else :items="visible" item-key="revision">
-      <template #default="{ item }">
+    <Listy v-else :items="visible" row-key="revision">
+      <template #itemRender="item: SyncVersion">
         <Button type="text" block :disabled="!current()" @click="open(item.revision)">版本 {{ item.revision }} · {{ timestamp.format(item.timestamp) }}</Button>
         <p>{{ item.userId }} <span v-if="item.label">· {{ item.label }}</span></p>
       </template>

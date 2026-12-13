@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 office-io-common = { path = "../office-io-common" }
 base64 = "0.23.1"
 cfb = "0.15.0"
+image = { version = "=0.25.10", default-features = false, features = ["png", "bmp", "gif"] }
 quick-xml = "0.42.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }

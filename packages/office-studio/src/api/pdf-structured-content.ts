@@ -197,7 +197,8 @@ export type PdfShapeKind = 'rectangle' | 'line' | 'ellipse'
 /** Live handle for the project's native vector primitives. Charts own a
  * rectangle carrier but expose a chart handle and must never enter this list. */
 export class FPdfShape extends FPdfTransformable<StructuredPage> {
-  constructor(page: StructuredPage, id: string, private readonly kind: PdfShapeKind) { super(page, id) }
+  private readonly kind: PdfShapeKind
+  constructor(page: StructuredPage, id: string, kind: PdfShapeKind) { super(page, id); this.kind = kind }
   getType(): PdfShapeKind { return this.kind }
   protected currentObject(): Readonly<PdfContentObject> {
     const shape = this.page.getContentObjects().find(item => item.id === this.id && item.kind === this.kind && !item.chart)

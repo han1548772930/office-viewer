@@ -244,6 +244,29 @@ pub struct NativeAnchor {
     #[serde(default,skip_serializing_if="Option::is_none")]pub retained_drawing_state:Option<Value>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub package:Option<crate::document_drawing_package::Package>,
 }
+/// Excel emits an anonymous shape with ID zero as the visual fallback for
+/// a slicer or timeline. It is not an independent target for connectors.
+/// Recognize only that exact compatibility pair, never a live shape/group.
+fn control_placeholder(node: &Element) -> Option<usize> {
+    const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    if !node.is(MC, "AlternateContent") { return None; }
+    let [choice, fallback] = node.children.as_slice() else { return None };
+    if !choice.is(MC, "Choice") || !fallback.is(MC, "Fallback") { return None; }
+    let [frame] = choice.children.as_slice() else { return None };
+    let [shape] = fallback.children.as_slice() else { return None };
+    if !drawing(frame, "graphicFrame") || !drawing(shape, "sp") { return None; }
+    let data = child(child(frame, "graphic")?, "graphicData")?;
+    let [control] = data.children.as_slice() else { return None };
+    if !control.is("http://schemas.microsoft.com/office/drawing/2010/slicer", "slicer")
+        && !control.is("http://schemas.microsoft.com/office/drawing/2012/timeslicer", "timeslicer")
+    { return None; }
+    let identity = child(child(shape, "nvSpPr")?, "cNvPr")?;
+    if !drawing(identity, "cNvPr") || identity.attribute_ns("", "id") != Some("0")
+        || identity.attribute_ns("", "name") != Some("") || shape.descendants("cNvPr").len() != 1
+    { return None; }
+    Some(1)
+}
+
 pub fn anchor_ids(anchor:&Element)->Result<Vec<u32>,String>{
     fn collect(node: &Element, ids: &mut Vec<u32>) -> Result<(), String> {
         if drawing_identity(node) {
@@ -266,7 +289,10 @@ pub fn anchor_ids(anchor:&Element)->Result<Vec<u32>,String>{
             }
             ids.extend(alternatives);
         } else {
-            for child in &node.children { collect(child, ids)?; }
+            let placeholder = control_placeholder(node);
+            for (index, child) in node.children.iter().enumerate() {
+                if Some(index) != placeholder { collect(child, ids)?; }
+            }
         }
         Ok(())
     }
@@ -278,7 +304,11 @@ pub fn remap_anchor_ids(anchor:&mut Element,declared:&BTreeMap<u32,u32>,linked:&
         let old=anchor.attribute_ns("","id").ok_or_else(||invalid("missing retained connector target"))?;
         let target=old.parse::<u32>().ok().and_then(|id|declared.get(&id)).copied().or_else(||linked.get(old).and_then(|id|ids.get(id)).copied()).ok_or_else(||invalid("retained connector target no longer exists"))?;anchor.set_attr("id",target.to_string());
     }
-    for child in &mut anchor.children{remap_anchor_ids(child,declared,linked,ids)?;}Ok(())
+    let placeholder = control_placeholder(anchor);
+    for (index, child) in anchor.children.iter_mut().enumerate() {
+        if Some(index) != placeholder { remap_anchor_ids(child, declared, linked, ids)?; }
+    }
+    Ok(())
 }
 pub fn read(anchor:&Element,sheet_id:&str,resources:Vec<Resource>,ids:&BTreeMap<String,String>)->Result<Shape,String>{
     let id=native_id(anchor)?;let object=anchor.children.iter().find(|n|drawing(n,"sp")||drawing(n,"cxnSp")).unwrap();
@@ -356,4 +386,23 @@ pub fn replay(shape:&Shape,id:u32,ids:&BTreeMap<String,u32>)->Result<Option<Nati
         return Ok(Some(NativeShape{anchor:geometry::anchor(shape,&object.render(),frame)?,resources:source.resources,unmapped:source.unresolved}));
     }
     Ok(Some(NativeShape{anchor:anchor.render(),resources:source.resources,unmapped:source.unresolved}))
+}
+
+#[test]
+fn only_anonymous_excel_control_fallbacks_are_excluded_from_drawing_ids() {
+    let source = format!(r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:xdr="{DRAWING_NS}" xmlns:a="{MAIN_NS}">
+        <mc:Choice Requires="s" xmlns:s="http://schemas.microsoft.com/office/drawing/2010/slicer">
+          <xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Region"/></xdr:nvGraphicFramePr>
+          <a:graphic><a:graphicData><s:slicer name="Region"/></a:graphicData></a:graphic></xdr:graphicFrame>
+        </mc:Choice><mc:Fallback><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="0" name=""/></xdr:nvSpPr></xdr:sp></mc:Fallback>
+        </mc:AlternateContent>"#);
+    let mut anchor = xml::parse(&source).unwrap();
+    assert_eq!(anchor_ids(&anchor).unwrap(), [2]);
+    remap_anchor_ids(&mut anchor, &BTreeMap::from([(2, 7)]), &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    assert_eq!(anchor_ids(&anchor).unwrap(), [7]);
+    assert_eq!(anchor.descendants("cNvPr")[1].attribute_ns("", "id"), Some("0"));
+    for invalid in [source.replace("s:slicer", "s:other"), source.replace(r#"name="""#, r#"name="live""#),
+                    source.replace(r#"id="2""#, r#"id="0""#)] {
+        assert!(anchor_ids(&xml::parse(&invalid).unwrap()).is_err());
+    }
 }

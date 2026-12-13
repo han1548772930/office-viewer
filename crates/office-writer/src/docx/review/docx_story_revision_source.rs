@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::super::{get, source_xml, table_writer};
+use super::super::{get, paragraph_tabs, source_xml, table_writer};
 use crate::ExportError;
 
 fn invalid() -> ExportError {
@@ -231,6 +231,7 @@ fn archived_row_cells(node: &source_xml::Element) -> Option<ArchivedRowEvidence>
         node.is_word("r")
             && node.children().all(|prop| {
                 prop.is_word("rPr") && allowed_properties(prop)
+                    || !deleted && paragraph_tabs::supported_positioned_source(prop)
                     || [visible, "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
                         .iter()
                         .any(|tag| prop.is_word(tag))
@@ -503,6 +504,7 @@ fn text(node: &source_xml::Element, deleted: bool) -> Option<String> {
         "t" => Some(node.text()),
         "delText" if deleted => Some(node.text()),
         "tab" => Some("\t".into()),
+        "ptab" if !deleted && paragraph_tabs::supported_positioned_source(node) => Some("\t".into()),
         "cr" => Some("\n".into()),
         "br" if node
             .attribute("type")
@@ -994,4 +996,20 @@ pub(super) fn requires_rewrite(
     Ok(owners
         .keys()
         .any(|id| plan.needs_block(id) || plan.paragraphs.needs_block(id)))
+}
+
+
+#[test]
+fn story_archived_row_counts_valid_positioned_tabs_before_text_revision() {
+    let xml = r#"<w:tr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:tc><w:p><w:r><w:t>😀</w:t><w:ptab w:alignment="center" w:relativeTo="margin" w:leader="dot"/><w:tab/></w:r>
+        <w:ins w:id="4" w:author="Editor"><w:r><w:t>B</w:t></w:r></w:ins></w:p></w:tc></w:tr>"#;
+    let row = source_xml::parse_xml(xml, false).unwrap();
+    let proof = archived_row_cells(&row).unwrap();
+    assert_eq!(proof.texts, serde_json::json!([["😀\t\tB"]]));
+    let changes = proof.revisions.unwrap();
+    assert_eq!(changes[0][0][0]["startOffset"], 4);
+    assert_eq!(changes[0][0][0]["endOffset"], 5);
+    let unsupported = source_xml::parse_xml(&xml.replace("dot", "heavy"), false).unwrap();
+    assert!(archived_row_cells(&unsupported).is_none());
 }

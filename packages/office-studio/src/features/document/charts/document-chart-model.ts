@@ -1,5 +1,5 @@
 import type { DocumentModel,InlineRun } from '../../../domain/model'
-import type { DocumentDrawingChartDTO,DocumentChartAtom,DocumentChartData } from '../../../domain/document-charts'
+import type { DocumentDrawingChartDTO,DocumentChartData } from '../../../domain/document-charts'
 import type { DocumentDrawingHost } from '../../../domain/document-shapes'
 import { normalizeDrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { normalizeDocumentShapePlacement,normalizeDocumentDrawingHost } from '../shapes/document-shape-model'
@@ -9,21 +9,15 @@ import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { resolveChartType } from '../../charts/chart-catalog'
 import { validateChartAxis,validateChartOptions,validateChartPalette } from '../../charts/chart-option-validation'
 import { chartThemeName } from '../../charts/chart-theme'
-import { permissionTargetsForBlock,type DocumentPermissionTarget } from '../permissions/document-permissions'
+import { permissionTargetsForAnchoredDrawing, type DocumentPermissionTarget } from '../permissions/document-permissions'
 import {reconcileDocumentDrawingOwners} from '../shapes/document-drawing-state'
 
-export const DOCUMENT_CHART_ATOM='\uFFFC'
+import { documentChartAtom } from './document-chart-atom'
+export { DOCUMENT_CHART_ATOM, documentChartAtom, setDocumentChartAtom } from './document-chart-atom'
+
 export const DOCUMENT_CHART_MAX_FIELDS = 1000
 export const DOCUMENT_CHART_MAX_ROWS = 250000
 export const DOCUMENT_CHART_MAX_CELLS = 2000000
-export function documentChartAtom(run:Pick<InlineRun,'id'|'text'|'metadata'>):DocumentChartAtom|undefined{
-  const property=run.metadata&&Object.getOwnPropertyDescriptor(run.metadata,'chartAtom');if(!property)return undefined
-  if(!property.enumerable||!('value'in property))throw new TypeError('文档图表引用必须是普通数据。')
-  const value=property.value;assertSheetShapeJson(value)
-  if(!value||typeof value!=='object'||Array.isArray(value)||value.version!==1||typeof value.chartId!=='string'||!value.chartId.trim()||value.runId!==run.id||run.text!==DOCUMENT_CHART_ATOM||Object.keys(value).some(key=>!['version','chartId','runId'].includes(key)))throw new TypeError('文档图表没有匹配的真实占位字符。')
-  return {version:1,chartId:value.chartId,runId:run.id}
-}
-export function setDocumentChartAtom(run:InlineRun,chartId:string):void{if(!chartId.trim())throw new TypeError('文档图表身份无效。');run.text=DOCUMENT_CHART_ATOM;run.metadata={...run.metadata,chartAtom:{version:1,chartId,runId:run.id}}}
 export function documentChartPlaceholderIndex(model:DocumentModel){const output=new Map<string,{paragraph:DocumentModel['blocks'][number];run:InlineRun;host?:DocumentDrawingHost;offset:number}>(),marker=model.metadata?.documentEditingBlockSourceHost
   const index=(blocks:DocumentModel['blocks'],host?:DocumentDrawingHost)=>visitDocumentBlocks(blocks,paragraph=>{let offset=0;for(const run of paragraph.runs){const atom=documentChartAtom(run);if(atom){if(output.has(atom.chartId))throw new RangeError('文档图表在多个宿主复用同一身份。');output.set(atom.chartId,{paragraph,run,offset,...(host?{host}:{})})}offset+=run.text.length}})
   index(model.blocks,marker===undefined?documentEditingBlockHost(model):normalizeDocumentDrawingHost(marker));for(const host of documentStoredBlockHosts(model))index(host.blocks,host.host);return output
@@ -69,7 +63,10 @@ export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):Docu
     if([...atoms.keys()].some(id=>!ids.has(id)))throw new RangeError('图表占位缺少真实数据作者。')}
   return charts
 }
-export function documentChartPermissionTargets(model:DocumentModel,id:string):DocumentPermissionTarget[]{const chart=model.charts?.find(chart=>chart.id===id);return [{scope:'entity',id},...(chart?permissionTargetsForBlock(model,chart.placement.anchor.paragraphId):[])]}
+export function documentChartPermissionTargets(model: DocumentModel, id: string): DocumentPermissionTarget[] {
+  const placement = model.charts?.find(chart => chart.id === id)?.placement
+  return permissionTargetsForAnchoredDrawing(model, id, placement?.anchor.paragraphId, placement?.host)
+}
 export function reconcileDocumentChartsAfterTextEdit(before:DocumentModel,after:DocumentModel):void{
   if (!before.charts?.length && after.charts === undefined) {
     normalizeDocumentCharts([], after)

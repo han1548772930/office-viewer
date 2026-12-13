@@ -275,6 +275,45 @@ fn reusable_workbook(
     Some((index, id.to_owned()))
 }
 
+#[path = "docx_chart_sheet_renames.rs"]
+mod sheet_renames;
+
+// Direct workbook edits preserve the native formulas (including sheet names
+// and named ranges). Only the generated point caches belong to the projection.
+fn workbook_formulas(root: &mut Element, source: &Element) -> Result<(), ExportError> {
+    fn native(node: &Element) -> bool {
+        matches!(node.namespace.as_str(), super::CHART_NS | chart_native_merge::STRICT_CHART_NS)
+    }
+    fn collect(node: &Element, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
+        if !native(node) || node.name == "extLst" { return; }
+        path.push(node.name.clone());
+        if node.name == "f" { out.push((path.clone(), node.text.clone())); }
+        for child in &node.children { collect(child, path, out); }
+        path.pop();
+    }
+    fn bind(node: &mut Element, path: &mut Vec<String>, formulas: &mut std::vec::IntoIter<(Vec<String>, String)>) -> Result<(), ExportError> {
+        if !native(node) || node.name == "extLst" { return Ok(()); }
+        path.push(node.name.clone());
+        if node.name == "f" {
+            let (address, value) = formulas.next().ok_or_else(|| super::invalid("embedded chart gained a formula"))?;
+            if address != *path || value.trim().is_empty() {
+                return Err(super::invalid("embedded chart changed its formula owners"));
+            }
+            node.set_text(value);
+        }
+        for child in &mut node.children { bind(child, path, formulas)?; }
+        path.pop();
+        Ok(())
+    }
+    let mut saved = Vec::new();
+    collect(source, &mut Vec::new(), &mut saved);
+    if saved.is_empty() { return Err(super::invalid("embedded chart has no formulas")); }
+    let mut formulas = saved.into_iter();
+    bind(root, &mut Vec::new(), &mut formulas)?;
+    if formulas.next().is_some() { return Err(super::invalid("embedded chart lost a formula")); }
+    Ok(())
+}
+
 pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportError> {
     let baseline = value
         .get("baseline")
@@ -305,14 +344,15 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
         };
         references(left) == references(right)
     };
-    if baseline.get("data") == author.get("data")
+    let equivalent = baseline.get("data") == author.get("data")
         && chart_native_merge::data_equivalent(&before_xml, &current_xml)
             .map_err(ExportError::invalid)?
         && data_equivalent(
             &xml::parse(&before_xml).map_err(ExportError::invalid)?,
             &generated,
-        )
-    {
+        );
+    let pending_edit = value.get("embeddedWorkbookEdit").filter(|edit| edit.get("data") == author.get("data"));
+    if equivalent && pending_edit.and_then(|edit| edit.get("formulaRenames")).is_none() {
         let merged = chart_native_merge::merge(
             &old_xml,
             &before_xml,
@@ -333,6 +373,37 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
     }
 
     let old_root = xml::parse(&old_xml).map_err(ExportError::invalid)?;
+    if let Some(edit) = pending_edit {
+        let path = value.get("embeddedWorkbookPartName").and_then(Value::as_str)
+            .ok_or_else(|| super::invalid("edited embedded chart has no active workbook"))?;
+        if edit["version"] != 1 || edit["partName"] != path
+            || !value["embeddedWorkbookRelationshipId"].is_string()
+            || !original.parts.iter().any(|part| part.part_name == path
+                && part.content_type == super::WORKBOOK_MIME && part.relationships.is_empty())
+        {
+            return Err(super::invalid("embedded edit has no matching XLSX dependency"));
+        }
+        for key in ["categoryField", "valueFields", "seriesToCategory"] {
+            if baseline.get(key) != author.get(key) {
+                return Err(super::invalid("embedded chart selectors changed during workbook edit"));
+            }
+        }
+        let merged = chart_native_merge::merge(&old_xml, &before_xml, &current_xml,
+            chart_native_merge::MergeOptions { refresh_data: !equivalent, replace_external_data: false })
+            .map_err(ExportError::invalid)?;
+        let mut refreshed = xml::parse(&merged.xml).map_err(ExportError::invalid)?;
+        if !equivalent { workbook_formulas(&mut refreshed, &old_root)?; }
+        if let Some(renames) = edit.get("formulaRenames") {
+            sheet_renames::apply(&mut refreshed, renames, &value["dataReferences"], path)?;
+        }
+        let final_xml = chart_native_merge::refresh_manifest(&refreshed.render(), &current_xml)
+            .map_err(ExportError::invalid)?;
+        original.parts[root].data_base64 = document_custom_xml::encode_resource(final_xml.as_bytes());
+        original.validate().map_err(ExportError::invalid)?;
+        current.graphic = source.graphic;
+        current.package = original;
+        return Ok(current);
+    }
     let reusable = reusable_workbook(&original, root, &old_root, &before.package);
     let relationship_id = if let Some((_, id)) = &reusable {
         id.clone()

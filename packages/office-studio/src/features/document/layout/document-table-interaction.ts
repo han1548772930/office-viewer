@@ -2,7 +2,7 @@ import { sameDocumentBlockHost } from '../model/document-block-host'
 import type { DocumentModel } from '../../../domain/model'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../model/document-table-grid'
-import { createDocumentTableViewSelection } from '../model/document-table-selection'
+import { createDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import type { DocumentLayout, LayoutCell, LayoutRect, LayoutTableFragment, LayoutTableRowMetric } from './document-layout-types'
 import { intersectTableRect } from './document-table-measurement'
 import { documentPageAtPoint } from './document-viewport'
@@ -199,15 +199,21 @@ export function documentTableBlockMenuPosition(corner: { x: number; y: number },
   return undefined
 }
 
-export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentTableHit, fallback: DocumentSelection): DocumentSelection {
+export function documentTableViewAtHit(hit: DocumentTableHit): DocumentTableViewSelection {
   const row = hit.cell.row!, column = hit.cell.columnIndex!
-  return createDocumentTableViewSelection(model, hit.fragment.tableId, { startRow: row, endRow: row + (hit.cell.rowSpan ?? 1) - 1,
-    startColumn: column, endColumn: column + (hit.cell.colSpan ?? 1) - 1 }, 'cell', hit.fragment.page, fallback)
+  return { tableId: hit.fragment.tableId, kind: 'cell', pageAffinity: hit.fragment.page,
+    range: { startRow: row, endRow: row + (hit.cell.rowSpan ?? 1) - 1,
+      startColumn: column, endColumn: column + (hit.cell.colSpan ?? 1) - 1 } }
+}
+
+export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentTableHit, fallback: DocumentSelection): DocumentSelection {
+  const view = documentTableViewAtHit(hit)
+  return createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, fallback)
 }
 
 /** A keyboard endpoint must own the requested grid slot. Axis selections
  * without one stay on the chosen slice, even when the range ends elsewhere. */
-export function documentTableSelectionFocusCell(layout: DocumentLayout, selection: DocumentSelection,
+export function documentTableSelectionFocusCell(layout: DocumentLayout, selection: Pick<DocumentSelection, 'tableSelection'>,
   focus?: { row: number; column: number }, active?: LayoutTableFragment): LayoutCell | undefined {
   const view = selection.tableSelection
   if (!view || active && active.tableId !== view.tableId) return
@@ -237,7 +243,7 @@ export function documentTableSelectionFocusCell(layout: DocumentLayout, selectio
 
 /** Prefer the same physical column while moving across the repeated strip.
  * A missing target on that slice resumes the ordinary page-affinity search. */
-export function documentTableKeyboardDestination(layout: DocumentLayout, selection: DocumentSelection,
+export function documentTableKeyboardDestination(layout: DocumentLayout, selection: Pick<DocumentSelection, 'tableSelection'>,
   focus: { row: number; column: number }, active?: LayoutTableFragment) {
   const view = selection.tableSelection
   if (!view) return
@@ -279,17 +285,23 @@ export function documentTableKeyboardDestination(layout: DocumentLayout, selecti
 
 export function documentTableAxisSelection(model: DocumentModel, tableId: string, kind: DocumentTableViewSelection['kind'],
   index: number | undefined, page: number, fallback: DocumentSelection, extend = false): DocumentSelection {
+  const view = documentTableAxisView(model, tableId, kind, index, page, extend ? fallback.tableSelection : undefined)
+  return createDocumentTableViewSelection(model, tableId, view.range, view.kind, page, fallback)
+}
+
+/** Structural headers work in image-only notes without creating a text address. */
+export function documentTableAxisView(model: DocumentModel, tableId: string, kind: DocumentTableViewSelection['kind'],
+  index: number | undefined, page: number, previous?: DocumentTableViewSelection): DocumentTableViewSelection {
   const block = findDocumentBlock(model, tableId), table = block && tableForBlock(block)
   if (!table) throw new RangeError('表格已不存在')
   const grid = documentTableGrid(table), range = documentTableWholeRange(grid)
   if (kind === 'row' && index !== undefined) range.startRow = range.endRow = index
   if (kind === 'column' && index !== undefined) range.startColumn = range.endColumn = index
-  const previous = fallback.tableSelection
-  if (extend && previous?.tableId === tableId && previous.kind === kind) {
+  if (previous?.tableId === tableId && previous.kind === kind) {
     range.startRow = Math.min(range.startRow, previous.range.startRow); range.endRow = Math.max(range.endRow, previous.range.endRow)
     range.startColumn = Math.min(range.startColumn, previous.range.startColumn); range.endColumn = Math.max(range.endColumn, previous.range.endColumn)
   }
-  return createDocumentTableViewSelection(model, tableId, range, kind, page, fallback)
+  return resolveDocumentTableViewSelection(model, { tableId, range, kind, pageAffinity: page })
 }
 
 /** A context click over a selected cell keeps the structural selection even
@@ -302,21 +314,29 @@ export function documentTableContextContains(view: DocumentTableViewSelection | 
     && columnIndex >= startColumn && columnIndex <= endColumn
 }
 
+export function documentTableHeaderContextContains(view: DocumentTableViewSelection | undefined, tableId: string,
+  axis: 'row' | 'column', index: number): boolean {
+  if (view?.tableId !== tableId || view.kind !== axis && view.kind !== 'table') return false
+  const { startRow, endRow, startColumn, endColumn } = view.range
+  return axis === 'row' ? index >= startRow && index <= endRow : index >= startColumn && index <= endColumn
+}
+
 export function documentTableHeaderContextSelection(model: DocumentModel, tableId: string, axis: 'row' | 'column',
   index: number, page: number, current: DocumentSelection): DocumentSelection {
-  const view = current.tableSelection
-  if (view?.tableId === tableId && (view.kind === axis || view.kind === 'table')) {
-    const { startRow, endRow, startColumn, endColumn } = view.range
-    if (axis === 'row' ? index >= startRow && index <= endRow : index >= startColumn && index <= endColumn) return current
-  }
+  if (documentTableHeaderContextContains(current.tableSelection, tableId, axis, index)) return current
   return documentTableAxisSelection(model, tableId, axis, index, page, current)
 }
 
 export function documentTableRangeBetweenHits(model: DocumentModel, anchor: DocumentTableHit, focus: DocumentTableHit, fallback: DocumentSelection): DocumentSelection | undefined {
-  if (anchor.fragment.tableId !== focus.fragment.tableId) return undefined
+  const view = documentTableViewBetweenHits(model, anchor, focus)
+  return view && createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, fallback)
+}
+
+export function documentTableViewBetweenHits(model: DocumentModel, anchor: DocumentTableHit, focus: DocumentTableHit): DocumentTableViewSelection | undefined {
+  if (anchor.fragment.tableId !== focus.fragment.tableId || !sameDocumentBlockHost(anchor.fragment.host, focus.fragment.host)) return undefined
   const range: DocumentTableCellRange = { startRow: Math.min(anchor.cell.row!, focus.cell.row!),
     endRow: Math.max(anchor.cell.row! + (anchor.cell.rowSpan ?? 1) - 1, focus.cell.row! + (focus.cell.rowSpan ?? 1) - 1),
     startColumn: Math.min(anchor.cell.columnIndex!, focus.cell.columnIndex!),
     endColumn: Math.max(anchor.cell.columnIndex! + (anchor.cell.colSpan ?? 1) - 1, focus.cell.columnIndex! + (focus.cell.colSpan ?? 1) - 1) }
-  return createDocumentTableViewSelection(model, anchor.fragment.tableId, range, 'range', focus.fragment.page, fallback)
+  return resolveDocumentTableViewSelection(model, { tableId: anchor.fragment.tableId, range, kind: 'range', pageAffinity: focus.fragment.page })
 }

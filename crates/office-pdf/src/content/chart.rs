@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 use std::fmt::Write;
 
-use lopdf::{Dictionary, Document, ObjectId, dictionary};
+use lopdf::{Dictionary, Document, ObjectId};
 use serde::{Deserialize, Serialize};
 
 use super::content_objects::{self, FontStyle, PdfContentObjectSpec};

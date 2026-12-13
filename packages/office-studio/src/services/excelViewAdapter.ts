@@ -6,7 +6,7 @@ import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheMod
 import { normalizeSheetCellNotes, type SheetCellNote } from '../domain/sheet-cell-notes.ts'
 import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads, type SheetCellThread } from '../domain/sheet-cell-threads.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
-import { normalizeWorkbookExternalLinks, type WorkbookExternalLinks } from '../domain/sheet-external-links.ts'
+import { normalizeWorkbookExternalLinks, type WorkbookExternalLinksInput } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
 import { normalizeLegacySortHint, normalizeWorksheetSortState } from '../parser/workbookSortState.ts'
@@ -163,7 +163,7 @@ export interface ExcelSheetView {
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
 }
-export interface ExcelWorkbookView { externalLinks?: WorkbookExternalLinks | null; nativeProtection?: NativeWorkbookProtection | null; id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
+export interface ExcelWorkbookView { externalLinks?: WorkbookExternalLinksInput | null; nativeProtection?: NativeWorkbookProtection | null; id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
 export const cellKey = (row: number, col: number): string => {
   let result = ''
   for (let index = col; index >= 0; index = Math.floor(index/26)-1) result = String.fromCharCode(index%26+65)+result

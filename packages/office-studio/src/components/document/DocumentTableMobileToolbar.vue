@@ -8,7 +8,7 @@ import type { DocumentCommand } from '../../features/document/commands/document-
 import type { DocumentTableActionState } from '../../features/document/commands/table-commands'
 import { DOCUMENT_TABLE_COMMAND_IDS, type DocumentTableCommand } from '../../features/document/commands/table-command-types'
 import type { DocumentTableCellRange } from '../../features/document/model/document-table-grid'
-import type { DocumentSelection, RunPatch } from '../../features/document/model/document-model'
+import type { DocumentSelection, DocumentTableViewSelection, RunPatch } from '../../features/document/model/document-model'
 import { documentUsesTraditionalPagination } from '../../features/document/model/document-paragraph-pagination'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../../platform/ribbon/ribbon-command-menu'
@@ -24,7 +24,7 @@ import { createDocumentTableRibbon } from './document-table-ribbon'
 import { documentTableMobileActions, tableDrawerPercent, tableDrawerRelease, type TableDrawerSnap } from './document-table-mobile-tools'
 
 type Border = NonNullable<Extract<DocumentTableCommand, { id: 'doc.command.table-set-border' }>['border']>
-const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; permission: DocumentPermissionContext;
+const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; noteView?: DocumentTableViewSelection; permission: DocumentPermissionContext;
   tableId: string; range: DocumentTableCellRange; marks: RunPatch; align?: string; vertical: 'top' | 'center' | 'bottom';
   border?: Border; background?: string; defaultTextColor: string; textAvailable: boolean;
   fontFamily: RibbonItem; fontSize: RibbonItem; commandLocked?: (id: string) => boolean;
@@ -34,7 +34,7 @@ const emit = defineEmits<{ command: [command: DocumentCommand, restoreFocus: boo
 const id = useId()
 const { token } = theme.useToken()
 const drawer = ref<'style' | 'layout'>()
-const activeStyle = ref('text')
+const activeStyle = ref(props.noteView ? 'cell' : 'text')
 const popup = ref<string>()
 const paletteRoot = ref<HTMLElement>()
 const styleRoot = ref<HTMLElement>()
@@ -132,7 +132,7 @@ function toggleSnap(event: MouseEvent) {
 }
 const layout = computed(() => {
   if (drawer.value !== 'layout') return createRibbonMenuModel([])
-  const items = createDocumentTableRibbon({ model: props.model, selection: props.selection, permission: props.permission,
+  const items = createDocumentTableRibbon({ model: props.model, selection: props.selection, noteTable: props.noteView, permission: props.permission,
     mode: documentUsesTraditionalPagination(props.model) ? 'traditional' : 'modern', floatingToolbarOpen: false,
     disabledCommands: DOCUMENT_TABLE_COMMAND_IDS.filter(id => props.commandLocked?.(id)) })?.groups.flatMap(group => group.items) ?? []
   return createRibbonMenuModel(documentTableMobileActions(items))
@@ -169,10 +169,10 @@ function close(restoreFocus: boolean) {
   suppressClick = false
   draggingPercent.value = undefined
   snap.value = 'compact'
-  if (!restoreFocus) activeStyle.value = 'text'
+  if (!restoreFocus) activeStyle.value = props.noteView ? 'cell' : 'text'
   if (restoreFocus) emit('focus')
 }
-watch([() => props.model.id, () => props.permission.userId, () => props.tableId], () => close(false))
+watch([() => props.model.id, () => props.permission.userId, () => props.tableId, () => !!props.noteView, () => props.noteView?.pageAffinity], () => close(false))
 watch(() => JSON.stringify(props.range), () => { popup.value = undefined })
 watch(branch, current => { if (!current) branchId.value = undefined })
 watch(activeStyle, () => { popup.value = undefined; colorKey.value = undefined })
@@ -207,8 +207,8 @@ watch(() => palette.value?.enabled, enabled => { if (colorKey.value && !enabled)
       <Button :disabled="!palette.enabled" @click="applyColor(documentColorParams(palette.field, null))">{{ palette.field === 'highlight' ? '无背景' : '自动颜色' }}</Button>
     </div>
     <div v-else-if="drawer === 'style'" ref="styleRoot" class="document-table-mobile-style">
-      <Tabs v-model:active-key="activeStyle" :items="[{ key: 'text', label: '文字格式' }, { key: 'cell', label: '单元格' }]" :animated="false" />
-      <template v-if="activeStyle === 'text'">
+      <Tabs v-if="!noteView" v-model:active-key="activeStyle" :items="[{ key: 'text', label: '文字格式' }, { key: 'cell', label: '单元格' }]" :animated="false" />
+      <template v-if="!noteView && activeStyle === 'text'">
         <DocumentTableFloatingTextPanel :id="`${id}-mobile-text`" :table-id="tableId" :range="range" :marks="marks" :align="align" :vertical="vertical"
           :text-available="textAvailable" :clear-available="false" part="text" :command-state="commandState" @command="command => emit('command', command, false)">
           <template #fonts>

@@ -22,7 +22,11 @@ struct VertexOut { @builtin(position) position: vec4f, @location(0) uv: vec2f, @
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var imageSampler: sampler;
-@fragment fn fs(input: VertexOut) -> @location(0) vec4f { return textureSample(image, imageSampler, input.uv) * input.color; }
+// Texture samples and the retained attachment are both premultiplied.
+@fragment fn fs(input: VertexOut) -> @location(0) vec4f {
+  let tint = vec4f(input.color.rgb * input.color.a, input.color.a);
+  return textureSample(image, imageSampler, input.uv) * tint;
+}
 `
 
 /** Text runs are shaped by the browser once, cached as small textures, and composited by GPU. */
@@ -31,18 +35,28 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'low-power' })
   if (!adapter) throw new Error('没有可用的 WebGPU 适配器')
   const device = await adapter.requestDevice()
-  const context = canvas.getContext('webgpu')
-  if (!context) { device.destroy(); throw new Error('无法创建 WebGPU Canvas 上下文') }
+  let context: GPUCanvasContext | null = null
+  try {
+    context = canvas.getContext('webgpu')
+    if (!context) throw new Error('无法创建 WebGPU Canvas 上下文')
+    return await initializeWebGPUDriver(canvas, context, device, onLost)
+  } catch (error) {
+    try { context?.unconfigure() } finally { device.destroy() }
+    throw error
+  }
+}
+
+async function initializeWebGPUDriver(canvas: HTMLCanvasElement, context: GPUCanvasContext,
+  device: GPUDevice, onLost: (reason: string) => void): Promise<RenderDriver> {
   const canvasContext = context
   const format = navigator.gpu.getPreferredCanvasFormat()
   const module = device.createShaderModule({ label: 'office-scene-shader', code: SHADER })
-  let pipeline: GPURenderPipeline
-  try { pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await device.createRenderPipelineAsync({
     label: 'office-scene-pipeline', layout: 'auto',
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 32, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }, { shaderLocation: 1, offset: 8, format: 'float32x2' }, { shaderLocation: 2, offset: 16, format: 'float32x4' }] }] },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } }] },
+    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } }] },
     primitive: { topology: 'triangle-list' },
-  }) } catch (error) { context.unconfigure(); device.destroy(); throw error }
+  })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat' })
   const patternCache = new Map<SheetCellPattern, TextureEntry>()
@@ -50,14 +64,12 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   let buffer: GPUBuffer | undefined, bufferSize = 0
   let nativeVertices: Awaited<ReturnType<typeof loadNativeWebGpuVertices>>
   const vertexStorage = new WebGpuVertexStorage()
-  void loadNativeWebGpuVertices().then(vertices => {
-    if (disposed) vertices?.buffer.free()
-    else { if (vertices) vertexStorage.release(); nativeVertices = vertices }
-  }).catch(error => { if (!disposed) onLost(`WebGPU WASM 初始化失败：${String(error)}`) })
   const textCache = new Map<string, TextureEntry>()
   const textMetrics = new Map<string, TextMetricsEntry>()
   const imageCache = new Map<CanvasImageSource, TextureEntry>()
   const imageVersions = new Map<CanvasImageSource, number>()
+  // An earlier batch may still refer to a previous version of the same source.
+  const retired = new Set<GPUTexture>()
   let backgroundOwner: RetainedSceneBackground | undefined, backgroundColor: string | undefined
   let backgroundTexture: TextureEntry | undefined, backgroundView: GPUTextureView | undefined, renderTarget: GPUTextureView | undefined
   const releaseBackground = () => {
@@ -72,8 +84,8 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     const existing = patternCache.get(name)
     if (existing) return existing
     const size = SHEET_PATTERN_TILE_SIZE, mask = sheetPatternTile(name)
-    const rgba = new Uint8Array(mask.length * 4).fill(255)
-    for (let index = 0; index < mask.length; index++) rgba[index * 4 + 3] = mask[index]!
+    const rgba = new Uint8Array(mask.length * 4)
+    for (let index = 0; index < mask.length; index++) rgba.fill(mask[index]!, index * 4, index * 4 + 4)
     const texture = device.createTexture({ label: 'office-cell-pattern', size: [size, size], format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture }, rgba, { bytesPerRow: size * 4 }, [size, size])
@@ -83,8 +95,10 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   }
   const textureFromCanvas = (source: HTMLCanvasElement): TextureEntry => {
     const texture = device.createTexture({ label: 'office-raster-texture', size: [source.width, source.height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-    device.queue.copyExternalImageToTexture({ source }, { texture, premultipliedAlpha: false }, [source.width, source.height])
-    return makeEntry(texture, source.width, source.height)
+    try {
+      device.queue.copyExternalImageToTexture({ source }, { texture, premultipliedAlpha: true }, [source.width, source.height])
+      return makeEntry(texture, source.width, source.height)
+    } catch (error) { texture.destroy(); throw error }
   }
   const whiteTexture = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: whiteTexture }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
@@ -122,7 +136,12 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const getImage = (source: CanvasImageSource, sourceVersion = 0): TextureEntry => {
     const cached = imageCache.get(source)
     if (cached && imageVersions.get(source) === sourceVersion) { cached.used = frame; return cached }
-    if (cached) { cached.texture.destroy(); imageCache.delete(source) }
+    if (cached) {
+      if (cached.used === frame) retired.add(cached.texture)
+      else cached.texture.destroy()
+      imageCache.delete(source)
+      imageVersions.delete(source)
+    }
     const raster = document.createElement('canvas')
     const sourceWidth = 'naturalWidth' in source ? source.naturalWidth : 'videoWidth' in source ? source.videoWidth : 'width' in source ? Number(source.width) : 'displayWidth' in source ? source.displayWidth : 1
     const sourceHeight = 'naturalHeight' in source ? source.naturalHeight : 'videoHeight' in source ? source.videoHeight : 'height' in source ? Number(source.height) : 'displayHeight' in source ? source.displayHeight : 1
@@ -131,9 +150,15 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     const entry = textureFromCanvas(raster); imageCache.set(source, entry); imageVersions.set(source, sourceVersion); return entry
   }
   const fontsChanged = () => { backgroundOwner = undefined; clearTextTiles(); textMetrics.clear() }
-  document.fonts?.addEventListener('loadingdone', fontsChanged)
   void device.lost.then(info => { if (!disposed) onLost(`WebGPU 设备丢失：${info.message || info.reason}`) })
-  device.addEventListener('uncapturederror', event => { if (!disposed) onLost(`WebGPU 绘制失败：${event.error.message}`) })
+  const uncaptured = (event: GPUUncapturedErrorEvent) => { if (!disposed) onLost(`WebGPU 绘制失败：${event.error.message}`) }
+  device.addEventListener('uncapturederror', uncaptured)
+  document.fonts?.addEventListener('loadingdone', fontsChanged)
+  void loadNativeWebGpuVertices().then(vertices => {
+    if (disposed) vertices?.buffer.free()
+    else { if (vertices) vertexStorage.release(); nativeVertices = vertices }
+  }).catch(error => { if (!disposed) onLost(`WebGPU WASM 初始化失败：${String(error)}`) })
+
 
   const driver: RenderDriver = {
     backend: 'webgpu',
@@ -153,10 +178,17 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     },
     // Surface recovery releases the GPU/WASM owners and redraws with Canvas2D.
     // Do not retry a failed allocation by rebuilding a second complete frame.
-    render: renderFrame,
+    render(scene) {
+      try { renderFrame(scene) }
+      finally {
+        for (const texture of retired) texture.destroy()
+        retired.clear()
+      }
+    },
     dispose() {
       if (disposed) return
       disposed = true
+      device.removeEventListener?.('uncapturederror', uncaptured)
       document.fonts?.removeEventListener('loadingdone', fontsChanged)
       releaseBackground()
       fontsChanged()
@@ -169,8 +201,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       nativeVertices?.buffer.free(); nativeVertices = undefined
       vertexStorage.release()
       buffer?.destroy()
-      context.unconfigure()
-      device.destroy()
+      try { context.unconfigure() } finally { device.destroy() }
     },
   }
 
@@ -364,7 +395,8 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       if (byteLength > bufferSize) { buffer?.destroy(); bufferSize = Math.max(4096, 2 ** Math.ceil(Math.log2(byteLength))); buffer = device.createBuffer({ size: bufferSize, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }) }
       if (byteLength) vertices.upload(device.queue, buffer!)
       const encoder = device.createCommandEncoder({ label: 'office-scene-frame' })
-      const bg = parseColor(scene.background ?? '#ffffff')
+      // The retained pass already includes the scene background.
+      const bg = parseColor(retained ? 'transparent' : scene.background ?? '#ffffff')
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? canvasContext.getCurrentTexture().createView(),
         clearValue: { r: bg[0] * bg[3], g: bg[1] * bg[3], b: bg[2] * bg[3], a: bg[3] }, loadOp: 'clear', storeOp: 'store' }] })
       if (byteLength) {

@@ -52,7 +52,7 @@ export function projectDocumentPagePresentation(source: DocumentLayout, config: 
     }
     return result
   }
-  const line = <T extends LayoutStoryLine>(item: T, page: number): T => {
+  const line = <T extends LayoutStoryLine & Partial<Pick<LayoutLine, 'markerStyle' | 'codeBlock'>>>(item: T, page: number): T => {
     const existing = projected.get(item)
     if (existing) return existing as T
     const shift = shifts.get(page) ?? { x: 0, y: 0 }, result = clipped(item, page)
@@ -66,7 +66,7 @@ export function projectDocumentPagePresentation(source: DocumentLayout, config: 
       return next
     })
     if (item.tabBars) result.tabBars = item.tabBars.map(position => position + shift.x)
-    const body = item as LayoutLine, output = result as LayoutLine
+    const body = item, output = result
     if (body.markerStyle) output.markerStyle = { ...body.markerStyle, x: body.markerStyle.x + shift.x }
     if (body.codeBlock) output.codeBlock = { ...body.codeBlock,
       ...(body.codeBlock.gutterX === undefined ? {} : { gutterX: body.codeBlock.gutterX + shift.x }),

@@ -79,7 +79,7 @@ export function planDocumentTableFieldAnchors(before: DocumentModel, destination
   return fieldsByOwner
 }
 
-export function reconcileDocumentTableAnchors(before: DocumentModel, after: DocumentModel, selection: DocumentSelection, transformedFieldIds: ReadonlySet<string> = new Set(), commentsTransformed = false): void {
+export function reconcileDocumentTableAnchors(before: DocumentModel, after: DocumentModel, selection: DocumentSelection | undefined, transformedFieldIds: ReadonlySet<string> = new Set(), commentsTransformed = false): void {
   reconcileDocumentContentControlBlockEdits(before, after, { absorbAdjacentInsertions: false })
   const source = documentTextFieldParagraphs(before), destination = documentTextFieldParagraphs(after)
   const sourceById = new Map(source.map(paragraph => [paragraph.block.id, { paragraph }]))
@@ -94,11 +94,11 @@ export function reconcileDocumentTableAnchors(before: DocumentModel, after: Docu
   }
   reconcileDocumentTocFieldParents(before, after)
   documentTextFieldRanges(after)
-  const preferred = blockAtPoint(after, selection.focus)
+  const preferred = selection && blockAtPoint(after, selection.focus)
   const boundary = (preferred ? destinationById.get(preferred.id)?.paragraph : undefined) ?? destination[0]
-  if (removed.size && !boundary) throw new RangeError('删除表格后必须保留可编辑段落')
+  if (removed.size && (!boundary || !selection)) throw new RangeError('删除表格后必须保留可编辑段落')
   const edits = new Map<string, DocumentCommentParagraphEdit>()
-  if (boundary) for (const id of removed) {
+  if (boundary && selection) for (const id of removed) {
     edits.set(id, { blockId: boundary.block.id, startOffset: 0, endOffset: sourceById.get(id)!.paragraph.text.length,
       insertedText: '', targetOffset: Math.max(0, Math.min(selection.focus.offset, boundary.text.length)) })
   }

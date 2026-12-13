@@ -78,6 +78,14 @@ fn rewrite_rows(
         }
         output.write_all(row).map_err(|_| PdfError::Limit)
     };
+    if !stream.dict.has(b"Filter") && orientation.is_none() {
+        if row_bytes.checked_mul(height) != Some(stream.content.len()) { return Err(INVALID); }
+        let mut row = vec![0; row_bytes];
+        for (y, source) in stream.content.chunks_exact(row_bytes).enumerate() {
+            row.copy_from_slice(source);
+            emit(y, &mut row)?;
+        }
+    } else {
     match filter(document, stream)? {
         b"FlateDecode" => {
             let mut source = ZlibDecoder::new(stream.content.as_slice());
@@ -95,6 +103,7 @@ fn rewrite_rows(
         }
         _ => return Err(INVALID),
     }
+    }
     let bytes = output.finish().map_err(|_| PdfError::Limit)?.into_bytes()?;
     *remaining = remaining.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
     // Reconstruct from admitted scalar values. Do not retain indirect entries
@@ -107,6 +116,36 @@ fn rewrite_rows(
     }
     dict.set("Filter", "FlateDecode");
     Ok(Stream::new(dict, bytes))
+}
+
+/// Page XObjects use raw image axes. Never attach editable image metadata to them.
+pub(crate) fn clean_native_crop(
+    document: &Document,
+    id: ObjectId,
+    crop: [f64; 4],
+    pixels: &mut usize,
+    remaining: &mut usize,
+) -> Result<(Stream, Option<(ObjectId, Stream)>), PdfError> {
+    let stream = document.get_object(id)?.as_stream()?;
+    let layout = layout(document, stream)?;
+    *pixels -= content_images::pixel_count(layout.width, layout.height, *pixels)?;
+    let w = f64::from(layout.width);
+    let h = f64::from(layout.height);
+    let [l,t,r,b] = crop;
+    let keep = [(l*w).floor() as usize, (t*h).floor() as usize, (r*w).ceil() as usize, (b*h).ceil() as usize];
+    let clean = |source: &Stream, remaining: &mut usize| {
+        if source.dict.has(b"OfficeViewerImage") || source.dict.has(b"OfficeViewerOrientation") {
+            return Err(INVALID);
+        }
+        rewrite_rows(document, source, None, keep, None, remaining)
+    };
+    // Native masks may be unfiltered. rewrite_rows checks the exact raw
+    // length or the full end of a Flate stream before releasing either image.
+    let mask = if let Some(alpha) = super::validated_mask(document, stream, layout)? {
+        let mask = stream.dict.get(b"SMask")?.as_reference()?;
+        Some((mask, clean(alpha, remaining)?))
+    } else { None };
+    Ok((clean(stream, remaining)?, mask))
 }
 
 pub(in crate::content) fn clean_crop(

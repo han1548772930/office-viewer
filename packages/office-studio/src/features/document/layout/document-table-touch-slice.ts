@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { documentBlockHostId } from '../model/document-block-host'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, type DocumentTableCellRange } from '../model/document-table-grid'
-import { createDocumentTableViewSelection } from '../model/document-table-selection'
+import { createDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import type { LayoutRect, LayoutTableFragment, LayoutTableRowMetric } from './document-layout-types'
 import { documentTableFragmentRows, documentTableVisibleRect } from './document-table-interaction'
 
@@ -78,18 +78,30 @@ export function documentTableDisplayFragments(fragments: LayoutTableFragment[], 
 
 /** docs-table normalizes a proposed Table or Range after merge expansion.
  * Explicit Cell gestures use documentTableSelectionAtHit separately. */
-export function documentTableTouchRange(model: DocumentModel, fragment: LayoutTableFragment,
-  range: DocumentTableCellRange, fallback: DocumentSelection): DocumentSelection | undefined {
+export function documentTableTouchView(model: DocumentModel, fragment: LayoutTableFragment,
+  range: DocumentTableCellRange): DocumentTableViewSelection | undefined {
   const block = findDocumentBlock(model, fragment.tableId), table = block && tableForBlock(block)
   if (!table) return
   const grid = documentTableGrid(table)
   if (range.endRow >= grid.rowCount || range.endColumn >= grid.columnCount) return
-  const selection = createDocumentTableViewSelection(model, fragment.tableId, range, 'range', fragment.page, fallback)
-  const view = selection.tableSelection!
+  const view = resolveDocumentTableViewSelection(model, { tableId: fragment.tableId, range, kind: 'range', pageAffinity: fragment.page })
   const { startRow, endRow, startColumn, endColumn } = view.range
   const whole = startRow === 0 && endRow === grid.rowCount - 1 && startColumn === 0 && endColumn === grid.columnCount - 1
   const kind = whole ? 'table' : startRow === endRow && startColumn === endColumn ? 'cell' : 'range'
-  return { ...selection, tableSelection: { ...view, kind } }
+  return { ...view, kind }
+}
+
+export function documentTableTouchRange(model: DocumentModel, fragment: LayoutTableFragment,
+  range: DocumentTableCellRange, fallback: DocumentSelection): DocumentSelection | undefined {
+  const view = documentTableTouchView(model, fragment, range)
+  return view && createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, fallback)
+}
+
+export function documentTableSliceView(model: DocumentModel, active: LayoutTableFragment): DocumentTableViewSelection | undefined {
+  const first = active.rows[0], last = active.rows.at(-1)
+  if (!first || !last || !active.columnWidths.length) return
+  return documentTableTouchView(model, active, { startRow: first.row, endRow: last.row,
+    startColumn: 0, endColumn: active.columnWidths.length - 1 })
 }
 
 export function documentTableTouchSelection(model: DocumentModel, fragments: readonly LayoutTableFragment[],

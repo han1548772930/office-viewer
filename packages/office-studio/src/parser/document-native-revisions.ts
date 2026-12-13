@@ -1,5 +1,6 @@
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { runText } from '../features/document/model/document-model'
+import { assertArchivedRowPictureOwners } from '../features/document/model/document-table-row-revisions'
 import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
@@ -343,6 +344,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   for (const entry of pairedMoves.unsupported) unresolved(entry.id, record(entry.native), entry.native)
   for (const entry of pairedMoves.promoted) addStoryProof(entry.side === 'from' ? entry.origin.blockId : entry.reference.block.id, entry.native)
   if (pairedMoves.movements.length) state.noteMoves = pairedMoves.movements
+  assertArchivedRowPictureOwners(model, state.tableRows ?? [], state.tableDeletions)
   setDocumentRevisionState(model, state)
   const rejected = new Set(applyImportedDeletedNotes(model, noteDeletions))
   for (const entry of noteDeletions) {

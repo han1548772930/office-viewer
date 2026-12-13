@@ -1,5 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
-import { findDocumentBlock, tableForBlock, type DocumentSelection } from './document-model'
+import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from './document-model'
 import { documentTableGrid, expandDocumentTableRange, type DocumentTableCellRange } from './document-table-grid'
 import { createDocumentTableViewSelection, resolveDocumentTableViewSelection } from './document-table-selection'
 
@@ -19,7 +19,13 @@ const sameRange = (left: DocumentTableCellRange, right: DocumentTableCellRange) 
 export function navigateDocumentTableSelection(model: DocumentModel, selection: DocumentSelection, direction: DocumentTableNavigationDirection,
   extend = false, toEdge = false, previous?: DocumentTableKeyboardCursor): { selection: DocumentSelection; cursor: DocumentTableKeyboardCursor } | undefined {
   if (!selection.tableSelection) return undefined
-  const view = resolveDocumentTableViewSelection(model, selection.tableSelection), table = tableForBlock(findDocumentBlock(model, view.tableId)!)!
+  const { view, cursor } = navigateDocumentTableView(model, selection.tableSelection, direction, extend, toEdge, previous)
+  return { selection: createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, undefined, selection), cursor }
+}
+
+export function navigateDocumentTableView(model: DocumentModel, selection: DocumentTableViewSelection, direction: DocumentTableNavigationDirection,
+  extend = false, toEdge = false, previous?: DocumentTableKeyboardCursor): { view: DocumentTableViewSelection; cursor: DocumentTableKeyboardCursor } {
+  const view = resolveDocumentTableViewSelection(model, selection), table = tableForBlock(findDocumentBlock(model, view.tableId)!)!
   const grid = documentTableGrid(table), negative = direction === 'left' || direction === 'up' || direction === 'home'
   const continuing = previous?.tableId === view.tableId && sameRange(previous.range, view.range)
   const start = { row: view.range.startRow, column: view.range.startColumn }, end = { row: view.range.endRow, column: view.range.endColumn }
@@ -40,6 +46,6 @@ export function navigateDocumentTableSelection(model: DocumentModel, selection: 
     startRow: Math.min(origin.row, destination.row), endRow: Math.max(origin.row, destination.row + destination.rowSpan - 1),
     startColumn: Math.min(origin.column, destination.column), endColumn: Math.max(origin.column, destination.column + destination.colSpan - 1),
   })
-  const nextSelection = createDocumentTableViewSelection(model, view.tableId, range, extend ? 'range' : 'cell', undefined, selection)
-  return { selection: nextSelection, cursor: { tableId: view.tableId, anchor: origin, focus, range: { ...range } } }
+  const next = resolveDocumentTableViewSelection(model, { tableId: view.tableId, range, kind: extend ? 'range' : 'cell' })
+  return { view: next, cursor: { tableId: view.tableId, anchor: origin, focus, range: { ...range } } }
 }

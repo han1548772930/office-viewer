@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../sheet-workbench/sheet-worksheet-visibility.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../sheet-protection/range-protection.ts'
 import { parseSheetA1Range, splitSheetA1Reference } from '../../sheet-workbench/sheet-a1-reference.ts'
@@ -6,12 +7,12 @@ import { pivotRangeAddress } from './pivot-panel-state.ts'
 export type SheetPivotTableRangeField = 'sourceReference' | 'positionReference'
 
 function availableSheet(workbook: WorkbookModel, sheetId: string): SpreadsheetSheet | undefined {
-  return workbook.sheets.find(sheet => sheet.id === sheetId && sheet.visible !== false && !sheet.chartSheet)
+  return workbook.sheets.find(sheet => sheet.id === sheetId && isVisibleSheetGrid(sheet))
 }
 function boundedRange(sheet: SpreadsheetSheet, range: CellRange): boolean {
   return [range.startRow, range.endRow, range.startCol, range.endCol].every(Number.isSafeInteger)
     && range.startRow >= 0 && range.startCol >= 0 && range.endRow >= range.startRow && range.endCol >= range.startCol
-    && range.endRow < sheet.rowCount && range.endCol < sheet.columnCount
+    && range.endRow < (sheet.rowCount ?? 1_048_576) && range.endCol < (sheet.columnCount ?? 16_384)
 }
 export function canPickSheetPivotTableRange(workbook: WorkbookModel, sheetId: string, range: CellRange,
   field: SheetPivotTableRangeField, userId: string): boolean {
@@ -44,7 +45,7 @@ export function sheetPivotTableReferenceSheet(workbook: WorkbookModel, fallback:
   try {
     const split = splitSheetA1Reference(text)
     return workbook.sheets.find(sheet => (split.sheetName === undefined ? sheet.id === fallback : sheet.name === split.sheetName)
-      && sheet.visible !== false && !sheet.chartSheet)?.id ?? fallback
+      && isVisibleSheetGrid(sheet))?.id ?? fallback
   } catch { return fallback }
 }
 

@@ -342,7 +342,7 @@ impl ListSequence {
             self.current = Some(current);
         }
         if self.counters[level] == 0 {
-            self.counters[level] = start - 1;
+            self.counters[level] = if level == 0 { start - 1 } else { 0 };
         }
         Some(ListMarker {
             preset: list.preset,
@@ -1180,7 +1180,9 @@ impl<'spec> Layout<'spec> {
             if vertical {
                 let column_start = fragments.len();
                 let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
-                let mut top = frame.y + frame.height - indent - offset;
+                // Keep a raised first glyph inside the text slot, below any list marker.
+                let rise = line_glyphs.first().map_or(0.0, |glyph| glyph.style.rise.max(0.0));
+                let mut top = frame.y + frame.height - (indent + offset).max(rise);
                 for glyph in line_glyphs {
                     let width = glyph.style.ink_width(glyph.display);
                     let advance =
@@ -2507,7 +2509,7 @@ fn normalized_segment([x1, y1, x2, y2]: [f64; 4], width: f64, height: f64) -> [f
 fn normalized_bounds(rect: Rect, width: f64, height: f64) -> Option<[f64; 4]> {
     let bounds = [
         (rect.x / width).clamp(0.0, 1.0),
-        ((height - rect.y - rect.height) / height).clamp(0.0, 1.0),
+        ((height - (rect.y + rect.height)) / height).clamp(0.0, 1.0),
         ((rect.x + rect.width) / width).clamp(0.0, 1.0),
         ((height - rect.y) / height).clamp(0.0, 1.0),
     ];
@@ -3176,7 +3178,7 @@ mod record_tests {
                 assert_eq!(
                     runs.iter().map(|run| run.text.as_str()).collect::<String>(),
                     if record.id == "first" { "A" } else { "C" },
-                    "marker text is absent from source offsets"
+                    "marker text is absent from source offsets: {direction}"
                 );
             }
         }
@@ -3659,7 +3661,7 @@ mod record_tests {
                     run.bounds[0] >= record.bounds[0]
                         && run.bounds[1] >= record.bounds[1]
                         && run.bounds[2] <= record.bounds[2]
-                        && run.bounds[3] <= record.bounds[3]
+                        && run.bounds[3] <= record.bounds[3], "{direction} {:?} {:?}", run.bounds, record.bounds
                 );
                 intervals.push((run.start, run.end));
                 if run.start >= 6 {

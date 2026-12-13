@@ -302,7 +302,7 @@ onBeforeUnmount(() => {
     @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection" @beforeinput.capture="beforeInput">
     <div ref="canvasHost" class="pdf-inline-canvas-host" :style="{ visibility: canvasMode ? 'visible' : 'hidden' }" aria-hidden="true" />
     <TextArea aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
-      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="change"
+      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="value => change(String(value ?? ''))"
       @compositionstart="setComposition(true)" @compositionend="setComposition(false)" @focus="captureSelection" @blur="blur" />
   </div>
 </template>

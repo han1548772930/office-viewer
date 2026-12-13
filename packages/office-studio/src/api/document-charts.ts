@@ -1,13 +1,15 @@
 import { ChartStyleBuilder, ChartStyleFacade, type ChartStyleDraft, type ChartStylePatch } from './chart-style'
 import type { FDocument } from './facade'
-import type { CellScalar, ChartType, ChartRelationLayout } from '../domain/model'
+import type { CellScalar, ChartType, ChartRelationLayout, WorkbookModel } from '../domain/model'
 import type { DocumentDrawingChartDTO } from '../domain/document-charts'
 import type { DocumentShapeParagraphAnchorInput, DocumentShapePlacement } from '../domain/document-shapes'
 import { cloneModel } from '../domain/serialization'
 import { drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine'
 import { documentChartPermissionTargets, normalizeDocumentCharts } from '../features/document/charts/document-chart-model'
 import { documentChartDataFromValues, documentChartDataToValues, documentChartResourceIds, type DocumentChartDataEditMode } from '../features/document/charts/document-chart-resources'
-import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData,
+import { documentChartReplacementPatch } from '../features/document/charts/document-chart-settings'
+import { canEditDocumentChartEmbeddedWorkbook, openDocumentChartEmbeddedWorkbook, applyDocumentChartEmbeddedWorkbook,
+  canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData,
   canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData } from '../features/document/charts/document-chart-workbook-refresh'
 import { encodeDocumentChartPatch, type DocumentChartPatch } from '../features/document/charts/document-chart-patch'
 import { assertDocumentChartEditable } from '../features/document/commands/document-chart-commands'
@@ -169,6 +171,45 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   canRefreshDataFromEmbeddedWorkbook(): boolean { return canRefreshDocumentChartFromEmbeddedWorkbook(this.model()) }
   async refreshDataFromEmbeddedWorkbook(options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
     return this.refreshWorkbookSource(undefined, options)
+  }
+  private assertEmbeddedEdit(chart: DocumentDrawingChartDTO): void {
+    const document = this.document
+    if (!document.canRunChartUpdate()) throw new Error('文档图表当前不可编辑。')
+    document.assertCanCopyContent()
+    const model = document.getModel(), context = { documentId: document.id, userId: document.getCurrentUserId() }
+    assertDocumentChartEditable(model, chart.id, context)
+    assertDocumentPermission(model.permissionRules ?? [], context, 'copy', documentChartPermissionTargets(model, chart.id))
+  }
+  canEditEmbeddedWorkbook(): boolean {
+    try {
+      const chart = this.model()
+      this.assertEmbeddedEdit(chart)
+      return canEditDocumentChartEmbeddedWorkbook(chart)
+    } catch { return false }
+  }
+  /** Edit a detached XLSX. Returning false discards the draft without creating history. */
+  async editEmbeddedWorkbook(edit: (workbook: WorkbookModel) => void | boolean | Promise<void | boolean>,
+    options: { signal?: AbortSignal } = {}): Promise<boolean> {
+    if (typeof edit !== 'function') throw new TypeError('请提供嵌入工作簿编辑回调。')
+    const document = this.document, chart = this.model(), signal = options.signal
+    const baseRevision = document.getModelRevision(), generation = document.getHistoryGeneration(), user = document.getCurrentUserId()
+    const assertCurrent = () => {
+      signal?.throwIfAborted()
+      this.assertEmbeddedEdit(chart)
+      if (document.getModelRevision() !== baseRevision || document.getHistoryGeneration() !== generation
+        || document.getCurrentUserId() !== user) throw new Error('图表或文档版本已变化。')
+    }
+    const context = { signal, unitId: document.id, baseRevision, assertCurrent }
+    const parser = () => document.createParserClient(), region = document.regionalSettings.region.value
+    const workbook = await openDocumentChartEmbeddedWorkbook(chart, parser, context)
+    assertCurrent()
+    const accepted = await edit(workbook)
+    assertCurrent()
+    if (accepted === false) return false
+    const next = await applyDocumentChartEmbeddedWorkbook(chart, workbook, parser, () => document.createWriterClient(), region, context)
+    assertCurrent()
+    return execute(document, chart, { id: 'doc.command.update-chart', chartId: chart.id,
+      ...encodeDocumentChartPatch(documentChartReplacementPatch(chart, next)) })
   }
   private async refreshWorkbookSource(file: Parameters<OfficeParserClient['parse']>[0] | undefined,
     options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode }): Promise<boolean> {

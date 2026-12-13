@@ -271,7 +271,7 @@ function updateStart(value: unknown): void {
     </FormItem>
     <FormItem :label="recordName + '文字'" :html-for="fieldsId + '-text'">
       <Input.TextArea :id="fieldsId + '-text'" :key="selected.id" ref="editor" :value="selected.text" :rows="4" :maxlength="65536"
-        :change-on-composing="false" :aria-label="recordName + '文字'" @update:value="updateText" @keydown="recordKeydown"
+        :change-on-composing="false" :aria-label="recordName + '文字'" @update:value="value => updateText(String(value ?? ''))" @keydown="recordKeydown"
         @select="captureTextSelection" @keyup="captureTextSelection" @mouseup="captureTextSelection" />
     </FormItem>
     <Collapse :items="[{ key: 'style', label: recordName + '格式' }]" ghost size="small">

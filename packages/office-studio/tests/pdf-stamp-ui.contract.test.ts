@@ -40,7 +40,7 @@ test('a valid stamp publishes one native annotation and restores only its curren
   expect(f.report).not.toHaveBeenCalled()
 })
 
-test.each(['nonfinite', 'outside', 'empty-page', 'permission', 'hidden', 'lock'] as const)
+test.for(['nonfinite', 'outside', 'empty-page', 'permission', 'hidden', 'lock'] as const)
 ('a refused %s stamp preserves the active tool, last preset and native history', (reason, context) => {
   const f = fixture(context.onTestFinished), revision = f.pdf.getRevision(), pageId = f.page.value.id
   f.mode.value = 'ink'
@@ -63,7 +63,7 @@ test.each(['nonfinite', 'outside', 'empty-page', 'permission', 'hidden', 'lock']
   expect(f.cleared).not.toHaveBeenCalled(); expect(f.restored).not.toHaveBeenCalled(); expect(f.report).not.toHaveBeenCalled()
 })
 
-test.each(['revision', 'tool', 'dialog'] as const)
+test.for(['revision', 'tool', 'dialog'] as const)
 ('native publication followed by a newer %s leaves that interaction intact', async (reason, context) => {
   const f = fixture(context.onTestFinished), revision = f.pdf.getRevision()
   f.mode.value = 'ink'

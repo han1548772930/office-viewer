@@ -99,7 +99,7 @@ test('Before veto returns null through the Facade and false through the stable c
   expect(pdf.getRevision()).toBe(revision)
 })
 
-test.each(['pageId', 'unitId', 'options'] as const)('Before cannot replace the original %s request', async (field, context) => {
+test.for(['pageId', 'unitId', 'options'] as const)('Before cannot replace the original %s request', async (field, context) => {
   const { studio, pdf, h, first, before, revision } = setup(context.onTestFinished)
   const other = pdfUnitsFor(studio).create()
   const rewrite = studio.events.addEvent('BeforeCommandExecute', event => {
@@ -115,7 +115,7 @@ test.each(['pageId', 'unitId', 'options'] as const)('Before cannot replace the o
   expect(other.getPageCount()).toBe(1)
 })
 
-test.each(['copy', 'assemble'] as const)('copy requires the independent %s permission before dispatch', async (operation, context) => {
+test.for(['copy', 'assemble'] as const)('copy requires the independent %s permission before dispatch', async (operation, context) => {
   const { units, pdf, h, first, before } = setup(context.onTestFinished)
   const permission = units.providePermission(pdf.getId(), ({ action, operation: capability }) => action !== operation && capability !== operation)
   context.onTestFinished(() => permission.dispose())
@@ -124,7 +124,7 @@ test.each(['copy', 'assemble'] as const)('copy requires the independent %s permi
   expect(h.workers).toHaveLength(0)
 })
 
-test.each(['cancel', 'revision', 'close', 'permission'] as const)('a pending %s invalidates native work without publishing the old copy', async (reason, context) => {
+test.for(['cancel', 'revision', 'close', 'permission'] as const)('a pending %s invalidates native work without publishing the old copy', async (reason, context) => {
   const { units, pdf, h, first, before, revision } = setup(context.onTestFinished)
   const controller = new AbortController()
   const operation = pdf.copyPageAsync(first, { signal: controller.signal })
@@ -147,7 +147,7 @@ test.each(['cancel', 'revision', 'close', 'permission'] as const)('a pending %s 
   }
 })
 
-test.each(['pending', 'write-guard'] as const)('a command lock acquired during %s preserves source and history', async (stage, context) => {
+test.for(['pending', 'write-guard'] as const)('a command lock acquired during %s preserves source and history', async (stage, context) => {
   const { studio, units, pdf, h, first, before, revision } = setup(context.onTestFinished)
   let release: { dispose(): void } | undefined
   context.onTestFinished(() => release?.dispose())

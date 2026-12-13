@@ -235,6 +235,7 @@ fn audit(
             | "cellIns" | "cellDel" | "cellMerge" => {
                 result.gaps.insert("trackedChanges".into());
             }
+            "ptab" if super::super::paragraph_tabs::supported_positioned_source(node) => {}
             "hdr"
             | "ftr"
             | "p"

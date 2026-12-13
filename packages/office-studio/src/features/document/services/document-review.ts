@@ -30,7 +30,7 @@ import { applyDocumentParagraphFormat, type DocumentParagraphFormatRevision } fr
 import { assertDocumentTableRowReviewAllowed, documentTableRowReviewLocation,
   markDocumentTableRowRevisions, rejectDocumentTableRowRevisions } from './document-review-table-rows'
 import { documentTableFormatMatchesSelection, documentTableFormatReviewLocation, restoreDocumentTableFormats } from './document-review-table-formats'
-import { documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTablePhysicalRowBlocks, type DocumentDeletedTableRowRevision } from '../model/document-table-row-revisions'
+import { assertArchivedRowPictureOwners, documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTablePhysicalRowBlocks, type DocumentDeletedTableRowRevision } from '../model/document-table-row-revisions'
 import { decideDeletedTableRow, documentDeletedTableLocation, documentDeletedTableParagraphs, documentDeletedTableRowMarkId,
   type DocumentDeletedTableRevision } from '../model/document-deleted-tables'
 
@@ -570,6 +570,7 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
   assertDocumentPermission(model.permissionRules ?? [], permission, 'view')
   assertDocumentPermission(model.permissionRules ?? [], permission, 'edit')
   let state = documentRevisionState(model)
+  if (decision === 'reject') assertArchivedRowPictureOwners(model, state.tableRows ?? [], state.tableDeletions)
   const targets = documentRevisionTargets(model)
   if ('all' in scope && (state.unresolved.length || documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .some(owner => owner.deletion.archive.revisions.unresolved.length))) throw new Error('此文档含有尚不支持处理的原生修订，无法一次处理全部修订。')
@@ -922,6 +923,7 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
   if (state.unresolved.length) throw new Error('此文档含有尚不支持的原生修订，无法生成完整的修订预览。')
   const detached = cloneModel(model)
   setNativeDocumentReviewProtection(detached, undefined)
+  if (mode !== 'final') assertArchivedRowPictureOwners(model, state.tableRows ?? [], state.tableDeletions)
   if (mode === 'original' && state.notes?.length) {
     resolveDocumentNoteInsertions(detached, new Set(state.notes.map(change => change.id)), 'reject')
     state = documentRevisionState(detached)

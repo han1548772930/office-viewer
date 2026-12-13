@@ -124,6 +124,7 @@ export class OfficeServerPdfSession implements Disposable {
   private proof?: string
   private accessWrites = Promise.resolve()
   private rejection?: Promise<void>
+  private rejectionReason?: OfficeServerError
   private allowOffline = false
   private offline = false
   private readonly abort = () => this.dispose()
@@ -166,7 +167,7 @@ export class OfficeServerPdfSession implements Disposable {
       },
       onPolicyGeneration: async generation => { if (generation > this.policyGeneration) await this.refreshPolicy() },
       onEvents: options.onEvents,
-      onViewRejected: () => this.viewRejected(),
+      onViewRejected: reason => this.viewRejected(reason),
       onWriteForbidden: () => this.recheckReadAfterWriteDenial(),
     })
     this.options.signal?.addEventListener('abort', this.abort, { once: true })
@@ -184,7 +185,7 @@ export class OfficeServerPdfSession implements Disposable {
 
   private current(): void {
     this.lifetime.signal.throwIfAborted()
-    if (this.rejection) throw new OfficeServerError('PERMISSION_DENIED', '当前身份无权读取此 PDF。', 403)
+    if (this.rejection) throw this.rejectionReason ?? new OfficeServerError('PERMISSION_DENIED', '当前身份无权读取此 PDF。', 403)
     this.options.assertCurrent()
   }
 
@@ -198,8 +199,9 @@ export class OfficeServerPdfSession implements Disposable {
     return write
   }
 
-  private viewRejected(): Promise<void> {
+  private viewRejected(reason?: OfficeServerError): Promise<void> {
     if (this.rejection) return this.rejection
+    this.rejectionReason = reason
     this.allowOffline = false
     this.rejection = (async () => {
       try {
@@ -216,7 +218,7 @@ export class OfficeServerPdfSession implements Disposable {
   private async withReadAccess<T>(request: Promise<T>): Promise<T> {
     try { return await request }
     catch (reason) {
-      if (accessDenied(reason)) await this.viewRejected()
+      if (accessDenied(reason)) await this.viewRejected(reason)
       throw reason
     }
   }
@@ -390,6 +392,27 @@ export class OfficeServerPdfSession implements Disposable {
     await this.finishLocalEdits()
     if (this.session.state.status === 'error') await this.session.retry()
     else await this.session.flush()
+  }
+
+  /** Pin the server version only after the editor capture and submission queues drain. */
+  async confirmExportRevision(signal?: AbortSignal): Promise<number> {
+    const wait = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal
+    wait.throwIfAborted()
+    // Cancel only the download wait. The outbox belongs to the editor.
+    let cancel!: () => void
+    const canceled = new Promise<never>((_, reject) => {
+      cancel = () => reject(wait.reason)
+      wait.addEventListener('abort', cancel, { once: true })
+    })
+    try { await Promise.race([this.flush(), canceled]) }
+    finally { wait.removeEventListener('abort', cancel) }
+    wait.throwIfAborted()
+    this.current()
+    const state = this.state
+    if (state.status !== 'ready' || state.pendingCount || !state.durable) {
+      throw state.error ?? new OfficeServerError('SYNC_BLOCKED', '当前 PDF 更改尚未在服务器确认。')
+    }
+    return state.serverRevision
   }
 
   async retry(): Promise<void> {

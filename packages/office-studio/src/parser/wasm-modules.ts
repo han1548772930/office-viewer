@@ -54,6 +54,7 @@ export interface WriterWasmModule {
   default(): Promise<unknown>
   writer_protocol_version(): number
   writer_formats(): unknown
+  write_ole_preview?(input: Uint8Array, mime: string, context: WasmTaskControl): Promise<WriterWasmResult>
   write_office_utf8(kind: string, data: Uint8Array, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
   create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
   inspect_package_signatures_with_references(bytes: Uint8Array, context: WasmTaskControl,

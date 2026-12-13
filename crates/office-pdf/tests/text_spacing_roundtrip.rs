@@ -74,11 +74,11 @@ fn native_save_keeps_root_run_cell_spacing_and_paints_shape_labels() {
         .expect("reopened paragraph");
     let body = serde_json::to_value(&paragraph.object.body).expect("serialize authoring story");
     assert_eq!(
-        body["blocks"][0]["textRuns"][0]["textStyle"]["horizontalScale"], 75,
+        body["blocks"][0]["textRuns"][0]["textStyle"]["horizontalScale"], 75.0,
         "run scale is independent of root state"
     );
     assert_eq!(
-        body["blocks"][0]["textRuns"][0]["textStyle"]["charSpacing"], 2,
+        body["blocks"][0]["textRuns"][0]["textStyle"]["charSpacing"], 2.0,
         "run spacing survives native metadata"
     );
     let document = Document::load_mem(&bytes).expect("read real PDF streams");

@@ -1,9 +1,11 @@
+import { recordingParameters, type PdfRecordingParameter } from './pdf-recording-parameters.ts'
 import { assertPdfControlData, pdfControlSize } from './pdf-control-data.ts'
+import type { PdfImageCropCommandParams } from './pdf-image-crop.ts'
 import type { PdfPageChange } from './pdf-page-plan.ts'
 import type { PdfPageNumberChange } from './pdf-page-numbering.ts'
 import type { PdfLinkTarget, PdfRectangle } from './pdf-link-model.ts'
 import type { PdfAnnotationInput } from './pdf-annotation-model.ts'
-import type { PdfContentObjectInput, PdfContentObjectInsertion } from './pdf-content-object-model.ts'
+import { MAX_PDF_IMAGE_ASSETS, MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset, type PdfContentObjectInput, type PdfContentObjectInsertion } from './pdf-content-object-model.ts'
 import type { PdfFormValue } from './pdf-form-model.ts'
 import type { PdfFormSubmissionFormat } from './pdf-form-submission.ts'
 import type { PdfCapability } from '../../api/pdf-facade.ts'
@@ -25,6 +27,7 @@ interface PdfSequenceParameters {
   'pdf.command.clear-active-page-ink': OnPage
   'pdf.command.add-content-object': OnPage & { input: PdfContentObjectInput; insertion?: PdfContentObjectInsertion }
   'pdf.command.update-content-object': ObjectTarget & { patch: Partial<PdfContentObjectInput> }
+  'pdf.command.crop-image': Omit<PdfImageCropCommandParams, 'unitId' | 'revision'>
   'pdf.command.move-content-object': ObjectTarget & { index: number }
   'pdf.command.remove-content-object': ObjectTarget
   'pdf.command.set-form-field-value': { fieldId: string; value: PdfFormValue }
@@ -44,6 +47,7 @@ export interface PdfExtensionCapabilities {
   readonly recordingEnabled: boolean
   readonly recording: boolean
   readonly services: {
+    readonly pdfSigner: boolean
     readonly uuidImageResolver: boolean
     readonly ocr: boolean
     readonly formSubmission: 'host' | 'browser'
@@ -62,6 +66,7 @@ const fields: Record<PdfSequenceCommand, readonly string[]> = {
   'pdf.command.move-element': ['pageId', 'layer', 'id', 'index'],
   'pdf.command.move-annotation': ['pageId', 'id', 'index'], 'pdf.command.remove-annotation': ['pageId', 'id'],
   'pdf.command.add-content-object': ['pageId', 'input', 'insertion'], 'pdf.command.update-content-object': ['pageId', 'id', 'patch'],
+  'pdf.command.crop-image': ['pageId', 'objectId', 'assetId', 'crop'],
   'pdf.command.move-content-object': ['pageId', 'id', 'index'], 'pdf.command.remove-content-object': ['pageId', 'id'],
   'pdf.command.set-form-field-value': ['fieldId', 'value'], 'pdf.command.clear-form-fields': ['fieldIds'],
   'pdf.command.reset-form-fields': ['fieldIds', 'actionId'],
@@ -103,6 +108,49 @@ export function pdfSequenceSnapshot(value: unknown): PdfSequenceRequest {
   return structuredClone(input)
 }
 
+/** Reorder or trim a captured sequence without rebinding its new objects to
+ * existing document objects. Indices refer to the original, unedited take. */
+export function editPdfRecording(steps: readonly PdfSequenceStep[], order: readonly number[],
+  edits: readonly PdfRecordingParameter[] = []): readonly PdfSequenceStep[] {
+  const original = pdfSequenceSnapshot({ unitId: 'recording', steps }).steps
+  assertPdfControlData(order, true)
+  if (!Array.isArray(order) || !order.length || new Set(order).size !== order.length
+    || order.some(i => !Number.isSafeInteger(i) || i < 0 || i >= original.length)) throw new RangeError('录制步骤无效。')
+  const source = recordingParameters(original, order, edits)
+  const producers = new Map<string, number>()
+  for (const [index, step] of source.entries()) {
+    if (step.resultId) producers.set(pdfSequenceIdentity(step, step.resultId), index)
+  }
+  const accepted = new Set<number>()
+  return order.map((index: number) => {
+    const step = source[index]!, params = step.params
+    function requireProducer(key: string): void {
+      const producer = producers.get(key)
+      if (producer !== undefined && !accepted.has(producer)) {
+        throw new RangeError(`请将原第 ${producer + 1} 步保留在原第 ${index + 1} 步之前。`)
+      }
+    }
+    const page = (id: string) => requireProducer(JSON.stringify(['page', id]))
+    if ('pageId' in params) page(params.pageId)
+    if ('target' in params && params.target?.kind === 'page') page(params.target.pageId)
+    if ('change' in params) {
+      const change = params.change
+      if (change.type === 'insert') {
+        if (change.inheritFromPageId) page(change.inheritFromPageId)
+      } else if ('pageIds' in change) change.pageIds.forEach(page)
+      else page(change.pageId)
+    }
+    if ('id' in params) requireProducer(pdfSequenceIdentity(step, params.id))
+    if ('objectId' in params) requireProducer(pdfSequenceIdentity(step, params.objectId))
+    if ('linkId' in params) requireProducer(pdfSequenceIdentity(step, params.linkId))
+    if (step.id === 'pdf.command.add-annotation' && step.params.input.parentId) {
+      requireProducer(pdfSequenceIdentity(step, step.params.input.parentId))
+    }
+    accepted.add(index)
+    return step
+  })
+}
+
 /** Work only on the private snapshot. Page aliases also apply to link destinations. */
 export class PdfSequenceBindings {
   private readonly pages = new Map<string, string>()
@@ -113,6 +161,15 @@ export class PdfSequenceBindings {
     const params = { ...step.params, unitId }
     if ('id' in params) params.id = this.objects.get(pdfSequenceIdentity(step, params.id)) ?? params.id
     if ('linkId' in params) params.linkId = this.objects.get(pdfSequenceIdentity(step, params.linkId)) ?? params.linkId
+    if ('objectId' in params) params.objectId = this.objects.get(pdfSequenceIdentity(step, params.objectId)) ?? params.objectId
+    if ('insertion' in params && params.insertion?.id && step.resultId === params.insertion.id) {
+      // A requested id identifies the recorded object, not its new copy.
+      params.insertion = { index: params.insertion.index }
+    }
+    if ('input' in params && 'parentId' in params.input && params.input.parentId) {
+      const parentId = this.objects.get(pdfSequenceIdentity(step, params.input.parentId))
+      if (parentId) params.input = { ...params.input, parentId }
+    }
     if ('pageId' in params) params.pageId = this.resolvePage(params.pageId)
     if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: this.resolvePage(params.target.pageId) }
     if ('change' in params) {
@@ -136,15 +193,43 @@ export class PdfSequenceBindings {
   }
 }
 
-/** A recording holds only validated control data. Revision gaps invalidate the
- * entire recording, including undo, remote updates and unsupported commands. */
+export type RecordedPdfImage = Readonly<{ asset: PdfContentImageAsset } & (
+  | { kind: 'stamp' }
+  | { kind: 'image'; width: number; height: number }
+)>
+
+/** Revision gaps invalidate the entire recording, including undo, remote
+ * updates and unsupported commands. Image assets remain local to this unit. */
 export class PdfCommandRecording {
   private readonly steps: PdfSequenceStep[] = []
+  // Blobs stay in the owning studio. No URL, credentials, binary data or
+  // re-fetch instructions are included in the portable control DTO.
+  readonly images = new Map<string, RecordedPdfImage>()
+  private imageBytes = 0
   private work = 0
   private bytes = 0
-  constructor(readonly unitId: string, readonly user: string, public revision: number) {}
+  readonly unitId: string
+  readonly user: string
+  revision: number
+  constructor(unitId: string, user: string, revision: number) {
+    this.unitId = unitId
+    this.user = user
+    this.revision = revision
+  }
 
-  append(input: PdfSequenceStep, result: unknown): void {
+  append(input: PdfSequenceStep, result: unknown, asset?: PdfContentImageAsset): void {
+    if (asset && !this.images.has(asset.id)) {
+      if (this.images.size >= MAX_PDF_IMAGE_ASSETS || this.imageBytes + asset.blob.size > MAX_PDF_IMAGE_BYTES) {
+        throw new RangeError('PDF recording exceeds its image budget.')
+      }
+      if (input.id === 'pdf.command.add-content-object' && input.params.input.image?.assetId === asset.id) {
+        const { width, height } = input.params.input.image
+        this.images.set(asset.id, { asset, kind: 'image', width, height })
+      } else if (input.id === 'pdf.command.add-annotation' && input.params.input.stampImageAssetId === asset.id) {
+        this.images.set(asset.id, { asset, kind: 'stamp' })
+      } else throw new TypeError('Unmatched PDF recording resource.')
+      this.imageBytes += asset.blob.size
+    }
     const resultId = input.id === 'pdf.command.change-pages' && input.params.change.type === 'insert'
       ? input.params.change.id : creates.has(input.id) && typeof result === 'string' ? result : undefined
     const step = resultId === undefined ? input : { ...input, resultId }

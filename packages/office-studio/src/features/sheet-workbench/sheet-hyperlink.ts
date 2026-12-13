@@ -1,3 +1,4 @@
+import { editLayeredSheetLink } from '../sheet-images/sheet-cell-body-layers.ts'
 import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
 import { editSheetPictureLink, synchronizeSheetLinkBody, type SheetPictureLinkSelection } from '../sheet-images/sheet-picture-link.ts'
 export type { SheetPictureLinkSelection } from '../sheet-images/sheet-picture-link.ts'
@@ -44,13 +45,14 @@ export function sheetHyperlinkTargetIncludesSelection(target: string): boolean {
 export function sheetPictureLinkAt(cell: ExcelCellView | undefined, key: string, pictureId: string): SheetHyperlinkHit | undefined {
   if (!cell || cell.formula) return
   const atom = sheetCellBodyContent(cell)?.atoms.find(item => item.kind === 'image' && item.image.id === pictureId)
-  if (!atom || atom.kind !== 'image'
-    || (atom.image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) return
-  const target = atom.link?.hyperlink ?? cell.hyperlink
+  const picture = atom?.kind === 'image' ? atom : undefined
+  // Older snapshots have only the primary slot. An authored body is authoritative.
+  const image = picture?.image ?? (!cell.metadata?.publicBody && cell.image?.id === pictureId ? cell.image : undefined)
+  if (!image || (image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) return
+  const link = picture?.link, target = link?.hyperlink ?? cell.hyperlink
   if (!target) return
-  const tooltip = atom.link ? atom.link.hyperlinkTooltip : readSheetHyperlinkTooltip(cell)
-  return { key, pictureId, target, tooltip, linkId: atom.link?.hyperlinkId,
-    display: atom.image.altText || atom.image.title || target }
+  const tooltip = link ? link.hyperlinkTooltip : readSheetHyperlinkTooltip(cell)
+  return { key, pictureId, target, tooltip, linkId: link?.hyperlinkId, display: image.altText || image.title || target }
 }
 
 /** Resolve the exact rich range again before acting. Adjacent runs can share a URL. */
@@ -227,9 +229,10 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
     if (typeof cell.value !== 'string') throw new Error('局部超链接只能应用于单元格文字。')
     const next = editSheetRichTextHyperlink(previousText, cell.richText, draft.span, draft.display, { target: hyperlink, tooltip },
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
-    synchronizeSheetLinkBody(cell, metadata, previousText, next.value, next.runs, draft.span)
+    const layered = editLayeredSheetLink(cell, metadata, draft.span, next.value, next.runs, { target: hyperlink, tooltip })
+    if (!layered) synchronizeSheetLinkBody(cell, metadata, previousText, next.value, next.runs, draft.span)
     sheet.cells[`${row}:${col}`] = { ...cell, value: next.value, display: next.value, dataType: 'text', cachedDataType: null,
-      hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
+      hyperlink: null, richText: layered ?? next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
     return
   }
   clearSheetBodyLinks(metadata)
@@ -295,8 +298,9 @@ export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, c
     if (!cell.hyperlink && !sheetRichTextHyperlinks(cell.richText, cell.value).some(link => link.start < span.end && span.start < link.end)) return
     const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
-    synchronizeSheetLinkBody(cell, metadata, cell.value, next.value, next.runs, span)
-    sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
+    const layered = editLayeredSheetLink(cell, metadata, span, next.value, next.runs)
+    if (!layered) synchronizeSheetLinkBody(cell, metadata, cell.value, next.value, next.runs, span)
+    sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: layered ?? next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
   } else if (clearSheetBodyLinks(metadata) || cell.hyperlink || cell.richText?.some(run => run.hyperlink)) {
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null,
       ...(cell.richText ? { richText: cell.richText.map(withoutSheetRichTextHyperlink) } : {}),

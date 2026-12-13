@@ -117,7 +117,10 @@ export function documentWorkbenchUiInput(raw: unknown, commandId?: DocumentWorkb
   for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration'] as const) {
     if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new TypeError(`文档工作台 ${key} 参数无效。`)
   }
-  if (commandId === DOCUMENT_INSERT_HEADER_FOOTER_FIELD) assertHeaderFooterFieldInput(input)
+  if (commandId === DOCUMENT_INSERT_HEADER_FOOTER_FIELD) {
+    assertHeaderFooterFieldInput(input)
+    return input
+  }
   if (commandId === DOCUMENT_LIST_SELECT_COMMAND || input.markerBlockId !== undefined || input.mode !== undefined) {
     if (commandId !== undefined && commandId !== DOCUMENT_LIST_SELECT_COMMAND || typeof input.markerBlockId !== 'string'
       || !input.markerBlockId.trim() || input.mode !== undefined && !['item', 'level', 'list'].includes(input.mode)

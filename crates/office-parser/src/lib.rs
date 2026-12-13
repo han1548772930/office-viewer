@@ -152,6 +152,8 @@ mod sheet_images;
 mod native_slicer_source;
 #[path = "embedding/sheet_native_embeds.rs"]
 mod sheet_native_embeds;
+#[path = "spreadsheet/formula/sheet_defined_name_attributes.rs"]
+mod sheet_defined_name_attributes;
 #[path = "spreadsheet/formula/sheet_external_links.rs"]
 mod sheet_external_links;
 #[path = "spreadsheet/sheet_cell_notes.rs"]

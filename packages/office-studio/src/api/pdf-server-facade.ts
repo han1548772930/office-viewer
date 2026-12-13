@@ -36,6 +36,7 @@ function hasPdfAction(policy: OfficeServerPolicy, userId: string, action: Office
 }
 
 interface PdfServerBinding {
+  readonly signal: AbortSignal
   readonly transport: OfficeServerPdfTransport
   readonly current: () => void
   readonly password?: string
@@ -202,7 +203,7 @@ class PdfServerUnits {
       signal.throwIfAborted()
       if (this.studio.currentUserId !== userId || !captured.current()) throw new DOMException('PDF synchronization owner changed.', 'AbortError')
     }
-    const binding = shallowReactive<PdfServerBinding>({ transport, current, policy: initialPolicy, password: options.password })
+    const binding = shallowReactive<PdfServerBinding>({ transport, current, signal, policy: initialPolicy, password: options.password })
     const presence = new OfficePresenceSession(transport.client, unitId, userId, members => { binding.members = members })
     const clearChat = () => { binding.chat?.dispose(); binding.chat = undefined; binding.chatState = undefined }
     let released = false
@@ -329,15 +330,30 @@ class PdfServerUnits {
       return pdf ? pdf.exportPdf(output) : Promise.reject(new Error('PDF unit not found.'))
     }
     if (!transport) return Promise.reject(new Error('No PDF server is available for this revision.'))
-    const signal = this.signal(output.signal)
+    const sameClient = binding?.transport.client === transport.client
+    const owner = this.signal(output.signal)
+    const signal = binding ? AbortSignal.any([owner, binding.signal]) : owner
     return this.authenticate(transport, signal).then(async current => {
-      binding?.current()
-      const file = await transport.exportConfirmed(unitId, (snapshot, signal) => {
+      const check = () => {
         current()
-        return units.exportConfirmedSnapshot(snapshot, { ...output, signal, password: password ?? binding?.password })
-      }, { revision: serverRevision, signal })
-      current()
-      binding?.current()
+        binding?.current()
+        if (binding !== this.bindings.get(unitId)) throw new DOMException('PDF binding changed.', 'AbortError')
+        if (binding && !units.get(unitId)?.can('export')) {
+          throw new OfficeServerError('PERMISSION_DENIED', '当前用户无权导出此 PDF。', 403)
+        }
+      }
+      check()
+      let revision = serverRevision
+      if (binding && sameClient && output.asCopy === true && revision === undefined) {
+        if (!binding.session) throw new OfficeServerError('SYNC_BLOCKED', 'PDF 正在连接服务器。')
+        revision = await binding.session.confirmExportRevision(signal)
+        check()
+      }
+      const file = await transport.exportConfirmed(unitId, snapshot => {
+        check()
+        return units.exportConfirmedSnapshot(snapshot, { ...output, signal, password: password ?? (sameClient ? binding?.password : undefined) }, sameClient)
+      }, { revision, signal })
+      check()
       return file
     })
   }

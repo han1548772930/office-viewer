@@ -1,3 +1,4 @@
+import { documentDrawingReflowKey } from '../layout/document-drawing-affinity'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentImage } from '../model/document-model'
@@ -31,7 +32,9 @@ export function documentImageBatchMembers(model: DocumentModel, layout: Document
     const entry = entries.find(entry => entry.imageId === imageId)
     const rectangles = layout.images.filter(rectangle => rectangle.objectImage && rectangle.blockId === imageId)
     const instance = instances?.get('image:' + imageId)
-    const matches = instance && rectangles.filter(item => item.page === instance.page && (instance.key === undefined || documentImageInstanceKey(item) === instance.key))
+    const onPage = instance && rectangles.filter(item => item.page === instance.page)
+    const key = instance?.key && onPage && documentDrawingReflowKey(onPage.map(documentImageInstanceKey), instance.key)
+    const matches = instance?.key === undefined ? onPage : onPage?.filter(item => documentImageInstanceKey(item) === key)
     const rectangle = matches ? matches.length === 1 ? matches[0] : undefined
       : rectangles.find(rectangle => rectangle.page === preferredPage) ?? rectangles.find(rectangle => !rectangle.repeatedHeader) ?? rectangles[0]
     if (!entry || !rectangle) throw new RangeError('图片尚无当前排版位置，请等待排版或重新选择。')

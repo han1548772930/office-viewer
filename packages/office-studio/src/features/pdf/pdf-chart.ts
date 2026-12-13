@@ -27,7 +27,7 @@ export function normalizePdfChart(data: PdfChartData): PdfChartData {
     || !Array.isArray(data.series) || data.series.length < 1 || data.series.length > 8
     || data.kind === 'pie' && data.series.length !== 1) throw new TypeError('PDF 图表类型、分类或数据系列无效。')
   const categories = Object.freeze(Array.from(data.categories, value => label(value)))
-  const series = Object.freeze(Array.from(data.series, item => {
+  const series = Object.freeze(Array.from(data.series, (item: PdfChartSeries) => {
     if (!item || !Array.isArray(item.values) || item.values.length !== categories.length
       || !item.values.every(value => Number.isFinite(value) && Math.abs(value) <= 1e12)
       || data.kind === 'pie' && (item.values.some(value => value < 0) || !item.values.some(value => value > 0))) {

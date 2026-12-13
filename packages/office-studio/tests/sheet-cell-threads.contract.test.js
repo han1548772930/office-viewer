@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
+import { measureSheetCellThread, measureWorkbookCellThreads } from '../src/domain/sheet-cell-threads.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { applySheetCellThreadChange } from '../src/features/sheet-workbench/sheet-cell-thread-edit.ts'
 import { applySheetClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
@@ -138,4 +139,123 @@ test('note size defaults belong to a studio, survive context binding and yield t
   assert.deepEqual(sheetNoteSize(geometry, [1, 0, 0, 0, 4, 2, 3, 1], view.defaultNoteSize), { width: 77, height: 76 })
   assert.ok(Object.isFrozen(view.defaultNoteSize))
   assert.throws(() => new sdk.OfficeStudio({ sheetsNoteUi: { defaultNoteSize: { width: NaN, height: 24 } } }), RangeError)
+})
+
+test('first response preserves a unique local mention identity only inside the addressed discussion', () => {
+  const bob = { id: '{00000000-0000-4000-8000-000000000007}', userId: 'bob', providerId: 'OfficeViewer', displayName: 'bob' }
+  const different = { ...bob, id: '{00000000-0000-4000-8000-000000000008}' }
+  for (const people of [[bob], [bob, bob], [bob, different], [{ ...bob, providerId: 'external' }], [{ ...bob, displayName: 'Alice' }]]) {
+    const book = workbook(), sheet = book.sheets[0]
+    const mentions = people.map((person, index) => ({ person, id: `{00000000-0000-4000-8000-00000000000${index + 1}}`, start: index * 5, length: 4 }))
+    applySheetCellThreadChange(book, sheet.id, 0, 0, 'alice', { kind: 'create', text: '@bob @bob', mentions })
+    applySheetCellThreadChange(book, sheet.id, 0, 0, 'bob', { kind: 'reply', text: 'ok' })
+    const author = sheet.cellThreads[0].replies[0].author
+    assert.equal(author.displayName, 'bob')
+    assert.equal(author.id === bob.id, people.every(person => person === bob))
+    assert.notEqual(author.id, different.id)
+  }
+  const book = workbook(), sheet = book.sheets[0]
+  applySheetCellThreadChange(book, sheet.id, 0, 0, 'alice', { kind: 'create', text: '@bob', mentions: [
+    { person: bob, id: '{00000000-0000-4000-8000-000000000003}', start: 0, length: 4 },
+  ] })
+  applySheetCellThreadChange(book, sheet.id, 1, 1, 'bob', { kind: 'create', text: 'unrelated' })
+  const local = sheet.cellThreads.find(thread => thread.row === 1).root.author
+  assert.notEqual(local.id, bob.id)
+  applySheetCellThreadChange(book, sheet.id, 0, 0, 'bob', { kind: 'reply', text: 'now known' })
+  assert.deepEqual(sheet.cellThreads.find(thread => thread.row === 0).replies[0].author, local)
+})
+
+
+test('discussion bytes include one native directory across sheets and every projected person', () => {
+  const id = n => `{ABCDEFAB-1234-4000-8000-${String(n).padStart(12, '0')}}`
+  const author = { id: id(1), displayName: '李' }
+  const thread = { row: 0, col: 0, resolved: false, root: { id: id(2), text: '@李', author,
+    mentions: [{ id: id(3), person: { ...author }, start: 0, length: 2 }] } }
+  const other = { row: 1, col: 0, resolved: false, root: { id: id(4), text: '😀', author } }
+  const person = 110 + 38 + 3, first = 200 + 4 + 150 + 2 * person
+  assert.deepEqual(measureSheetCellThread(thread), { bytes: first, messages: 1 })
+  const sheets = [{ cellThreads: [thread] }, { cellThreads: [other] }]
+  const total = first + 200 + 4 + 2 * person
+  assert.deepEqual(measureWorkbookCellThreads(sheets), { bytes: total, people: 1, messages: 2 })
+  other.root.author = { ...author, id: id(5) }
+  assert.deepEqual(measureWorkbookCellThreads(sheets), { bytes: total + person, people: 2, messages: 2 })
+})
+
+async function threadEditor(t) {
+  const { executeSheetCellThreadEdit, readSheetCellThreadForEditor, SHEET_CELL_THREAD_COMMANDS: commands } =
+    await vite.ssrLoadModule('/packages/office-studio/src/api/sheet-cell-thread-commands.ts')
+  const model = workbook(), unitId = model.id, sheetId = model.sheets[0].id
+  const api = new sdk.OfficeStudio({ workbook: model, bindServerIdentityOnFirstLogin: true })
+  t.onTestFinished(() => api.dispose())
+  const target = () => Object.freeze({ unitId, sheetId, row: 0, col: 0, expectedRevision: api.getWorkbookRevision(unitId),
+    expectedUserId: api.currentUserId, expectedHistoryGeneration: api.editor.history.captureSavepoint(unitId).generation })
+  const read = () => readSheetCellThreadForEditor(api, target())
+  const save = (change, current = () => true, prior = read()) => executeSheetCellThreadEdit(api, target(), prior, change, current)
+  return { api, target, read, save, commands, history: () => api.editor.history.units[unitId].undo.length }
+}
+
+test('editor distinguishes a cancelled empty read and rejects a changed principal after a successful read', async t => {
+  const { api, read, commands } = await threadEditor(t)
+  assert.equal(read(), undefined)
+  const cancel = api.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.read) event.cancel = true })
+  assert.equal(read(), false)
+  cancel.dispose()
+  api.events.addEvent('CommandExecuted', event => { if (event.id === commands.read) api.bindAuthenticatedServerIdentity('next') })
+  assert.equal(read(), false)
+  assert.equal(api.currentUserId, 'next')
+})
+
+test('thread editor requires the entire prior message and rejects a stale body even with the same root id', async t => {
+  const { api, read, commands, save, target, history } = await threadEditor(t)
+  assert.equal(save({ kind: 'create', text: 'initial' }), 'saved')
+  const prior = read(), count = history()
+  const mutate = api.events.addEvent('CommandExecuted', event => {
+    if (event.id !== commands.read) return
+    mutate.dispose()
+    api.getWorkbookModel(target().unitId).sheets[0].cellThreads[0].root.text = 'changed during read'
+  })
+  assert.equal(read(), false)
+  assert.throws(() => save({ kind: 'reply', text: 'invalid' }, () => true, prior), /会话已失效/)
+  assert.equal(history(), count)
+  assert.equal(read().replies, undefined)
+})
+
+test('editor cancellation preserves history and a retried reply gets its own receipt without leaking owner data', async t => {
+  const { api, commands, history, save, read } = await threadEditor(t)
+  const before = history(), create = { kind: 'create', text: 'draft' }
+  const cancel = api.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.change) event.cancel = true })
+  assert.equal(save(create), 'rejected')
+  cancel.dispose()
+  assert.equal(history(), before)
+  let current = true
+  const replace = api.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.change) current = false })
+  assert.throws(() => save(create, () => current), /会话已失效/)
+  replace.dispose()
+  assert.equal(history(), before)
+  const seen = []
+  api.events.addEvent('CommandExecuted', event => { if (event.id === commands.change) seen.push(event.params) })
+  assert.equal(save(create), 'saved')
+  assert.equal(save({ kind: 'reply', text: 'second' }), 'saved')
+  assert.equal(read().replies[0].text, 'second')
+  assert.equal(seen[1].expectedRevision, seen[0].expectedRevision + 1)
+  assert.equal('current' in seen[0] || 'receipt' in seen[0], false)
+  assert.equal(history(), before + 2)
+})
+
+for (const phase of ['settled', 'executed']) test(`thread editor will not adopt a later ${phase} observer's history entry`, async t => {
+  const { api, commands, history, save, read, target } = await threadEditor(t)
+  const before = history()
+  let done = false
+  const advance = () => {
+    if (done) return
+    done = true
+    api.executeCommandSync(commands.change, { ...target(), change: { kind: 'reply', text: 'next owner' } })
+  }
+  if (phase === 'settled') {
+    const release = api.editor.history.onSettled(advance, error => { throw error })
+    t.onTestFinished(release)
+  } else api.events.addEvent('CommandExecuted', event => { if (event.id === commands.change) advance() })
+  assert.equal(save({ kind: 'create', text: 'original' }), 'stale')
+  assert.equal(history(), before + 2)
+  assert.equal(read().replies[0].text, 'next owner')
 })

@@ -699,9 +699,10 @@ fn searchable_page_number_preserves_the_extracted_pages_native_label() {
         inspected.information.page_labels.as_ref().unwrap(),
         &["附录-BB"]
     );
-    let [number] = inspected.content_objects.as_slice() else {
-        panic!("expected the native page number");
-    };
+    // Native import can also expose the source page's existing editable marks.
+    let mut matching = inspected.content_objects.iter().filter(|entry| entry.object.id == identity);
+    let number = matching.next().expect("expected the native page number");
+    assert!(matching.next().is_none(), "page number is unique");
     assert_eq!(number.object.id, identity);
     assert_eq!(number.object.basis_rotation, Some(90));
     assert!(
@@ -750,7 +751,11 @@ fn searchable_page_number_preserves_the_extracted_pages_native_label() {
     search
         .scan_page(PdfSearchPage::new(0, 90))
         .expect("search the rotated extract");
-    assert_eq!(search.finish().matches.len(), 1);
+    let hits = search.finish().matches;
+    assert_eq!(hits.len(), 1);
+    let bounds = hits[0].rectangles[0];
+    assert!((577.0 / 650.0..632.0 / 650.0).contains(&(bounds.x + bounds.width / 2.0)));
+    assert!((366.5 / 400.0..382.0 / 400.0).contains(&(bounds.y + bounds.height / 2.0)));
 }
 
 #[test]

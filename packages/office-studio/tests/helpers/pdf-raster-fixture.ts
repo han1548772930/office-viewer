@@ -4,7 +4,12 @@ import type { PdfRenderedPage } from '../../src/features/pdf/pdf-native-client.t
 
 export function pdfRasterFixture() {
   vi.stubGlobal('ImageData', class {
-    constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
+    readonly data: Uint8ClampedArray
+    readonly width: number
+    readonly height: number
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      this.data = data; this.width = width; this.height = height
+    }
   })
   const canvases: HTMLCanvasElement[] = [], writes: Uint8ClampedArray[] = []
   const document = { createElement: vi.fn((tag: string) => {

@@ -1,6 +1,7 @@
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
+import { parseSheetA1Range } from '../features/sheet-workbench/sheet-a1-reference.ts'
 import { SHEET_HYPERLINK_OPERATIONS, type SheetHyperlinkRequest } from '../features/sheet-workbench/sheet-hyperlink.ts'
 
 export type SheetHyperlinkUiCommand = typeof SHEET_HYPERLINK_OPERATIONS[keyof typeof SHEET_HYPERLINK_OPERATIONS]
@@ -8,6 +9,7 @@ export type SheetHyperlinkUiCommand = typeof SHEET_HYPERLINK_OPERATIONS[keyof ty
 export interface SheetHyperlinkUiInput extends Partial<SheetHyperlinkRequest> {
   hostId?: string
   offset?: number
+  pictureId?: string
   preview?: boolean
 }
 export interface SheetHyperlinkUiHost {
@@ -28,7 +30,7 @@ function readInput(raw: unknown): SheetHyperlinkUiInput {
     throw new TypeError('超链接操作需要普通参数对象。')
   }
   const input = raw as SheetHyperlinkUiInput
-  for (const field of ['unitId', 'sheetId', 'hostId', 'expectedUserId', 'key'] as const) {
+  for (const field of ['unitId', 'sheetId', 'hostId', 'expectedUserId', 'key', 'pictureId'] as const) {
     const value = input[field]
     if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new TypeError(`超链接 ${field} 无效。`)
   }
@@ -36,6 +38,7 @@ function readInput(raw: unknown): SheetHyperlinkUiInput {
     const value = input[field]
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new RangeError(`超链接 ${field} 无效。`)
   }
+  if (input.pictureId !== undefined && input.offset !== undefined) throw new TypeError('图片链接不接受文字偏移。')
   if (input.preview !== undefined && typeof input.preview !== 'boolean') throw new TypeError('超链接预览参数无效。')
   return input
 }
@@ -59,8 +62,13 @@ function capture(api: OfficeStudio, command: SheetHyperlinkUiCommand, raw: unkno
     || input.expectedRevision !== undefined && input.expectedRevision !== revision
     || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== generation
     || api.getCommandDisabledReasons(command, unitId).length) return
+  const sheet = model.sheets.find(item => item.id === sheetId)
+  if (!sheet) return
+  const { startRow: row, startColumn: col } = parseSheetA1Range(key, sheet)
+  const readable = () => api.assertCanViewRange(unitId, sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
+  readable()
   const request = Object.freeze({ unitId, sheetId, key, hostId: owner.id, expectedUserId: user, expectedRevision: revision,
-    expectedHistoryGeneration: generation, offset: input.offset, preview: input.preview })
+    expectedHistoryGeneration: generation, offset: input.offset, preview: input.preview, ...(input.pictureId && { pictureId: input.pictureId }) })
   return { unitId, owner, request, assertCurrent() {
     if (api.isDisposed || api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook'
       || api.getWorkbookModel(unitId) !== model || model.activeSheetId !== sheetId || api.currentUserId !== user
@@ -68,6 +76,7 @@ function capture(api: OfficeStudio, command: SheetHyperlinkUiCommand, raw: unkno
       || api.workbenchNavigationGeneration !== navigation || resolveOwner(api, unitId, input.hostId) !== owner
       || input.key === undefined && owner.selectionKey() !== key || workbookCommandParamsSignature(raw) !== signature
       || api.getCommandDisabledReasons(command, unitId).length) throw new Error('超链接操作的内容、权限或工作台已更改。')
+    readable()
   } }
 }
 /** The shared BeforeCommandExecute boundary can use this for third-party direct dispatch. */

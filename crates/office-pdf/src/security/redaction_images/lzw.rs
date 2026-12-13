@@ -39,19 +39,42 @@ pub(super) fn decode(
     early_change: usize,
     budget: &mut ImageBudget,
 ) -> Result<Vec<u8>, PdfError> {
-    let mut codes = Codes { bytes: input, pending: 0, count: 0 };
+    decode_bounded(input, Some(expected), early_change, budget)
+}
+
+pub(super) fn decode_bounded(
+    input: &[u8],
+    exact: Option<usize>,
+    early_change: usize,
+    budget: &mut ImageBudget,
+) -> Result<Vec<u8>, PdfError> {
+    let mut codes = Codes {
+        bytes: input,
+        pending: 0,
+        count: 0,
+    };
     if early_change > 1 || codes.read(9)? != CLEAR {
         return Err(UNSUPPORTED);
     }
-    let entries = CAPACITY.min(expected.saturating_add(FIRST));
+    // There cannot be more dictionary insertions than input bytes or decoded bytes.
+    let entries = CAPACITY.min(
+        input
+            .len()
+            .min(exact.unwrap_or(budget.bytes_left))
+            .saturating_add(FIRST),
+    );
     let cost = entries * mem::size_of::<(usize, usize)>();
     budget.bytes_left = budget.bytes_left.checked_sub(cost).ok_or(PdfError::Limit)?;
-    budget.visits_left = budget.visits_left.checked_sub(input.len()).ok_or(PdfError::Limit)?;
+    budget.visits_left = budget
+        .visits_left
+        .checked_sub(input.len())
+        .ok_or(PdfError::Limit)?;
     let mut table = vec![(0usize, 0usize); entries];
-    let mut output = Vec::<u8>::with_capacity(expected);
+    let expected = exact.unwrap_or(budget.bytes_left.min(budget.visits_left));
+    let mut output = Vec::<u8>::with_capacity(exact.unwrap_or(0));
     let mut next = FIRST;
     let mut width = 9;
-    let mut previous = None;
+    let mut previous: Option<usize> = None;
     loop {
         let code = codes.read(width)?;
         match code {
@@ -62,7 +85,10 @@ pub(super) fn decode(
                 continue;
             }
             END => {
-                if codes.bytes.is_empty() && codes.pending == 0 && output.len() == expected {
+                if codes.bytes.is_empty()
+                    && codes.pending == 0
+                    && exact.is_none_or(|length| output.len() == length)
+                {
                     return Ok(output);
                 }
                 return Err(UNSUPPORTED);
@@ -71,24 +97,33 @@ pub(super) fn decode(
             _ => {}
         }
         let start = output.len();
-        if start >= expected {
-            return Err(UNSUPPORTED);
+        let count = if code < CLEAR {
+            1
+        } else if code == next {
+            start - previous.ok_or(UNSUPPORTED)? + 1
+        } else {
+            let (from, end) = table[code];
+            end - from
+        };
+        if count > expected - start {
+            return Err(if exact.is_some() {
+                UNSUPPORTED
+            } else {
+                PdfError::Limit
+            });
+        }
+        if exact.is_none() {
+            super::predictor::reserve_chunk(&mut output, count, budget)?;
         }
         if code < CLEAR {
             output.push(code as u8);
         } else if code == next {
             // The new dictionary entry is itself the next phrase.
             let from = previous.ok_or(UNSUPPORTED)?;
-            if start - from >= expected - start {
-                return Err(UNSUPPORTED);
-            }
             output.extend_from_within(from..start);
             output.push(output[from]);
         } else {
             let (from, end) = table[code];
-            if end - from > expected - start {
-                return Err(UNSUPPORTED);
-            }
             output.extend_from_within(from..end);
         }
         if let Some(from) = previous {
@@ -111,7 +146,9 @@ mod tests {
         let mut count = 0;
         for &(word, width) in words {
             for shift in (0..width).rev() {
-                if count % 8 == 0 { bytes.push(0); }
+                if count % 8 == 0 {
+                    bytes.push(0);
+                }
                 bytes[count / 8] |= (((word >> shift) & 1) as u8) << (7 - count % 8);
                 count += 1;
             }
@@ -124,8 +161,19 @@ mod tests {
         let sample = [0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01];
         let mut budget = ImageBudget::new(1 << 20);
         assert_eq!(decode(&sample, 10, 1, &mut budget).unwrap(), b"-----A---B");
-        let reset = pack(&[(CLEAR,9), (7,9), (258,9), (CLEAR,9), (8,9), (258,9), (END,9)]);
-        assert_eq!(decode(&reset, 6, 1, &mut budget).unwrap(), [7,7,7,8,8,8]);
+        let reset = pack(&[
+            (CLEAR, 9),
+            (7, 9),
+            (258, 9),
+            (CLEAR, 9),
+            (8, 9),
+            (258, 9),
+            (END, 9),
+        ]);
+        assert_eq!(
+            decode(&reset, 6, 1, &mut budget).unwrap(),
+            [7, 7, 7, 8, 8, 8]
+        );
     }
 
     #[test]
@@ -154,11 +202,19 @@ mod tests {
     #[test]
     fn reject_invalid_dictionary_padding_length_and_budget() {
         let invalid = |data: &[u8]| decode(data, 1, 1, &mut ImageBudget::new(1 << 20)).is_err();
-        for codes in [vec![7,END], vec![CLEAR,258,END], vec![CLEAR,7,259,END],
-            vec![CLEAR,7], vec![CLEAR,END], vec![CLEAR,7,258,END]] {
-            assert!(invalid(&pack(&codes.into_iter().map(|c| (c,9)).collect::<Vec<_>>())));
+        for codes in [
+            vec![7, END],
+            vec![CLEAR, 258, END],
+            vec![CLEAR, 7, 259, END],
+            vec![CLEAR, 7],
+            vec![CLEAR, END],
+            vec![CLEAR, 7, 258, END],
+        ] {
+            assert!(invalid(&pack(
+                &codes.into_iter().map(|c| (c, 9)).collect::<Vec<_>>()
+            )));
         }
-        let mut good = pack(&[(CLEAR,9), (7,9), (END,9)]);
+        let mut good = pack(&[(CLEAR, 9), (7, 9), (END, 9)]);
         assert!(decode(&good, 1, 1, &mut ImageBudget::new(64)).is_err());
         good.push(0);
         assert!(invalid(&good));

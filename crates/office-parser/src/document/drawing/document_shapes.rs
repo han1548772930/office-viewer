@@ -32,6 +32,7 @@ pub(crate) struct Restoration {
     equations: BTreeMap<String, Value>,
     equation_bytes: usize,
     fresh_count: usize,
+    archived_image_count: usize,
     current_groups: Vec<Value>,
     current_roots: Vec<Value>,
 }
@@ -495,17 +496,8 @@ fn to_xdr_group(node: &Element, identity: Option<&Element>) -> Result<Element, S
         {
             group.push(to_xdr_group(child, None)?);
         } else if child.name == "pic" && graphic_uri(&child.namespace, "picture") {
-            fn picture(node: &mut Element) {
-                if graphic_uri(&node.namespace, "picture") {
-                    node.namespace = shapes::DRAWING_NS.into();
-                    node.qualified_name = format!("xdr:{}", node.name);
-                }
-                for child in &mut node.children {
-                    picture(child);
-                }
-            }
             let mut child = node.detached_child(child);
-            picture(&mut child);
+            convert_word_picture(&mut child);
             group.push(child);
         } else if child.is(contract::WPG_NS, "graphicFrame") {
             let mut frame = Element::prefixed(shapes::DRAWING_NS, "xdr", "graphicFrame");
@@ -1301,6 +1293,77 @@ fn supported_word_group(node: &Element) -> bool {
                 }
     })
 }
+fn convert_word_picture(node: &mut Element) {
+    if graphic_uri(&node.namespace, "picture") {
+        node.namespace = shapes::DRAWING_NS.into();
+        node.qualified_name = format!("xdr:{}", node.name);
+    }
+    for child in &mut node.children {
+        convert_word_picture(child);
+    }
+}
+
+// Live pictures stay with Duke. Deleted rows are extracted without its media
+// resources, so project only their embedded inline picture into a marker.
+fn archived_picture(
+    node: &Element,
+    part: &str,
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    relations: &[opc::CustomXmlRelationship],
+    scope: &BTreeMap<String, String>,
+    output: &mut Restoration,
+) -> Result<Option<String>, String> {
+    let Some(frame) = node.children.iter().find(|item| is_word_drawing(item, "inline")) else {
+        return Ok(None);
+    };
+    let Some(data) = frame.children.iter().find(|item| shapes::native::main(item, "graphic"))
+        .and_then(|graphic| graphic.children.iter().find(|item| shapes::native::main(item, "graphicData")))
+        .filter(|data| data.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "picture"))) else {
+        return Ok(None);
+    };
+    let [picture] = data.children.as_slice() else { return Ok(None); };
+    if picture.name != "pic" || !graphic_uri(&picture.namespace, "picture") { return Ok(None); }
+    let identity = frame.children.iter().find(|item| is_word_drawing(item, "docPr"))
+        .ok_or_else(|| invalid("deleted row picture has no docPr"))?;
+    let id = identity.attribute_ns("", "id").and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| invalid("deleted row picture has no native ID"))?;
+    let package = package(archive, part, node, relations)?;
+    let resources = package.image_resources()?;
+    if resources.len() != 1 || resources[0].data_base64.is_none() || resources[0].kind != "image" {
+        return Ok(None);
+    }
+    let carrier = format!("{part}/{id}");
+    let mut drawing = node.clone();
+    for (key, value) in scope {
+        if !drawing.attrs.contains_key(key) { drawing.set_attr(key, value); }
+    }
+    let mut anchor = Element::prefixed(shapes::DRAWING_NS, "xdr", "absoluteAnchor");
+    anchor.set_attr("xmlns:xdr", shapes::DRAWING_NS);
+    let mut picture = drawing.detached_child(picture);
+    convert_word_picture(&mut picture);
+    anchor.push(picture);
+    let fallback = format!("office-row-image-{part}-{id}");
+    let name = identity.attribute_ns("", "name").filter(|name| !name.trim().is_empty()
+        && !output.markers.values().any(|value| value["id"].as_str() == Some(*name)))
+        .unwrap_or(&fallback);
+    let image = office_io_common::sheet_image::read(&anchor, resources, name)?;
+    let mut author = document_picture(&image, &current_placement(node, part, id)?)?;
+    author["metadata"]["officeDocumentImageSource"]["package"] = json!(package);
+    let xml = drawing.render();
+    let total = output.carrier_bytes.checked_add(xml.len())
+        .and_then(|n| n.checked_add(image["resource"]["source"].as_str().map_or(0, str::len)))
+        .filter(|n| *n <= shapes::MAX_BYTES)
+        .ok_or_else(|| invalid("deleted row picture exceeds carrier budget"))?;
+    if output.carrier_sources.contains_key(&carrier) {
+        return Err(invalid("deleted row picture has duplicate carrier ID"));
+    }
+    let token = add_image_marker(output, author, &carrier)?;
+    output.carrier_sources.insert(carrier, json!({"version":1,"partName":part,"drawingXml":xml}));
+    output.carrier_bytes = total;
+    output.archived_image_count += 1;
+    Ok(Some(token))
+}
+
 fn drawing_host(node: &Element) -> bool {
     word(node, "drawing")
         && node.descendants("graphicData").iter().any(|data| {
@@ -1565,15 +1628,20 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         if file.size() > 512 * 1024 * 1024 {
             return Err("DOCUMENT_SHAPE_LIMIT: native story scan exceeds 512 MiB".into());
         }
+        let mut has_deleted_row = false;
         let selected = xml::extract(
             BufReader::new(file),
             xml::XmlSelectionLimits::default(),
-            |_, node| {
+            |path, node| {
+                if word(node, "del") && path.iter().any(|item| item.name == "trPr" && word_namespace(&item.namespace)) {
+                    has_deleted_row = true;
+                }
                 Ok(word(node, "drawing") || word(node, "pict") || document_math::is_equation(node))
             },
         )?;
         if !selected.fragments.iter().any(|node| {
             drawing_host(node) || vml_shape_host(node).is_some() || document_math::is_equation(node)
+                || has_deleted_row && word(node, "drawing")
         }) {
             continue;
         }
@@ -1606,6 +1674,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             bookmark_tokens: &mut BTreeMap<String, (String, String)>,
             inherited: &BTreeMap<String, String>,
             in_word_run: bool,
+            deleted_row: bool,
             vml_templates: &BTreeMap<&str, &Element>,
         ) -> Result<bool, String> {
             let mut scope = inherited.clone();
@@ -1616,6 +1685,22 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             }
             if document_math::is_equation(node) {
                 return project_equation_marker(node, part, &scope, in_word_run, output);
+            }
+            let deleted_row = deleted_row || word(node, "tr") && node.children.iter().any(|props| {
+                word(props, "trPr") && props.children.iter().any(|item| word(item, "del"))
+            });
+            if deleted_row && in_word_run && word(node, "drawing") && !drawing_host(node) {
+                match archived_picture(node, part, archive, relations, &scope, output) {
+                    Ok(Some(token)) => {
+                        *node = marker_atom(&token);
+                        return Ok(true);
+                    }
+                    Ok(None) => return Ok(false),
+                    Err(error) => {
+                        output.warnings.push(format!("DOCUMENT_ARCHIVED_PICTURE_SOURCE: {part}: {error}"));
+                        return Ok(false);
+                    }
+                }
             }
             let local_templates = vml_shape_host(node).map(|_| crate::office_vml::templates(node));
             let combined_templates =
@@ -2252,6 +2337,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     bookmark_tokens,
                     &scope,
                     is_word_run,
+                    deleted_row,
                     vml_templates,
                 )?;
             }
@@ -2269,6 +2355,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             &bookmark_counts,
             &mut bookmark_tokens,
             &BTreeMap::new(),
+            false,
             false,
             &vml_templates,
         )? {
@@ -2347,7 +2434,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 .iter()
                 .map(|group| group.authors.len() + group.images.len() + group.charts.len())
                 .sum::<usize>();
-        if restoration.fresh_count == expected && restoration.markers.len() == expected {
+        if restoration.fresh_count == expected && restoration.markers.len() == expected + restoration.archived_image_count {
             restoration.drawing_state = saved.drawing_state;
         } else if saved.drawing_state.is_some() {
             restoration.warnings.push("DOCUMENT_SHAPE_NATIVE_GROUP_CHANGED: old drawing graph retained as source; current native shapes take precedence".into());
@@ -2406,6 +2493,75 @@ fn slice_utf16(value: &str, start: usize, end: usize) -> Option<String> {
     let values = value.encode_utf16().collect::<Vec<_>>();
     String::from_utf16(values.get(start..end)?).ok()
 }
+// Table sidecars own an independent block tree. Whole-table deletion can
+// also promote these paragraphs into the extracted tree before this pass.
+fn archived_pictures(details: &mut Value, restoration: &Restoration) -> Result<(), String> {
+    fn archive(block: &mut Value, restoration: &Restoration) -> Result<(), String> {
+        if let Some(details) = block.get_mut("details") {
+            archived_pictures(details, restoration)?;
+        }
+        if let Some(children) = block.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children { archive(child, restoration)?; }
+        }
+        Ok(())
+    }
+    if let Some(rows) = details.get_mut("nativeTableProperties")
+        .and_then(|table| table.get_mut("deletedRows")).and_then(Value::as_array_mut)
+    {
+        for row in rows { archive(&mut row["table"], restoration)?; }
+    }
+    let Some(tokens) = details.as_object_mut().and_then(|map| map.remove("archivedDrawingTokens")) else {
+        return Ok(());
+    };
+    let tokens = tokens.as_array().ok_or_else(|| invalid("invalid archived drawing tokens"))?;
+    let mut refs = tokens.iter();
+    let mut result = Vec::new();
+    let Some(inlines) = details.get_mut("inlines").and_then(Value::as_array_mut) else {
+        return Err(invalid("archived picture has no inline owner"));
+    };
+    let mut offset = 0usize;
+    for item in inlines.iter() {
+        let text = item["text"].as_str().unwrap_or_default();
+        if !text.contains('\u{fffc}') {
+            offset += text.encode_utf16().count();
+            result.push(item.clone());
+            continue;
+        }
+        let mut start = 0;
+        for (byte, ch) in text.match_indices('\u{fffc}') {
+            if byte > start {
+                let mut head = item.clone();
+                head["text"] = json!(&text[start..byte]);
+                head["start"] = json!(offset);
+                offset += text[start..byte].encode_utf16().count();
+                head["end"] = json!(offset);
+                result.push(head);
+            }
+            let token = refs.next().and_then(Value::as_str)
+                .ok_or_else(|| invalid("archived picture has no token"))?;
+            let mut atom = item.clone();
+            atom["text"] = json!(ch);
+            atom["start"] = json!(offset);
+            offset += 1;
+            atom["end"] = json!(offset);
+            attach_marker(&mut atom, token, restoration)?;
+            result.push(atom);
+            start = byte + ch.len();
+        }
+        if start < text.len() {
+            let mut tail = item.clone();
+            tail["text"] = json!(&text[start..]);
+            tail["start"] = json!(offset);
+            offset += text[start..].encode_utf16().count();
+            tail["end"] = json!(offset);
+            result.push(tail);
+        }
+    }
+    if refs.next().is_some() { return Err(invalid("unbound archived picture")); }
+    *inlines = result;
+    Ok(())
+}
+
 pub(crate) fn restore_markers(
     document: &mut StructuredDocument,
     source: &DocModel,
@@ -2426,6 +2582,9 @@ pub(crate) fn restore_markers(
     ) -> Result<(), String> {
         for block in blocks {
             let note = block.note_id.or(note);
+            if let BlockDetails::Raw(details) = &mut block.details {
+                archived_pictures(details, restoration)?;
+            }
             if let Some(paragraph) = block
                 .source_refs
                 .iter()
@@ -2457,7 +2616,7 @@ pub(crate) fn restore_markers(
                                 }
                             }
                             *offset += node.text.encode_utf16().count();
-                        } else if ["tab", "br", "cr"].contains(&node.name.as_str()) {
+                        } else if ["tab", "ptab", "br", "cr"].contains(&node.name.as_str()) {
                             *offset += 1;
                         } else {
                             for child in &node.children {

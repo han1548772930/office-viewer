@@ -243,6 +243,8 @@ export function wasm_trim_buffer_pool(): any;
  */
 export function write_office_utf8(kind: string, input: Uint8Array, control: any, options: any): Promise<ExportResult>;
 
+export function write_ole_preview(input: Uint8Array, mime: string, control: any): Promise<ExportResult>;
+
 export function writer_formats(): any;
 
 export function writer_protocol_version(): number;
@@ -327,6 +329,7 @@ export interface InitOutput {
     readonly webgpuvertexbuffer_staging_ptr: (a: number) => number;
     readonly webgpuvertexbuffer_upload: (a: number, b: any, c: any) => [number, number];
     readonly write_office_utf8: (a: number, b: number, c: any, d: any, e: any) => any;
+    readonly write_ole_preview: (a: any, b: number, c: number, d: any) => any;
     readonly writer_formats: () => [number, number, number];
     readonly writer_protocol_version: () => number;
     readonly wasm_bindgen_b1843d16e3a03dbd___convert__closures_____invoke___js_sys_66adf8fc7cd727f7___Function_fn_wasm_bindgen_b1843d16e3a03dbd___JsValue_____wasm_bindgen_b1843d16e3a03dbd___sys__Undefined___js_sys_66adf8fc7cd727f7___Function_fn_wasm_bindgen_b1843d16e3a03dbd___JsValue_____wasm_bindgen_b1843d16e3a03dbd___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;

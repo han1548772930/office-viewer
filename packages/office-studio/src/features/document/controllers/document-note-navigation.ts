@@ -1,18 +1,19 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { cloneDocumentSelection } from '../model/document-table-selection'
-import { collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, targetKey, textTargets, type DocumentSelection } from '../model/document-model'
+import { documentTableGrid, documentTableWholeRange } from '../model/document-table-grid'
+import { visitDocumentBlocks } from '../model/document-structural-blocks'
+import { cloneDocumentSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, targetKey, textTargets, tableForBlock, type DocumentTableViewSelection, type DocumentSelection } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentSupportsNotes } from '../notes/document-note-editing'
 import { documentNoteReferenceLocation, documentNoteReferenceRecords } from '../notes/document-note-references'
 import type { DocumentNoteKind } from '../notes/document-note-types'
 
-import type { DocumentNoteObjectFocus } from '../model/document-input-session'
-import { documentImageEntries } from '../images/document-image-model'
-import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
+import type { DocumentNoteTableFocus, DocumentNoteObjectFocus } from '../model/document-input-session'
+import { documentNoteImageTarget } from '../services/document-note-image-target'
 import { documentNotePermissionTargets } from '../permissions/document-note-permissions'
-import { permissionTargetsForImage, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { permissionTargetsForTableView, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 /** Resolve only authored block images in a genuinely textless note. A stale
  * explicit ID must never select a different object or another note. */
@@ -30,20 +31,47 @@ export function documentNoteObjectPosition(model: DocumentModel, host: DocumentA
   if (!note || note.id !== host.noteId || !note.content?.blocks?.length) return undefined
   const scoped = documentModelForBlockHost(model, host)
   if (textTargets(scoped).length) return undefined
-  const entries = documentImageEntries(scoped).filter(entry => !entry.inline)
-  const ids = new Set(entries.map(entry => entry.imageId))
-  if (!entries.length || ids.size !== entries.length) return undefined
-  const rules = model.permissionRules ?? []
-  if (!resolveDocumentPermission(rules, permission, 'view', documentNotePermissionTargets(model, host.noteKind, host.noteId)).allowed) return undefined
-  const roots = scoped.drawingState && new Set(scoped.drawingState.rootOrder.filter(ref => ref.kind === 'image').map(ref => ref.id))
-  const properties = documentDrawingEffectiveProperties(scoped)
-  for (const entry of entries) {
-    if (!entry.imageId.trim() || roots && !roots.has(entry.imageId) || imageId !== undefined && entry.imageId !== imageId) continue
-    const effective = properties.get('image:' + entry.imageId)
-    if (effective?.visible === false || effective?.selectable === false
-      || !resolveDocumentPermission(rules, permission, 'view', permissionTargetsForImage(scoped, entry.imageId)).allowed) continue
-    return { host: { kind: 'note', noteKind: host.noteKind, noteId: host.noteId }, imageId: entry.imageId }
+  if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', documentNotePermissionTargets(model, host.noteKind, host.noteId)).allowed) return undefined
+  const target = documentNoteImageTarget(scoped, permission, imageId)
+  if (target) return { host: { kind: 'note', noteKind: host.noteKind, noteId: host.noteId }, imageId: target }
+}
+
+/** Resolve a textless note without creating the fallback points used by text editing. */
+export function documentNoteTablePosition(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
+  permission: DocumentPermissionContext, requested?: DocumentTableViewSelection): DocumentNoteTableFocus | undefined {
+  if (!documentSupportsNotes(model) || host?.kind !== 'note' || !['footnote', 'endnote'].includes(host.noteKind)
+    || typeof host.noteId !== 'string' || !host.noteId.trim()) return
+  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  if (!note || note.id !== host.noteId || !note.content?.blocks?.length) return
+  try {
+    const scoped = documentModelForBlockHost(model, host)
+    if (textTargets(scoped).length) return
+    let view = requested
+    const ids = new Set<string>()
+    visitDocumentBlocks(scoped.blocks, block => {
+      if (!block.id.trim() || ids.has(block.id)) throw new RangeError('注释块标识不唯一。')
+      ids.add(block.id)
+      if (view || block.type !== 'table') return
+      const table = tableForBlock(block)
+      if (table) view = { tableId: block.id, kind: 'table', range: documentTableWholeRange(documentTableGrid(table)) }
+    })
+    if (!view) return
+    const { tableId, kind, range, pageAffinity } = resolveDocumentTableViewSelection(scoped, view)
+    const tableSelection = { tableId, kind, range, ...(pageAffinity !== undefined ? { pageAffinity } : {}) }
+    if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', [
+      ...documentNotePermissionTargets(model, host.noteKind, host.noteId), ...permissionTargetsForTableView(scoped, tableSelection),
+    ]).allowed) return
+    return { host: { kind: 'note', noteKind: host.noteKind, noteId: host.noteId }, tableSelection }
+  } catch (error) {
+    if (error instanceof RangeError || error instanceof TypeError) return
+    throw error
   }
+}
+
+export function resolveDocumentNoteTableFocus(model: DocumentModel, focus: DocumentNoteTableFocus,
+  permission: DocumentPermissionContext): DocumentNoteTableFocus | undefined {
+  if (!focus?.tableSelection || typeof focus.tableSelection !== 'object' || Array.isArray(focus.tableSelection) || 'imageId' in focus) return
+  return documentNoteTablePosition(model, focus.host, permission, focus.tableSelection)
 }
 
 export interface DocumentNoteNavigationPosition { selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost }

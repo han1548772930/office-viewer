@@ -6,18 +6,21 @@ use office_io_common::sheet_external_links::{self, ExternalLinks, ExternalRelati
 use zip::ZipArchive;
 
 use crate::xlsx_parts;
+use crate::sheet_defined_name_attributes::NameAttributes;
 
-pub(crate) fn read(bytes: &[u8]) -> Result<Option<ExternalLinks>, String> {
+pub(crate) fn read(bytes: &[u8]) -> Result<(Option<ExternalLinks>, NameAttributes), String> {
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    let workbook = xlsx_parts::workbook_parts(&mut zip)?.workbook_path;
-    let xml = xlsx_parts::required_xml_part(&mut zip, &workbook)?;
+    let parts = xlsx_parts::workbook_parts(&mut zip)?;
+    let workbook = &parts.workbook_path;
+    let xml = xlsx_parts::required_xml_part(&mut zip, workbook)?;
+    let attributes = NameAttributes::read(&xml, &parts)?;
     let (update_mode, order) = sheet_external_links::read_declarations(&xml)?;
     if update_mode.is_none() && order.is_empty() {
-        return Ok(None);
+        return Ok((None, attributes));
     }
     let relations = xlsx_parts::relationships(&xlsx_parts::required_xml_part(
         &mut zip,
-        &xlsx_parts::relationship_part_path(&workbook),
+        &xlsx_parts::relationship_part_path(workbook),
     )?)?;
     let mut result = ExternalLinks::default();
     result.update_mode = update_mode;
@@ -27,7 +30,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<ExternalLinks>, String> {
             .iter()
             .find(|rel| rel.id == id && rel.kind == "externalLink" && !rel.external)
             .ok_or("Missing internal workbook externalLink relationship")?;
-        let path = xlsx_parts::resolve_target(&workbook, &relation.target)
+        let path = xlsx_parts::resolve_target(workbook, &relation.target)
             .ok_or("Invalid external link part path")?;
         let bytes_left = sheet_external_links::MAX_LINK_BYTES.saturating_sub(bytes_used);
         let max_part = bytes_left.min(sheet_external_links::MAX_LINK_PART_BYTES) as u64;
@@ -61,7 +64,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<ExternalLinks>, String> {
         result.links.push(part);
     }
     result.validate()?;
-    Ok(Some(result))
+    Ok((Some(result), attributes))
 }
 
 #[cfg(test)]

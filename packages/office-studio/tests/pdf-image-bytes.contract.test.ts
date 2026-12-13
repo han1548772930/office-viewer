@@ -101,7 +101,9 @@ function browserFixture(output = new Blob(['normalized PNG fixture'], { type: 'i
   const decode = vi.fn().mockResolvedValue(bitmap)
   vi.stubGlobal('createImageBitmap', decode)
   vi.stubGlobal('OffscreenCanvas', class {
-    constructor(public width: number, public height: number) { canvases.push(this) }
+    width: number
+    height: number
+    constructor(width: number, height: number) { this.width = width; this.height = height; canvases.push(this) }
     getContext(kind: string) { expect(kind).toBe('2d'); return { drawImage: draw } }
     convertToBlob(options: unknown) { return encode(options) }
   })

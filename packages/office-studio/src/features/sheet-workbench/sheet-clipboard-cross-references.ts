@@ -12,9 +12,9 @@ import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { sheetRangeContainsCell } from './sheet-range-command.ts'
 import { rebindExternalWorkbookLinks } from './sheet-external-link-rebind.ts'
 import { sheetClipboardLinkTargetName } from './sheet-clipboard-external-links.ts'
-import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
+import { parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection } from './sheet-hyperlink.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
-import type { SheetClipboardMove } from './sheet-clipboard-references.ts'
+import { rewriteSheetClipboardLinks, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 
 const same = (a: string | undefined, b: string | undefined) => a?.toLowerCase() === b?.toLowerCase()
 const contains = (outer: CellRange, inner: CellRange) => sheetRangeContainsCell(outer, inner.startRow, inner.startCol)
@@ -134,6 +134,10 @@ export function createCrossWorkbookCutReferences(source: WorkbookModel, destinat
   function hyperlink(value: string, moved: boolean): string {
     const link = parseSheetHyperlinkTarget(value, source)
     if (link?.type !== 'internal' || link.unitId && link.unitId !== source.id) return value
+    if (!sheetHyperlinkTargetIncludesSelection(value)) {
+      if (!moved || !source.id) return value
+      return `#${new URLSearchParams({ gid: link.sheetId, unitid: source.id })}`
+    }
     const transferred = !link.definedNameId && link.sheetId === move.sourceSheetId && contains(move.sourceRange, link.range)
     if (!transferred && !moved) return value
     const params = link.definedNameId ? new URLSearchParams({ rangeid: link.definedNameId,
@@ -145,8 +149,7 @@ export function createCrossWorkbookCutReferences(source: WorkbookModel, destinat
   function cell(value: SpreadsheetCell, owner: string, moved: boolean, originalPosition = value): void {
     if (value.formula) rewriteFormulaImportCell(value, formula(value.formula, owner, moved, originalPosition))
     if (value.sparkline) value.sparkline = mapSparklineReferences(value.sparkline, text => formula(text, owner, moved, originalPosition))
-    if (value.hyperlink) value.hyperlink = hyperlink(value.hyperlink, moved)
-    for (const run of value.richText ?? []) if (typeof run.hyperlink === 'string') run.hyperlink = hyperlink(run.hyperlink, moved)
+    rewriteSheetClipboardLinks(value, url => hyperlink(url, moved))
   }
   let completedNames = 0
   function finishNames(): void {

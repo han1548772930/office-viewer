@@ -60,6 +60,28 @@ fn write_objects(document: &mut Document, pages: &[ObjectId], plans: &[PdfPageSp
 }
 
 #[test]
+fn clip_and_optional_content_span_streams_independently_of_graphics_state() {
+    let (mut document, pages) = fixture();
+    let page = pages[0];
+    let mut streams = Vec::new();
+    for source in [
+        "q 2 1 4 6 re W*\n",
+        "n 0 0 8 8 re f /OC /Hidden BDC Q /Span BMC\n",
+        "0 0 8 8 re f EMC 0 0 8 8 re f EMC 6 2 1 1 re f\n",
+    ] {
+        let stream = document.add_object(Stream::new(Dictionary::new(), source.as_bytes().to_vec()));
+        streams.push(lopdf::Object::Reference(stream));
+    }
+    let dictionary = document.get_dictionary_mut(page).unwrap();
+    dictionary.set("Contents", lopdf::Object::Array(streams));
+    dictionary.set("CropBox", lopdf::Object::Array(vec![0.into(), 0.into(), 8.into(), 8.into()]));
+    let (_, _, paint) = super::read_page_with_paint(
+        &document, page, None, MEMORY, &mut NativeFonts::new(MEMORY),
+    ).unwrap();
+    assert_eq!(paint, Some([0.25, 0.125, 0.875, 0.875]));
+}
+
+#[test]
 fn ordinary_text_images_and_each_painted_form_have_independent_targets() {
     let (document, pages) = fixture();
     for (index, &page) in pages.iter().enumerate() {
@@ -162,13 +184,13 @@ fn unchanged_full_object_plan_keeps_source_streams_and_has_no_author_layer() {
     let (mut document, pages) = fixture();
     let before = pages
         .iter()
-        .map(|&page| document.get_page_content(page).expect("source content"))
+        .map(|&page| document.get_page_content_with_limit(page, 16 * 1024 * 1024).expect("source content"))
         .collect::<Vec<_>>();
     let plans = plans(&document, &pages);
     write_objects(&mut document, &pages, &plans);
     for (&page, before) in pages.iter().zip(before) {
         assert_eq!(
-            document.get_page_content(page).expect("retained content"),
+            document.get_page_content_with_limit(page, 16 * 1024 * 1024).expect("retained content"),
             before,
             "an untouched source is not materialized"
         );
@@ -193,7 +215,7 @@ fn suppressing_one_form_text_clones_only_that_paint_and_keeps_other_ids() {
         .content
         .clone();
     let other_page = document
-        .get_page_content(pages[1])
+        .get_page_content_with_limit(pages[1], 16 * 1024 * 1024)
         .expect("other page source");
     let before = targets(&document, pages[0]);
     let selected = before
@@ -244,7 +266,7 @@ fn suppressing_one_form_text_clones_only_that_paint_and_keeps_other_ids() {
     );
     assert_eq!(
         document
-            .get_page_content(pages[1])
+            .get_page_content_with_limit(pages[1], 16 * 1024 * 1024)
             .expect("unchanged other page"),
         other_page,
         "other pages retain their shared stream"
@@ -376,6 +398,40 @@ fn replacement_counts_native_records_once_including_repeated_forms() {
             .all(|object| object["count"] == 1 && object["text"] == "Replaced"),
         "per-record replacement count and text agree"
     );
+}
+
+#[test]
+fn ordinal_spanning_two_shows_routes_only_the_exact_live_object() {
+    let (mut document, pages) = fixture();
+    let stream = document.add_object(Stream::new(Dictionary::new(),
+        b"BT /F1 12 Tf 40 400 Td (Hello He) Tj [(l) (lo)] TJ ET".to_vec()));
+    document.get_dictionary_mut(pages[0]).unwrap().set("Contents", stream);
+    let source = targets(&document, pages[0]).into_iter()
+        .find(|target| target.object.text == "Hello Hello").unwrap();
+    let bytes = page_tree::serialize(&mut document, MEMORY).unwrap();
+    for (text, protected, joined) in [
+        ("Hello Hello", false, true), ("Hello Hello", true, true),
+        ("Hello Hello", false, false), ("Edited Hello", false, true),
+    ] {
+        let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+            "sourceIndex": 0,
+            "edits": [{"query":"Hello", "replacement":"新", "matchCase":true,
+                "wholeWord":true, "occurrence":1, "joinAdjacentShows":joined}],
+            "objects": [{"id":"1", "text":text, "sourceObjectId":source.object.id}],
+            "protectedSourceIds": if protected { vec![&source.object.id] } else { Vec::new() },
+        })).unwrap();
+        let result = serde_json::to_value(
+            text_edit::validate_text_edits(Some(&bytes), &[request], MEMORY).unwrap(),
+        ).unwrap();
+        assert_eq!(result[0]["count"], 0);
+        if joined && !protected && text == "Hello Hello" {
+            assert_eq!(result[0]["objects"], serde_json::json!([{
+                "id":"1", "text":"Hello 新", "count":1, "edits":[{"start":6,"end":11,"text":"新"}]
+            }]));
+        } else {
+            assert_eq!(result[0]["objects"], serde_json::json!([]));
+        }
+    }
 }
 
 #[test]
@@ -789,7 +845,7 @@ fn identity_h_uses_the_file_character_collection_and_keeps_exact_cid_advances() 
     let offset = (known[0].object.bounds[0] - target.bounds[0]) * 360.0;
     assert!((offset - 28.8).abs() < 1e-3);
     content_objects::exclude_native_text_sources(&mut document, pages[0], &[known[0].object.id.clone()], MEMORY).unwrap();
-    let retained = document.get_page_content(pages[0]).unwrap();
+    let retained = document.get_page_content_with_limit(pages[0], 16 * 1024 * 1024).unwrap();
     let decoded = lopdf::content::Content::decode_strict(&retained).unwrap();
     assert!(decoded.operations.iter().any(|op| op.operator == "TJ"
         && op.operands[0].as_array().is_ok_and(|parts| parts.len() == 3
@@ -930,4 +986,29 @@ fn mixed_native_paint_preserves_fractional_crop_edges_before_page_rotation() {
     for (measured, expected) in edges.into_iter().zip([0.05125, 0.5225, 0.55125, 0.9225]) {
         assert!((measured - expected).abs() < 1e-10);
     }
+}
+
+#[test]
+fn each_nested_form_uses_its_own_matrix_bbox_and_caller_clip_for_destinations() {
+    let (mut document, pages) = fixture();
+    let leaf = document.add_object(Stream::new(dictionary! {
+        "Type" => "XObject", "Subtype" => "Form",
+        "BBox" => vec![0.into(), 0.into(), 4.into(), 6.into()],
+        "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 1.into(), 2.into()],
+    }, b"-5 -5 20 20 re f 0 0 1 1 re W n".to_vec()));
+    let parent = document.add_object(Stream::new(dictionary! {
+        "Type" => "XObject", "Subtype" => "Form",
+        "BBox" => vec![0.into(), 0.into(), 8.into(), 7.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "Leaf" => leaf } },
+    }, b"/Leaf Do".to_vec()));
+    let stream = document.add_object(Stream::new(Dictionary::new(),
+        b"q 2 0 10 16 re W n /Parent Do Q q 1 0 0 1 8.25 5 cm /Parent Do Q".to_vec()));
+    let page = document.get_dictionary_mut(pages[0]).unwrap();
+    page.set("Contents", stream);
+    page.set("Resources", dictionary! { "XObject" => dictionary! { "Parent" => parent } });
+    page.set("MediaBox", vec![0.into(), 0.into(), 16.into(), 16.into()]);
+    page.set("CropBox", vec![0.into(), 0.into(), 16.into(), 16.into()]);
+    let bytes = page_tree::serialize(&mut document, MEMORY).unwrap();
+    let opened = document_info::inspect_pdf_document(&bytes, MEMORY).unwrap();
+    assert_eq!(opened.information.native_paint_edges[0], Some([0.125, 0.25, 13.25 / 16., 0.875]));
 }

@@ -60,7 +60,7 @@ test('successful background copying leaves a newly focused input alone', async c
   expect(h.copy.busy.value).toBe(false)
 })
 
-test.each(['page', 'view', 'permission', 'dispose'] as const)('a %s change cancels the UI request and ignores its late completion', async (change, context) => {
+test.for(['page', 'view', 'permission', 'dispose'] as const)('a %s change cancels the UI request and ignores its late completion', async (change, context) => {
   const h = fixture()
   context.onTestFinished(() => h.scope.stop())
   expect(h.copy.copy('first')).toBe(true)

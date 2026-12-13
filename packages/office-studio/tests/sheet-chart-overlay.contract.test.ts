@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import { sheetChartSelectionCommands, sheetChartTooltipAnchor } from '../src/features/sheet-workbench/sheet-chart-overlay.ts'
 import { chartDrawingWorldPoint } from '../src/features/charts/chart-drawing-affine.ts'
 import { createBlankSheet } from '../src/domain/model.ts'
+import type { DrawCommand } from '../src/rendering/contracts.ts'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
 import { composeSpreadsheetScene, createSpreadsheetSceneLayers } from '../src/rendering/spreadsheet/scene.ts'
 
@@ -63,7 +64,7 @@ test('selection follows all frozen-pane fragments and stays above unrelated draw
     assert.equal(fragment.kind, 'rect'); assert.equal(fragment.drawingOverlay, true); assert.ok(fragment.clip!.width > 0)
     if (fragment.kind === 'rect') close(fragment.strokeWidth!, 1)
   }
-  assert.ok(scene.commands.findIndex(command => command.drawingRef?.id === 'c') > scene.commands.findLastIndex(command => command.drawingRef?.id === 'other'))
+  assert.ok(scene.commands.findIndex(command => command.drawingRef?.id === 'c') > scene.commands.findLastIndex((command: DrawCommand) => command.drawingRef?.id === 'other'))
 })
 
 test('tooltip portals only anchor inside the visible content and clip a partly visible category label', () => {

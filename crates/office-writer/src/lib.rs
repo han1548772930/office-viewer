@@ -9,6 +9,9 @@ mod error;
 mod embedded_office_package;
 #[path = "embedding/embedded_ole_workbook.rs"]
 mod embedded_ole_workbook;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "embedding/ole_preview.rs"]
+mod ole_preview;
 #[path = "package/opc.rs"]
 mod opc;
 #[path = "signature/package_signature.rs"]

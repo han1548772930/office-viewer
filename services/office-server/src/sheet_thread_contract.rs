@@ -1,7 +1,7 @@
 //! Canonical worksheet comment identities used by the normal mutation stream.
 //! Older snapshots may omit `id` and `replies`; native Office data is not executed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -86,39 +86,160 @@ fn office_message_id(message: &mut Value) {
     }
 }
 
-fn message<'a>(value: &'a Value, messages: &mut BTreeSet<String>) -> Result<&'a str> {
-    let id = value
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(guid)
-        .ok_or_else(|| ApiError::invalid("A worksheet comment message needs a UUID."))?;
-    if !messages.insert(id.to_ascii_lowercase()) || messages.len() > MAX_MESSAGES {
-        return Err(ApiError::invalid(
-            "Worksheet comment message identities are duplicated or over budget.",
-        ));
+// Same directory and projection accounting as measureWorkbookCellThreads.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TEXT: usize = 32_767;
+
+#[derive(Default)]
+pub(crate) struct WorkbookThreads<'a> {
+    ids: BTreeSet<String>,
+    people: BTreeMap<String, [Option<&'a str>; 3]>,
+    bytes: usize,
+}
+
+impl<'a> WorkbookThreads<'a> {
+    fn charge(&mut self, amount: usize) -> Result<()> {
+        if amount > MAX_BYTES - self.bytes {
+            return Err(ApiError::invalid(
+                "Worksheet comments exceed the workbook budget.",
+            ));
+        }
+        self.bytes += amount;
+        Ok(())
     }
-    if value.get("author").and_then(Value::as_object).is_none()
-        || !value
-            .get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.encode_utf16().count() <= 32_767)
-    {
-        return Err(ApiError::invalid(
-            "Invalid worksheet comment author or text.",
-        ));
+
+    fn person(&mut self, value: &'a Value, legacy_author: bool) -> Result<()> {
+        let attribute = |key: &str| -> Result<Option<&'a str>> {
+            match value.get(key) {
+                Some(Value::String(text)) if text.len() <= 4096 => Ok(Some(text)),
+                None if key != "displayName" => Ok(None),
+                _ => Err(ApiError::invalid(
+                    "Invalid worksheet comment person attribute.",
+                )),
+            }
+        };
+        let identity = [
+            attribute("displayName")?,
+            attribute("userId")?,
+            attribute("providerId")?,
+        ];
+        let size = 110
+            + 38
+            + identity
+                .iter()
+                .flatten()
+                .map(|part| part.len())
+                .sum::<usize>();
+        self.charge(size)?;
+        // Existing server snapshots can have a display-only author, never a display-only mention.
+        if legacy_author && value.get("id").is_none() {
+            return Ok(());
+        }
+        let key = value["id"]
+            .as_str()
+            .and_then(guid)
+            .ok_or_else(|| ApiError::invalid("A worksheet comment person needs a UUID."))?
+            .to_ascii_lowercase();
+        if let Some(previous) = self.people.get(&key) {
+            if *previous != identity {
+                return Err(ApiError::invalid(
+                    "Conflicting worksheet comment person identity.",
+                ));
+            }
+        } else {
+            if self.people.len() >= MAX_MESSAGES {
+                return Err(ApiError::invalid("Too many worksheet comment people."));
+            }
+            self.charge(size)?;
+            self.people.insert(key, identity);
+        }
+        Ok(())
     }
-    Ok(id)
+
+    fn message(&mut self, value: &'a Value) -> Result<&'a str> {
+        let id = value["id"]
+            .as_str()
+            .and_then(guid)
+            .ok_or_else(|| ApiError::invalid("A worksheet comment message needs a UUID."))?;
+        if self.ids.len() >= MAX_MESSAGES || !self.ids.insert(id.to_ascii_lowercase()) {
+            return Err(ApiError::invalid(
+                "Duplicate or excessive worksheet comment messages.",
+            ));
+        }
+        let text = value["text"]
+            .as_str()
+            .filter(|s| s.len() <= 3 * MAX_TEXT && s.encode_utf16().count() <= MAX_TEXT)
+            .ok_or_else(|| ApiError::invalid("Invalid worksheet comment text."))?;
+        self.charge(200 + text.len())?;
+        self.person(&value["author"], true)?;
+        if let Some(mentions) = value.get("mentions") {
+            let entries = mentions
+                .as_array()
+                .filter(|items| items.len() <= MAX_TEXT)
+                .ok_or_else(|| ApiError::invalid("Invalid worksheet mention list."))?;
+            // Build once per message. A mention may surround a pair, never split it.
+            let mut boundaries = vec![true];
+            for ch in text.chars() {
+                if ch.len_utf16() == 2 {
+                    boundaries.push(false);
+                }
+                boundaries.push(true);
+            }
+            let mut seen = BTreeSet::new();
+            for entry in entries {
+                let key = entry["id"]
+                    .as_str()
+                    .and_then(guid)
+                    .ok_or_else(|| ApiError::invalid("Invalid worksheet mention UUID."))?;
+                let range = entry["start"].as_u64().zip(entry["length"].as_u64());
+                if !seen.insert(key.to_ascii_lowercase())
+                    || !range.is_some_and(|(start, len)| {
+                        len > 0
+                            && start <= MAX_TEXT as u64
+                            && len <= MAX_TEXT as u64
+                            && boundaries.get(start as usize) == Some(&true)
+                            && boundaries.get((start + len) as usize) == Some(&true)
+                    })
+                {
+                    return Err(ApiError::invalid(
+                        "Invalid worksheet mention identity or UTF-16 range.",
+                    ));
+                }
+                self.charge(150)?;
+                self.person(&entry["person"], false)?;
+            }
+        }
+        Ok(id)
+    }
 }
 
 /// Validate anchor, identity and bounded message collections before authorization and commit.
-pub(crate) fn validate_sheet(sheet: &Value, messages: &mut BTreeSet<String>) -> Result<()> {
+pub(crate) fn validate_sheet<'a>(
+    sheet: &'a Value,
+    messages: &mut WorkbookThreads<'a>,
+) -> Result<()> {
     let Some(list) = sheet.get("cellThreads") else {
         return Ok(());
     };
     let threads = list
         .as_array()
         .ok_or_else(|| ApiError::invalid("Worksheet comments must be an array."))?;
+    if threads.is_empty() {
+        return Ok(());
+    }
+    if sheet["metadata"].get("officeChartSheet").is_some() {
+        return Err(ApiError::invalid(
+            "A chart sheet cannot host cell discussions.",
+        ));
+    }
     let mut anchors = BTreeSet::new();
+    if let Some(notes) = sheet.get("cellNotes").and_then(Value::as_array) {
+        for note in notes {
+            if let Some(point) = note["row"].as_u64().zip(note["col"].as_u64()) {
+                anchors.insert(point);
+            }
+        }
+    }
     for thread in threads {
         let anchor = thread
             .get("row")
@@ -131,7 +252,7 @@ pub(crate) fn validate_sheet(sheet: &Value, messages: &mut BTreeSet<String>) -> 
                 "Duplicate or malformed worksheet comment.",
             ));
         }
-        let root_id = message(&thread["root"], messages)?;
+        let root_id = messages.message(&thread["root"])?;
         if let Some(owner) = thread.get("id")
             && owner
                 .as_str()
@@ -147,7 +268,7 @@ pub(crate) fn validate_sheet(sheet: &Value, messages: &mut BTreeSet<String>) -> 
                 .as_array()
                 .ok_or_else(|| ApiError::invalid("Worksheet replies must be an array."))?;
             for reply in replies {
-                message(reply, messages)?;
+                messages.message(reply)?;
             }
         }
     }
@@ -252,5 +373,45 @@ pub(crate) fn assert_comment_author(
         Ok(())
     } else {
         Err(ApiError::forbidden())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_directory_counts_each_reference_and_rejects_one_extra_byte() {
+        let person = json!({"id":"{ABC00000-0000-0000-0000-000000000001}","displayName":"张"});
+        let first = json!({"id":"00000000-0000-0000-0000-000000000001","author":person,"text":"😀!",
+          "mentions":[{"id":"00000000-0000-0000-0000-000000000003","person":person,"start":0,"length":2}]});
+        let mut second =
+            json!({"id":"00000000-0000-0000-0000-000000000002","author":person,"text":"!!"});
+        second["author"]["id"] = json!("abc00000-0000-0000-0000-000000000001");
+        let mut budget = WorkbookThreads::default();
+        budget.message(&first).unwrap();
+        budget.message(&second).unwrap();
+        assert_eq!(budget.bytes, 4 * (148 + 3) + 2 * 200 + 150 + 7);
+        assert_eq!(budget.people.len(), 1);
+        budget.charge(MAX_BYTES - budget.bytes).unwrap();
+        assert!(budget.charge(1).is_err());
+    }
+
+    #[test]
+    fn duplicate_mentions_and_native_anchor_collisions_are_rejected() {
+        let person = json!({"id":"00000000-0000-0000-0000-000000000003","displayName":"A"});
+        let mention = json!({"id":"00000000-0000-0000-0000-000000000004","person":person,"start":0,"length":2});
+        let mut sheet = json!({"cellThreads":[{"row":0,"col":4,"resolved":false,"root":{
+           "id":"00000000-0000-0000-0000-000000000001","author":person,"text":"😀","mentions":[mention,mention]}}]});
+        let valid = |sheet: &Value| validate_sheet(sheet, &mut WorkbookThreads::default()).is_ok();
+        assert!(!valid(&sheet));
+        sheet["cellThreads"][0]["root"]["mentions"] = json!([mention]);
+        assert!(valid(&sheet));
+        sheet["cellNotes"] = json!([{"row":0,"col":4}]);
+        assert!(!valid(&sheet));
+        sheet["cellNotes"] = json!([]);
+        sheet["metadata"] = json!({"officeChartSheet":{}});
+        assert!(!valid(&sheet));
     }
 }

@@ -42,7 +42,9 @@ export function parseTimelineDate(value: CellScalar | undefined, date1904: boole
     if (!Number.isFinite(value)) return undefined
     const dayNumber = Math.floor(value)
     if (!date1904 && dayNumber === 60) return { year: 1900, month: 2, day: 29, serial: value }
-    const timestamp = (date1904 ? EPOCH_1904 : EPOCH_1900) + (value - (!date1904 && value >= 61 ? 1 : 0)) * DAY_MS
+    // Classify by the integral day. A sub-millisecond instant before
+    // midnight must not round into a different month on the Canvas.
+    const timestamp = (date1904 ? EPOCH_1904 : EPOCH_1900) + (dayNumber - (!date1904 && dayNumber >= 61 ? 1 : 0)) * DAY_MS
     const date = new Date(timestamp)
     const year = date.getUTCFullYear()
     if (!Number.isFinite(date.getTime()) || year < 1 || year > 9999) return undefined
@@ -54,12 +56,32 @@ export function parseTimelineDate(value: CellScalar | undefined, date1904: boole
     const serial = timelineCalendarToSerial(text, date1904)
     return serial === undefined ? undefined : parseTimelineDate(serial, date1904)
   }
+  // Keep fractional seconds at workbook precision, including day 60.
+  // Compute explicit zone crossings on the real calendar before introducing
+  // Excel's extra day, just as for an ISO comparison threshold.
+  if (/^\d{4}-\d{2}-\d{2}[Tt ]/.test(text)) {
+    const clock = /^(\d{4})-(\d{2})-(\d{2})[Tt ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(\.\d{1,9})?)?(?:[Zz]|([+-])([01]\d|2[0-3]):([0-5]\d))?$/.exec(text)
+    if (!clock) return undefined
+    let year = Number(clock[1]), month = Number(clock[2]), day = Number(clock[3])
+    let serial = calendarToSerial(year, month, day, date1904)
+    if (serial === undefined) return undefined
+    const offset = (clock[8] === '-' ? -1 : 1) * (Number(clock[9] ?? 0) * 60 + Number(clock[10] ?? 0))
+    const seconds = Number(clock[4]) * 3600 + (Number(clock[5]) - offset) * 60 + Number(clock[6] ?? 0)
+    const shift = Math.floor(seconds / 86400)
+    if (serial === 60 && !date1904 && offset) return undefined
+    if (shift) {
+      const utc = new Date(calendarTimestamp(year, month, day) + shift * DAY_MS)
+      year = utc.getUTCFullYear(); month = utc.getUTCMonth() + 1; day = utc.getUTCDate()
+      serial = calendarToSerial(year, month, day, date1904)
+      if (serial === undefined) return undefined
+    }
+    const fraction = (seconds - shift * 86400 + Number(clock[7] ?? 0)) / 86400
+    return { year, month, day, serial: serial + fraction }
+  }
   // Date.parse normalizes invalid ISO days (e.g. February 30) instead of rejecting them.
   const prefix = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ]|$)/.exec(text)
   if (prefix && calendarToSerial(Number(prefix[1]), Number(prefix[2]), Number(prefix[3]), true) === undefined) return undefined
-  // An Office date-time without an offset is a calendar value, not host-local time.
-  const localIso = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text)
-  const timestamp = Date.parse(localIso ? `${text.replace(' ', 'T')}Z` : text)
+  const timestamp = Date.parse(text)
   if (!Number.isFinite(timestamp)) return undefined
   const date = new Date(timestamp)
   const year = date.getUTCFullYear()

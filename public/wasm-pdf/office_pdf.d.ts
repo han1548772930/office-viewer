@@ -106,6 +106,8 @@ export function inspect_native_pdf(control: any, source: Uint8Array, password?: 
 
 export function inspect_native_pdf_image(control: any, source: Uint8Array, format: any): Promise<any>;
 
+export function inspect_native_pdf_signature_paths(control: any, source: Uint8Array, password?: Uint8Array | null, supplemental?: Uint8Array | null): Promise<any>;
+
 export function inspect_native_pdf_signatures(control: any, source: Uint8Array, password?: Uint8Array | null): Promise<any>;
 
 export function layout_native_pdf_content(control: any, input: any): Promise<any>;
@@ -192,6 +194,7 @@ export interface InitOutput {
     readonly editorinputhost_update_context: (a: number, b: any) => [number, number];
     readonly inspect_native_pdf: (a: any, b: any, c: number) => any;
     readonly inspect_native_pdf_image: (a: any, b: any, c: any) => any;
+    readonly inspect_native_pdf_signature_paths: (a: any, b: any, c: number, d: number) => any;
     readonly inspect_native_pdf_signatures: (a: any, b: any, c: number) => any;
     readonly layout_native_pdf_content: (a: any, b: any) => any;
     readonly merge_native_pdf: (a: any, b: number, c: any, d: any, e: number, f: number, g: any, h: number) => any;

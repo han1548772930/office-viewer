@@ -218,7 +218,7 @@ export function usePdfFormFill(options: {
   }
 
   function reset(clear: boolean, actionId?: string): boolean {
-    if (publishing || !canFill() || composing.value || !editableFields.value.length) return false
+    if (publishing || !canFill() || composing.value || (actionId === undefined && !editableFields.value.length)) return false
     const epoch = focusEpoch, originalDraft = draft.value
     const context = capture(selectedId.value), command = clear ? PDF_COMMANDS.clearFormFields : PDF_COMMANDS.resetFormFields
     if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return false

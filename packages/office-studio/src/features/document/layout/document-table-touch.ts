@@ -74,7 +74,11 @@ export function documentTableCornerAt(fragments: readonly LayoutTableFragment[],
 
 export function documentTableCornerSelection(model: DocumentModel, initial: DocumentSelection, corner: TableCorner,
   hit: DocumentTableHit, key?: string): DocumentSelection | undefined {
-  const view = initial.tableSelection
+  const range = initial.tableSelection && documentTableCornerRange(initial.tableSelection, corner, hit, key)
+  return range && documentTableTouchRange(model, hit.fragment, range, initial)
+}
+
+export function documentTableCornerRange(view: DocumentTableViewSelection, corner: TableCorner, hit: DocumentTableHit, key?: string) {
   if (!view || view.tableId !== hit.fragment.tableId || view.pageAffinity !== undefined && view.pageAffinity !== hit.fragment.page
     || key !== undefined && key !== documentTableTouchKey(hit.fragment)) return
   const row = corner === 'start' ? view.range.endRow : view.range.startRow
@@ -83,10 +87,10 @@ export function documentTableCornerSelection(model: DocumentModel, initial: Docu
   if (targetRow === undefined || targetColumn === undefined) return
   // Keep the opposite endpoint fixed even after crossing it. The canonical
   // selection constructor expands this rectangle over merged cells.
-  return documentTableTouchRange(model, hit.fragment, {
+  return {
     startRow: Math.min(row, targetRow), endRow: Math.max(row, targetRow),
     startColumn: Math.min(column, targetColumn), endColumn: Math.max(column, targetColumn),
-  }, initial)
+  }
 }
 
 export interface TableCellTap { tableId: string; cellId: string; row?: number; column?: number; time: number }

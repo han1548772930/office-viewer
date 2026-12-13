@@ -432,4 +432,43 @@ mod tests {
         assert_eq!(entries[1]["cellMove"]["sourceAddress"], "C3:D3");
         assert_eq!(entries[1]["address"], "A1:B1");
     }
+
+    #[test]
+    fn restoring_a_move_projects_each_sheet_through_later_axis_changes() {
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let guid = "{1F412CD0-D3AF-4E6F-B25B-32A25F89C24C}";
+        let headers = format!(
+            r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="6"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="75" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/><sheetId val="74"/></sheetIdMap></header></headers>"#
+        );
+        let log = format!(
+            r#"<revisions xmlns="{ns}"><rm rId="4" sheetId="74" sourceSheetId="37" source="A1:B1" destination="C3:D3"/><rrc rId="5" sId="37" ref="A1:XFD1" action="insertRow"/><rrc rId="6" sId="74" ref="A1:A1048576" action="insertCol"/></revisions>"#
+        );
+        let input = json!({"kind":"workbook","sheets":[{"id":"from","name":"Original","cells":{"A2":{"value":12},"B2":{"value":15}}},{"id":"to","name":"Destination","cells":{}}],
+            "metadata":{"nativeWorkbookRevisions":{"version":1,"sheets":[{"sheetKey":"from","nativeId":37},{"sheetKey":"to","nativeId":74}],
+                "headers":headers,"logs":[{"relationshipId":"session","xml":log}],
+                "decisions":[{"logId":"session","revisionId":4,"action":"reject","actor":"Reviewer",
+                    "guid":"{1F412CD0-D3AF-4E6F-B25B-32A25F89C24D}","dateTime":"2025-02-01T13:30:00Z"}]}}});
+        let (bytes, _) =
+            office_writer::export_xlsx_bytes(&input.to_string()).expect("write restored file");
+        let parsed = serde_json::to_value(
+            crate::parse_office_bytes(&bytes, "move.xlsx").expect("read workbook"),
+        )
+        .expect("serialize history");
+        let entries = &parsed["payload"]["data"]["nativeWorkbookRevisions"]["entries"];
+        assert_eq!(
+            entries[0]["reviewed"], "reject",
+            "the native conflict records the original decision"
+        );
+        assert_eq!(
+            entries[3]["nativeSheetId"], 37,
+            "the inverse returns to the original sheet"
+        );
+        assert_eq!(
+            entries[3]["cellMove"]["sourceNativeSheetId"], 74,
+            "the inverse starts on the newer sheet"
+        );
+        assert_eq!(entries[3]["cellMove"]["sourceAddress"], "D3:E3");
+        assert_eq!(entries[3]["address"], "A2:B2");
+    }
 }

@@ -1,13 +1,15 @@
+import type { DocumentNoteTableEditResult } from '../model/document-input-session'
+export type { DocumentNoteTableEditResult } from '../model/document-input-session'
 import type { DocumentModel } from '../../../domain/model'
-import { findDocumentBlock, tableForBlock, type DocumentSelection } from '../model/document-model'
+import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import {
   assertDocumentTableRange, documentTableMergeState, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
   type DocumentTableCellRange,
 } from '../model/document-table-grid'
 import { documentTableViewRange } from '../model/document-table-selection'
-import type { DocumentPermissionContext } from '../permissions/document-permissions'
-import { assertDocumentTableMutation, prepareDocumentTableMutation, type DocumentTableMutationTarget } from './table-mutations'
-import type { DocumentTableCommand } from './table-command-types'
+import { type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentTableMutation, noteTableInsertCount, prepareDocumentNoteTableEdit, prepareDocumentNoteTableMutation, prepareDocumentNoteTableStructure, resolveDocumentNoteTableCommandTarget, prepareDocumentTableMutation, type DocumentTableMutationTarget } from './table-mutations'
+import { isDocumentNoteTableCommand, type DocumentNoteTableCommand, type DocumentTableCommand } from './table-command-types'
 import { documentNeedsRevisionBoundaryJournal, noteDocumentRevisionTableFormat, noteDocumentRevisionTableRowEdit } from '../model/document-revisions'
 import { documentTableContinuationEntries } from '../model/document-table-continuations'
 
@@ -106,4 +108,48 @@ export function executeDocumentTableCommand(model: DocumentModel, selection: Doc
   if (plan.changed && tableFormatCommands.has(command.id) && documentNeedsRevisionBoundaryJournal(model)) noteDocumentRevisionTableFormat(model, target.blockId)
   if (plan.changed) Object.assign(model, plan.model)
   return plan.selection
+}
+
+/** The caller owns the note host permission, history and session renewal. */
+export function applyDocumentNoteTableCommand(model: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, context: DocumentPermissionContext): DocumentTableViewSelection {
+  if (command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-insert-column' || command.id === 'doc.command.table-delete') {
+    throw new RangeError('该命令可能切换注释焦点，请使用 applyDocumentNoteTableEdit。')
+  }
+  const plan = prepareDocumentNoteTableMutation(model, selection, command, context)
+  commitNoteTableStructure(model, selection, command, plan)
+  return plan.tableSelection
+}
+
+function commitNoteTableStructure(model: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, plan: { model: DocumentModel; changed: boolean }) {
+  if (!plan.changed) return
+  if (tableFormatCommands.has(command.id) && documentNeedsRevisionBoundaryJournal(model)) noteDocumentRevisionTableFormat(model, selection.tableId)
+  Object.assign(model, plan.model)
+}
+
+/** The caller commits the detached host once and renews its authenticated input session. */
+export function applyDocumentNoteTableEdit(model: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, context: DocumentPermissionContext): DocumentNoteTableEditResult {
+  if (command.id === 'doc.command.table-unmerge-cells') {
+    const plan = prepareDocumentNoteTableStructure(model, selection, command, context)
+    commitNoteTableStructure(model, selection, command, plan)
+    return plan.result
+  }
+  if (command.id !== 'doc.command.table-insert-row' && command.id !== 'doc.command.table-insert-column' && command.id !== 'doc.command.table-delete') {
+    return { kind: 'table', tableSelection: applyDocumentNoteTableCommand(model, selection, command, context) }
+  }
+  const plan = prepareDocumentNoteTableEdit(model, selection, command, context)
+  Object.assign(model, plan.model)
+  return plan.result
+}
+
+export function documentNoteTableCommandState(model: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentTableCommand, context: DocumentPermissionContext): DocumentTableActionState {
+  if (!isDocumentNoteTableCommand(command)) return { available: false, reason: '此命令需要文字编辑位置。' }
+  try {
+    const { source: target } = resolveDocumentNoteTableCommandTarget(model, selection, command, context)
+    assertDocumentTableMutation(model, undefined, noteTableInsertCount(command, target.range), target, context)
+    return { available: true }
+  } catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) } }
 }

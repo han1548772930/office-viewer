@@ -41,7 +41,7 @@ fn workbook() -> Value {
              "connections":{"pivotTables":[{"subUnitId":"reports","pivotTableId":"p0"},{"subUnitId":"reports","pivotTableId":"p1"}]},
              "recordSelection":{"mode":"include","values":[{"type":"string","value":"South"}]}},
             {"id":"dates","name":"DateCache","type":"timeline","source":{"kind":"pivot","pivotCacheId":"shared","sourceFieldId":"1"},
-             "connections":{"pivotTables":[{"subUnitId":"reports","pivotTableId":"p0"}]},"timelineDateRange":{"startDate":46023,"endDate":46026}}
+             "connections":{"pivotTables":[{"subUnitId":"reports","pivotTableId":"p0"}]},"timelineDateRange":{"startDate":46023,"endDate":46026,"useWholeDay":true}}
         ],
         "slicers":[{"id":"region","name":"Regions","type":"slicer","hostSheetId":"reports","cacheId":"regions","caption":"Region","columnCount":2},
           {"id":"date","name":"Dates","type":"timeline","hostSheetId":"reports","cacheId":"dates","level":"month"}]})
@@ -128,6 +128,13 @@ fn table_control_binds_prepared_native_ids_without_a_pivot_cache() {
     super::super::write(&value.to_string(), &mut package).unwrap();
     let cache = part(&package, "xl/slicerCaches/slicerCache1.xml").unwrap();
     let table = part(&package, "xl/tables/table1.xml").unwrap();
+    assert!(cache.descendants("slicerCacheHideItemsWithNoData").is_empty());
+    value["slicerCaches"][0]["options"] = json!({"hideItemsWithNoData":true});
+    let mut filtered = Package::new();
+    super::super::write(&value.to_string(), &mut filtered).unwrap();
+    let filtered = part(&filtered, "xl/slicerCaches/slicerCache1.xml").unwrap();
+    assert_eq!(filtered.descendants("tableSlicerCache").len(), 1);
+    assert_eq!(filtered.descendants("slicerCacheHideItemsWithNoData")[0].attrs["count"], "0");
     assert!(
         cache
             .children
@@ -206,8 +213,8 @@ fn slicer_and_timeline_write_independent_frame_locks_and_visibility() {
     let frames = drawing.descendants("graphicFrame");
     assert_eq!(frames.len(), 2);
     for frame in frames {
-        let identity = frame.descendants("cNvPr")[0];
-        let locks = frame.descendants("graphicFrameLocks")[0];
+        let identity = &frame.descendants("cNvPr")[0];
+        let locks = &frame.descendants("graphicFrameLocks")[0];
         let regions = identity.attrs["name"] == "Regions";
         assert_eq!(identity.attrs["hidden"], if regions { "1" } else { "0" });
         assert_eq!(locks.attrs["noSelect"], if regions { "0" } else { "1" });
@@ -226,10 +233,142 @@ fn timeline_local_frame_keeps_its_rotation_reflection_and_center() {
     let drawing = part(&package, "xl/drawings/drawing2.xml").unwrap();
     let frame = drawing.descendants("graphicFrame").into_iter()
         .find(|frame| !frame.descendants("timeslicer").is_empty()).unwrap();
-    let transform = frame.descendants("xfrm")[0];
+    let transform = &frame.descendants("xfrm")[0];
     assert_eq!(transform.attrs["rot"], "5400000");
     assert_eq!(transform.attrs["flipV"], "1");
     assert_eq!(transform.descendants("off")[0].attrs["x"], (80 * 9525).to_string());
     assert_eq!(transform.descendants("off")[0].attrs["y"], (220 * 9525).to_string());
     assert_eq!(frame.descendants("graphicFrameLocks")[0].attrs["noChangeAspect"], "1");
+}
+
+#[test]
+fn native_control_groups_preserve_nested_order_and_frame_identity() {
+    let mut value = workbook();
+    let frame = json!({"width":360,"height":180,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}});
+    value["sheets"][1]["drawingState"] = json!({"version":1,"revision":2,
+        "rootOrder":[{"kind":"group","id":"outer"}],"groups":[
+            {"id":"inner","frame":frame,"members":[{"kind":"timeline","id":"date"}]},
+            {"id":"outer","frame":frame,"visible":false,"members":[{"kind":"group","id":"inner"},{"kind":"slicer","id":"region"}]}
+        ]});
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let drawing = part(&package, "xl/drawings/drawing2.xml").unwrap();
+    assert_eq!(drawing.children.len(), 1);
+    use office_io_common::sheet_shape::native::child;
+    let group = child(&drawing.children[0], "grpSp").unwrap();
+    assert_eq!(child(group, "grpSp").unwrap().descendants("timeslicer").len(), 1);
+    assert_eq!(group.descendants("slicer").len(), 1);
+    let ids = group.descendants("cNvPr").into_iter().map(|node| node.attrs["id"].clone()).collect::<BTreeSet<_>>();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(part(&package, "xl/slicers/slicer2.xml").unwrap().children.len(), 1);
+}
+
+
+#[test]
+fn native_revision_uid_survives_renaming_without_serializing_local_ids() {
+    let mut value = workbook();
+    let uid = "{A1111111-2222-4333-8444-555555555555}";
+    value["slicers"][0]["id"] = json!(format!("office-slicer:{uid}"));
+    value["slicers"][0]["name"] = json!("Renamed");
+    value["slicers"][1]["id"] = json!(r#"office-slicer:[2,"timeline","Dates"]"#);
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let views = part(&package, "xl/slicers/slicer2.xml").unwrap();
+    assert_eq!(views.children[0].attribute_ns(XR10, "uid"), Some(uid));
+    assert_eq!(views.children[0].attribute_ns(MC, "Ignorable"), Some("xr10"));
+    let dates = part(&package, "xl/timelines/timeline2.xml").unwrap();
+    assert!(dates.children[0].attribute_ns(XR10, "uid").is_none());
+    value["slicers"][1]["id"] = json!(format!("office-slicer:{}", uid.to_lowercase()));
+    assert!(super::super::write(&value.to_string(), &mut Package::new()).is_err());
+}
+
+
+#[test]
+fn pivot_hide_option_writes_only_the_flat_slicer_extension() {
+    let mut value = workbook();
+    value["slicerCaches"][0]["options"] = json!({"hideItemsWithNoData":true,"crossFilter":"showItemsWithDataAtTop"});
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let root = part(&package, "xl/slicerCaches/slicerCache1.xml").unwrap();
+    assert_eq!(root.descendants("tabular")[0].attrs["crossFilter"], "showItemsWithDataAtTop");
+    let flags = root.descendants("slicerCacheHideItemsWithNoData");
+    assert_eq!(flags.len(), 1);
+    assert!(flags[0].is(X15, "slicerCacheHideItemsWithNoData"));
+    assert_eq!(flags[0].attrs["count"], "0");
+    let timeline = part(&package, "xl/timelineCaches/timelineCache2.xml").unwrap();
+    assert!(timeline.descendants("slicerCacheHideItemsWithNoData").is_empty());
+}
+
+
+#[test]
+fn timeline_selection_preserves_precise_upper_bound_in_cache_and_report() {
+    for (range, upper, end, whole) in [
+        (json!({"startDate":46023,"endDate":46026}), "lessThan", "46026", "0"),
+        (json!({"startDate":46023.25,"endDate":46026.5,"useWholeDay":false}), "lessThan", "46026.5", "0"),
+        (json!({"startDate":46023.25,"endDate":46026.5,"useWholeDay":true}), "lessThanOrEqual", "46026", "1"),
+    ] {
+        let mut value = workbook();
+        value["slicerCaches"][1]["timelineDateRange"] = range;
+        let mut package = Package::new();
+        super::super::write(&value.to_string(), &mut package).unwrap();
+        for path in ["xl/timelineCaches/timelineCache2.xml", "xl/pivotTables/pivotTable1.xml"] {
+            let root = part(&package, path).unwrap();
+            assert_eq!(root.descendants("pivotFilter")[0].attrs["useWholeDay"], whole);
+            let custom = root.descendants("customFilter");
+            assert_eq!(custom[1].attrs["operator"], upper);
+            assert_eq!(custom[1].attrs["val"], end);
+        }
+    }
+}
+
+#[test]
+fn timeline_condition_is_inclusive_and_exclusive_range_is_distinct() {
+    let mut value = workbook();
+    let cache = &mut value["slicerCaches"][1];
+    cache.as_object_mut().unwrap().remove("timelineDateRange");
+    cache["timelineDateCondition"] = json!({"operator":"between","expected":[46023.5,46025]});
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let root = part(&package, "xl/timelineCaches/timelineCache2.xml").unwrap();
+    assert_eq!(root.descendants("pivotFilter")[0].attrs["useWholeDay"], "0");
+    assert_eq!(root.descendants("customFilter")[1].attrs["operator"], "lessThanOrEqual");
+    value["slicerCaches"][1]["timelineDateCondition"]["expected"] = json!([46025,46023]);
+    assert!(super::super::write(&value.to_string(), &mut Package::new()).is_err());
+}
+
+#[test]
+fn revision_ids_follow_the_originating_cache_when_paths_and_display_names_change() {
+    let mut value = workbook();
+    let first = "{AB111111-2222-4333-8444-555555555555}";
+    let second = "{AB222222-2222-4333-8444-555555555555}";
+    value["metadata"] = json!({"nativeSlicers":{"caches":[
+        {"kind":"timeline", "partPath":"xl/timelineCaches/timelineCache5.xml", "uid":second},
+        {"kind":"slicer", "partPath":"xl/slicerCaches/slicerCache8.xml", "uid":first}
+    ]}});
+    for index in 0..2 {
+        let path = value["metadata"]["nativeSlicers"]["caches"][1-index]["partPath"].as_str().unwrap();
+        let id = format!("office-slicer-cache:{path}");
+        value["slicerCaches"][index]["id"] = json!(id);
+        value["slicers"][index]["cacheId"] = json!(id);
+    }
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    for (part_path, expected) in [("xl/slicerCaches/slicerCache1.xml", first), ("xl/timelineCaches/timelineCache2.xml", second)] {
+        let root = part(&package, part_path).unwrap();
+        assert_eq!(root.attribute_ns(XR10, "uid"), Some(expected));
+        assert_eq!(root.attribute_ns(MC, "Ignorable"), Some("xr10"));
+    }
+    value["metadata"]["nativeSlicers"]["caches"][0]["uid"] = json!(first.to_lowercase());
+    assert!(super::super::write(&value.to_string(), &mut Package::new()).is_err());
+}
+
+#[test]
+fn cache_selection_keeps_boolean_spelling_and_native_date_type_distinct() {
+    let source = json!({"recordSelection":{"mode":"include","values":[
+        {"type":"date","value":60.5},{"type":"boolean","value":true}
+    ]}});
+    for (kind, text, expected) in [("d", "1900-02-29T12:00:00", true), ("n", "60.5", false),
+        ("s", "1900-02-29T12:00:00", false), ("b", "true", true), ("b", "1", true), ("b", "false", false)] {
+        assert_eq!(cache::selected(&source, &node(MAIN, kind, &[("v", text)]), false), expected);
+    }
 }

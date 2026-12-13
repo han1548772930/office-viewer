@@ -1,3 +1,4 @@
+import { editPdfRecording } from '../src/features/pdf/pdf-command-sequence.ts'
 import { expect, test } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
@@ -127,6 +128,7 @@ test('recording remaps new pages, link destinations and object edits without mov
   const steps = pdf.stopRecording()
   expect(steps).toHaveLength(4)
   expect(steps[0]!.resultId).toBe(inserted.getId())
+  expect(steps[0]!.params).toMatchObject({ change: { inheritFromPageId: 'page-1' } })
   expect(steps[1]!.resultId).toBe(id)
   expect(pdf.moveLink('page-1', id, .2, .3)).toBe(true)
   expect(pdf.runSequence(steps)).toEqual({ result: true, index: -1 })
@@ -189,4 +191,123 @@ test('invalid recording aliases fail before publication and async replay stops a
     expect(pdf.getPages()[0]!.rotation).toBe(cancel ? 90 : 0)
   }
   expect(await pdf.runSequenceAsync([link, rotate])).toEqual({ result: true, index: -1 })
+})
+
+
+test('recorded replies and review changes attach to the copy even with explicit source identities', ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
+  onTestFinished(() => studio.dispose())
+  expect(pdf.startRecording()).toBe(true)
+  const add = (id: string, parentId?: string) => studio.executeCommandSync(PDF_COMMANDS.addAnnotation, {
+    unitId: pdf.getId(), pageId: 'page-1', insertion: { id },
+    input: { kind: 'text', content: id, bounds: [.1, .1, .2, .2], ...(parentId && { parentId }) },
+  })
+  expect(add('note')).toBe('note')
+  expect(add('reply', 'note')).toBe('reply')
+  expect(pdf.addAnnotation('page-1', { kind: 'text', bounds: [.1, .1, .2, .2], parentId: 'note', reviewState: 'completed' })).toBeTruthy()
+  const steps = pdf.stopRecording()
+  expect(() => editPdfRecording(steps, [1, 0, 2])).toThrow(RangeError)
+  expect(() => editPdfRecording(steps, [2])).toThrow(RangeError)
+  expect(pdf.runSequence(editPdfRecording(steps, [0, 1, 2]))).toEqual({ result: true, index: -1 })
+  const entries = pdf.getAnnotations('page-1')
+  const copy = entries.find(entry => entry.content === 'note' && entry.id !== 'note')!
+  expect(copy.id).not.toBe('note')
+  expect(copy.resolved).toBe(true)
+  expect(entries.find(entry => entry.content === 'reply' && entry.id !== 'reply')?.parentId).toBe(copy.id)
+  expect(entries.find(entry => entry.id === 'reply')?.parentId).toBe('note')
+})
+
+
+test('recording edits retain page producers, link destinations and scoped link aliases', () => {
+  const inserted = { id: PDF_COMMANDS.changePages, resultId: 'new', params: { change: { type: 'insert', index: 1, id: 'new' } } } as const
+  const created = { ...link, resultId: 'new', params: { ...link.params, target: { kind: 'page', pageId: 'new' } } } as const
+  const remove = { id: PDF_COMMANDS.removeLink, params: { pageId: 'page-1', linkId: 'new' } } as const
+  const other = { ...remove, params: { pageId: 'page-2', linkId: 'new' } } as const
+  const source = [inserted, created, remove, other, rotate] as const
+  for (const order of [[], [1], [0, 2, 1], [0, 0], [5], [-1], [1.5]]) expect(() => editPdfRecording(source, order)).toThrow(RangeError)
+  const changed = editPdfRecording(source, [4, 0, 1, 2])
+  expect(changed).toEqual([rotate, inserted, created, remove])
+  expect(changed[1]!.params).not.toBe(inserted.params)
+  expect(editPdfRecording(source, [3])).toEqual([other])
+  expect(source).toHaveLength(5)
+})
+
+
+test('recording edit rejects accessors before reading either input', () => {
+  let reads = 0
+  const fakeSteps = Object.defineProperty({}, 'length', { get() { reads++; return 1 } })
+  expect(() => editPdfRecording(fakeSteps as never, [0])).toThrow(TypeError)
+  const order = Object.defineProperty([0], '0', { get() { reads++; return 0 } })
+  expect(() => editPdfRecording([rotate], order)).toThrow(TypeError)
+  expect(reads).toBe(0)
+})
+
+
+test('parameter edits target original indexes, isolate aliases and replay in ordinary async history', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
+  onTestFinished(() => studio.dispose())
+  const note = { id: PDF_COMMANDS.addAnnotation, resultId: 'original-note', params: { pageId: 'page-1',
+    input: { kind: 'text', bounds: [.1, .1, .2, .2], content: 'source' } } } as const
+  const uri = { ...link, params: { ...link.params, target: { kind: 'uri', url: 'https://example.org/' } } } as const
+  const edited = editPdfRecording([rotate, rotate, note, uri], [1, 0, 3, 2], [
+    { index: 0, field: 'degrees', value: 180 }, { index: 2, field: 'content', value: '修改后' }, { index: 3, field: 'url', value: 'https://example.net' },
+  ])
+  expect(edited[0]).toEqual(rotate)
+  expect(edited[1]).toMatchObject({ params: { change: { degrees: 180 } } })
+  expect(edited[2]).toMatchObject({ params: { target: { url: 'https://example.net/' } } })
+  expect(note.params.input.content).toBe('source')
+  expect(pdf.canUndo()).toBe(false)
+  expect(await pdf.runSequenceAsync(edited)).toEqual({ result: true, index: -1 })
+  expect(pdf.getPages()[0]!.rotation).toBe(270)
+  expect(pdf.getAnnotations('page-1')[0]!.content).toBe('修改后')
+  expect(pdf.undo()).toBe(true)
+  expect(pdf.getAnnotations('page-1')).toHaveLength(0)
+  expect(pdf.getLinks('page-1')).toHaveLength(1)
+})
+
+test('editing form text and page numbers retains targets and rejects invalid, foreign, duplicate and removed parameters', () => {
+  const steps = [{ id: PDF_COMMANDS.setFormFieldValue, params: { fieldId: 'name', value: { kind: 'text', text: 'initial' } } },
+    { id: PDF_COMMANDS.pageNumbers, params: { change: { type: 'apply', pageIds: ['page-1', 'page-2'],
+      settings: { start: 1, format: 'decimal', position: 'footer-center', fontSize: 11 } } } }, rotate, link] as const
+  const edits = [{ index: 0, field: 'text', value: '姓名' }, { index: 1, field: 'start', value: 15 }] as const
+  expect(editPdfRecording(steps, [1, 0], edits)).toMatchObject([{ params: { change: { settings: { start: 15 } } } },
+    { params: { fieldId: 'name', value: { kind: 'text', text: '姓名' } } }])
+  for (const invalid of [[edits[0], edits[0]], [{ ...edits[1], value: Number.MAX_SAFE_INTEGER }], [{ ...edits[0], fieldId: 'foreign' }],
+    [{ index: 2, field: 'degrees', value: 45 }], [{ index: 3, field: 'url', value: 'https://example.org' }]]) {
+    expect(() => editPdfRecording(steps, [0, 1, 2, 3], invalid as never)).toThrow()
+  }
+  expect(() => editPdfRecording(steps, [0], edits)).toThrow()
+  let reads = 0
+  const accessor = Object.defineProperty({ index: 0, field: 'text' }, 'value', { get() { reads++; return 'ignored' } })
+  expect(() => editPdfRecording(steps, [0], [accessor] as never)).toThrow(TypeError)
+  expect(reads).toBe(0)
+})
+
+
+test('recorded choices, native button names and plain text preserve identities and isolate input arrays', ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
+  onTestFinished(() => studio.dispose())
+  const steps = [
+    { id: PDF_COMMANDS.setFormFieldValue, params: { fieldId: 'check', value: { kind: 'button', name: 'Approved' } } },
+    { id: PDF_COMMANDS.setFormFieldValue, params: { fieldId: 'list', value: { kind: 'choice', values: ['a'] } } },
+    { id: PDF_COMMANDS.addContentObject, resultId: 'initial', params: { pageId: 'page-1', input: { kind: 'text', text: 'old', bold: true, bounds: [.1, .1, .3, .4] } } },
+  ] as const
+  const values = ['b', 'c']
+  const edited = editPdfRecording(steps, [1, 0, 2], [{ index: 0, field: 'button', value: null }, { index: 1, field: 'choice', value: values },
+    { index: 2, field: 'objectText', value: '新内容' }])
+  values[0] = 'outside'
+  expect(edited).toMatchObject([{ params: { fieldId: 'list', value: { kind: 'choice', values: ['b', 'c'] } } },
+    { params: { fieldId: 'check', value: { kind: 'button', name: null } } }, { resultId: 'initial', params: { input: { text: '新内容', bold: true } } }])
+  expect(pdf.runSequence(edited.slice(2))).toEqual({ result: true, index: -1 })
+  expect(pdf.getContentObjects('page-1')[0]).toMatchObject({ text: '新内容', bold: true })
+  expect(pdf.undo()).toBe(true)
+  expect(pdf.getContentObjects('page-1')).toEqual([])
+  for (const edit of [{ index: 0, field: 'button', value: '' }, { index: 1, field: 'choice', value: ['a', 'a'] },
+    { index: 0, field: 'choice', value: [] }, { index: 2, field: 'objectText', value: '大'.repeat(22000) }]) {
+    expect(() => editPdfRecording(steps, [0, 1, 2], [edit] as never)).toThrow()
+  }
+  for (const extra of [{ body: { kind: 'paragraph' } }, { wordArt: {} }, { kind: 'image' }]) {
+    const step = { ...steps[2], params: { ...steps[2].params, input: { ...steps[2].params.input, ...extra } } }
+    expect(() => editPdfRecording([step] as never, [0], [{ index: 0, field: 'objectText', value: 'new' }])).toThrow()
+  }
 })

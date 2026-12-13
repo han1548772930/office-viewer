@@ -9,7 +9,8 @@ import { FPdfEditableElement, type PdfElementTransformInput } from './pdf-struct
 export type PdfImageContentObject = PdfContentObject & { readonly kind: 'image'; readonly image: PdfContentImage }
 
 export class FPdfImage extends FPdfEditableElement<PdfImageContentObject> {
-  constructor(private readonly imagePage: FPdfPage, id: string) { super(imagePage, id) }
+  private readonly imagePage: FPdfPage
+  constructor(imagePage: FPdfPage, id: string) { super(imagePage, id); this.imagePage = imagePage }
 
   getType(): 'image' { return 'image' }
 
@@ -114,7 +115,13 @@ export class FPdfImageBuilder {
   private crop?: PdfImageCropPoints
   private opacity?: number
 
-  constructor(private readonly unitId: string, private readonly pageId: string, private readonly id: string) {
+  private readonly unitId: string
+  private readonly pageId: string
+  private readonly id: string
+  constructor(unitId: string, pageId: string, id: string) {
+    this.unitId = unitId
+    this.pageId = pageId
+    this.id = id
     if (!contentObjectId(id)) throw new TypeError('Invalid PDF image ID.')
   }
 

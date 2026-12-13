@@ -1,7 +1,7 @@
 import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
-import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
+import { documentNoteLabelBand, documentInlineNotePictureBand, documentDividerMetrics, documentNotePictureMetrics, documentFloatingNoteLabel, measureDocumentNoteImageLabel } from './document-note-image-label'
 import { documentTableOuterGap } from './document-table-spacing'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -12,7 +12,7 @@ import { documentQuoteLineColor } from '../model/document-structured-appearance'
 import { appendListMarker, documentParagraphTextTabs, measureDocumentImageTextRowSteps, measureDocumentParagraphSteps, paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, positionLine } from './document-text-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
-import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import { appendDocumentInlineImages, documentImageGroupBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { documentImageAtom } from '../images/document-image-atom'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets } from './document-structural-layout'
@@ -96,6 +96,20 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
     for (const [index, paragraph] of blocks.entries()) {
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
+      const structuralLabel = paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak'
+        || paragraph.type === 'divider'
+        ? measureDocumentNoteImageLabel(display?.leadingLabels?.get(paragraph.id), measurer, display?.positionedNoteLabels?.get(paragraph.id), contentWidth)
+        : undefined
+      // Cell breaks retain their authored marker on the incoming side. A
+      // zero-width carrier keeps the glyph out of the editable line index.
+      if (structuralLabel && (paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak')) {
+        const band = documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, obstacles)
+        cursor = band.y
+        output.dividers.push({ blockId: paragraph.id, x: band.x, y: cursor, width: 0, height: structuralLabel.height,
+          page: 0, noteBodyLabel: structuralLabel.place(0, 0, structuralLabel.height) })
+        output.indivisible.push({ start: cursor, end: cursor + structuralLabel.height, kind: 'line' })
+        cursor += structuralLabel.height
+      }
       if (options.tableCellId && paragraph.type === 'pageBreak') {
         // A boundary at the beginning or a second marker without intervening
         // content does not manufacture a blank table fragment.
@@ -197,33 +211,54 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       } else if (paragraph.type === 'image') {
         const image = imageForBlock(paragraph)
         if (image) {
-          const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), contentWidth, measurer), available = geometry ? geometry.width(0) : contentWidth
-          const box = documentImageBox(image, available, Math.max(1, maximumImageHeight)), { width, height } = box
-          const shift = (geometry?.firstIndent ?? 0) + (style.align === 'center' ? (available - width) / 2 : style.align === 'right' ? available - width : 0)
-          const floated = (image.wrappingStyle ?? 'inline') !== 'inline'
+          const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), contentWidth, measurer)
+          const span = geometry ? geometry.width(0) : contentWidth, indent = geometry?.firstIndent ?? 0
+          const label = measureDocumentNoteImageLabel(display?.leadingLabels?.get(paragraph.id), measurer, display?.positionedNoteLabels?.get(paragraph.id), span)
+          const metrics = documentNotePictureMetrics(image, span, Math.max(1, maximumImageHeight), label)
+          const { box, floated, stacked, labelWidth } = metrics, { width, height } = box
+          const band = documentInlineNotePictureBand(left + indent, cursor, span, metrics, label, obstacles)
+          const available = band.width - labelWidth
+          const shift = (style.align === 'center' ? (available - width) / 2 : style.align === 'right' ? available - width : 0)
+          let occupied = band.height
           // Relative hosts have no final page height yet. Keep their reference frame
           // finite; the outer pagination pass supplies the actual page/margin frame.
           const area = { x: left, y: 0, width: contentWidth,
             height: Math.max(height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + height) }
-          const position = floated ? positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box) : { x: left + shift, y: cursor }
-          const positioned = { blockId: paragraph.id, src: image.src, alt: image.alt, ...position, ...box, page: 0,
+          const position = floated ? positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box) : { x: band.x + shift + labelWidth, y: band.y + metrics.occupied - height }
+          const positioned: LayoutImage = { blockId: paragraph.id, src: image.src, alt: image.alt, ...position, ...box, page: 0,
             objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0,
             ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}) }
+          if (label) {
+            if (floated) {
+              const marker = documentFloatingNoteLabel(image, positioned, left + indent, cursor, span, label, obstacles)
+              occupied = marker.height
+              output.dividers.push({ blockId: paragraph.id, x: marker.x, y: marker.y,
+                width: 0, height: label.height, page: 0, noteBodyLabel: label.place(0, 0, label.height) })
+            } else positioned.noteBodyLabel = label.place(stacked ? band.x - position.x : -labelWidth, band.y - position.y, metrics.labelHeight)
+            output.indivisible.push({ start: floated ? cursor + occupied - label.height : band.y, end: cursor + occupied, kind: 'line' })
+          }
           output.images.push(positioned)
           const obstacle = documentImageObstacle(positioned, image)
           if (obstacle) obstacles.push(obstacle)
           if (inputAnchor) output.lines.push(layoutDocumentPictureInputAnchor(inputAnchor, positioned, target(inputAnchor.id), contentWidth, left, measurer, output.images, markers.get(inputAnchor.id), display))
-          if (!floated) cursor += height
+          cursor += occupied
         }
       } else if (paragraph.type === 'divider') {
-        const border = documentHorizontalLineBorder(paragraph)
+        const marker = structuralLabel && documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, obstacles)
+        const labelHeight = marker?.height ?? 0
+        const { border, bands, height } = documentDividerMetrics(paragraph, labelHeight)
+        if (structuralLabel && marker) {
+          output.dividers.push({ blockId: paragraph.id, x: marker.x, y: marker.y, width: 0, height: structuralLabel.height,
+            page: 0, noteBodyLabel: structuralLabel.place(0, 0, structuralLabel.height) })
+          output.indivisible.push({ start: marker.y, end: cursor + height, kind: 'line' })
+        }
         let extent = 0
-        for (const [index, width] of documentParagraphBorderBands(border).entries()) {
-          if (index % 2 === 0) output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + border.padding + extent + width / 2,
+        for (const [index, width] of bands.entries()) {
+          if (index % 2 === 0) output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + labelHeight + border.padding + extent + width / 2,
             width: contentWidth, height: width, page: 0, color: border.color, style: border.style })
           extent += width
         }
-        cursor += Math.max(18, border.padding * 2 + extent)
+        cursor += height
       } else if (!['pageBreak', 'columnBreak', 'sectionBreak'].includes(paragraph.type)) {
         const firstLine = output.lines.length
         if (!started) cursor += borderPlan?.leading ?? 0

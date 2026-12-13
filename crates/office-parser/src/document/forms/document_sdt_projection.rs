@@ -100,6 +100,24 @@ fn paragraph_properties(paragraph: &ParagraphNode) -> Result<String, String> {
 }
 
 fn project_paragraph(paragraph: &mut ParagraphNode, context: &ParseContext<'_, &ParsedStyleSheet>, inherited: &BTreeMap<String, String>) -> Result<Option<ParagraphProjectionSource>, String> {
+    let original = project_sdt(paragraph, context, inherited)?;
+    let projected = match crate::parser::positioned_tab::project(paragraph, context, inherited) {
+        Ok(Some(projected)) => projected,
+        Ok(None) => return Ok(original),
+        Err(error) => {
+            context.warnings.borrow_mut().push(format!("Positioned tab retained in native source: {error}"));
+            return Ok(original);
+        }
+    };
+    let prior = ParagraphProjectionSource {
+        children: std::mem::replace(&mut paragraph.children, projected.children),
+        bookmarks: std::mem::replace(&mut paragraph.bookmarks, projected.bookmarks),
+        comment_ranges: std::mem::replace(&mut paragraph.comment_ranges, projected.comment_ranges),
+    };
+    Ok(Some(original.unwrap_or(prior)))
+}
+
+fn project_sdt(paragraph: &mut ParagraphNode, context: &ParseContext<'_, &ParsedStyleSheet>, inherited: &BTreeMap<String, String>) -> Result<Option<ParagraphProjectionSource>, String> {
     if !paragraph.children.iter().any(|child| matches!(child, ParagraphChildNode::FormField(field)
         if field.source_kind == Some(duke_pages::FormFieldSourceKind::Sdt)
         && !field.tag.as_deref().is_some_and(office_io_common::document_content_controls::internal_feature_tag))) { return Ok(None); }

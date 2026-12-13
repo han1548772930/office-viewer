@@ -65,6 +65,9 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
     ? resolveDocumentContentControlTableRows(scoped, control.tableRowRange).rowIds.length * 1_000_000
     : control.endOffset - control.startOffset
   try {
+    // Duplicate IDs may have already lost their source order. Skipping an
+    // ambiguous enclosing control would incorrectly promote its own parent.
+    if (child.parentId === undefined && controls?.some(control => !byId.get(control.id) && contains(control))) return undefined
     const parent = child.parentId !== undefined ? byId.get(child.parentId)
       : controls?.filter(eligible).sort((left, right) => {
         const leftContains = documentContentControlContains(scoped, left, right), rightContains = documentContentControlContains(scoped, right, left)

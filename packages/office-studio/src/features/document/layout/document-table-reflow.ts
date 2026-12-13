@@ -25,7 +25,8 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
     for (const child of blocks) {
       if (complete.has(child.id)) continue
       if (child.type === 'pageBreak') {
-        if (measurement.pageBreaks?.some(boundary => boundary.blockId === child.id && boundary.at <= offset + EPSILON)) complete.add(child.id)
+        if (measurement.pageBreaks?.some(boundary => boundary.blockId === child.id && boundary.at <= offset + EPSILON)
+          || measurement.dividers.some(item => item.blockId === child.id && item.noteBodyLabel && before(item))) complete.add(child.id)
         continue
       }
       if (child.type === 'table') {

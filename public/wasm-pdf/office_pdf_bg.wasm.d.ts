@@ -26,6 +26,7 @@ export const editorinputhost_status: (a: number) => [number, number, number];
 export const editorinputhost_update_context: (a: number, b: any) => [number, number];
 export const inspect_native_pdf: (a: any, b: any, c: number) => any;
 export const inspect_native_pdf_image: (a: any, b: any, c: any) => any;
+export const inspect_native_pdf_signature_paths: (a: any, b: any, c: number, d: number) => any;
 export const inspect_native_pdf_signatures: (a: any, b: any, c: number) => any;
 export const layout_native_pdf_content: (a: any, b: any) => any;
 export const merge_native_pdf: (a: any, b: number, c: any, d: any, e: number, f: number, g: any, h: number) => any;

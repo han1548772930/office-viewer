@@ -355,6 +355,29 @@ fn paragraph_source(
     let namespaces = scope(raw, namespaces);
     let mut details = block.details.to_json_value();
     restore_inline_revisions(block, &mut details, native)?;
+    // Removed rows have no live SourceAddress. Carry only the parser tokens
+    // until the package's drawing owners become available to restore_markers.
+    let mut markers = Vec::new();
+    for node in native.descendants("t") {
+        if !word(node, "t") { continue; }
+        if node.attribute_ns(office_io_common::document_shape::SOURCE_NS, "shapeRefs").is_some() {
+            return None;
+        }
+        if let Some(token) = node.attribute_ns(office_io_common::document_shape::SOURCE_NS, "shapeRef") {
+            if node.text != "\u{fffc}" { return None; }
+            markers.push(token);
+        }
+    }
+    if !markers.is_empty() {
+        // Refuse ambiguous literal U+FFFC and nested inline edits. This also
+        // prevents a hidden revision from shifting an image to another run.
+        if block.content.matches('\u{fffc}').count() != markers.len()
+            || details.get("tableRowTextRevisions").is_some()
+        {
+            return None;
+        }
+        details["archivedDrawingTokens"] = json!(markers);
+    }
     let props = source_child(raw, native, "pPr");
     details["sourceFormat"] = property(props, "pPr", xml, &namespaces);
     if let Some((raw_props, props)) = props.zip(word_child(native, "pPr")) {
@@ -431,6 +454,7 @@ fn ordinary_run(node: &Node, deleted: bool) -> bool {
     word(node, "r")
         && node.children.iter().all(|child| {
             word(child, "rPr") && ordinary_property(child)
+                || !deleted && word(child, "ptab") && crate::parser::positioned_tab::declaration(child).is_ok()
                 || ([
                     if deleted { "delText" } else { "t" },
                     "tab",
@@ -483,7 +507,7 @@ fn append_run_text(run: &Node, text: &mut String) {
     for child in &run.children {
         if word(child, "t") || word(child, "delText") {
             text.push_str(&child.text.replace("\r\n", " ").replace(['\r', '\n'], " "));
-        } else if word(child, "tab") {
+        } else if word(child, "tab") || word(child, "ptab") {
             text.push('\t');
         } else if word(child, "br") || word(child, "cr") {
             text.push('\n');

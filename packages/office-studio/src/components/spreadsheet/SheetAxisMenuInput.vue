@@ -29,7 +29,7 @@ function keydown(event: KeyboardEvent) {
 
 <template>
   <Form layout="inline" class="sheet-axis-menu-size" :model="{ size: value }" @submit.prevent
-    @click.stop @keydown="keydown" @keydown.capture="event => { if (ime.blocked(event)) event.stopPropagation() }" @compositionstart="ime.start" @compositionend="ime.end" @focusout="ime.reset">
+    @click.stop @keydown="keydown" @keydown.capture="(event: KeyboardEvent) => { if (ime.blocked(event)) event.stopPropagation() }" @compositionstart="ime.start" @compositionend="ime.end" @focusout="ime.reset">
     <FormItem name="size" :style="{ margin: 0 }">
       <InputNumber size="small" :aria-label="label" :value="value" :min="0" :max="1000" :precision="0"
         :disabled="disabled" :style="{ width: '64px' }" @update:value="change" />

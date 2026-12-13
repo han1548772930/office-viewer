@@ -24,7 +24,7 @@ onUnmounted(() => { window.removeEventListener('wheel', wheel, true); window.rem
 <template>
   <Modal open :z-index="1080" :footer="null" :closable="false" :focus-trigger-after-close="false" :width="'100vw'"
     :style="{ top: 0, padding: 0, maxWidth: '100vw', margin: 0 }" aria-label="图片预览" :styles="{ container: { padding: 0, background: 'transparent' } }"
-    @cancel="emit('close')" @after-open-change="open => open && closeButton?.focus()">
+    @cancel="emit('close')" @after-open-change="(open: boolean) => open && closeButton?.focus()">
     <div class="sheet-gallery" :style="{ background: token.colorBgMask }" @click.self="emit('close')" @pointerdown.stop @dblclick.stop>
       <Button ref="closeButton" class="gallery-close" size="large" shape="circle" aria-label="关闭图片预览" @click="emit('close')"><X :size="18" /></Button>
       <div class="gallery-frame" :style="{ transform: `scale(${zoom})` }">

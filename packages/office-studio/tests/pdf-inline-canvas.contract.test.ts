@@ -138,7 +138,7 @@ describe('PDF Canvas uses native scalar and caret geometry', () => {
     expect(scene.commands).toHaveLength(4)
     expect(scene.commands[0]).toMatchObject({ kind: 'rect', x: 40, y: 50, width: 20, height: 20, fill: '#ffff00' })
     expect(scene.commands[1]).toMatchObject({ kind: 'text', text: '9.', x: 4, y: 60, font: '400 24px "Courier"' })
-    expect(scene.commands[2]).toMatchObject({ kind: 'text', text: 'X', x: 40, y: 65 })
+    expect(scene.commands[2]).toMatchObject({ kind: 'text', text: 'X', x: 40, y: expect.closeTo(65, 10) })
     expect(scene.commands.every(command => command.clip?.x === 0 && command.clip?.y === 40
       && command.clip?.width === 180 && command.clip?.height === 40)).toBe(true)
     expect(pdfInlineContentScene([active], 'active', 200, 100, 'ltr', 2).commands).toEqual([])

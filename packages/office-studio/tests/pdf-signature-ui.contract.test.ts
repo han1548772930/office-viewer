@@ -19,7 +19,7 @@ const metrics = { elapsedMs: 1, boundary: { inputCopies: 0, inputBytes: 0, outpu
 
 function fixture(cleanup: (callback: () => void) => void) {
   const studio = new OfficeStudio({ currentUserId: 'signature-owner' }), units = pdfUnitsFor(studio)
-  const pdf = units.create({ width: 240, height: 320, rotation: 0 }), page = ref(pdf.getPages()[0]!)
+  const pdf = units.create({ width: 240, height: 320 }), page = ref(pdf.getPages()[0]!)
   const revision = ref(pdf.getRevision()), editable = ref(true), visible = ref(true), selected = vi.fn(), restored = vi.fn()
   const stop = pdf.subscribe(() => { revision.value = pdf.getRevision() })
   const scope = effectScope(), queue = createPdfRasterQueue(), pending: Pending[] = [], waiting: ((value: Pending) => void)[] = []
@@ -67,7 +67,7 @@ test('image preview is read-only and final signature reuses the image command, o
   expect(inspection.worker.terminated).toBe(1); expect(native.worker.terminated).toBe(1)
 })
 
-test.each(['cancel', 'hide', 'permission', 'page', 'revision', 'user', 'lock', 'dispose'] as const)('pending signature inspection cannot publish or restore focus after %s', async (change, context) => {
+test.for(['cancel', 'hide', 'permission', 'page', 'revision', 'user', 'lock', 'dispose'] as const)('pending signature inspection cannot publish or restore focus after %s', async (change, context) => {
   const f = fixture(context.onTestFinished)
   expect(f.signature.open([.5, .5])).toBe(true)
   const inspected = f.signature.inspectImage(f.source, new AbortController().signal), rejected = expect(inspected).rejects.toMatchObject({ name: 'AbortError' })

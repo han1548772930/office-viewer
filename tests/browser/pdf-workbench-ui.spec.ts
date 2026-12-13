@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Download, type Locator, type Page } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
@@ -19,8 +20,8 @@ async function openPdfToolTab(workbench: Locator, name: '文件' | '表单' | '�
 async function zoomPdf(page: Page, workbench: Locator, value: string): Promise<void> {
   const active = await workbench.locator('[role="tab"][aria-selected="true"]').textContent()
   await workbench.getByRole('tab', { name: '视图', exact: true }).click()
-  await workbench.getByRole('button', { name: '缩放', exact: true }).click()
-  await page.getByRole('menuitem', { name: value, exact: true }).click()
+  await workbench.getByRole('combobox', { name: '缩放', exact: true }).click()
+  await page.getByRole('option', { name: value, exact: true }).click()
   if (active && active !== '视图') await workbench.getByRole('tab', { name: active, exact: true }).click()
 }
 
@@ -226,7 +227,7 @@ test('PDF thumbnail navigation, page edit, undo and native download use the same
 
   await saveAndReopenPdf(page, viewport)
   await expect.poll(() => viewport.evaluate(element => {
-    const scale = Math.min((element.clientWidth - 40) / 360, (element.clientHeight - 40) / 320)
+    const scale = Math.min((element.clientWidth - 48) / 360, (element.clientHeight - 48) / 320)
     const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!
     return Math.abs(paper.getBoundingClientRect().width - 360 * scale) < 2
   })).toBe(true)
@@ -572,7 +573,7 @@ test('PDF organizer numbers a single selected page and retains settings on nativ
     Object.assign(window, { releasePageNumbersVeto: () => veto.dispose() })
     return officeAPI.getActivePdf()!.getRevision()
   })
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('spinbutton', { name: '起始页码', exact: true })).toHaveValue('7')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
@@ -582,10 +583,10 @@ test('PDF organizer numbers a single selected page and retains settings on nativ
       { unitId: officeAPI.getActivePdf()!.getId() })
     Object.assign(window, { releasePageNumberLock: () => lock.dispose() })
   })
-  await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeEnabled()
   await page.evaluate(() => (window as Window & { releasePageNumberLock(): void }).releasePageNumberLock())
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(dialog).toBeHidden()
   const numbers = () => evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
@@ -1624,8 +1625,8 @@ test('PDF Hand tool pans the current page and leaves native text selection to Se
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
   const paper = viewport.locator(activePaperSelector)
-  await zoomPdf(page, workbench, '300%')
-  await expect(paper).toHaveCSS('height', '1280px')
+  await zoomPdf(page, workbench, '250%')
+  await expect.poll(async () => Math.abs((await paper.boundingBox())!.height - 320 * 4 / 3 * 2.5)).toBeLessThan(1)
   await workbench.getByRole('combobox', { name: '选择模式' }).click()
   await page.getByRole('option', { name: '手形工具', exact: true }).click()
   const bounds = await viewport.boundingBox()
@@ -2930,6 +2931,83 @@ test('PDF cleanup downloads a copy with selected metadata and forms removed and 
   await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/pdf', buffer: await readFile(path) })
   await expect.poll(() => pdfSanitizeState(page)).toMatchObject({ title: null, fields: [] })
   await expect.poll(() => pdfPagesText(page)).toEqual(['Personal details', 'Location and read-only values'])
+})
+
+function nativeImageCropFixture(conflict = false) {
+  const draw = 'q 60 40 80 80 re W n 160 0 0 80 20 40 cm /Im Do Q'
+  const content = draw + (conflict ? ' q 160 0 0 80 20 40 cm /Im Do Q' : ' q 21 20 2 2 re W n 4 0 0 2 20 20 cm /Im Do Q')
+  const image = (samples: number[], extra = '') => `<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 ${extra} /Length 8 >>\nstream\n${String.fromCharCode(...samples)}\nendstream`
+  return encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    image([91, 82, 73, 64, 55, 46, 37, 28], '/SMask 6 0 R'),
+    image([13, 225, 237, 49, 51, 163, 175, 87]),
+  ])
+}
+
+test('PDF cleanup scrubs clipped native image and mask samples and preserves visible pixels after reopening', async ({ page }) => {
+  await openSource(page, nativeImageCropFixture())
+  const sample = () => evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const { pixels, width } = await pdf.getPageByIndex(0)!.render({ dpi: 72 })
+    const read = (xs: number[], ys: number[]) => ys.flatMap(y => xs.map(x => pixels[(y * width + x) * 4]!))
+    return { id: pdf.getId(), native: read([21, 22], [138, 139]), enlarged: read([80, 120], [60, 100]) }
+  })
+  const before = await pdfSanitizeState(page), original = await sample()
+  expect(original.native.every(value => value < 255)).toBe(true)
+  expect(original.enlarged.every(value => value < 255)).toBe(true)
+  const workbench = page.locator('.pdf-workbench')
+  await openPdfToolTab(workbench, '文件')
+  await workbench.getByRole('button', { name: '清理 PDF 副本' }).click()
+  const dialog = page.getByRole('dialog', { name: '清理 PDF 副本' })
+  const native = dialog.getByRole('checkbox', { name: '原生页面图片矩形裁剪框外的像素' })
+  await expect(native).not.toBeChecked()
+  await native.check()
+  await expect(dialog.getByRole('checkbox', { name: '可编辑图片裁剪框外的像素' })).not.toBeChecked()
+  await expect(dialog.getByText(/放大时裁剪边缘的颜色可能变化.*共享冲突/)).toBeVisible()
+  const downloading = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '清理并下载' }).click()
+  const file = await downloading
+  await expect(dialog).toBeHidden()
+  expect(await pdfSanitizeState(page)).toEqual(before)
+  const buffer = await readFile((await file.path())!)
+  const text = buffer.toString('latin1')
+  const streams = [...text.matchAll(/<<([^<>]*\/Subtype\s*\/Image\b[^<>]*)>>\s*stream\r?\n/g)]
+  expect(streams).toHaveLength(2)
+  const samples = streams.map(match => {
+    const length = Number(/\/Length\s+(\d+)/.exec(match[1]!)?.[1])
+    const start = match.index! + match[0].length
+    return Array.from(inflateSync(buffer.subarray(start, start + length), { maxOutputLength: 8 }))
+  })
+  expect(samples).toContainEqual([0, 82, 73, 0, 0, 46, 37, 0])
+  expect(samples).toContainEqual([0, 225, 237, 0, 0, 163, 175, 0])
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/pdf', buffer })
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()?.getId())).not.toBe(original.id)
+  const reopened = await sample()
+  expect(reopened.native).toEqual(original.native)
+  // pdf_oxide samples the discarded neighbours when upscaling 40x. Keep
+  // the measured values for both renders separate from the exact 1:1 test.
+  expect(original.enlarged).toEqual([109, 96, 124, 110])
+  expect(reopened.enlarged).toEqual([110, 98, 126, 114])
+})
+
+test('PDF cleanup rejects a conflicting second use of a cropped image without downloading a partial copy', async ({ page }) => {
+  await openSource(page, nativeImageCropFixture(true))
+  const before = await pdfSanitizeState(page), downloads: Download[] = []
+  page.on('download', file => downloads.push(file))
+  const workbench = page.locator('.pdf-workbench')
+  await openPdfToolTab(workbench, '文件')
+  await workbench.getByRole('button', { name: '清理 PDF 副本' }).click()
+  const dialog = page.getByRole('dialog', { name: '清理 PDF 副本' })
+  await dialog.getByRole('checkbox', { name: '原生页面图片矩形裁剪框外的像素' }).check()
+  await dialog.getByRole('button', { name: '清理并下载' }).click()
+  await expect(dialog.locator('.ant-alert-error')).toBeVisible()
+  await dialog.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(await pdfSanitizeState(page)).toEqual(before)
+  expect(downloads).toHaveLength(0)
 })
 
 test('PDF cleanup permission loss closes its dialog', async ({ page }) => {

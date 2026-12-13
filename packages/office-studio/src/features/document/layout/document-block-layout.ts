@@ -1,7 +1,7 @@
+import { documentSectionTabDisplay } from '../toc/document-toc-layout-context'
 import type { DocumentBlock, DocumentCodeConfig, DocumentSectionBreakType } from '../../../domain/model'
 import { paragraphListMarkers, type ParagraphListMarker } from '../model/document-lists'
 import { imageForBlock } from '../model/document-model'
-import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
 import { balanceDocumentSection } from './document-column-balance'
 import { layoutDocumentParagraphSteps, paragraphGeometry, type DocumentParagraphContinuation } from './document-paragraph-layout'
 import { layoutDocumentTableSteps } from './document-table-layout'
@@ -11,8 +11,8 @@ import { layoutDocumentStructuredBlock } from './document-structural-layout'
 import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
 import { documentParagraphSuccessorRequirement, prepareDocumentBlockPagination } from './document-pagination-layout'
-import { measureDocumentNoteImageLabel } from './document-note-image-label'
-import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
+import { documentNoteLabelBand, documentDividerMetrics, documentNotePicturePlacement, measureDocumentNoteImageLabel } from './document-note-image-label'
+import { documentImageObstacle } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
 import { appendDocumentParagraphBorders, documentParagraphBorderPlan } from './document-paragraph-border'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
@@ -82,8 +82,9 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
   measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions, start: number, end: number,
   pictureAnchors: ReturnType<typeof documentPictureInputAnchors>, anchorIds: ReadonlySet<string>): Generator<DocumentPaginationProgress, void> {
   const markers = options.markers ?? paragraphListMarkers(blocks)
-  const display = { ...options.textDisplay, paragraphBorderTraditional: flow.paginationEnabled,
+  const baseDisplay = { ...options.textDisplay, paragraphBorderTraditional: flow.paginationEnabled,
     paragraphCompatibilityMode: flow.compatibilityMode, paragraphKeepLinesDefault: flow.defaultParagraphKeepLines }
+  let display = documentSectionTabDisplay(baseDisplay, flow.location.sectionId)
   const paginationContext = { markers, measurer, display, code: options.code }
   for (let index = start; index < end; index++) {
     const block = blocks[index]!
@@ -106,8 +107,24 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
         before.replacesPageBreakId = after.replacesPageBreakId = blocks[index - 1]!.id
       }
     }
-    if (block.type === 'pageBreak') { const before = sourceBreak('before'); flow.pageBreak(); finishBreak(before); continue }
-    if (block.type === 'columnBreak') { const before = sourceBreak('before'); flow.nextColumn(true); finishBreak(before); continue }
+    if (block.type === 'pageBreak' || block.type === 'columnBreak') {
+      const measureLabel = () => {
+        const { x, width } = flow.column
+        const label = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
+        return label && { label, band: documentNoteLabelBand(x, flow.cursor, width, label, flow.currentWrapObstacles) }
+      }
+      let marker = measureLabel()
+      if (marker) {
+        flow.ensureRoom(marker.band.height, () => (marker = measureLabel()!).band.height)
+        flow.consume(marker.band.height)
+      }
+      const before = sourceBreak('before')
+      if (before && marker) before.noteBodyLabel = marker.label.place(marker.band.x - before.x, marker.band.y - before.y, marker.label.height)
+      if (block.type === 'pageBreak') flow.pageBreak()
+      else flow.nextColumn(true)
+      finishBreak(before)
+      continue
+    }
     if (block.type === 'sectionBreak') {
       flow.finishPositionedTables()
       const type = block.sectionBreak?.type ?? 'nextPage'
@@ -123,11 +140,27 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
       options.beforeSectionBreak?.(block.id, type)
       const before = sourceBreak('before')
       flow.startSection(block.id, type)
+      display = documentSectionTabDisplay(baseDisplay, block.id)
+      paginationContext.display = display
       finishBreak(before)
       continue
     }
     const continuation = index === 0 ? options.continuation : undefined
     const tableContinuation = index === 0 ? options.tableContinuation : undefined
+    // Native table bodies and structured layout tables cannot contain an
+    // introductory w:r directly. The note writer emits a separate paragraph.
+    // Keep its label outside the first cell and repeated header fragments.
+    if (!tableContinuation && !continuation?.lineIndex && (block.type === 'table' || isDocumentStructuredBlock(block))) {
+      const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
+      if (prefix) {
+        const measurePrefix = () => documentNoteLabelBand(flow.column.x, flow.cursor, flow.column.width, prefix, flow.currentWrapObstacles)
+        let band = measurePrefix()
+        flow.ensureRoom(band.height, () => (band = measurePrefix()).height)
+        result.dividers.push({ blockId: block.id, page: flow.page.index, ...flow.location, x: band.x, y: band.y,
+          width: 0, height: 0, noteBodyLabel: prefix.place(0, 0, prefix.height) })
+        flow.consume(band.height)
+      }
+    }
     const paragraphStart = index === 0 && options.paragraphFlowStart ? options.paragraphFlowStart : flow.paragraphFlowStart()
     if (!continuation?.lineIndex && !tableContinuation) yield* prepareDocumentBlockPagination(blocks, index, flow, paginationContext,
       paragraphStart, continuation?.spaceBefore)
@@ -136,37 +169,31 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     const borderPlan = isDocumentTextBlock(block) ? documentParagraphBorderPlan(blocks, index, flow.paginationEnabled) : undefined
     if (!borderPlan && !continuation?.lineIndex && !tableContinuation) flow.addSpace(style.spaceBefore)
     if (isDocumentStructuredBlock(block)) layoutDocumentStructuredBlock(block, flow, result,
-      (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, markers, endInset,
+      (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, textDisplay: display, markers, endInset,
         continuation: undefined, tableContinuation: undefined,
         paragraphFlowStart: block.type !== 'columns' && childFlow === flow ? paragraphStart : undefined, code: block.code ?? options.code }))
     else if (block.type === 'table') yield* layoutDocumentTableSteps(block, markers, flow, result, measurer, display, options.code, tableContinuation)
     else if (block.type === 'image') {
       const image = imageForBlock(block)
       if (!image) continue
-      const label = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
-      const labelWidth = label?.width ?? 0
       const size = () => {
-        const available = inputAnchor ? paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), flow.column.width, measurer).width(0) : flow.column.width
-        return documentImageBox(image, available - labelWidth, flow.fullPageContentHeight)
+        const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), flow.column.width, measurer)
+        const width = geometry ? geometry.width(0) : flow.column.width, left = flow.column.x + (geometry?.firstIndent ?? 0)
+        const label = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
+        const { position, box, occupied, labelX, labelY, labelHeight } = documentNotePicturePlacement(image,
+          { page: flow.page, column: flow.column, cursor: flow.cursor, obstacles: label ? flow.currentWrapObstacles : [] },
+          left, width, flow.fullPageContentHeight, style.align, label)
+        const positioned = { ...position, ...box,
+          ...(label ? { noteBodyLabel: label.place(labelX - position.x, labelY - position.y, labelHeight) } : {}), blockId: block.id, src: image.src, alt: image.alt, page: flow.page.index, ...flow.location,
+          objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0 }
+        return { occupied, positioned }
       }
       let prepared = size()
-      while (true) {
-        flow.ensureRoom(Math.max(label?.height ?? 0, (image.wrappingStyle ?? 'inline') === 'inline' ? prepared.height : 1))
-        const next = size()
-        if (Math.abs(next.width - prepared.width) < 1e-6 && Math.abs(next.height - prepared.height) < 1e-6) break
-        prepared = next
-      }
-      const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), flow.column.width, measurer)
-      const available = (geometry ? geometry.width(0) : flow.column.width) - labelWidth
-      const shift = style.align === 'center' ? (available - prepared.width) / 2 : style.align === 'right' ? available - prepared.width : 0
-      const floated = (image.wrappingStyle ?? 'inline') !== 'inline'
-      const occupied = Math.max(label?.height ?? 0, floated ? 0 : prepared.height)
-      const labelX = flow.column.x + (geometry?.firstIndent ?? 0) + (floated ? 0 : shift)
-      const position = floated ? positionDocumentImage(image, flow.page, flow.column, flow.cursor, prepared)
-        : { x: labelX + labelWidth, y: flow.cursor + (occupied - prepared.height) }
-      const positioned = { ...position, ...prepared,
-        ...(label ? { noteBodyLabel: label.place(labelX - position.x, flow.cursor - position.y, occupied) } : {}), blockId: block.id, src: image.src, alt: image.alt, page: flow.page.index, ...flow.location,
-        objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0 }
+      flow.ensureRoom(Math.max(1, prepared.occupied), () => {
+        prepared = size()
+        return Math.max(1, prepared.occupied)
+      })
+      const { positioned, occupied } = prepared
       result.images.push(positioned)
       const obstacle = documentImageObstacle(positioned, image)
       if (obstacle) flow.addImageObstacle(obstacle, positioned.blockId)
@@ -174,15 +201,25 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
         flow.column.width, flow.column.x, measurer, result.images, markers.get(inputAnchor.id), display))
       if (occupied > 0) flow.consume(occupied)
     } else if (block.type === 'divider') {
-      const border = documentHorizontalLineBorder(block), bands = documentParagraphBorderBands(border), extent = bands.reduce((sum, width) => sum + width, 0)
-      const height = Math.max(18, border.padding * 2 + extent)
-      flow.ensureRoom(height)
+      const measureDivider = () => {
+        const label = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), flow.column.width)
+        const marker = label && documentNoteLabelBand(flow.column.x, flow.cursor, flow.column.width, label, flow.currentWrapObstacles)
+        const labelHeight = marker?.height ?? 0
+        return { label, labelHeight, labelX: marker ? marker.x - flow.column.x : 0, ...documentDividerMetrics(block, labelHeight) }
+      }
+      let prepared = measureDivider()
+      flow.ensureRoom(prepared.height, () => (prepared = measureDivider()).height)
+      const { label, labelHeight, labelX, border, bands, height } = prepared
       const fraction = typeof block.metadata.noteSeparatorWidthFraction === 'number' ? Math.max(0, Math.min(1, block.metadata.noteSeparatorWidthFraction)) : 1
       const separator = block.metadata.noteSeparatorWidthFraction !== undefined
+      if (label && !bands.length) result.dividers.push({ blockId: block.id, page: flow.page.index, ...flow.location,
+        x: flow.column.x, y: flow.cursor, width: 0, height: 0, noteBodyLabel: label.place(labelX, 0, labelHeight) })
       let bandOffset = 0
       for (const [index, width] of bands.entries()) {
+        const offset = labelHeight + (separator ? 9 : border.padding + bandOffset + width / 2)
         if (index % 2 === 0) result.dividers.push({ blockId: block.id, x: flow.column.x,
-          y: flow.cursor + (separator ? 9 : border.padding + bandOffset + width / 2), width: flow.column.width * fraction,
+          ...(index === 0 && label ? { noteBodyLabel: label.place(labelX, -offset, labelHeight) } : {}),
+          y: flow.cursor + offset, width: flow.column.width * fraction,
           height: width, page: flow.page.index, ...flow.location, style: border.style,
           color: typeof block.metadata.noteSeparatorColor === 'string' ? block.metadata.noteSeparatorColor : separator ? '#b3bdca' : border.color })
         bandOffset += width

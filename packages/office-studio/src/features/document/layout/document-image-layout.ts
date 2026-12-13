@@ -105,7 +105,8 @@ export function documentImageObstacle(image: LayoutRect, data: Pick<DocumentImag
     height: image.height + distances.top + distances.bottom, wrappingStyle: data.wrappingStyle, wrapSide: data.wrapSide ?? 'both' }
 }
 /** Available intervals stay in reading order and share one physical line. */
-export function documentImageWrapBands(area: LayoutRect, y: number, height: number, obstacles: readonly DocumentImageObstacle[]): LayoutRect[] {
+export function documentImageWrapBands(area: LayoutRect, y: number, height: number, obstacles: readonly DocumentImageObstacle[],
+  minimumWidth = 0): LayoutRect[] {
   for (let attempt = 0; attempt <= obstacles.length; attempt++) {
     const hits = obstacles.filter(item => item.y < y + height - 1e-6 && item.y + item.height > y + 1e-6
       && item.x < area.x + area.width && item.x + item.width > area.x)
@@ -118,6 +119,9 @@ export function documentImageWrapBands(area: LayoutRect, y: number, height: numb
         return (hit.wrapSide === 'left' ? [left] : hit.wrapSide === 'right' ? [right] : [left, right]).filter(item => item.end - item.start >= 24)
       })
     }
+    // An atomic item may need more than the ordinary minimum text interval.
+    // Retry at each blocking bottom, including obstacles met at that new y.
+    if (minimumWidth > 0) intervals = intervals.filter(item => item.end - item.start + 1e-6 >= minimumWidth)
     if (intervals.length) {
       if (hits.some(hit => hit.wrapSide === 'largest')) intervals = intervals.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start).slice(0, 1)
       return intervals.sort((a, b) => a.start - b.start).map(interval => ({ x: interval.start, y, width: interval.end - interval.start, height }))

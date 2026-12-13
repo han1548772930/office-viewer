@@ -1,3 +1,11 @@
+import { permissionTargetsForChangedBlocks, permissionTargetsForImage, permissionTargetsForTableRowRevision, resolveDocumentPermission } from '../src/features/document/permissions/document-permissions.ts'
+import { documentShapePermissionTargets, documentShapeMutationPermissionTargets } from '../src/features/document/shapes/document-shape-permissions.ts'
+import { documentChartPermissionTargets } from '../src/features/document/charts/document-chart-model.ts'
+import { setDocumentChartAtom } from '../src/features/document/charts/document-chart-model.ts'
+import { setDocumentShapeAtom } from '../src/features/document/shapes/document-shape-anchors.ts'
+import { setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
+import { documentNotePermissionTargets } from '../src/features/document/permissions/document-note-permissions.ts'
+import { getDocumentEntityPermissionObjectId } from '../src/features/document/permissions/document-permission-object-id.ts'
 import { documentContentControlPermissionTargets } from '../src/features/document/permissions/content-control-permissions.ts'
 import { documentControlBlockOwners } from '../src/features/document/model/content-control-owner.ts'
 import { assertDocumentOformFieldRole } from '../src/features/document/permissions/document-oform-field-roles.ts'
@@ -207,6 +215,16 @@ test('parent selection rejects duplicate identities, self links and longer equal
   assert.equal(parent(source, child.id, undefined, 3).selection.focus.pageAffinity, 3)
 })
 
+test('unrelated duplicates do not obscure an unambiguous parent in the active story', () => {
+  const source = fixture()
+  const other = { ...copy(source.contentControls[0]), id: 'other', startOffset: 1, endOffset: 2, metadata: order(40) }
+  source.contentControls.push(other, copy(other))
+  assert.equal(parent(source).controlId, 'a-middle')
+  source.contentControls[1].parentId = 'm-outer'
+  source.contentControls.push(copy(source.contentControls[2]))
+  assert.equal(parent(source).controlId, 'm-outer', 'a unique explicit parent remains authoritative')
+})
+
 test('selection and value recovery resolve duplicate IDs inside the active story only', () => {
   const source = fixture(), header = modelUtils.createParagraph('HEAD'); header.id = 'header-p'
   source.sectionHeaderFooters = { first: { header: 'HEAD', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
@@ -367,4 +385,124 @@ test('inline form permissions follow cumulative source ranks around adjacent emp
   assert.throws(() => targets(0, 2))
   assert.throws(() => targets(3, 1))
   assert.deepEqual(source, before)
+})
+
+
+test('legacy control permission ranks include ID-only note atoms and story aliases before renumbering', () => {
+  const source = fixture(), control = source.contentControls[1]
+  source.blocks[0].runs = [{ ...modelUtils.createRun('1'), id: 'visible' },
+    { ...modelUtils.createRun(''), id: 'local', metadata: { officeStoryRunSourceId: 'raw' } },
+    { ...modelUtils.createRun(''), id: 'explicit', metadata: { note: { type: 'footnote', noteId: 'foot' } } }]
+  source.footnotes = { visible: { id: 'visible', referenceRunId: 'visible', text: 'A' },
+    foot: { id: 'foot', referenceRunId: 'explicit', text: 'B' } }
+  source.endnotes = { end: { id: 'end', referenceRunId: 'raw', text: 'C' } }
+  const before = copy(source)
+  const ids = (start, end) => documentContentControlPermissionTargets(source, { ...control,
+    startOffset: 1, endOffset: 1, startNoteReferenceCount: start, endNoteReferenceCount: end })
+    .filter(target => target.scope === 'entity' && /^(foot|end)note:/.test(target.id)).map(target => target.id)
+  assert.deepEqual(ids(1, 2), ['endnote:end'])
+  assert.deepEqual(ids(2, 3), ['footnote:foot'])
+  assert.deepEqual(ids(1, 1), [])
+  assert.deepEqual(source, before)
+  source.footnotes.other = { id: 'other', referenceRunId: 'local', text: 'D' }
+  assert.throws(() => ids(1, 2), /归属/)
+})
+
+
+function drawingRuns() {
+  const runs = Array.from({ length: 3 }, () => modelUtils.createRun(''))
+  setDocumentImageAtom(runs[0], 'image/a', { src: 'data:image/png;base64,AA==', width: 4, height: 8, alt: 'A' })
+  setDocumentShapeAtom(runs[1], 'shape/b')
+  setDocumentChartAtom(runs[2], 'chart/c')
+  return runs
+}
+
+test('control entity permissions address only inline objects in the selected UTF-16 range', () => {
+  const model = fixture(), control = model.contentControls[1]
+  model.blocks[0].runs = [modelUtils.createRun('🙂'), ...drawingRuns()]
+  const before = copy(model)
+  const entities = (startOffset, endOffset) => documentContentControlPermissionTargets(model, { ...control, startOffset, endOffset })
+    .filter(target => target.scope === 'entity').map(target => target.id)
+  assert.deepEqual(entities(0, 2), [])
+  assert.deepEqual(entities(2, 3), ['image/a'])
+  assert.deepEqual(entities(3, 4), ['shape/b'])
+  assert.deepEqual(entities(4, 5), ['chart/c'])
+  assert.deepEqual(entities(4, 4), [])
+  assert.deepEqual(entities(2, 5), ['image/a', 'shape/b', 'chart/c'])
+  assert.deepEqual(model, before)
+  model.blocks[0].runs[3].metadata.chartAtom.runId = 'stale'
+  assert.throws(() => entities(4, 5))
+  assert.deepEqual(entities(2, 3), ['image/a'])
+})
+
+test('a selected note reference includes inline object identities and host-specific permission paths', () => {
+  const model = fixture(), control = model.contentControls[1], body = modelUtils.createParagraph()
+  body.runs = drawingRuns()
+  model.blocks[0].runs = [{ ...modelUtils.createRun('1'), id: 'ref', metadata: { note: { type: 'footnote', noteId: 'n' } } }]
+  model.footnotes = { n: { id: 'n', text: body.runs.map(run => run.text).join(''), referenceRunId: 'ref', referenceBlockId: 'p',
+    content: { blocks: [body], runs: body.runs, paragraphs: [] } } }
+  const before = copy(model)
+  for (const targets of [documentContentControlPermissionTargets(model, { ...control, startOffset: 0, endOffset: 1 }),
+    documentNotePermissionTargets(model, 'footnote', 'n')]) {
+    const entities = targets.filter(target => target.scope === 'entity').map(target => target.id)
+    for (const id of ['image/a', 'shape/b', 'chart/c']) {
+      assert.ok(entities.includes(id))
+      assert.ok(entities.includes(getDocumentEntityPermissionObjectId('footnote:n', 'drawing', id)))
+    }
+  }
+  assert.deepEqual(model, before)
+})
+
+function linkedDrawingModel() {
+  const model = fixture(), host = { kind: 'story', sectionId: 'second', story: 'header' }
+  const source = { ...host, sectionId: 'first' }
+  model.metadata = { ...model.metadata, documentEditingBlockHost: host, documentEditingBlockSourceHost: source,
+    documentEditingSectionId: 'second', documentEditingPublicSectionId: 'second' }
+  const runs = drawingRuns()
+  model.blocks[0].runs = [...runs, modelUtils.createRun('A')]
+  const placement = index => ({ host: source, anchor: { paragraphId: 'p', runId: runs[index].id } })
+  model.shapes = [{ id: 'shape/b', placement: placement(1) }]
+  model.charts = [{ id: 'chart/c', placement: placement(2) }]
+  return model
+}
+
+function assertLinkedDrawingTargets(targets, id) {
+  for (const sectionId of ['first', 'second']) {
+    const targetId = getDocumentEntityPermissionObjectId(`${sectionId}:header`, 'drawing', id)
+    const deny = { id: 'deny', scope: 'entity', targetId, action: 'edit', userIds: [], effect: 'deny' }
+    assert.equal(resolveDocumentPermission([deny], { userId: 'editor', documentId: 'parent-order' }, 'edit', targets).allowed, false)
+  }
+}
+
+test('linked drawings keep source and displayed permission addresses during direct and reverse edits', () => {
+  const before = linkedDrawingModel(), after = copy(before)
+  for (const [id, targets] of [['image/a', permissionTargetsForImage], ['shape/b', documentShapePermissionTargets],
+    ['chart/c', documentChartPermissionTargets]]) assertLinkedDrawingTargets(targets(before, id), id)
+  after.shapes[0].name = 'renamed'
+  after.charts[0].title = 'revised'
+  after.blocks[0].runs[0].metadata.imageAtom.image.alt = 'changed'
+  for (const [left, right] of [[before, after], [after, before]]) {
+    const targets = documentShapeMutationPermissionTargets(left, right)
+    assertLinkedDrawingTargets(targets, 'shape/b')
+    assertLinkedDrawingTargets(targets, 'chart/c')
+    const changed = permissionTargetsForChangedBlocks(left, right)
+    assertLinkedDrawingTargets(changed, 'image/a')
+    assert.ok(!changed.some(target => target.id === 'chart/c' || target.id === 'shape/b'))
+  }
+  const adjacent = copy(before)
+  adjacent.blocks[0].runs[3].text = 'B'
+  assert.ok(!permissionTargetsForChangedBlocks(before, adjacent).some(target => ['image/a', 'shape/b', 'chart/c'].includes(target.id)))
+})
+
+test('active row permission targets include real objects and reject a mismatched placeholder', () => {
+  const model = linkedDrawingModel(), table = modelUtils.createTable(2, 1)
+  const paragraph = model.blocks[0]
+  table.rows[0].cells[0].blocks = [paragraph]
+  model.blocks = [{ ...modelUtils.createParagraph(), id: 'table', type: 'table', runs: [], metadata: { table } }]
+  const targets = row => permissionTargetsForTableRowRevision(model, { id: 'change', kind: 'insertion', tableId: 'table',
+    author: 'editor', rowId: table.rows[row].id })
+  for (const id of ['image/a', 'shape/b', 'chart/c']) assertLinkedDrawingTargets(targets(0), id)
+  assert.ok(!targets(1).some(target => target.id === 'chart/c'))
+  paragraph.runs[2].text = 'X'
+  assert.throws(() => targets(0), /占位/u)
 })

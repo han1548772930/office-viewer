@@ -413,6 +413,20 @@ fn visit_paragraphs(nodes: &mut [DocNode], visitor: &mut impl FnMut(&mut Paragra
     }
 }
 
+// The author model may store the picture identity only on the level. Duke also
+// requires it on the embedded picture. Do not synthesize a new ID, overwrite an
+// explicit value, or turn a null replacement into an inherited picture.
+fn complete_picture_ids(levels: &mut [Value]) {
+    for level in levels {
+        let Some(id) = level["pictureBulletId"].as_i64().filter(|id| *id >= 0) else {
+            continue;
+        };
+        if let Some(picture) = level.get_mut("pictureBullet").and_then(Value::as_object_mut) {
+            picture.entry("numPicBulletId").or_insert_with(|| json!(id));
+        }
+    }
+}
+
 fn prepare_definitions(current: &Value, mapping: &Value) -> Result<(Value, HashMap<i64, i64>), String> {
     let mut definitions = current.clone();
     if !definitions.is_object() { definitions = json!({ "abstracts": [], "instances": [] }); }
@@ -435,6 +449,9 @@ fn prepare_definitions(current: &Value, mapping: &Value) -> Result<(Value, HashM
         let mut base = object(&definition["abstract"]);
         if array(&base["levels"]).is_empty() { base["levels"] = definition["levels"].clone(); }
         if array(&base["levels"]).is_empty() || array(&base["levels"]).len() > 9 || array(&base["levels"]).iter().any(|level| !level["ilvl"].as_i64().is_some_and(|level| (0..=8).contains(&level))) { return Err("The mapping has invalid numbering levels.".into()); }
+        if let Some(levels) = base["levels"].as_array_mut() {
+            complete_picture_ids(levels);
+        }
         let signature = base.to_string();
         let abstract_id = if let Some(id) = abstract_ids.get(&signature) { *id } else {
             let id = next_abstract;
@@ -446,6 +463,9 @@ fn prepare_definitions(current: &Value, mapping: &Value) -> Result<(Value, HashM
             id
         };
         let mut instance = definition["instance"].clone();
+        if let Some(levels) = instance.get_mut("levelOverrides").and_then(Value::as_array_mut) {
+            complete_picture_ids(levels);
+        }
         if instance["sourceNumId"].is_null() { instance["sourceNumId"] = instance["numId"].clone(); }
         instance["numId"] = json!(instance_ids[&id]);
         instance["abstractNumId"] = json!(abstract_id);

@@ -273,7 +273,7 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     return true
   }
   return {
-    begin, move, end, cancel, stopInertia, layoutChanged,
+    begin, move, end, cancel, stopInertia, coast, layoutChanged,
     get pending() { return !!gesture },
     selectionChanged,
   }

@@ -29,12 +29,7 @@ const controls = useTimelineDateFilter({
     })
   },
 })
-const invalidInputs = ref<Set<string>>(new Set())
-function inputValidity(key: string, valid: boolean): void {
-  const next = new Set(invalidInputs.value); if (valid) next.delete(key); else next.add(key); invalidInputs.value = next
-}
-watch([() => controls.readSession.value, () => controls.draft.value.mode, () => props.open], () => { invalidInputs.value = new Set() })
-function apply(): void { if (!invalidInputs.value.size) void controls.apply() }
+function apply(): void { void controls.apply() }
 watch([() => props.open, () => props.studio, () => props.host, () => props.workbookId, () => props.sheetId, () => props.timelineId], (current, previous) => {
   if (current[0] || !previous || current.slice(1).some((value, index) => value !== previous[index + 1])) focusGeneration += 1
   returnFocus = undefined
@@ -73,16 +68,16 @@ function conditionOperator(value: unknown): void {
         <Alert v-else-if="!controls.boundsLoading.value && controls.bounds.value && !controls.hasDateBounds.value" title="来源没有可靠的日期边界；当前保留的筛选仍显示在上方。" type="info" show-icon />
         <FormItem label="时间线筛选方式" name="timeline-filter-mode" :html-for="`${controlId}-mode`"><Select :id="`${controlId}-mode`" :value="controls.draft.value.mode" :options="modes" aria-label="时间线筛选方式" :disabled="disabled" :get-popup-container="popupContainer" @update:value="controls.setMode" /></FormItem>
         <template v-if="controls.draft.value.mode === 'range'">
-          <TimelineDateInput :key="`${controls.readSession.value}:range-start`" :value="controls.draft.value.range.startDate" :date1904="date1904" label="开始日期（含）" aria-label="时间线开始日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setRange({ startDate: $event })" @validity="inputValidity('start', $event)" />
-          <TimelineDateInput :key="`${controls.readSession.value}:range-end`" :value="controls.draft.value.range.endDate" :date1904="date1904" label="结束日期（不含）" aria-label="时间线结束日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setRange({ endDate: $event })" @validity="inputValidity('end', $event)" />
+          <TimelineDateInput :key="`${controls.readSession.value}:range-start`" :value="controls.draft.value.range.startDate" :date1904="date1904" label="开始日期（含）" aria-label="时间线开始日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setRange({ startDate: $event })" @validity="controls.inputValidity('start', $event)" />
+          <TimelineDateInput :key="`${controls.readSession.value}:range-end`" :value="controls.draft.value.range.endDate" :date1904="date1904" label="结束日期（不含）" aria-label="时间线结束日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setRange({ endDate: $event })" @validity="controls.inputValidity('end', $event)" />
           <FormItem :label="null"><Checkbox :checked="controls.draft.value.range.useWholeDay ?? false" :disabled="disabled" @update:checked="controls.setRange({ useWholeDay: $event })">按整日比较</Checkbox></FormItem>
           <p class="timeline-filter-note">按整日比较时开始值向当天起点取整、结束值向上取整；结束值仍不包含。选择同一天须把结束值设到次日。</p>
           <Button html-type="button" size="small" :disabled="disabled || controls.boundsLoading.value || !controls.hasDateBounds.value" @click="controls.fillSourceDays">填入来源日期的整日范围</Button>
         </template>
         <template v-else-if="controls.draft.value.mode === 'condition'">
           <FormItem label="时间线日期条件" :html-for="`${controlId}-condition`"><Select :id="`${controlId}-condition`" :value="controls.draft.value.condition.operator" :options="TIMELINE_DATE_CONDITION_OPTIONS" aria-label="时间线日期条件" :disabled="disabled" :get-popup-container="popupContainer" @update:value="conditionOperator" /></FormItem>
-          <TimelineDateInput :key="`${controls.readSession.value}:condition-first`" :value="controls.draft.value.condition.first" :date1904="date1904" :label="timelinePanelConditionBetween(controls.draft.value.condition.operator) ? '开始日期（含）' : '比较日期'" aria-label="时间线条件日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setCondition({ first: $event })" @validity="inputValidity('first', $event)" />
-          <TimelineDateInput v-if="timelinePanelConditionBetween(controls.draft.value.condition.operator)" :key="`${controls.readSession.value}:condition-second`" :value="controls.draft.value.condition.second" :date1904="date1904" label="结束日期（含）" aria-label="时间线条件结束日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setCondition({ second: $event })" @validity="inputValidity('second', $event)" />
+          <TimelineDateInput :key="`${controls.readSession.value}:condition-first`" :value="controls.draft.value.condition.first" :date1904="date1904" :label="timelinePanelConditionBetween(controls.draft.value.condition.operator) ? '开始日期（含）' : '比较日期'" aria-label="时间线条件日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setCondition({ first: $event })" @validity="controls.inputValidity('first', $event)" />
+          <TimelineDateInput v-if="timelinePanelConditionBetween(controls.draft.value.condition.operator)" :key="`${controls.readSession.value}:condition-second`" :value="controls.draft.value.condition.second" :date1904="date1904" label="结束日期（含）" aria-label="时间线条件结束日期" :disabled="inputDisabled" :actions-disabled="disabled" :popup-container="popupContainer" @update:value="controls.setCondition({ second: $event })" @validity="controls.inputValidity('second', $event)" />
           <FormItem :label="null"><Checkbox :checked="controls.draft.value.condition.useWholeDay ?? false" :disabled="disabled" @update:checked="controls.setCondition({ useWholeDay: $event })">按整日比较</Checkbox></FormItem>
           <p class="timeline-filter-note">日期条件保留单值或双值比较；介于条件包含两端。</p>
         </template>
@@ -91,7 +86,7 @@ function conditionOperator(value: unknown): void {
         <div class="timeline-filter-actions">
           <Button html-type="button" :disabled="controls.busy.value || controls.composing.value" @click="controls.read">重新读取</Button><span />
           <Button html-type="button" :disabled="controls.composing.value" @click="controls.close">取消</Button>
-          <Button html-type="button" type="primary" aria-label="确定" :loading="controls.busy.value" :disabled="!controls.canApply.value || !!invalidInputs.size" @click="apply">确定</Button>
+          <Button html-type="button" type="primary" aria-label="确定" :loading="controls.busy.value" :disabled="!controls.canApply.value" @click="apply">确定</Button>
         </div>
       </Form>
     </div>

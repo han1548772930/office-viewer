@@ -25,7 +25,7 @@ impl RevisionAxisAction {
     pub(super) fn is_insert(self) -> bool {
         matches!(self, Self::InsertRow | Self::InsertCol)
     }
-    fn is_row(self) -> bool {
+    pub(super) fn is_row(self) -> bool {
         matches!(self, Self::InsertRow | Self::DeleteRow)
     }
 
@@ -86,8 +86,147 @@ impl RevisionAxisChange {
     }
 
     pub(super) fn contains_address(&self, value: &str) -> bool {
-        address(value)
-            .is_some_and(|(row, column)| (self.start..=self.end).contains(&self.index(row, column)))
+        self.current_interval.as_ref().is_some_and(|range| {
+            address(value).is_some_and(|(row, column)| {
+                (range.start..=range.end).contains(&self.index(row, column))
+            })
+        })
+    }
+
+    pub(super) fn independent_of_moves(&self, cuts: &[super::Cut], budget: &mut usize) -> bool {
+        if cuts.is_empty() { return true; }
+        let Some(current) = self.current_interval.as_ref() else { return false; };
+        let Some(left) = budget.checked_sub(cuts.len()) else { return false; };
+        *budget = left;
+        let band = if self.action.is_row() {
+            super::RevisionRange { start_row: current.start, end_row: current.end, start_col: 0, end_col: 16_383 }
+        } else {
+            super::RevisionRange { start_row: 0, end_row: 1_048_575, start_col: current.start, end_col: current.end }
+        };
+        !cuts.iter().any(|cut| cut.intersects(&band))
+    }
+
+    /// The deleted band travels as a gap. Its snapshots keep their offset in
+    /// that band, while the perpendicular coordinate follows later edits.
+    pub(super) fn project_snapshots(
+        &mut self,
+        later: &[Self],
+        context: &super::formulas::Context<'_>,
+        budget: &mut usize,
+    ) -> Option<()> {
+        let range = self.current_interval.as_ref()?;
+        let rows = self.action.is_row();
+        let limit = if rows { 1_048_576 } else { 16_384 };
+        let last_offset = self.end.checked_sub(self.start)?;
+        if range.start.checked_add(last_offset)? >= limit {
+            return None;
+        }
+        if self.removed_cells.is_empty() {
+            return Some(());
+        }
+        *budget = budget.checked_sub(later.len().checked_mul(self.removed_cells.len())?)?;
+        let restored = super::formulas::Context {
+            owner: context.owner, captions: context.captions, axes: context.axes,
+            cuts: context.cuts, unavailable: context.unavailable,
+            restored: Some((rows, self.start, last_offset + 1)),
+        };
+        let mut projected = Vec::with_capacity(self.removed_cells.len());
+        let lifted = if self.removed_cells.iter().any(|item| item.cell.formula.is_some()) {
+            super::formulas::restored_changes(self, later)?
+        } else {
+            Vec::new()
+        };
+        for cell in &self.removed_cells {
+            let formula = match cell.cell.formula.as_deref() {
+                Some(source) => Some(super::formulas::scoped(source, &lifted, Some(&restored), budget)?),
+                None => None,
+            };
+            let (axis, mut cross) = if rows { (cell.row, cell.column) } else { (cell.column, cell.row) };
+            let offset = axis.checked_sub(self.start)?;
+            if offset > last_offset {
+                return None;
+            }
+            let axis = range.start.checked_add(offset)?;
+            for change in later.iter().rev().filter(|change| change.action.is_row() != rows) {
+                if cross < change.start { continue; }
+                let count = change.end - change.start + 1;
+                if change.action.is_insert() {
+                    cross += count;
+                } else if cross > change.end {
+                    cross -= count;
+                } else {
+                    return None;
+                }
+                if cross >= if rows { 16_384 } else { 1_048_576 } { return None; }
+            }
+            let location = if rows { (axis, cross) } else { (cross, axis) };
+            projected.push((location, formula));
+        }
+        for (cell, ((row, column), formula)) in self.removed_cells.iter_mut().zip(projected) {
+            cell.cell.formula = formula;
+            cell.row = row;
+            cell.column = column;
+        }
+        Some(())
+    }
+
+    /// Rebase from the log-end gap, retaining the original reference for inverse XML.
+    /// In this pass two missing bands at one gap have no unambiguous ordering.
+    pub(super) fn project_returned_band(
+        &mut self,
+        changes: &[Self],
+        context: &super::formulas::Context<'_>,
+        budget: &mut usize,
+    ) -> Option<()> {
+        *budget = budget.checked_sub(changes.len())?;
+        let gap = self.current_interval.as_ref()?.start;
+        let length = self.end.checked_sub(self.start)?;
+        let limit = if self.action.is_row() { 1_048_576 } else { 16_384 };
+        let mut band = self.without_cells();
+        band.start = gap;
+        band.end = gap.checked_add(length)?;
+        let mut live = band.without_cells();
+        for change in changes.iter().rev() {
+            if change.action.is_row() != self.action.is_row() {
+                continue;
+            }
+            if !self.action.is_insert() && change.action.is_insert() && change.start == live.start {
+                return None;
+            }
+            let interval = migrate_interval(&live, [change])?;
+            live.start = interval.start;
+            live.end = live.start.checked_add(length)?;
+            if live.end >= limit {
+                return None;
+            }
+        }
+        band.current_interval = Some(RevisionAxisInterval {
+            start: live.start,
+            end: if live.action.is_insert() { live.end } else { live.start },
+        });
+        // Snapshot coordinates and formulas have already followed the source log.
+        // Reuse its projection rules for the ordered pending compensations only.
+        std::mem::swap(&mut band.removed_cells, &mut self.removed_cells);
+        let projected = band.project_snapshots(changes, context, budget);
+        std::mem::swap(&mut band.removed_cells, &mut self.removed_cells);
+        projected?;
+        self.current_interval = band.current_interval;
+        Some(())
+    }
+
+    pub(super) fn inverse_reference(&self, original: &str) -> Option<String> {
+        let current = self.current_interval.as_ref()?;
+        if current.start == self.start { return Some(original.to_owned()); }
+        let rewrite = |point: &str| {
+            let (row, col) = address(point)?;
+            let index = current.start + self.index(row, col).checked_sub(self.start)?;
+            if self.action.is_row() { cell_address(index, col) } else { cell_address(row, index) }
+        };
+        if let Some((first, last)) = original.split_once(':') {
+            Some(format!("{}:{}", rewrite(first)?, rewrite(last)?))
+        } else {
+            rewrite(original)
+        }
     }
 }
 
@@ -181,13 +320,8 @@ fn read_deleted_cells(
             return None;
         }
         let before = revision_cell(Some(old), strings)?;
-        // The inverse restores the original coordinates on this worksheet.
-        // Qualified and structured references need log-wide identity tracking.
-        if before.formula.as_ref().is_some_and(|formula| {
-            !formula_references::sheet_qualifiers(formula).is_empty() || formula.contains('[')
-        }) {
-            return None;
-        }
+        // Validate reference syntax with the full log in project_snapshots;
+        // quoted labels such as "[Q1]" are legal even inside deleted rows.
         cells.push(RevisionRestoredCell {
             row,
             column,
@@ -278,6 +412,11 @@ pub(super) fn migrate<'a>(
             return None;
         }
     }
+    cell_address(row, column)
+}
+
+pub(super) fn cell_address(row: u32, mut column: u32) -> Option<String> {
+    if row >= 1_048_576 || column >= 16_384 { return None; }
     let mut buffer = [0; 3];
     let mut index = buffer.len();
     column += 1;

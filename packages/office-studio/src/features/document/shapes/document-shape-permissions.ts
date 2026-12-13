@@ -1,26 +1,19 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { drawingDescendants, drawingRefKey, indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
-import { documentImageEntries } from '../images/document-image-model'
-import { documentStoredBlockHosts } from '../model/document-block-host'
-import { permissionTargetsForBlock, type DocumentPermissionTarget } from '../permissions/document-permissions'
-import {documentChartPermissionTargets} from '../charts/document-chart-model'
+import { permissionTargetsForAnchoredDrawing, permissionTargetsForImage, type DocumentPermissionTarget } from '../permissions/document-permissions'
+import { documentChartPermissionTargets } from '../charts/document-chart-model'
 
 const unique = (targets: readonly DocumentPermissionTarget[]) => [...new Map(targets.map(target => [`${target.scope}:${target.id}`, target])).values()]
 export function documentShapePermissionTargets(model: DocumentModel, shapeId: string): DocumentPermissionTarget[] {
-  const shape = model.shapes?.find(shape => shape.id === shapeId)
-  return unique([{ scope: 'entity', id: shapeId }, ...(shape ? permissionTargetsForBlock(model, shape.placement.anchor.paragraphId) : [])])
+  const placement = model.shapes?.find(shape => shape.id === shapeId)?.placement
+  return permissionTargetsForAnchoredDrawing(model, shapeId, placement?.anchor.paragraphId, placement?.host)
 }
 function drawingTargets(model: DocumentModel, ref: DocumentDrawingRef): DocumentPermissionTarget[] {
   if (ref.kind === 'shape') return documentShapePermissionTargets(model, ref.id)
-  if(ref.kind==='chart')return documentChartPermissionTargets(model,ref.id)
-  const targets: DocumentPermissionTarget[] = [{ scope: 'entity', id: ref.id }]
-  if (ref.kind === 'image') {
-    const entry = documentImageEntries(model).find(entry => entry.imageId === ref.id)
-      ?? documentStoredBlockHosts(model).flatMap(owner => documentImageEntries({ blocks: owner.blocks })).find(entry => entry.imageId === ref.id)
-    if (entry) targets.push(...permissionTargetsForBlock(model, entry.block.id))
-  }
-  return targets
+  if (ref.kind === 'chart') return documentChartPermissionTargets(model, ref.id)
+  const targets = ref.kind === 'image' ? permissionTargetsForImage(model, ref.id) : []
+  return targets.length ? targets : [{ scope: 'entity', id: ref.id }]
 }
 /** Paint/text/relations are author changes even if no ordinary paragraph text
  * changed. Group changes include their former and current actual descendants. */

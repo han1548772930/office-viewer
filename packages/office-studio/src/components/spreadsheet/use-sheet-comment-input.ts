@@ -1,13 +1,16 @@
 import { computed, nextTick, ref } from 'vue'
+import { useSheetMenuComposition } from './use-sheet-menu-composition'
 
 /** Ant owns the input. Only selection, composition and focus need its underlying textarea. */
 export function useSheetCommentInput(writable: () => boolean) {
   const field = ref<HTMLElement>()
-  const session = ref(0), composing = ref(false), submitting = ref(false)
-  const busy = computed(() => composing.value || submitting.value)
+  const input = useSheetMenuComposition()
+  const session = ref(0), submitting = ref(false)
+  const busy = computed(() => input.composing.value || submitting.value)
   function reset(): void {
     session.value++
-    composing.value = submitting.value = false
+    input.reset()
+    submitting.value = false
   }
   function focus(caret?: number): void {
     const current = session.value
@@ -28,10 +31,12 @@ export function useSheetCommentInput(writable: () => boolean) {
     }
   }
   function composition(event: CompositionEvent): void {
-    if (field.value?.contains(event.target as Node)) composing.value = event.type === 'compositionstart'
+    if (!writable() || !field.value?.contains(event.target as Node)) return
+    if (event.type === 'compositionstart') input.start()
+    else input.end()
   }
   function keydown(event: KeyboardEvent): void {
-    if (composing.value || event.isComposing || event.keyCode === 229) event.stopPropagation()
+    if (input.blocked(event)) event.stopPropagation()
   }
   return { field, session, busy, reset, focus, submit, composition, keydown }
 }

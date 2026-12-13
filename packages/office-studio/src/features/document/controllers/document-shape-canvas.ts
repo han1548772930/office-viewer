@@ -7,6 +7,7 @@ import type { DocumentSelection } from '../model/document-model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
 import type { DocumentShapeCommand } from '../commands/document-shape-commands'
+import { documentDrawingEditInstance } from '../layout/document-drawing-affinity'
 import type { DocumentLayoutShape } from '../layout/document-shape-layout'
 import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
 import { sheetShapeCanvasPath } from '../../sheet-shapes/sheet-shape-geometry'
@@ -18,9 +19,7 @@ export interface DocumentShapeInstancePreference { page: number; key?: string }
 export function documentShapeProjectionForInstance(shapes: readonly DocumentLayoutShape[], id: string,
   host?: DocumentAuxiliaryBlockHost, preferred?: DocumentShapeInstancePreference): DocumentLayoutShape | undefined {
   const candidates = shapes.filter(item => item.shape.id === id && sameDocumentBlockHost(item.host, host))
-  if (!preferred) return candidates[0]
-  return candidates.find(item => item.page === preferred.page && item.key === preferred.key)
-    ?? candidates.find(item => item.page === preferred.page) ?? candidates[0]
+  return preferred ? documentDrawingEditInstance(candidates, preferred) : candidates[0]
 }
 export interface DocumentShapeCanvasTarget { instance?: DocumentShapeInstancePreference; source: DocumentModel; shapeId: string; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
 export interface DocumentShapeCanvasCommandRequest { target: DocumentShapeCanvasTarget; command: DocumentShapeCommand }

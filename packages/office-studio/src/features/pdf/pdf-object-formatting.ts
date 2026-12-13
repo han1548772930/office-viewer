@@ -1,3 +1,4 @@
+import { mergePdfTableCellStyle } from './pdf-table-theme.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
 import { normalizePdfWordArt } from './pdf-word-art.ts'
 import { pdfTextRecordStyleAt, validatePdfTextRecordSelection } from './pdf-structured-records.ts'
@@ -53,7 +54,7 @@ export function pdfObjectFormatting(object: PdfContentObject, selection: PdfObje
         fill: layout.fill ?? undefined, fontColor: layout.textColor } }
     }
     const native = layout.textRuns?.[0]
-    const local = { ...body.defaultCellStyle, ...cell.style }
+    const local = mergePdfTableCellStyle(body.defaultCellStyle, cell.style ?? {})
     return { group, patch: {}, listStyle: cell.list ?? null, cellStyle: { ...cell.style, fill: layout.fill ?? undefined, fontColor: layout.textColor,
       fontFamily: local.fontFamily ?? fontName, fontSize: local.fontSize ?? fontSize,
       horizontalScale: native?.horizontalScale ?? local.horizontalScale ?? horizontalScale,

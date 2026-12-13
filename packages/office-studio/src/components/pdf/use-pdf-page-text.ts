@@ -131,7 +131,13 @@ export function usePdfPageText(options: {
   }
 
   return {
-    ready: computed(() => !!layer.value?.spans.length && current(layer.value)),
+    ready: computed(() => {
+      // Completion updates the same owner in place. A computed returning that
+      // owner alone cannot notify dependents when its identity is unchanged.
+      void layerVersion.value
+      const active = layer.value
+      return !!active?.spans.length && current(active)
+    }),
     readyOnPage(pageId: string): boolean {
       void layerVersion.value
       const owner = layers.get(pageId)

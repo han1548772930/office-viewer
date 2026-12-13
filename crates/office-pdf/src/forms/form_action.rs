@@ -45,6 +45,15 @@ pub struct PdfNativeFormAction {
     pub flags: u32,
     pub selectors: Option<Vec<PdfSubmissionSelector>>,
     pub diagnostic: Option<PdfFormActionProblem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reset_steps: Vec<PdfResetStep>,
+}
+
+#[derive(Debug, Serialize)]
+#[non_exhaustive]
+pub struct PdfResetStep {
+    pub flags: u32,
+    pub selectors: Option<Vec<PdfSubmissionSelector>>,
 }
 
 /// The native /Fields array can refer to field nodes or fully-qualified names.
@@ -84,6 +93,10 @@ pub struct PdfNativeSubmissionField {
     pub no_export: bool,
     pub file_select: bool,
     pub value: PdfFormValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_reset_value: Option<PdfFormValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_reset_button_pages: Vec<usize>,
     pub button_exports: Vec<PdfSubmissionButtonExport>,
     pub selected_export_value: Option<String>,
 }
@@ -165,11 +178,83 @@ fn selectors(
     Ok(Some(result))
 }
 
+// ISO 32000-1 12.6.2 and 12.7.5.3. Only reset-only trees are idempotent
+// local changes. Do not activate a prefix of a mixed or cyclic action tree.
+fn reset_steps(
+    document: &Document,
+    tree: &FieldTree,
+    source: &Dictionary,
+    root_selectors: usize,
+    remaining: &mut usize,
+) -> Result<Vec<PdfResetStep>, PdfFormActionProblem> {
+    const MAX_STEPS: usize = 64;
+    let invalid = PdfFormActionProblem::ActionChain;
+    let mut result = Vec::new();
+    let mut selectors_left = MAX_SELECTORS - root_selectors;
+    // Track the active DFS path only. A shared action in two branches is valid.
+    let mut ancestors: Vec<&Dictionary> = Vec::new();
+    let mut pending = vec![(source, 0)];
+    while let Some((node, depth)) = pending.pop() {
+        ancestors.truncate(depth);
+        if ancestors.iter().any(|&parent| std::ptr::eq(parent, node)) {
+            return Err(invalid);
+        }
+        ancestors.push(node);
+        if depth != 0 {
+            let kind = node.get_deref(b"S", document).and_then(Object::as_name);
+            if kind.ok() != Some(b"ResetForm".as_slice()) {
+                return Err(invalid);
+            }
+            let flags = if node.has(b"Flags") {
+                node.get_deref(b"Flags", document)
+                    .and_then(Object::as_i64)
+                    .map_err(|_| invalid)?
+            } else {
+                0
+            };
+            if !matches!(flags, 0 | 1) {
+                return Err(invalid);
+            }
+            let selection = selectors(document, tree, node)?;
+            selectors_left = selectors_left
+                .checked_sub(selection.as_ref().map_or(0, Vec::len))
+                .ok_or(invalid)?;
+            result.push(PdfResetStep { flags: flags as u32, selectors: selection });
+        }
+        if !node.has(b"Next") {
+            continue;
+        }
+        let next = node.get_deref(b"Next", document).map_err(|_| invalid)?;
+        let children = match next {
+            Object::Array(array) => array.as_slice(),
+            Object::Dictionary(_) => std::slice::from_ref(next),
+            _ => return Err(invalid),
+        };
+        if children.is_empty() || children.len() > MAX_STEPS - result.len() - pending.len() {
+            return Err(invalid);
+        }
+        *remaining = remaining.checked_sub(children.len()).ok_or(invalid)?;
+        for child in children.iter().rev() {
+            let (_, child) = document.dereference(child).map_err(|_| invalid)?;
+            let child = child.as_dict().map_err(|_| invalid)?;
+            pending.push((child, depth + 1));
+        }
+    }
+    Ok(result)
+}
+
+fn selection_bytes(entries: Option<&[PdfSubmissionSelector]>) -> usize {
+    entries.unwrap_or_default().iter().map(|entry| match entry {
+        PdfSubmissionSelector::Field(value) | PdfSubmissionSelector::Name(value) => value.len() + 24,
+    }).sum()
+}
+
 fn describe_action(
     document: &Document,
     tree: &FieldTree,
     source: Option<&Dictionary>,
     action: &mut PdfNativeFormAction,
+    remaining: &mut usize,
 ) {
     let Some(source) = source else {
         action.diagnostic = Some(PdfFormActionProblem::InvalidAction);
@@ -207,7 +292,15 @@ fn describe_action(
         Err(problem) => action.diagnostic = Some(problem),
     }
     if source.has(b"Next") {
-        action.diagnostic = Some(PdfFormActionProblem::ActionChain);
+        if action.action_type != "ResetForm" || action.diagnostic.is_some() || action.flags > 1 {
+            action.diagnostic = Some(PdfFormActionProblem::ActionChain);
+            return;
+        }
+        let count = action.selectors.as_ref().map_or(0, Vec::len);
+        match reset_steps(document, tree, source, count, remaining) {
+            Ok(steps) => action.reset_steps = steps,
+            Err(problem) => action.diagnostic = Some(problem),
+        }
     }
 }
 
@@ -283,6 +376,7 @@ fn inspect_actions(
     (
         Vec<PdfNativeFormAction>,
         BTreeMap<ObjectId, BTreeSet<usize>>,
+        BTreeMap<ObjectId, Option<usize>>,
     ),
     PdfError,
 > {
@@ -293,9 +387,11 @@ fn inspect_actions(
         .map(|(index, &page)| (page, index))
         .collect();
     let mut memberships = BTreeMap::<ObjectId, BTreeSet<usize>>::new();
+    let mut widget_pages = BTreeMap::new();
     let mut actions = Vec::new();
     let mut seen = BTreeSet::new();
     let mut slots = MAX_PAGE_ANNOTATIONS;
+    let mut remaining_steps = MAX_ACTIONS;
     for (source_index, &page) in pages.iter().enumerate() {
         let Some(annotations) = form::array(document, document.get_dictionary(page)?, b"Annots")
         else {
@@ -311,6 +407,9 @@ fn inspect_actions(
                 continue;
             };
             memberships.entry(owner).or_default().insert(source_index);
+            widget_pages.entry(id).and_modify(|page| {
+                if *page != Some(source_index) { *page = None; }
+            }).or_insert(Some(source_index));
             let widget_flags = form::widget_flags(document, widget);
             if !form::visible_widget(widget_flags) || !seen.insert(id) {
                 continue;
@@ -345,8 +444,9 @@ fn inspect_actions(
                     flags: 0,
                     selectors: None,
                     diagnostic: None,
+                    reset_steps: Vec::new(),
                 };
-                describe_action(document, tree, source, &mut action);
+                describe_action(document, tree, source, &mut action, &mut remaining_steps);
                 if action.action_type == "SubmitForm" && action.flags & 0x14 == 0x14 {
                     let mapping = document.get_dictionary(owner)?.get_deref(b"TM", document).ok()
                         .map(|value| form::text(value, MAX_NAME_BYTES)).transpose()?;
@@ -363,15 +463,10 @@ fn inspect_actions(
                         action.diagnostic = Some(PdfFormActionProblem::ReadOnly);
                     }
                 }
-                let selector_cost = action.selectors.as_ref().map_or(0, |entries| {
-                    entries
-                        .iter()
-                        .map(|entry| match entry {
-                            PdfSubmissionSelector::Field(value)
-                            | PdfSubmissionSelector::Name(value) => value.len() + 24,
-                        })
-                        .sum()
-                });
+                let selector_cost = selection_bytes(action.selectors.as_deref())
+                    + action.reset_steps.iter().map(|step| {
+                        32 + selection_bytes(step.selectors.as_deref())
+                    }).sum::<usize>();
                 form::charge(
                     budget,
                     128 + action.id.len()
@@ -397,7 +492,7 @@ fn inspect_actions(
             memberships.entry(owner).or_default().insert(*index);
         }
     }
-    Ok((actions, memberships))
+    Ok((actions, memberships, widget_pages))
 }
 
 fn button_exports(
@@ -480,7 +575,7 @@ pub(super) fn inspect(
     cached: &mut BTreeMap<ObjectId, Option<FieldData>>,
 ) -> Result<PdfNativeFormSubmission, PdfError> {
     let mut budget = MAX_BYTES;
-    let (actions, mut memberships) = inspect_actions(document, pages, tree, &mut budget)?;
+    let (actions, mut memberships, widget_pages) = inspect_actions(document, pages, tree, &mut budget)?;
     if !actions
         .iter()
         .any(|action| matches!(action.action_type.as_str(), "SubmitForm" | "ResetForm") && action.diagnostic.is_none())
@@ -499,6 +594,7 @@ pub(super) fn inspect(
         })
         .collect();
     let mut fields = Vec::new();
+    let supports_reset = actions.iter().any(|action| action.action_type == "ResetForm" && action.diagnostic.is_none());
     let mut exports_left = form::MAX_WIDGETS;
     for &id in &tree.order {
         if tree
@@ -521,7 +617,7 @@ pub(super) fn inspect(
         if field.name.is_empty() {
             continue;
         }
-        let source_indices: Vec<_> = memberships
+        let mut source_indices: Vec<_> = memberships
             .remove(&id)
             .unwrap_or_default()
             .into_iter()
@@ -543,7 +639,26 @@ pub(super) fn inspect(
         )?;
         let (button_exports, selected_export_value) =
             button_exports(document, tree, id, field, &mut budget, &mut exports_left)?;
+        // Only /Annots binds a widget to an editable page in the native
+        // writer. /P alone is sufficient for submission, never for reset.
+        let mut hidden_reset_button_pages = Vec::new();
+        let hidden_reset_value = if supports_reset && !source_indices.is_empty() {
+            tree.widgets.get(&id).and_then(|widgets| {
+                let (value, buttons) = form::hidden_reset_value(document, widgets, field)?;
+                let owners = widgets.iter().map(|id| widget_pages.get(id).copied().flatten())
+                    .collect::<Option<BTreeSet<_>>>()?;
+                source_indices = owners.into_iter().collect();
+                hidden_reset_button_pages = buttons.iter().filter_map(|id| widget_pages[id])
+                    .collect::<BTreeSet<_>>().into_iter().collect();
+                Some(value)
+            })
+        } else { None };
+        if let Some(value) = &hidden_reset_value {
+            form::charge(&mut budget, 32 + value.text_bytes() + hidden_reset_button_pages.len() * 8)?;
+        }
         fields.push(PdfNativeSubmissionField {
+            hidden_reset_value,
+            hidden_reset_button_pages,
             field_id: form::field_name(id),
             name: field.name.clone(),
             mapping_name: field.mapping_name.clone(),

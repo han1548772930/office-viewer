@@ -72,6 +72,7 @@ export interface DocumentTextLayoutDisplay {
   /** Authored native default stop in layout pixels, or the fixed source fallback. */
   tocDefaultTabStop?: number
   tabCharacterGrid?: number
+  sectionTabGrids?: ReadonlyMap<string, number | undefined>
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
   charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
@@ -150,12 +151,14 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
   /** Display only. Relative coordinates follow page and column translations. */
-  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number }
+  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number; following?: readonly { glyph: LayoutGlyph; baseline: number }[] }
   listMarkerTarget?: TextTarget
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }
 export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Only the first band of a leading note divider owns its paragraph label. */
+  noteBodyLabel?: LayoutImage['noteBodyLabel']
   page: number; blockId?: string; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean
   vertical?: true
   paragraphBorderSide?: 'top' | 'left' | 'bottom' | 'right' | 'between'
@@ -189,6 +192,8 @@ export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocat
 /** Real positions on either side of an authored break, published by the same
  * pagination pass. These cursors are transient and never enter author data. */
 export interface LayoutSourceBreak extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Relative to the before cursor. The after cursor never repeats this label. */
+  noteBodyLabel?: LayoutImage['noteBodyLabel']
   blockId: string; kind: 'pageBreak' | 'columnBreak' | 'sectionBreak'; side: 'before' | 'after'; page: number
   transition: 'none' | 'column' | 'page'
   /** A next-page section reuses this immediately preceding explicit boundary. */

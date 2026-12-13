@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../features/sheet-workbench/sheet-worksheet-visibility.ts'
 import { computed, onScopeDispose, ref, shallowRef, triggerRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindWorkbookCommandGuard, workbookCommandGuard } from '../../api/workbook-command-guards.ts'
@@ -90,7 +91,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   const canOpenPivotTableSelector = computed(() => {
     if (running.value || open.value || options.blocked(SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange)) return false
     const context = source(), sheet = context?.workbook.sheets.find(item => item.id === options.sheetId())
-    return !!context && !!sheet && !sheet.chartSheet && !context.studio.isReadOnly && canViewWorksheetProtection(sheet, context.studio.currentUserId)
+    return !!context && !!sheet && isVisibleSheetGrid(sheet) && !context.studio.isReadOnly && canViewWorksheetProtection(sheet, context.studio.currentUserId)
       && canEditWorksheetProtection(sheet, context.studio.currentUserId)
       && !context.studio.getCommandDisabledReasons(SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange, context.unitId).length
   })
@@ -234,7 +235,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   function displayPickSheet(sheetId: string): boolean {
     const pick = picking.value
     if (!pick || rangeDialog.value?.composing || !open.value || publishing.value || !pick.session.current()) return false
-    const sheet = pick.session.request.source.sheets.find(item => item.id === sheetId && item.visible !== false && !item.chartSheet)
+    const sheet = pick.session.request.source.sheets.find(item => item.id === sheetId && isVisibleSheetGrid(item))
     if (!sheet || !canViewWorksheetProtection(sheet, pick.session.request.userId)) return false
     const previous = pick.sheetId, dialogDraft = rangeDialog.value
     const pinned = dialogDraft && qualifiedPivotPick(pick.session.request.source, previous, dialogDraft.text, pick.field, pick.session.request.userId)

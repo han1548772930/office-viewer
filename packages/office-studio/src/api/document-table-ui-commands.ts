@@ -4,8 +4,10 @@ import type { OfficeStudio } from './office-studio.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableColumnTypeConfig } from '../features/document/model/document-model.ts'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
-import { cloneDocumentInputSession, sameDocumentInputLocation, type DocumentInputSession } from '../features/document/model/document-input-session.ts'
+import { cloneDocumentInputSession, sameDocumentInputLocation, sameDocumentNoteTableFocus, type DocumentInputSession } from '../features/document/model/document-input-session.ts'
 import { documentModelForBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
+import { documentNoteTablePropertiesMatch } from '../features/document/controllers/document-note-canvas.ts'
+import { resolveDocumentNoteTableFocus } from '../features/document/controllers/document-note-navigation.ts'
 import { documentTableSelection } from '../features/document/commands/table-commands.ts'
 import { assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
   type DocumentTableCellRange } from '../features/document/model/document-table-grid.ts'
@@ -193,14 +195,22 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   const change = positioning ? documentTableViewportChange(id, input) : undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
-  const host = positioning || Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
+  const note = !positioning && session && !session.valid ? session.noteTable : undefined
+  const host = positioning || Object.hasOwn(input, 'host') ? input.host
+    : note ? note.host : session?.location.kind === 'body' ? session.location.host : undefined
+  const currentNote = () => {
+    if (!note || !sameDocumentBlockHost(note.host, host) || session?.modelRevision !== revision) return false
+    const resolved = resolveDocumentNoteTableFocus(source, note, { documentId: unitId, userId, oformRoles: api.getDocumentFormRoles(unitId) })
+    return sameDocumentNoteTableFocus(note, resolved)
+  }
   const scoped = host ? documentModelForBlockHost(source, host) : source
   const owner = editors.get(api)?.get(unitId), signature = workbookCommandParamsSignature(raw), activeId = api.activeDocumentId, activeKind = api.editor.state.activeKind
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision
     || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration
     || input.expectedUserId !== undefined && input.expectedUserId !== userId
-    || input.inputGeneration !== undefined && (!session?.valid || session.generation !== input.inputGeneration || session.modelRevision !== revision
-      || session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host))) {
+    || note && !currentNote()
+    || input.inputGeneration !== undefined && (session?.generation !== input.inputGeneration || session.modelRevision !== revision
+      || !note && (!session.valid || session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host)))) {
     throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
   }
   return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, viewport, change, assertCurrent() {
@@ -210,6 +220,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
       || api.currentUserId !== userId || api.editor.history.units[unitId] !== history
       || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration || (positioning ? viewports.get(api)?.get(unitId) !== viewport : editors.get(api)?.get(unitId) !== owner)
       || api.activeDocumentId !== activeId || api.editor.state.activeKind !== activeKind || workbookCommandParamsSignature(raw) !== signature
+      || note && (!sameDocumentNoteTableFocus(note, latest?.noteTable) || !currentNote())
       || (!session ? !!latest : !latest || session.valid !== latest.valid || session.generation !== latest.generation
         || session.modelRevision !== latest.modelRevision || !sameDocumentInputLocation(session.location, latest.location))) {
       throw new RangeError('表格界面命令的文档、参数、用户、历史、选区或界面宿主已改变。')
@@ -242,11 +253,18 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
     if (!target.owner) return false
     const selection = session?.valid && session.modelRevision === target.revision && session.location.kind === 'body'
       && sameDocumentBlockHost(session.location.host, host) ? session.location.selection : undefined
+    if (session && !session.valid && session.noteTable && !documentNoteTablePropertiesMatch(session.noteTable.tableSelection, input)) return false
     const request: DocumentTableUiRequest = { kind: id === DOCUMENT_TABLE_UI_COMMANDS.properties ? 'properties' : 'toggle-toolbar',
       unitId, source, revision: target.revision, historyGeneration: target.historyGeneration, userId: target.userId,
-      host: host && cloneModel(host), selection: selection && cloneModel(selection), inputSession: session && cloneDocumentInputSession(session),
+      host: host && cloneModel(host), ...(selection && { selection: cloneModel(selection) }), inputSession: session && cloneDocumentInputSession(session),
       assertCurrent: target.assertCurrent }
     if (id === DOCUMENT_TABLE_UI_COMMANDS.properties) {
+      if (session && !session.valid && session.noteTable) {
+        const view = session.noteTable.tableSelection
+        target.assertCurrent()
+        return target.owner({ ...request, tableId: view.tableId, range: cloneModel(view.range),
+          propertiesKind: input.kind ?? 'table', columnType: input.type })
+      }
       const properties = resolveDocumentTableUiProperties(scoped, selection, input)
       if (!properties) return false
       Object.assign(request, properties)

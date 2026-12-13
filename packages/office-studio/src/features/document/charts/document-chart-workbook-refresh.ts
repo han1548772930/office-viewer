@@ -255,31 +255,61 @@ function chartPartKey(target: string, owner?: string): string | undefined {
   return canonical && canonical.length <= 1024 ? canonical.toLowerCase() : undefined
 }
 
-function workbookBindingMatches(source: Record<string, unknown>, parts: unknown[], key: string): boolean {
-  const id = source.embeddedWorkbookRelationshipId
-  if (id === undefined) return true // pre-binding snapshots retain part-name lookup
-  if (typeof id !== 'string' || !id.trim() || id.length > 4096 || typeof source.chartPartName !== 'string') return false
-  const owner = chartPartKey(source.chartPartName)
-  if (!owner) return false
-  let relationships: unknown[] | undefined
-  for (const item of parts) {
-    const part = record(item)
-    if (typeof part?.partName !== 'string' || chartPartKey(part.partName) !== owner) continue
-    if (relationships || part.contentType !== 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'
-      || !Array.isArray(part.relationships)) return false
-    relationships = part.relationships
-  }
+const chartContentType = 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'
+
+function nativeRelationship(kind: unknown, role: 'chart' | 'package'): boolean {
+  return kind === `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${role}`
+    || kind === `http://purl.oclc.org/ooxml/officeDocument/relationships/${role}`
+}
+
+// A graph without a saved relationship ID still has to describe exactly one
+// matching internal edge. Only the native reader can select between aliases.
+function hasBinding(relationships: unknown[], owner: string, role: 'chart' | 'package', key: string, id?: string): boolean {
+  const ids = new Set<string>()
   let found = false
-  for (const item of relationships ?? []) {
+  for (const item of relationships) {
     const binding = record(item)
-    if (binding?.id !== id) continue
-    if (found || binding.external !== false || typeof binding.target !== 'string'
-      || binding.kind !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package'
-        && binding.kind !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/package'
-      || chartPartKey(binding.target, owner) !== key) return false
+    if (!binding || typeof binding.id !== 'string' || !binding.id.trim() || binding.id.length > 4096
+      || ids.has(binding.id)) return false
+    ids.add(binding.id)
+    if (id !== undefined && binding.id !== id) continue
+    if (binding.external !== false || !nativeRelationship(binding.kind, role) || typeof binding.target !== 'string'
+      || chartPartKey(binding.target, owner) !== key) continue
+    if (found) return false
     found = true
   }
   return found
+}
+
+function workbookBindingMatches(source: Record<string, unknown>, packet: Record<string, unknown>, parts: unknown[], key: string): boolean {
+  const id = source.embeddedWorkbookRelationshipId
+  const hasOwner = packet.ownerPart !== undefined || packet.relationships !== undefined
+  if (source.chartPartName === undefined && id === undefined && !hasOwner) {
+    // Earliest attachment-only records cannot contain a competing chart graph.
+    return parts.every(item => {
+      const part = record(item)
+      return part && part.contentType !== chartContentType && part.relationships === undefined
+    })
+  }
+  if (typeof source.chartPartName !== 'string' || source.chartPartName.startsWith('/')
+    || id !== undefined && typeof id !== 'string') return false
+  const owner = chartPartKey(source.chartPartName)
+  if (!owner) return false
+  if (hasOwner) {
+    if (typeof packet.ownerPart !== 'string' || packet.ownerPart.startsWith('/') || !Array.isArray(packet.relationships)
+      || packet.relationships.length > 2048) return false
+    const parent = chartPartKey(packet.ownerPart)
+    if (!parent || !hasBinding(packet.relationships, parent, 'chart', owner)) return false
+  }
+  let relationships: unknown[] | undefined
+  for (const item of parts) {
+    const part = record(item)
+    if (typeof part?.partName !== 'string' || part.partName.startsWith('/')) return false
+    if (chartPartKey(part.partName) !== owner) continue
+    if (relationships || part.contentType !== chartContentType || !Array.isArray(part.relationships)) return false
+    relationships = part.relationships
+  }
+  return !!relationships && hasBinding(relationships, owner, 'package', key, id)
 }
 
 function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
@@ -294,7 +324,7 @@ function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
   if (!type || !canRefreshDocumentChartFromWorkbook(chart)) return
   let encoded: string | undefined
   const key = chartPartKey(path)
-  if (!key || !workbookBindingMatches(source, packet.parts, key)) return
+  if (!key || !workbookBindingMatches(source, packet, packet.parts, key)) return
   for (const entry of packet.parts) {
     const part = record(entry)
     if (typeof part?.partName !== 'string' || chartPartKey(part.partName) !== key) continue
@@ -305,21 +335,81 @@ function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
   if (!encoded || encoded.length % 4 || encoded.length > Math.ceil(maxWorkbookBytes / 3) * 4) return
   const size = encoded.length / 4 * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0)
   if (size > maxWorkbookBytes) return
-  return { name, size, encoded }
+  return { name, size, encoded, path, source, packet, parts: packet.parts as unknown[] }
 }
 
 export function canRefreshDocumentChartFromEmbeddedWorkbook(chart: DocumentDrawingChartDTO): boolean {
   return !!embeddedWorkbookSource(chart)
 }
 
-export async function loadDocumentChartEmbeddedWorkbookData(chart: DocumentDrawingChartDTO,
-  createParser: () => OfficeParserClient, region: string,
-  context: ChartComputePreparationContext & { unitId?: string; baseRevision?: number } = {}): Promise<DocumentChartData> {
-  assertChartPreparationCurrent(context)
-  const source = embeddedWorkbookSource(chart)
-  if (!source) throw new RangeError('没有可刷新的嵌入工作簿。')
+type SheetNames = ReadonlyMap<string, string>
+type WorkbookContext = ChartComputePreparationContext & { unitId?: string; baseRevision?: number; originalSheets?: SheetNames }
+// Facade callbacks retain the detached workbook. The grid replaces its model on
+// each command, so its editor also holds the opening identities explicitly.
+const openingSheets = new WeakMap<WorkbookModel, SheetNames>()
+export function documentChartSheetNames(model: WorkbookModel): SheetNames {
+  const names = new Map<string, string>(), seen = new Set<string>()
+  for (const sheet of model.sheets) {
+    if (!sheet.id || !sheet.name || names.has(sheet.id) || seen.has(sheet.name.toLowerCase())) {
+      throw new RangeError('嵌入工作簿的工作表标识或名称冲突。')
+    }
+    names.set(sheet.id, sheet.name)
+    seen.add(sheet.name.toLowerCase())
+  }
+  return names
+}
+
+function rebindSheetNames(chart: DocumentDrawingChartDTO, original: SheetNames | undefined,
+  workbook: WorkbookModel, source: Record<string, unknown>, fileName: string) {
+  const current = documentChartSheetNames(workbook)
+  const ids = new Map(Array.from(original ?? current, ([id, name]) => [name.toLowerCase(), id] as const))
+  const previous = record(source.embeddedWorkbookEdit)?.formulaRenames
+  const native = new Map<string, string>()
+  if (previous !== undefined) {
+    if (!Array.isArray(previous)) throw new RangeError('嵌入图表缺少原始公式。')
+    for (const input of previous) {
+      const entry = record(input)
+      if (typeof entry?.original !== 'string' || typeof entry.formula !== 'string') throw new RangeError('嵌入图表原始公式无效。')
+      native.set(entry.formula, entry.original)
+    }
+  }
+  const renamed = new Map<string, string>()
+  const references = chartReferences(chart).map(reference => {
+    const before = reference.formula
+    const formula = mapFormulaSheetQualifiers(before, qualifier => {
+      const raw = qualifier.sheetName
+      if (qualifier.threeDimensional) throw new RangeError('图表三维引用需要独立的工作表映射。')
+      if (workbookName(raw) === workbookName(fileName)) return raw
+      const external = qualifier.external ? /^\[([^\]]+)\](.+)$/u.exec(raw) : undefined
+      if (qualifier.external && (!external || workbookName(external[1]!) !== workbookName(fileName))) return raw
+      const sheet = external?.[2] ?? raw, id = ids.get(sheet.toLowerCase())
+      if (!id) return raw
+      const next = current.get(id)
+      if (!next) throw new RangeError('图表引用的工作表已删除，不能自动绑定同名工作表。')
+      if (!original || original.get(id) === next) return raw
+      return raw.slice(0, raw.length - sheet.length) + next
+    })
+    const owner = native.get(before) ?? before
+    if (owner !== formula) {
+      // Only standalone sheet-qualified references have an unambiguous native
+      // owner. Complex expressions remain protected until all operands map.
+      const from = readFormulaSheetQualifier(owner, 0), to = readFormulaSheetQualifier(formula, 0)
+      if (!from || !to || owner.slice(from.end) !== formula.slice(to.end) || formula.length > 32_768) {
+        throw new RangeError('图表公式包含无法独立重定位的工作表引用。')
+      }
+      if (from.sheetName === to.sheetName) return { ...reference, formula: owner }
+      renamed.set(owner, formula)
+    }
+    return { ...reference, formula }
+  })
+  const formulaRenames = Array.from(renamed, ([original, formula]) => ({ original, formula }))
+  return { references, formulaRenames }
+}
+type EmbeddedSource = NonNullable<ReturnType<typeof embeddedWorkbookSource>>
+
+function embeddedFile(source: EmbeddedSource, context: WorkbookContext) {
   const { name, size, encoded } = source
-  return loadDocumentChartWorkbookData(chart, { name, size, async arrayBuffer() {
+  return { name, size, async arrayBuffer() {
     assertChartPreparationCurrent(context)
     const step = 256 * 1024
     assertChartPreparationMemory(size + Math.min(step, encoded.length) * 4, context)
@@ -336,5 +426,98 @@ export async function loadDocumentChartEmbeddedWorkbookData(chart: DocumentDrawi
     if (offset !== size) throw new TypeError('嵌入工作簿长度无效。')
     assertChartPreparationCurrent(context)
     return bytes.buffer
-  } }, createParser, region, context)
+  } }
+}
+
+export async function loadDocumentChartEmbeddedWorkbookData(chart: DocumentDrawingChartDTO,
+  createParser: () => OfficeParserClient, region: string,
+  context: ChartComputePreparationContext & { unitId?: string; baseRevision?: number } = {}): Promise<DocumentChartData> {
+  assertChartPreparationCurrent(context)
+  const source = embeddedWorkbookSource(chart)
+  if (!source) throw new RangeError('没有可刷新的嵌入工作簿。')
+  return loadDocumentChartWorkbookData(chart, embeddedFile(source, context), createParser, region, context)
+}
+
+// An edit replaces one dependency. Read-only refresh also supports older
+// snapshots and macro-enabled workbooks for which that would be lossy.
+function editableSource(chart: DocumentDrawingChartDTO) {
+  const current = embeddedWorkbookSource(chart)
+  if (!current || !/\.xlsx$/iu.test(current.name)) return
+  const { packet, parts, source, path } = current
+  if (typeof source.embeddedWorkbookRelationshipId !== 'string' || typeof packet.ownerPart !== 'string'
+    || !Array.isArray(packet.relationships) || typeof source.nativeChartXml !== 'string' || !record(source.baseline)) return
+  let owners = 0
+  for (const item of [packet, ...parts]) {
+    const part = record(item), owner = item === packet ? packet.ownerPart : part?.partName
+    if (!part || typeof owner !== 'string' || part.relationships !== undefined && !Array.isArray(part.relationships)) return
+    if (part.partName === path && Array.isArray(part.relationships) && part.relationships.length) return
+    for (const input of (part.relationships ?? []) as unknown[]) {
+      const relation = record(input)
+      if (!relation || typeof relation.target !== 'string') return
+      if (relation.external === true) continue
+      const target = chartPartKey(relation.target, owner)
+      if (!target) return
+      if (target === chartPartKey(path)) owners++
+    }
+  }
+  return owners === 1 ? current : undefined
+}
+
+export function canEditDocumentChartEmbeddedWorkbook(chart: DocumentDrawingChartDTO): boolean {
+  return !!editableSource(chart)
+}
+
+export async function openDocumentChartEmbeddedWorkbook(chart: DocumentDrawingChartDTO,
+  createParser: () => OfficeParserClient, context: WorkbookContext = {}): Promise<WorkbookModel> {
+  assertChartPreparationCurrent(context)
+  const source = editableSource(chart)
+  if (!source) throw new RangeError('嵌入工作簿缺少独立的 XLSX 绑定。')
+  const parser = createParser()
+  try {
+    const parsed = await parser.parse(embeddedFile(source, context), { signal: context.signal, unitId: context.unitId,
+      baseRevision: context.baseRevision, isCurrent: () => {
+        try { assertChartPreparationCurrent(context); return true } catch { return false }
+      } })
+    assertChartPreparationCurrent(context)
+    if (parsed.kind !== 'workbook' || !parsed.model.sheets.length) throw new TypeError('嵌入图表数据不是可编辑工作簿。')
+    openingSheets.set(parsed.model, documentChartSheetNames(parsed.model))
+    return parsed.model
+  } finally { parser.dispose() }
+}
+
+/** Return one detached chart draft. The caller owns the single Docs transaction. */
+export async function applyDocumentChartEmbeddedWorkbook(chart: DocumentDrawingChartDTO, workbook: WorkbookModel,
+  createParser: () => OfficeParserClient, createWriter: () => import('../../../services/exportService').OfficeWriterClient,
+  region: string, context: WorkbookContext = {}): Promise<DocumentDrawingChartDTO> {
+  assertChartPreparationCurrent(context)
+  const current = editableSource(chart)
+  if (!current) throw new RangeError('嵌入工作簿绑定已变化。')
+  const { path, name, source, packet, parts } = current
+  const { references, formulaRenames } = rebindSheetNames(chart, context.originalSheets ?? openingSheets.get(workbook), workbook, source, name)
+  const rebound = { ...chart, metadata: { ...chart.metadata, officeDocumentChartSource: { ...source, dataReferences: references } } }
+  const writer = createWriter()
+  try {
+    const { bytes, warnings } = await writer.exportModel('workbook', workbook, { format: 'xlsx', signal: context.signal,
+      modelRevision: context.baseRevision, isCurrent: () => {
+        try { assertChartPreparationCurrent(context); return true } catch { return false }
+      } })
+    assertChartPreparationCurrent(context)
+    if (warnings.length) throw new Error(warnings[0]!.message)
+    if (!bytes.length || bytes.length > maxWorkbookBytes) throw new RangeError('嵌入工作簿超出写入预算。')
+    assertChartPreparationMemory(bytes.length * 8, context)
+    // Read back the actual export, including formula caches and number formats.
+    const data = await loadDocumentChartWorkbookData(rebound, { name, size: bytes.length,
+      async arrayBuffer() { return new Uint8Array(bytes).buffer } }, createParser, region, context)
+    const chunks: string[] = [], step = 3 * 8192
+    for (let start = 0; start < bytes.length; start += step) {
+      if (start && start % (step * 8) === 0) await yieldChartPreparation(context)
+      chunks.push(btoa(String.fromCharCode(...bytes.subarray(start, start + step))))
+    }
+    assertChartPreparationCurrent(context)
+    if (editableSource(chart)?.encoded !== current.encoded) throw new RangeError('嵌入工作簿版本已变化。')
+    const updated = parts.map(part => record(part)?.partName === path ? { ...record(part), dataBase64: chunks.join('') } : part)
+    return { ...chart, data, metadata: { ...chart.metadata, officeDocumentChartSource: { ...source,
+      dataReferences: references, package: { ...packet, parts: updated },
+      embeddedWorkbookEdit: { version: 1, partName: path, data, ...(formulaRenames.length ? { formulaRenames } : {}) } } } }
+  } finally { writer.dispose() }
 }

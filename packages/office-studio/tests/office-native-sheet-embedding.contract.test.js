@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
+import { bindSheetPrintEditor } from '../src/api/sheet-print-editors.ts'
 import { FOffice } from '../src/api/facade.ts'
 import { createBlankDocument, createBlankWorkbook } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
@@ -118,6 +119,102 @@ test('an editable XLSX attachment replaces its actual OPC bytes once and preserv
   assert.deepEqual(nativeBytes(), [originalBytes, originalBytes])
   studio.redo('workbook', unitId)
   assert.deepEqual(nativeBytes(), [savedBytes, originalBytes])
+})
+
+const previewFixtures = {
+  png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a30AAAAASUVORK5CYII=',
+  gif: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+  bmp: 'Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA==',
+}
+function previewReply({ context, input, mime }) {
+  const bytes = Uint8Array.from(Buffer.from(previewFixtures[mime.slice(6)], 'base64'))
+  const inputBytes = input.length, outputBytes = bytes.length
+  return { type: 'success', context, bytes, mime, metrics: { elapsedMs: 1,
+    boundary: { inputCopies: 1, inputBytes, outputCopies: 1, outputBytes, rustBufferClones: 0, controlDtoConversions: 2, jsonConversions: 0 },
+    transport: { inputBytes, outputBytes, inputTransfers: 1, outputTransfers: 1, structuredResultMessages: 0 } } }
+}
+for (const mode of ['success', 'stale', 'cancel']) test(`saving embedded workbook with PNG, GIF and BMP parts: ${mode}`, async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
+  t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
+  const before = Uint8Array.of(80, 75, 3, 4, 1), after = Uint8Array.of(80, 75, 3, 4, 2)
+  const carrier = editableOleWorkbook('editable', before), source = carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package
+  for (const ext of ['gif', 'bmp', 'png']) {
+    source.relationships.push({ id: `rId${ext}`, kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image', target: `../media/preview.${ext}`, external: false })
+    source.parts.push({ partName: `/xl/media/preview.${ext}`, contentType: `image/${ext}`, dataBase64: Buffer.from(ext).toString('base64'), relationships: [] })
+  }
+  const originalGif = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUQAOw=='
+  source.parts[1].dataBase64 = originalGif
+  const displayed = mode === 'stale' ? previewFixtures.gif : originalGif
+  carrier.shapeData.fill = { kind: 'picture', picture: { mode: 'stretch', resource: { id: 'ole-preview-1-7', name: 'preview',
+    mimeType: 'image/gif', source: 'data:image/gif;base64,' + displayed, byteLength: Buffer.from(displayed, 'base64').length, width: 1, height: 1 } } }
+  let captures = 0, writes = 0, terminated = 0
+  const requests = []
+  const studio = new OfficeStudio({ workbook: normalizeWorkbook(parent([carrier])), ole: { convertOffice: async (_, options) =>
+    ({ kind: 'workbook', model: { ...createBlankWorkbook(), id: options.unitId } }) },
+    auxiliaryWorkerFactory(request) {
+      requests.push(request.kind)
+      return new class extends EventTarget {
+        postMessage(packet, transfer) {
+          assert.deepEqual(transfer, [packet.input.buffer])
+          const data = previewReply(packet), deliver = this.onmessage
+          if (mode === 'stale' && packet.mime === 'image/bmp') data.context = { ...data.context, baseRevision: data.context.baseRevision + 1 }
+          if (mode === 'cancel') runtime.cancel(target)
+          queueMicrotask(() => deliver({ data }))
+        }
+        terminate() { terminated++ }
+      }()
+    }, writerFactory: () => ({
+      async exportModel(_kind, model, options) {
+        writes++
+        return { ...previewReply({ context: createWasmTaskControl('export', crypto.randomUUID(), model.id, options.modelRevision, options.budget), input: before, mime: 'image/png' }), bytes: after, warnings: [] }
+      }, dispose() {},
+    }) })
+  t.onTestFinished(() => studio.dispose())
+  const unitId = studio.activeWorkbookId, target = { unitId, carrierId: 'editable' }, runtime = officeOleFor(studio)
+  const current = () => {
+    const model = cloneModel(studio.getWorkbookModel(unitId))
+    restoreOfficeOleNativeBytes(model, readOfficeOleResource(model))
+    return model.sheets[0].shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE].package
+  }
+  const original = current()
+  const paint = () => studio.getWorkbookModel(unitId).sheets[0].shapes[0].shapeData.fill.picture.resource.source
+  const oldPaint = paint()
+  await studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, target)
+  const editor = runtime.previewState.value
+  editor.studio.commitWorkbook(editor.unitId, 'Edit', draft => { draft.sheets[0].name = 'Edited' })
+  bindSheetPrintEditor(editor.studio, editor.unitId, { execute() { return false }, getScreenshot(options) {
+    captures++
+    assert.equal(options.presentationType, 'image/png')
+    return 'data:image/png;base64,' + previewFixtures.png
+  } })
+  const pending = studio.executeCommand(OFFICE_OLE_COMMANDS.saveWorkbook, target)
+  if (mode === 'cancel') {
+    await assert.rejects(pending)
+    assert.deepEqual(current(), original)
+    assert.equal(paint(), oldPaint)
+    assert.equal(writes, 0)
+    assert.equal(terminated, 1)
+    assert.equal(runtime.previewState.value, undefined)
+    return
+  }
+  assert.equal(await pending, true)
+  assert.equal(captures, 1)
+  assert.equal(writes, 1)
+  assert.deepEqual(requests, ['officeOlePreview', 'officeOlePreview'])
+  assert.equal(terminated, 2)
+  const saved = current()
+  const newPaint = paint()
+  assert.equal(newPaint, 'data:image/gif;base64,' + previewFixtures.gif)
+  assert.deepEqual(saved.relationships, original.relationships)
+  assert.deepEqual(saved.parts.map(part => part.dataBase64), [Buffer.from(after).toString('base64'), previewFixtures.gif,
+    mode === 'stale' ? original.parts[2].dataBase64 : previewFixtures.bmp, previewFixtures.png])
+  studio.undo('workbook', unitId)
+  assert.deepEqual(current(), original)
+  assert.equal(paint(), oldPaint)
+  studio.redo('workbook', unitId)
+  assert.deepEqual(current(), saved)
+  assert.equal(paint(), newPaint)
 })
 
 test('embedded XLSX editing checks the original OLE envelope and current host edit permission', async t => {

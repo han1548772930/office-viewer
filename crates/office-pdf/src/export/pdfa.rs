@@ -667,7 +667,7 @@ mod tests {
             let figure = pdf.get_dictionary(figures[index].as_reference().unwrap()).unwrap();
             assert_eq!(figure.get(b"Pg").unwrap().as_reference().unwrap(), page);
             assert_eq!(lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(), ["蓝色页", "红色页"][index]);
-            let content = pdf.get_page_content(page).unwrap();
+            let content = pdf.get_page_content_with_limit(page, 16 * 1024 * 1024).unwrap();
             let content = String::from_utf8_lossy(&content);
             assert!(content.contains("/Figure <</MCID 0>> BDC"));
             if index == 1 { assert!(content.contains("/Artifact BMC")); }

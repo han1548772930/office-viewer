@@ -1243,7 +1243,9 @@ mod tests {
             .get(b"Matrix")
             .and_then(Object::as_array)
             .expect("rotate the authoring appearance");
-        assert_eq!(matrix[1].as_float_f64().ok(), Some(1.0));
+        // The explicit 180-degree widget rotation overrides the rotated page basis.
+        assert_eq!(matrix[..4].iter().map(|n| n.as_float_f64().unwrap()).collect::<Vec<_>>(),
+            [-1.0, 0.0, 0.0, -1.0]);
 
         let radio: Vec<_> = widgets
             .iter()

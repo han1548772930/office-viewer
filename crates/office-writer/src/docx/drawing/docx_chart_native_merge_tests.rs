@@ -551,3 +551,67 @@ fn workbook_id_must_match_even_if_the_path_still_exists() {
     value["embeddedWorkbookRelationshipId"] = json!("retired");
     assert!(super::validate_workbook_owner(&value, &chart, part).is_err());
 }
+
+#[test]
+fn direct_workbook_edit_keeps_the_native_sheet_formula_and_current_xlsx() {
+    let baseline = author();
+    let mut native = projection(&baseline);
+    let root = super::chart_index(&native.package, &native.graphic).unwrap();
+    let old = root_xml(&native);
+    let xml = xml::parse(&old).unwrap();
+    let (book, id) = super::reusable_workbook(&native.package, root, &xml, &native.package).unwrap();
+    let mut edited = baseline.clone();
+    edited["data"]["records"][1][1] = json!(915);
+    let bytes = workbook(&projection(&edited));
+    native.package.parts[book].data_base64 = document_custom_xml::encode_resource(&bytes);
+    let mut source = source(&native, &baseline);
+    source["embeddedWorkbookPartName"] = json!(native.package.parts[book].part_name);
+    source["embeddedWorkbookRelationshipId"] = json!(id);
+    source["embeddedWorkbookEdit"] = json!({"version":1,"partName":source["embeddedWorkbookPartName"],"data":edited["data"]});
+    let result = super::merge(&edited, &source).unwrap();
+    assert_eq!(result.package.parts.len(), native.package.parts.len());
+    assert_eq!(workbook(&result), bytes);
+    let updated = root_xml(&result);
+    assert!(updated.contains(">915<"));
+    // Compare decoded formula text. Sheet quotes may be rendered as XML entities.
+    let formulas = |root: &xml::Element| {
+        root.descendants("f").into_iter()
+            .filter(|node| node.is(super::super::CHART_NS, "f"))
+            .map(|node| node.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let expected = formulas(&xml);
+    assert!(!expected.is_empty());
+    assert_eq!(formulas(&xml::parse(&updated).unwrap()), expected);
+    source["embeddedWorkbookEdit"]["partName"] = json!("word/stale.xlsx");
+    assert!(super::merge(&edited, &source).is_err());
+}
+
+
+#[test]
+fn embedded_sheet_rename_without_value_changes_updates_native_formula() {
+    let baseline = author();
+    let projection = projection(&baseline);
+    let root = super::chart_index(&projection.package, &projection.graphic).unwrap();
+    let chart = xml::parse(&root_xml(&projection)).unwrap();
+    let (book, id) = super::reusable_workbook(&projection.package, root, &chart, &projection.package).unwrap();
+    let mut source = source(&projection, &baseline);
+    let original = chart.descendants("f").into_iter().find(|node| node.is(super::super::CHART_NS, "f")
+        && node.text.contains('!')).unwrap().text.clone();
+    let suffix = original.split_once('!').unwrap().1;
+    let renamed = format!("'Q1 O''Brien'!{suffix}");
+    source["embeddedWorkbookPartName"] = json!(projection.package.parts[book].part_name);
+    source["embeddedWorkbookRelationshipId"] = json!(id);
+    source["dataReferences"] = json!([{"formula":renamed}]);
+    source["embeddedWorkbookEdit"] = json!({"version":1,"partName":source["embeddedWorkbookPartName"],
+        "data":baseline["data"],"formulaRenames":[{"original":original,"formula":renamed}]});
+    let edited = super::merge(&baseline, &source).unwrap();
+    let parsed = xml::parse(&root_xml(&edited)).unwrap();
+    assert!(parsed.descendants("f").iter().any(|node| node.text == renamed));
+    assert_eq!(workbook(&edited), workbook(&projection));
+    for invalid in [format!("'[Other.xlsx]Sheet'!{suffix}"), format!("'Data'!{suffix}+1"), "'Data'!$A$9999".into()] {
+        source["dataReferences"][0]["formula"] = json!(invalid);
+        source["embeddedWorkbookEdit"]["formulaRenames"][0]["formula"] = json!(invalid);
+        assert!(super::merge(&baseline, &source).is_err());
+    }
+}

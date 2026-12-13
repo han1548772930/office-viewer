@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { initializeWorkbookDrawingStates } from '../src/features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { importNativeSlicerControls } from '../src/parser/slicerWorkbookImport.ts'
 import { normalizeSlicerCaches, getSlicerConnections, getSlicerConnectionReports } from '../src/features/slicer/slicer-connections.ts'
 import { setSlicerItems, setSlicerTimelineRange } from '../src/features/slicer/slicer-engine.ts'
@@ -8,6 +9,11 @@ import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtur
 const nativePivotPath = 'xl/pivotCache/pivotCacheDefinition1.xml'
 function fixture() {
   const book = slicerConnectionsWorkbook()
+  // Start at the native reader boundary, before controls and drawing roots exist.
+  // Tests for existing arrangements supply their own native drawing state.
+  book.slicers = []
+  book.slicerCaches = []
+  delete book.sheets.find(sheet => sheet.id === ids.host).drawingState
   const pivot = book.pivotTables.find(report => report.id === ids.primary)
   pivot.name = 'SlicerReport'; pivot.pivotCacheId = 'office-pivot-cache:' + nativePivotPath
   const table = book.tables[0]
@@ -156,4 +162,326 @@ test('members of one native group use separate markers and a rotated frame may s
   assert.ok(first.drawing.to.column < last.drawing.to.column)
   assert.ok(Math.abs(rotated.drawingGeometry.matrix.e - 60) < 1e-8)
   assert.ok(Math.abs(rotated.drawingGeometry.matrix.f + 20) < 1e-8)
+})
+
+
+test('native grouped slicer and timeline use the child transform even when the outer frame is absent', () => {
+  const { book, input } = fixture()
+  for (const item of input.drawings) {
+    delete item.from; delete item.to
+    item.frame = { width: 0, height: 0 }
+    item.drawingGeometry = { width: 120, height: 64, matrix: { a: 1, b: 0, c: 0.5, d: 1, e: 20, f: 90 } }
+  }
+  importNativeSlicerControls(book, input)
+  assert.equal(book.slicers.length, 3)
+  for (const view of book.slicers) {
+    assert.equal(view.layout.width, 152); assert.equal(view.layout.height, 64)
+    assert.equal(view.drawingGeometry.matrix.c, 0.5)
+    assert.ok(view.drawing.from && view.drawing.to)
+  }
+})
+
+
+test('native controls sharing an anchor paint in drawing child order and preserve an explicit user arrangement', () => {
+  const { book, input } = fixture()
+  const [region, atTable, dates] = input.drawings
+  dates.order = region.order = 4
+  input.drawings = [dates, region, atTable]
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(item => item.name), ['At Table', 'Dates', 'Regions'])
+  assert.deepEqual(book.slicers.map(item => item.drawing.zIndex), [2, 4, 4])
+  assert.equal(book.slicers[2].cacheId, book.slicerCaches[0].id)
+  initializeWorkbookDrawingStates(book)
+  const host = book.sheets.find(sheet => sheet.id === ids.host)
+  const roots = () => host.drawingState.rootOrder.filter(ref => ['timeline', 'slicer'].includes(ref.kind)).map(ref => ref.id)
+  assert.deepEqual(roots(), book.slicers.map(item => item.id))
+  host.drawingState.rootOrder.reverse()
+  const arranged = roots()
+  importNativeSlicerControls(book, input)
+  initializeWorkbookDrawingStates(book)
+  assert.deepEqual(roots(), arranged)
+})
+
+test('an ambiguous drawing cannot replace an existing anchor by map insertion order', () => {
+  const { book, input } = fixture()
+  input.drawings.push({ ...input.drawings[0], order: 99 })
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(item => item.name), ['At Table', 'Dates'])
+  assert.match(book.metadata.nativeSlicerDiagnostics.join(' '), /Regions/)
+})
+
+test('legacy controls without an order keep their original slot', () => {
+  const { book, input } = fixture()
+  delete input.drawings[1].order
+  input.drawings[2].order = 0
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(item => item.name), ['Dates', 'At Table', 'Regions'])
+})
+
+
+test('an unbound control removes only its empty ancestors before chart and drawing initialization', () => {
+  const { book, input } = fixture()
+  input.views[0].cacheName = 'absent'
+  input.views[1].uid = ''
+  const host = book.sheets.find(sheet => sheet.id === ids.host)
+  const frame = { width: 200, height: 100, matrix: { a: 1, b: 0, c: 0, d: 1, e: 10, f: 20 } }
+  const group = id => ({ kind: 'group', id })
+  const valid = { kind: 'slicer', id: 'office-slicer:[42,"slicer","At Table"]' }
+  host.drawingState = { version: 1, revision: 2, rootOrder: [group('mixed')], groups: [
+    { id: 'mixed', frame, members: [group('middle'), valid], visible: false },
+    { id: 'middle', frame, members: [group('inner')] },
+    { id: 'inner', frame, members: [{ kind: 'slicer', id: 'office-slicer:{office-slicer}' }] },
+  ] }
+  importNativeSlicerControls(book, input)
+  initializeWorkbookDrawingStates(book)
+  assert.deepEqual(host.drawingState.groups.map(g => g.id), ['mixed'])
+  assert.deepEqual(host.drawingState.groups[0].members, [valid])
+  assert.equal(host.drawingState.groups[0].visible, false)
+  assert.equal(book.metadata.nativeSlicerUnboundDrawingStates[0].state.groups.length, 3)
+  assert.equal(book.metadata.nativeSlicers.views.length, 3)
+})
+
+test('duplicate native view identities do not accidentally bind the first occurrence', () => {
+  const { book, input } = fixture()
+  input.views[1].uid = input.views[0].uid
+  importNativeSlicerControls(book, input)
+  initializeWorkbookDrawingStates(book)
+  assert.deepEqual(book.slicers.map(view => view.name), ['Dates'])
+  assert.equal(book.metadata.nativeSlicerDiagnostics.length, 2)
+})
+
+test('a failed native view never authorizes removal of an unrelated missing media ref', () => {
+  const { book, input } = fixture()
+  input.views[0].cacheName = 'absent'
+  const host = book.sheets.find(sheet => sheet.id === ids.host)
+  host.drawingState = { version: 1, revision: 0, groups: [], rootOrder: [
+    { kind: 'slicer', id: 'office-slicer:{office-slicer}' }, { kind: 'image', id: 'missing' },
+  ] }
+  importNativeSlicerControls(book, input)
+  assert.throws(() => initializeWorkbookDrawingStates(book))
+})
+
+
+test('duplicate native caches quarantine every conflicting source before creating a hidden report instance', () => {
+  for (const collision of [{ name: 'Other' }, { partPath: 'xl/timelineCaches/another.xml', name: 'CALENDAR' }]) {
+    const { book, pivot, input } = fixture()
+    pivot.fields = pivot.fields.filter(field => field.sourceColumn !== 1)
+    input.caches.push({ ...input.caches[2], ...collision })
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicers.map(view => view.name), ['Regions', 'At Table'])
+    assert.deepEqual(book.slicerCaches.map(cache => cache.name), ['Regions', 'TableRegion'])
+    assert.equal(pivot.fields.some(field => field.sourceColumn === 1), false)
+    assert.deepEqual(book.metadata.nativeSlicers, input)
+    assert.ok(book.metadata.nativeSlicerDiagnostics.some(message => message.includes('缓存标识重复')))
+  }
+})
+
+test('missing drawings, invalid geometry and disconnected sources never materialize pivot state', () => {
+  for (const reason of ['absent', 'invalid', 'source', 'index', 'report', 'duplicate']) {
+    const { book, pivot, input } = fixture()
+    pivot.fields = pivot.fields.filter(field => field.sourceColumn !== 1)
+    for (const field of pivot.fields) delete field.sourceFieldId
+    input.views.shift()
+    if (reason === 'absent') input.drawings.pop()
+    if (reason === 'invalid') input.drawings[2].drawingGeometry = {}
+    if (reason === 'source') input.caches[2].sourceName = 'Unknown'
+    if (reason === 'index') input.caches[2].fieldIndex = -1
+    if (reason === 'report') book.pivotTables.push({ ...structuredClone(pivot), id: 'duplicate' })
+    if (reason === 'duplicate') input.caches[2].reports.push({ ...input.caches[2].reports[0] })
+    const previous = structuredClone({ pivot, caches: book.pivotCaches })
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicers.map(view => view.name), ['At Table'], reason)
+    assert.deepEqual({ pivot, caches: book.pivotCaches }, previous, reason)
+  }
+})
+
+test('ambiguous table and column identifiers cannot select an arbitrary Office table', () => {
+  for (const duplicateTable of [true, false]) {
+    const { book, table, input } = fixture()
+    if (duplicateTable) book.tables.push({ ...structuredClone(table), id: 'duplicate' })
+    else table.columns[1].officeColumnId = table.columns[0].officeColumnId
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicers.map(view => view.name), ['Regions', 'Dates'])
+    assert.equal(book.metadata.nativeSlicers.caches.length, 3)
+  }
+})
+
+test('a shared native cache binds once if its first view lacks a drawing', () => {
+  const { book, pivot, input } = fixture()
+  pivot.fields = pivot.fields.filter(field => field.sourceColumn !== 1)
+  input.views.unshift({ ...input.views[2], name: 'Unplaced' })
+  input.views.push({ ...input.views[3], name: 'Second' })
+  input.drawings.push({ ...input.drawings[2], name: 'Second', order: 4 })
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(view => view.name), ['Regions', 'At Table', 'Dates', 'Second'])
+  assert.equal(book.slicers[2].cacheId, book.slicers[3].cacheId)
+  assert.equal(book.slicerCaches.length, 3)
+  assert.equal(pivot.fields.filter(field => field.sourceColumn === 1 && field.area === 'hidden').length, 1)
+})
+
+
+test('case variants of a native revision GUID cannot both bind to the same control identity', () => {
+  const { book, input } = fixture()
+  input.views[0].uid = '{AA111111-2222-4333-8444-555555555555}'
+  input.views[2].uid = input.views[0].uid.toLowerCase()
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(view => view.name), ['At Table'])
+  assert.equal(book.metadata.nativeSlicers.views[0].uid, input.views[0].uid)
+})
+
+
+test('cache comparisons distinguish an exclusive timeline end from an inclusive between condition', () => {
+  for (const [operator, exclusive] of [['lessThan', true], ['lessThanOrEqual', false]]) {
+    const { book, input } = fixture()
+    Object.assign(input.caches[2].timelineState, { field: 1, useWholeDay: false,
+      comparison: { and: true, operators: ['greaterThanOrEqual', operator], values: [46023.5, 46024] } })
+    importNativeSlicerControls(book, input)
+    const timeline = book.slicerCaches.find(cache => cache.type === 'timeline')
+    if (exclusive) {
+      assert.deepEqual(timeline.timelineDateRange, { startDate: 46023.5, endDate: 46024, useWholeDay: false })
+      assert.equal(timeline.timelineDateCondition, undefined)
+    } else {
+      assert.deepEqual(timeline.timelineDateCondition, { operator: 'between', expected: [46023.5, 46024], useWholeDay: false })
+      assert.equal(timeline.timelineDateRange, undefined)
+    }
+  }
+})
+
+test('native date comparisons keep their arity and Excel day 60 even with a clock', () => {
+  for (const operator of ['equal', 'notEqual', 'olderThan', 'olderThanOrEqual', 'newerThan', 'newerThanOrEqual', 'notBetween']) {
+    const { book, input } = fixture()
+    book.date1904 = false
+    input.caches[2].timelineState = { filterType: 'date' + operator[0].toUpperCase() + operator.slice(1), useWholeDay: false,
+      selection: { start: '1900-02-29T12:00:00', end: '1900-03-01T06:00:00' } }
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicerCaches.find(cache => cache.type === 'timeline').timelineDateCondition,
+      { operator, expected: operator === 'notBetween' ? [60.5, 61.25] : 60.5, useWholeDay: false })
+  }
+})
+
+test('invalid timeline comparisons and fields stay unbound without changing a report', () => {
+  for (const patch of [{ field: 2 }, { comparison: { and: false, operators: ['greaterThanOrEqual', 'lessThan'], values: [5, 7] } },
+    { comparison: { and: true, operators: ['greaterThanOrEqual', 'lessThan'], values: [5, 5] } }]) {
+    const { book, input, pivot } = fixture()
+    pivot.fields = pivot.fields.filter(field => field.sourceColumn !== 1)
+    Object.assign(input.caches[2].timelineState, patch)
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicers.map(view => view.name), ['Regions', 'At Table'])
+    assert.equal(pivot.fields.some(field => field.sourceColumn === 1), false)
+    assert.deepEqual(book.metadata.nativeSlicers, input)
+  }
+})
+
+test('timeline pair ordering preserves each bound and comparison without editing the native cache', () => {
+  for (const outside of [false, true]) {
+    const { book, input } = fixture()
+    const cache = input.caches[2]
+    cache.timelineState = { filterType: outside ? 'dateNotBetween' : 'dateBetween', useWholeDay: false,
+      comparison: { and: !outside, operators: outside ? ['greaterThan', 'lessThan'] : ['lessThan', 'greaterThanOrEqual'], values: [11.25, 10.5] } }
+    const original = structuredClone(cache)
+    importNativeSlicerControls(book, input)
+    const timeline = book.slicerCaches.find(item => item.type === 'timeline')
+    if (outside) assert.deepEqual(timeline.timelineDateCondition, { operator: 'notBetween', expected: [10.5, 11.25], useWholeDay: false })
+    else assert.deepEqual(timeline.timelineDateRange, { startDate: 10.5, endDate: 11.25, useWholeDay: false })
+    assert.deepEqual(cache, original)
+  }
+})
+
+test('invalid native predicates cannot silently bind as an unfiltered control', () => {
+  for (const reason of ['unsupported', 'unreadable', 'duplicate', 'conflict', 'missing-flag']) {
+    const { book, input } = fixture()
+    const cache = input.caches[0], [first, second] = cache.memberStates
+    if (reason === 'unsupported') cache.unsupportedFilter = true
+    if (reason === 'unreadable') delete first.value
+    if (reason === 'duplicate') second.index = first.index
+    if (reason === 'conflict') second.value = first.value
+    if (reason === 'missing-flag') delete first.selected
+    input.caches[2].unsupportedFilter = true
+    importNativeSlicerControls(book, input)
+    assert.deepEqual(book.slicers.map(view => view.name), ['At Table'], reason)
+    assert.deepEqual(book.metadata.nativeSlicers, input)
+  }
+})
+
+test('repeated typed cache members coalesce without collapsing a date into its numeric serial', () => {
+  const { book, input } = fixture()
+  book.date1904 = false
+  input.caches[0].memberStates = ['n', 'n', 'd', 's'].map((kind, index) => ({ index, selected: index < 3,
+    value: kind === 'd' ? { kind: 'date', value: '1900-02-29' } : { kind: kind === 's' ? 'string' : 'number', value: '60' } }))
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicerCaches.find(cache => cache.name === 'Regions').recordSelection,
+    { mode: 'include', values: [{ type: 'number', value: 60 }, { type: 'date', value: 60 }] })
+})
+
+test('native cache UIDs are independent of model IDs and collisions quarantine both source parts', () => {
+  for (const collision of [false, true]) {
+    const { book, input } = fixture()
+    const uid = '{AB111111-2222-4333-8444-555555555555}'
+    input.caches[0].uid = uid
+    if (collision) input.caches[2].uid = uid.toLowerCase()
+    importNativeSlicerControls(book, input)
+    if (collision) assert.deepEqual(book.slicers.map(view => view.name), ['At Table'])
+    else {
+      assert.equal(book.slicerCaches[0].id, 'office-slicer-cache:' + input.caches[0].partPath)
+      assert.equal(book.slicers[0].cacheId, book.slicerCaches[0].id)
+    }
+    assert.equal(book.metadata.nativeSlicers.caches[0].uid, uid)
+  }
+})
+
+
+test('unbound source follows the rejected view, not subsequent removal of a bound control', () => {
+  const { book, input } = fixture()
+  input.views.forEach((item, i) => { item.partPath = `views/${i}.xml` })
+  input.parts = [...input.views, ...input.caches].map(({ partPath: path }, i) => ({ path, owner: i < 3 ? 'sheet' : 'book', xml: '<part/>' }))
+  input.drawings.forEach(item => { item.xml = '<anchor/>' })
+  input.extensions = ['book', 'sheet', 'other'].map(owner => ({ owner, xml: '<ext/>' }))
+  input.styles = [{ owner: 'styles', xml: '<style/>' }]
+  input.caches[2].unsupportedFilter = true
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(view => view.name), ['Regions', 'At Table'])
+  book.slicers.splice(0, 1)
+  assert.deepEqual(book.metadata.nativeSlicerUnbound, { parts: [2, 5], drawings: [2], extensions: [0, 1], styles: [0] })
+  const valid = fixture()
+  importNativeSlicerControls(valid.book, { ...input, caches: valid.input.caches })
+  assert.equal(valid.book.metadata.nativeSlicerUnbound, undefined)
+})
+
+test('whole-day custom filter pairs preserve strict and inclusive edges in either order', () => {
+  for (const outside of [true, false]) for (const reversed of [true, false]) {
+    for (const lowerInclusive of [true, false]) for (const upperInclusive of [true, false]) {
+      const { book, input } = fixture()
+      const terms = [[(outside ? 'lessThan' : 'greaterThan') + (lowerInclusive ? 'OrEqual' : ''), 59.75],
+        [(outside ? 'greaterThan' : 'lessThan') + (upperInclusive ? 'OrEqual' : ''), 62.25]]
+      if (reversed) terms.reverse()
+      input.caches[2].timelineState = { filterType: outside ? 'dateNotBetween' : 'dateBetween', useWholeDay: true,
+        comparison: { and: !outside, operators: terms.map(term => term[0]), values: terms.map(term => term[1]) } }
+      importNativeSlicerControls(book, input)
+      const model = book.slicerCaches.find(item => item.type === 'timeline')
+      if (outside) {
+        const expected = !lowerInclusive && !upperInclusive ? [59.75,62.25] : [lowerInclusive ? 60 : 59, upperInclusive ? 61 : 62]
+        assert.deepEqual(model.timelineDateCondition, { operator: 'notBetween', expected, useWholeDay: true })
+      } else assert.deepEqual(model.timelineDateRange, { startDate: lowerInclusive ? 59 : 60, endDate: upperInclusive ? 63 : 62, useWholeDay: true })
+    }
+  }
+})
+
+test('empty whole days and precise open lower bounds cannot be widened into a display selection', () => {
+  for (const useWholeDay of [true, false]) {
+    const { book, input } = fixture()
+    Object.assign(input.caches[2].timelineState, { useWholeDay,
+      comparison: { and: true, operators: ['greaterThan', 'lessThan'], values: [59.5,60.75] } })
+    importNativeSlicerControls(book, input)
+    assert.equal(book.slicerCaches.some(item => item.type === 'timeline'), false)
+  }
+})
+
+test('native timeline selection retains the fraction below a millisecond when the predicate is absent', () => {
+  const { book, input } = fixture()
+  book.date1904 = true
+  input.caches[2].timelineState = { filterType: 'dateBetween', useWholeDay: false,
+    selection: { start: '1904-01-01T00:00:00.000125', end: '1904-01-01T00:00:00.000250' } }
+  importNativeSlicerControls(book, input)
+  const model = book.slicerCaches.find(cache => cache.type === 'timeline')
+  assert.deepEqual(model.timelineDateCondition, { operator: 'between', expected: [.000125 / 86400, .000250 / 86400], useWholeDay: false })
 })

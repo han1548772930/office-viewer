@@ -46,6 +46,9 @@ fn snapshot(text: &str, content: &Value, fields: &[&Value]) -> Value {
             let mut properties = run.as_object().cloned().unwrap_or_default();
             properties.remove("id");
             properties.remove("metadata");
+            if let Some(tab) = super::paragraph_tabs::positioned(run) {
+                properties.insert("positionedTab".into(), tab.clone());
+            }
             if let Some(href) = run_link(run) {
                 properties.insert("href".into(), json!(href));
             }
@@ -367,7 +370,7 @@ fn render_styled_text(
         if index > 0 {
             let placeholder = story_run_xml(context, style, provenance, "")?;
             fragments
-                .push_str(&placeholder.replace("<w:t xml:space=\"preserve\"></w:t>", "<w:tab/>"));
+                .push_str(&placeholder.replace("<w:t xml:space=\"preserve\"></w:t>", &super::paragraph_tabs::run_tab(provenance)?));
         }
         if !part.is_empty() || text.is_empty() {
             fragments.push_str(&story_run_xml(

@@ -173,6 +173,7 @@ fn native_text(
     run: &SourceRun<'_>,
     xml: &str,
 ) -> Result<String, String> {
+    if word(node, "ptab") { return Ok("\t".into()); }
     if ![
         "t",
         "tab",

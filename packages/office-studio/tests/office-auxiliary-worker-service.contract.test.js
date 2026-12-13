@@ -134,3 +134,90 @@ test('a unit closed synchronously by a Worker factory cannot publish a late tran
   studio.dispose()
   assert.equal(raw.terminated, 1)
 })
+
+
+test('embedded studios use independent transports, follow parent owner changes and preserve child overrides', async t => {
+  const { createEmbeddedOfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts')
+  const { officePluginsFor } = await server.ssrLoadModule('/packages/office-studio/src/api/office-plugins.ts')
+  const workers = [], factory = () => { const raw = new ControlledWorker(); workers.push(raw); return raw }
+  const parent = runtime(t, factory), keys = sdk.OFFICE_PLATFORM_SERVICES
+  parent.provideService(keys.pdfSigner, () => { throw new Error('parent only') })
+  parent.provideService(keys.computeWorker, factory)
+  const child = createEmbeddedOfficeStudio(parent, { initialFormulaComputing: sdk.CalculationMode.NO_CALCULATION })
+  const registry = officePluginsFor(child)
+  assert.equal(registry.findService(keys.pdfSigner), undefined)
+  assert.equal(registry.findService(keys.computeWorker), factory)
+  parent.createAuxiliaryWorker('smartArt'); child.createAuxiliaryWorker('smartArt')
+  assert.equal(workers.length, 2)
+  const same = parent.provideService(keys.auxiliaryWorker, factory)
+  assert.deepEqual(workers.map(worker => worker.terminated), [1, 1])
+  const local = new ControlledWorker(), own = child.provideService(keys.auxiliaryWorker, () => local)
+  child.createAuxiliaryWorker('smartArt'); same.dispose()
+  assert.equal(local.terminated, 0)
+  own.dispose(); assert.equal(local.terminated, 1)
+  child.createAuxiliaryWorker('smartArt'); parent.dispose()
+  assert.equal(workers.at(-1).terminated, 1); assert.equal(child.isDisposed, true)
+})
+
+
+test('failed embedded construction releases acquired services and leaves the parent and borrowed client alive', async t => {
+  const { createEmbeddedOfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts')
+  const raw = new ControlledWorker(), parent = runtime(t, () => raw)
+  let disposed = 0, borrowedReleased = 0
+  const failure = new Error('candidate initialization failed')
+  assert.throws(() => createEmbeddedOfficeStudio(parent, {
+    computeClient: { dispose() { borrowedReleased++ } },
+    formulaServiceFactory(purpose) {
+      if (purpose === 'candidate') throw failure
+      return { dispose() { disposed++; throw new Error('live cleanup failed') } }
+    },
+  }), error => error === failure)
+  assert.equal(disposed, 1)
+  assert.equal(borrowedReleased, 0)
+  parent.createAuxiliaryWorker('smartArt')
+  const replacement = parent.provideService(sdk.OFFICE_PLATFORM_SERVICES.auxiliaryWorker, () => new ControlledWorker())
+  assert.equal(raw.terminated, 1)
+  const child = createEmbeddedOfficeStudio(parent, { initialFormulaComputing: sdk.CalculationMode.NO_CALCULATION })
+  const nested = createEmbeddedOfficeStudio(child, { initialFormulaComputing: sdk.CalculationMode.NO_CALCULATION })
+  child.dispose()
+  assert.equal(nested.isDisposed, true)
+  assert.equal(parent.isDisposed, false)
+  replacement.dispose()
+  assert.equal(disposed, 1)
+})
+
+test('OLE preview rejects malformed, stale and unmetered replies and releases its transport exactly once', async t => {
+  const { convertOlePresentation } = await server.ssrLoadModule('/packages/office-studio/src/features/attachments/office-ole-preview.ts')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
+  t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
+  const workers = [], studio = runtime(t, () => { const raw = new ControlledWorker(); workers.push(raw); return raw })
+  const png = { mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=', size: 8 }
+  const run = (signal, source = png) => convertOlePresentation(studio, studio.activeWorkbookId, 7, source, 'image/bmp', signal)
+  await assert.rejects(run(new AbortController().signal, { ...png, size: 3 * 1024 * 1024 + 1 }))
+  assert.equal(workers.length, 0)
+  for (const fault of ['format', 'revision', 'request', 'metrics', 'partial', 'abort', 'replace']) {
+    const controller = new AbortController(), result = run(controller.signal), worker = workers.at(-1)
+    const { packet, transfer } = worker.packets[0], deliver = worker.onmessage
+    assert.equal(transfer[0], packet.input.buffer)
+    const bytes = Uint8Array.from(Buffer.from('Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA==', 'base64'))
+    const inputBytes = png.size, outputBytes = bytes.length
+    const data = { type: 'success', bytes, mime: packet.mime, context: structuredClone(packet.context), metrics: { elapsedMs: 1,
+      boundary: { inputCopies: 1, inputBytes, outputCopies: 1, outputBytes, rustBufferClones: 0, controlDtoConversions: 2, jsonConversions: 0 },
+      transport: { inputTransfers: 1, inputBytes, outputTransfers: 1, outputBytes, structuredResultMessages: 0 } } }
+    if (fault === 'format') data.bytes.set(packet.input)
+    if (fault === 'revision') data.context.baseRevision++
+    if (fault === 'request') data.context.requestId += '-expired'
+    if (fault === 'metrics') data.metrics.transport.outputBytes--
+    if (fault === 'partial') { data.bytes = new Uint8Array(outputBytes + 1).subarray(0, outputBytes); data.bytes.set(bytes) }
+    if (fault === 'abort') controller.abort()
+    if (fault === 'replace') {
+      const service = studio.provideService(sdk.OFFICE_PLATFORM_SERVICES.auxiliaryWorker, () => new ControlledWorker())
+      t.onTestFinished(() => service.dispose())
+    }
+    deliver({ data })
+    await assert.rejects(result, error => fault === 'abort' ? error.name === 'AbortError' : error instanceof Error)
+    assert.equal(worker.terminated, 1)
+    assert.equal(worker.onmessage, null)
+  }
+})

@@ -19,7 +19,11 @@ function rangeText(row: number, column: number, numRows: number, numColumns: num
 
 export class FDefinedNameBuilder {
   private draft: SheetDefinedName
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string) {
+  private readonly api: OfficeStudio
+  private readonly unitId: string
+  constructor(api: OfficeStudio, unitId: string) {
+    this.api = api
+    this.unitId = unitId
     this.draft = { id: crypto.randomUUID(), unitId, name: '', formulaOrRefString: '', localSheetId: SHEET_NAME_WORKBOOK_SCOPE }
   }
   load(value: SheetDefinedName) {
@@ -53,7 +57,14 @@ export class FDefinedNameBuilder {
 }
 
 export class FDefinedName {
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string, private readonly id: string) {}
+  private readonly api: OfficeStudio
+  private readonly unitId: string
+  private readonly id: string
+  constructor(api: OfficeStudio, unitId: string, id: string) {
+    this.api = api
+    this.unitId = unitId
+    this.id = id
+  }
   private current() {
     const entry = readableSheetNames(this.api, this.unitId).find(item => item.id === this.id)
     if (!entry) throw new Error('定义名称已删除或当前无权查看。')

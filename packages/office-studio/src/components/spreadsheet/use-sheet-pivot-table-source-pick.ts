@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../features/sheet-workbench/sheet-worksheet-visibility.ts'
 import { computed, onScopeDispose, ref, shallowRef, triggerRef, watch } from 'vue'
 import type { SheetPivotTableSidebarContext } from './use-sheet-pivot-table-ui.ts'
 import type { SheetPivotTableRangePreview } from './use-sheet-pivot-chart-ui.ts'
@@ -55,7 +56,7 @@ export function useSheetPivotTableSourcePick(options: SourcePickOptions) {
     const session = request.value
     if (!session || composing.value || !session.current() || !session.preview) return false
     const sheet = session.context.studio.getWorkbookModel(session.context.unitId)?.sheets
-      .find(item => item.id === sheetId && item.visible !== false && !item.chartSheet)
+      .find(item => item.id === sheetId && isVisibleSheetGrid(item))
     if (!sheet || !canViewWorksheetProtection(sheet, session.context.studio.currentUserId)) return false
     const previous = session.sheetId, { studio, unitId } = session.context
     const pinned = qualifiedPivotPick(studio.getWorkbookModel(unitId)!, previous, session.reference, 'sourceReference', studio.currentUserId)

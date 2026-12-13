@@ -3,7 +3,7 @@ import { File } from 'node:buffer'
 import { test, vi } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
-import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
+import { EXTERNAL_LINK_PATH_TYPE, normalizeWorkbookExternalLinks } from '../src/domain/sheet-external-links.ts'
 import { applyExternalWorkbookLinkChange, matchExternalWorkbookLinkSources, externalWorkbookLinkSummaries, workbookExternalLinkStartup } from '../src/features/sheet-workbench/sheet-external-link-service.ts'
 import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-data.ts'
 import { sheetClipboardContent } from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
@@ -330,4 +330,19 @@ test('disconnect remaps shape and nested SmartArt bindings without stale cached 
   assert.deepEqual(data.smartArt.presentationShapes.child.data.formulaBinding, { formula: "='[1]Source'!A2" })
   assert.deepEqual(data.smartArt.topology.points.node.data.formulaBinding, { formula: "='[1]Source'!A3" })
   assert.equal(workbook.externalLinks.links.length, 1)
+})
+
+
+test('external defined names normalize one source expression and preserve local scope', () => {
+  const input = link('origin.xlsx', 7)
+  const expression = '=Source!$A$1'
+  const normalize = name => normalizeWorkbookExternalLinks({ links: [{ ...input, definedNames: [name] }] })
+  const local = { name: 'Price', sheetId: 0, formulaOrRefString: expression }
+  const canonical = { name: 'Price', sheetId: 0, refersTo: expression }
+  const catalog = normalize(local)
+  assert.deepEqual(catalog.links[0].definedNames, [canonical])
+  assert.deepEqual(normalize({ ...local, ...canonical }), catalog)
+  assert.deepEqual(normalizeWorkbookExternalLinks(catalog), catalog)
+  for (const refersTo of [null, '', '=Other!$A$1']) assert.throws(() => normalize({ ...local, refersTo }), TypeError)
+  assert.throws(() => normalize({ ...local, formulaOrRefString: 0 }), TypeError)
 })

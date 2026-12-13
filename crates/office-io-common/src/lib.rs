@@ -28,6 +28,8 @@ pub mod sheet_rich_links;
 pub mod sheet_sort_state;
 #[path = "spreadsheet/sheet_validation_source.rs"]
 pub mod sheet_validation_source;
+#[path = "spreadsheet/drawing/unbound_slicer_sources.rs"]
+pub mod unbound_slicer_sources;
 #[path = "spreadsheet/drawing/sparkline_io.rs"]
 pub mod sparkline_io;
 pub use sparkline_io::native as sparkline_native;

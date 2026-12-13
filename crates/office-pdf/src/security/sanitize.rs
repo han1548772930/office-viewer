@@ -33,13 +33,15 @@ pub struct PdfSanitizeOptions {
     pub cropped_content: bool,
     /// Clear fully clipped source pixels of editable images in the exported copy.
     pub cropped_image_pixels: bool,
+    /// Clear fully clipped samples of direct page image XObjects with rectangular clips.
+    pub native_cropped_image_pixels: bool,
     /// Remove default-off optional content in verified page streams.
     pub hidden_layers: bool,
 }
 
 impl PdfSanitizeOptions {
     pub(crate) fn is_empty(self) -> bool {
-        !self.metadata && !self.annotations && !self.attachments && !self.forms && !self.cropped_content && !self.cropped_image_pixels && !self.hidden_layers
+        !self.metadata && !self.annotations && !self.attachments && !self.forms && !self.cropped_content && !self.cropped_image_pixels && !self.native_cropped_image_pixels && !self.hidden_layers
     }
 }
 
@@ -675,6 +677,9 @@ pub fn sanitize_pdf(
     }
     if options.cropped_image_pixels {
         crate::content::content_objects::clean_image_crops(&mut document, working_bytes, limit)?;
+    }
+    if options.native_cropped_image_pixels {
+        redaction::native_crops::clean(&mut document, working_bytes, limit)?;
     }
     if options.cropped_content {
         return redaction::clean_cropped_content(document, bytes, working_bytes, limit);

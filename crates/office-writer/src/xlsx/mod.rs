@@ -3216,7 +3216,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         let sheet_watermark = prepared_watermark
             .as_ref()
             .filter(|watermark| !sheet.validation_source && watermark.applies_to(sheet));
-        let drawing_rel_id = (!sheet_charts.is_empty()
+        let has_controls = workbook.slicers.iter().any(|view| view["hostSheetId"] == sheet.id);
+        let drawing_rel_id = (has_controls || !sheet_charts.is_empty()
             || !sheet.images.is_empty()
             || sheet_watermark.is_some()
             || shapes::has_drawings(sheet))
@@ -3334,7 +3335,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             )?;
             let _ = table_path;
         }
-        if !sheet_charts.is_empty()
+        if has_controls || !sheet_charts.is_empty()
             || !sheet.images.is_empty()
             || sheet_watermark.is_some()
             || shapes::has_drawings(sheet)
@@ -3410,9 +3411,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 sheet_charts.len() + sheet.images.len() + shapes::native_object_count(sheet)? + 1,
             )
             .map_err(|_| ExportError::invalid("native group ID overflow"))?;
+            let (anchors, controls, first_group_id) = if has_controls {
+                slicer::append_controls(&workbook, index, drawing_content, first_group_id)?
+            } else {
+                (drawing_content, slicer::ControlFrames::new(), first_group_id)
+            };
             drawing_content = shapes::compose_groups(
                 sheet,
-                drawing_content,
+                anchors,
+                &controls,
                 index,
                 first_group_id,
                 &mut shape_source,
@@ -3711,6 +3718,20 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     embedded_snapshots::write(&workbook, &sheet_names, package)?;
     xml_data::write(&workbook, &native_sheet_ids, package)?;
     slicer::write(&workbook, &native_sheet_ids, package)?;
+    if let Some(metadata) = &workbook.metadata {
+        use office_io_common::unbound_slicer_sources as retained;
+        if let Some(bytes) = retained::encode(metadata).map_err(ExportError::invalid)? {
+            package.add_binary(retained::PATH, retained::MIME, bytes)?;
+            package.add_relationship(
+                Some("xl/workbook.xml"), "rIdUnboundSlicerSources", retained::REL,
+                retained::PATH.trim_start_matches("xl/"), false,
+            )?;
+            warnings.push(ExportWarning::new(
+                "XLSX_SLICER_SOURCE_RETAINED",
+                "Unbound slicer and timeline fragments were retained as project data. They are not active Excel controls.",
+            ));
+        }
+    }
     Ok(warnings)
 }
 

@@ -54,7 +54,7 @@ test('a scoped PDF commenter writes annotations under Comment permission', () =>
 
 test('replacing the native PDF requires whole-unit Edit based on blob identity', () => {
   class UnreadSource extends Blob {
-    override async arrayBuffer() { throw new Error('Permission checks must leave native bytes unread.') }
+    override async arrayBuffer(): Promise<ArrayBuffer> { throw new Error('Permission checks must leave native bytes unread.') }
   }
   const next = { ...original, source: new UnreadSource(['native bytes']) }
   assert.throws(() => assertOfficePdfPolicyChange(policy([pageGrant]), userId, original, next), denied)

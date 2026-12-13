@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
 import { createBrowserPdfFormSubmissionService } from '../src/features/pdf/pdf-browser-form-submission.ts'
-import { displayedPdfFormActions, nativePdfResetTargets, normalizeNativePdfFormSubmission, preparePdfFormSubmission,
+import { displayedPdfFormActions, hiddenPdfResetFields, nativePdfResetTargets, normalizeNativePdfFormSubmission, preparePdfFormSubmission,
   type NativePdfFormAction, type NativePdfSubmissionField, type PdfFormSubmissionRequest } from '../src/features/pdf/pdf-form-submission.ts'
-import type { PdfFormValue } from '../src/features/pdf/pdf-form-model.ts'
+import { applyPdfFormOverrides, type PdfFormValue } from '../src/features/pdf/pdf-form-model.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 const action: NativePdfFormAction = {
@@ -175,6 +175,12 @@ test('native reset targets honor field groups, exclusion, NoExport and page remo
   expect(select({ flags: 1, selectors: null })).toEqual(['local', 'other'])
   expect(select({ selectors: [] })).toEqual([])
   expect(select({ selectors: [{ kind: 'name', value: 'contact' }] })).toEqual(['local'])
+  expect(select({ resetSteps: [
+    { flags: 1, selectors: [{ kind: 'name', value: 'contact' }] },
+    { flags: 0, selectors: [{ kind: 'field', value: 'local' }] },
+  ] })).toEqual(['local', 'other'])
+  expect(() => data({ resetSteps: Array.from({ length: 65 }, () => ({ flags: 0 as const, selectors: null })) })).toThrow()
+  expect(() => data({ actionType: 'SubmitForm', resetSteps: [{ flags: 0, selectors: null }] })).toThrow()
   expect(select({ event: 'pageOpen' })).toBeNull()
   expect(select({ flags: 2 })).toBeNull()
   expect(select({ diagnostic: 'actionChain' })).toBeNull()
@@ -232,4 +238,39 @@ test('registered PDF submission formats and displayed actions share the same cap
   expect(() => register({ ...service, supportsPdfGetBody: 'yes' })).toThrow()
   expect(displayedPdfFormActions(source, [page], false, ['xfdf'])[0]?.diagnostic).toBe('unsupportedFormat')
   expect(displayedPdfFormActions(source, [page], false, ['pdf'])[0]?.diagnostic).toBeNull()
+})
+
+test('only a typed hidden reset is retained across unrelated edits and removed pages', () => {
+  const hiddenResetValue = { kind: 'text' as const, text: 'initial' }
+  const hidden = field('private', { kind: 'text', text: 'before' }, { hiddenResetValue, noExport: true })
+  const actions = [{ ...action, actionType: 'ResetForm', target: null, flags: 0 }]
+  const data = normalizeNativePdfFormSubmission({ fields: [hidden], actions }, 2)
+  const targets = hiddenPdfResetFields(data, [page])
+  const edit = { fieldId: 'private', reset: true, value: hiddenResetValue }
+  const next = applyPdfFormOverrides([page], [], new Map([['private', edit]]), targets)
+  expect(next[0]!.formValues).toEqual([edit])
+  expect(applyPdfFormOverrides(next, [], new Map(), targets)[0]).toBe(next[0])
+  expect(hiddenPdfResetFields(data, [{ ...page, sourceIndex: 1 }]).size).toBe(0)
+  for (const invalid of [{ ...edit, reset: false }, { ...edit, value: hidden.value }]) {
+    expect(() => applyPdfFormOverrides([page], [], new Map([['private', invalid]]), targets)).toThrow()
+  }
+  for (const patch of [{ fileSelect: true }, { sourceIndices: [] }, { hiddenResetValue: { kind: 'button', name: null } }]) {
+    expect(() => normalizeNativePdfFormSubmission({ fields: [{ ...hidden, ...patch }], actions }, 2)).toThrow()
+  }
+  expect(() => normalizeNativePdfFormSubmission({ fields: [hidden], actions: [action] }, 2)).toThrow()
+})
+
+
+test('hidden radio reset requires at least one retained widget offering its default', () => {
+  const actions = [{ ...action, actionType: 'ResetForm', target: null, flags: 0 }]
+  const radio = field('region', { kind: 'button', name: 'North' }, { sourceIndices: [0, 1],
+    hiddenResetValue: { kind: 'button', name: 'South' }, hiddenResetButtonPages: [1] })
+  const data = normalizeNativePdfFormSubmission({ fields: [radio], actions }, 2)
+  const second = { ...page, sourceIndex: 1, id: 'second' }
+  expect(hiddenPdfResetFields(data, [page]).size).toBe(0)
+  expect(hiddenPdfResetFields(data, [second, page]).has('region')).toBe(true)
+  expect(hiddenPdfResetFields(data, [second]).has('region')).toBe(true)
+  for (const hiddenResetButtonPages of [[], [2], [1, 1], [null], ['1']]) {
+    expect(() => normalizeNativePdfFormSubmission({ fields: [{ ...radio, hiddenResetButtonPages }], actions }, 2)).toThrow()
+  }
 })

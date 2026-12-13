@@ -1,3 +1,4 @@
+import { preparedPdfSignature, type PreparedPdfSignature } from './pdf-certificate-signing.ts'
 import { isPdfLinkQuad, type PdfLinkQuad } from './pdf-link-model.ts'
 import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, WasmProtocolError,
@@ -229,8 +230,9 @@ export type NativePdfRequest = (
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
   | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
+  | { type: 'prepareSignature'; source: Blob | null; plan: readonly NativePdfWritePage[] }
   | { type: 'sanitize'; source: Blob | null; plan: readonly NativePdfWritePage[];
-    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean; croppedContent?: boolean; croppedImagePixels?: boolean; hiddenLayers?: boolean } }
+    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean; croppedContent?: boolean; croppedImagePixels?: boolean; nativeCroppedImagePixels?: boolean; hiddenLayers?: boolean } }
   | { type: 'frame'; source: Blob | null; plan: readonly NativePdfWritePage[]; edit: NativePdfPageFrameEdit }
   | { type: 'metadata'; source: Blob | null; plan: readonly NativePdfWritePage[]; patch: PdfMetadataPatch }
   | { type: 'formDesign'; source: Blob | null; plan: readonly NativePdfWritePage[]; design: NativePdfFormDesign }
@@ -578,6 +580,10 @@ export function runNativePdf(
 ): Promise<readonly PdfNativeSignatureReport[]>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'prepareSignature' }>, options: NativePdfTaskOptions,
+): Promise<PreparedPdfSignature>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'inspectImage' }>, options: NativePdfTaskOptions,
 ): Promise<NativePdfImageInfo>
 export function runNativePdf(
@@ -628,7 +634,7 @@ export async function runNativePdf(
   finally { release() }
 }
 
-type NativePdfResult = PdfPaintedBounds | null | PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
+type NativePdfResult = PreparedPdfSignature | PdfPaintedBounds | null | PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
   | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[] | readonly PdfContentRecordLayout[] | NativePdfContentAutoFitLayout
 
 function requestNativePdf(
@@ -644,7 +650,7 @@ function requestNativePdf(
     throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF copy page.')
   }
   const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' || request.type === 'readObjectImage' || request.type === 'signatures' ? 'parse'
-    : ['write', 'merge', 'copyPage', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
+    : ['write', 'merge', 'copyPage', 'prepareSignature', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
     : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
   const sourceBytes = (request.source?.size ?? 0) + (request.type === 'signatures' ? request.supplemental?.size ?? 0 : 0)
@@ -958,7 +964,8 @@ function requestNativePdf(
               if (!Array.isArray(data.warnings) || data.warnings.length > 256 || !data.warnings.every(warning =>
                 typeof warning === 'string' && warning.length <= 256)) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF page-operation diagnostics.')
               result = { bytes: pixels, warnings: data.warnings }
-            } else result = pixels
+            } else if (request.type === 'prepareSignature') result = preparedPdfSignature(pixels, data.signatureStart)
+            else result = pixels
           }
         }
         options.onMetrics?.(data.metrics)

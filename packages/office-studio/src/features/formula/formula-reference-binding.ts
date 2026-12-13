@@ -19,8 +19,11 @@ const rangeNode = (range: CellRange, sheet: SpreadsheetSheet): FormulaNode => {
 }
 // Bound function nodes are fresh objects, so the parser cache can be reused
 // by multiple sheets without allowing one invocation to change another.
-const declarationSheets = new WeakMap<FormulaNode, string>()
-export const boundFormulaSheetId = (node: FormulaNode): string | undefined => declarationSheets.get(node)
+// Bound functions may occur inside a callback body that crosses the Worker.
+// Keep ownership on the bound copy, leaving the parsed source tree untouched.
+type BoundFunction = Extract<FormulaNode, { kind: 'function' }> & { declarationSheetId?: string }
+export const boundFormulaSheetId = (node: FormulaNode): string | undefined =>
+  node.kind === 'function' ? (node as BoundFunction).declarationSheetId : undefined
 const builtinFunctions = new Set(FORMULA_FUNCTION_REGISTRATIONS.map(entry => entry.name))
 interface BindingTask {
   node: FormulaNode
@@ -135,7 +138,7 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
         mapExternalFormulaSlots(first.value, slot => { externalSlot(slot); return undefined })
       }
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
-      if (task.qualify) declarationSheets.set(next, task.sheet.id)
+      if (task.qualify) (next as BoundFunction).declarationSheetId = task.sheet.id
       const lexical = new Set(task.lexical), argumentScopes: Array<ReadonlySet<string> | undefined> = []
       const declarations = new Set<number>()
       if (node.name === 'LET') {

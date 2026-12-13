@@ -81,7 +81,11 @@ fn word_picture_replacement_is_local_and_keeps_the_original_list_counter_after_r
     for (index, paragraph) in paragraphs.iter().enumerate() {
         let id = descendant(paragraph,"numId").unwrap().attribute("val");
         let num = xml.children.iter().find(|n| n.name == "num" && n.attribute("numId") == id).unwrap();
-        assert_eq!(descendant(num,"startOverride").unwrap().integer("val"),Some(index as i64 + 4));
+        let start = descendant(num, "startOverride")
+            .expect("list start override")
+            .attribute("val")
+            .and_then(|value| value.parse::<i64>().ok());
+        assert_eq!(start, Some(index as i64 + 4));
         if index == 1 {
             let level = descendant(num,"lvl").unwrap();
             assert!(level.child("lvlPicBulletId").is_none());
@@ -91,11 +95,31 @@ fn word_picture_replacement_is_local_and_keeps_the_original_list_counter_after_r
     assert!(descendant(&xml,"lvlPicBulletId").is_some());
     let parsed = serde_json::to_value(parse_office_bytes(&bytes,"picture.docx").unwrap()).unwrap();
     let data = &parsed["payload"]["data"];
-    for block in data["blocks"].as_array().unwrap() {
-        assert_eq!(block["details"]["numberingListId"],"picture-list");
+    // Count every body paragraph before inspecting its text or restored list ID.
+    // Headers and footers can also be present in the top-level payload.
+    let blocks: Vec<_> = data["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| {
+            block["details"]["kind"] == "paragraph"
+                && block["sourceRefs"].as_array().is_some_and(|refs| {
+                    refs.iter().any(|source| source["story"] == "body")
+                })
+        })
+        .collect();
+    assert_eq!(blocks.len(), 3);
+    for (block, expected) in blocks.iter().zip(["original", "changed", "again"]) {
+        assert_eq!(block["content"], expected);
+        assert_eq!(block["details"]["numberingListId"], "picture-list", "{expected}: {:?}", parsed["warnings"]);
         let id = &block["details"]["numbering"]["numId"];
         let instance = data["numberingDefinitions"]["instances"].as_array().unwrap().iter().find(|item| item["numId"] == *id).unwrap();
         assert_eq!(instance["levelStartOverrides"]["0"],4);
+        let base = data["numberingDefinitions"]["abstracts"].as_array().unwrap().iter()
+            .find(|item| item["abstractNumId"] == instance["abstractNumId"]).unwrap();
+        let picture = &base["levels"][0]["pictureBullet"];
+        assert_eq!(picture["numPicBulletId"], 1);
+        assert_eq!(picture["src"], format!("data:image/png;base64,{PNG}"));
         if block["content"] == "changed" {
             let level = &instance["levelOverrides"][0];
             assert_eq!(level["text"],"(%1)");

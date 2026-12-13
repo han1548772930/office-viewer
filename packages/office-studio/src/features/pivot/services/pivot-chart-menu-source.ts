@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../sheet-workbench/sheet-worksheet-visibility.ts'
 import type { CellRange, PivotTableModel, WorkbookModel } from '../../../domain/model.ts'
 import type { PivotTableSourceInput } from './pivot-engine.ts'
 
@@ -17,7 +18,7 @@ export interface PivotChartMenuSource {
 export function readPivotChartMenuSource(workbook: WorkbookModel, sheetId: string,
   selection: PivotChartMenuSelection): PivotChartMenuSource | undefined {
   const sheet = workbook.sheets.find(item => item.id === sheetId), last = selection.ranges.at(-1)
-  if (!workbook.id || !sheet || sheet.chartSheet || !last) return undefined
+  if (!workbook.id || !sheet || !isVisibleSheetGrid(sheet) || !last) return undefined
   const range: CellRange = { startRow: last.startRow, endRow: last.endRow, startCol: last.startCol, endCol: last.endCol }
   const row = selection.primary?.row ?? range.startRow, col = selection.primary?.column ?? range.startCol
   const pivotTable = workbook.pivotTables?.find(pivot => {

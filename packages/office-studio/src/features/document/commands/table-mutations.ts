@@ -1,3 +1,10 @@
+import type { DocumentNoteTableEditResult } from '../model/document-input-session'
+import { documentNoteImageTarget } from '../services/document-note-image-target'
+import { isDocumentReviewOnly } from '../model/document-review-protection'
+import { isDocumentNoteTableCommand, type DocumentNoteTableCommand } from './table-command-types'
+import { documentTracksWholeParagraphEdits, documentRevisionState } from '../model/document-revisions'
+import { documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
+import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 import { restoreNativeDocumentTableCell } from '../model/document-table-native-cell'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { documentUsesModernFlavor } from '../model/document-paragraph-pagination'
@@ -7,7 +14,7 @@ import { clearDocumentEmbeddedCarrier, reconcileDocumentEmbeddedEdits } from '..
 import {
   clampPoint, collapsedSelection, createParagraph, createRun, documentBlockAncestry, documentId,
   findDocumentBlock, findDocumentBlockContainer, runText, sliceRuns, tableForBlock, textTargets,
-  type DocumentCell, type DocumentSelection, type DocumentTable, type DocumentTableBorder, type DocumentTableBorderSide,
+  type DocumentCell, type DocumentSelection, type DocumentTableViewSelection, type DocumentTable, type DocumentTableBorder, type DocumentTableBorderSide,
   type DocumentTableRow, type DocumentRun,
 } from '../model/document-model'
 import {
@@ -31,7 +38,7 @@ import { assertDocumentContentControlBlocksEditable, assertTextRangeEditable, tr
 import { documentFieldLocked, documentTextFieldParagraphs, documentTextFieldRanges, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 import { reconcileDocumentNotesAfterStructure } from '../notes/document-notes'
-import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForTableView, resolveDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionContext } from '../permissions/document-permissions'
 import type { DocumentTableCommand, DocumentTableStylePatch } from './table-command-types'
 import { createDocumentTableViewSelection, documentTableSelectedBlockIds, documentTableSelectionAfterDeletion, rebaseDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
@@ -848,15 +855,15 @@ function tableFieldProjection(model: DocumentModel, block: DocumentBlock, comman
 }
 
 /** Shared preflight for Ribbon, Canvas, Facade and the detached mutation planner. */
-function withSelectedInsertCount(command: DocumentTableCommand, selection: DocumentSelection, target: DocumentTableMutationTarget): DocumentTableCommand {
+function withSelectedInsertCount(command: DocumentTableCommand, selection: DocumentSelection | undefined, target: DocumentTableMutationTarget): DocumentTableCommand {
   if (command.id !== 'doc.command.table-insert-row' && command.id !== 'doc.command.table-insert-column') return command
-  if (command.count !== undefined || !command.range && selection.tableSelection?.tableId !== target.blockId) return command
+  if (command.count !== undefined || !command.range && selection?.tableSelection?.tableId !== target.blockId) return command
   const range = target.range
   const amount = command.id === 'doc.command.table-insert-row' ? range.endRow - range.startRow + 1 : range.endColumn - range.startColumn + 1
   return { ...command, count: amount }
 }
 
-export function assertDocumentTableMutation(model: DocumentModel, _selection: DocumentSelection, command: DocumentTableCommand, target: DocumentTableMutationTarget, context: DocumentPermissionContext): void {
+export function assertDocumentTableMutation(model: DocumentModel, _selection: DocumentSelection | undefined, command: DocumentTableCommand, target: DocumentTableMutationTarget, context: DocumentPermissionContext): void {
   command = withSelectedInsertCount(command, _selection, target)
   const block = findDocumentBlock(model, target.blockId), table = block && tableForBlock(block)
   if (!block || !table) throw new RangeError('表格已不存在')
@@ -975,6 +982,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
     const start = axis === 'row' ? range.startRow : range.startColumn
     const end = axis === 'row' ? range.endRow : range.endColumn
     const ids = new Set<string>()
+    if (!_selection && command.id === 'doc.command.table-delete') ids.add(block.id)
     const include = (blocks: readonly DocumentBlock[]) => { for (const child of allBlocks(blocks)) ids.add(child.id) }
     let occupied: Set<string> | undefined
     for (const owner of grid.anchors) {
@@ -996,6 +1004,17 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
         }
       }
     }
+    if (!_selection) {
+      if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === 'image' && ids.has(ref.id)))) {
+        throw new RangeError('删除行列前请先解除涉及的图片组合。')
+      }
+      if (allBlocks([block]).some(child => ids.has(child.id) && documentNoteBodyMarkerCollection(child)?.markers.length)) {
+        throw new RangeError('删除行列前需要保留显式注释编号。')
+      }
+      if ([...(model.shapes ?? []), ...(model.charts ?? [])].some(item => ids.has(item.placement.anchor.paragraphId))) {
+        throw new RangeError('删除行列前需要重新定位锚定的绘图。')
+      }
+    }
     // A surviving row shell can change its paragraph fallback; reconciliation checks the complete row identities/locks.
     if (model.contentControls?.some(control => !control.tableRowRange && ids.has(control.blockId)
       && ['controlLocked', 'sdtLocked', 'sdtContentLocked'].includes(control.lock ?? ''))) throw new RangeError('表格选区包含锁定内容控件')
@@ -1006,7 +1025,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
 
 function getDetachedControls(model: DocumentModel) { return model.contentControls?.map(control => cloneModel(control)) }
 
-function applyMutation(model: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, target: DocumentTableMutationTarget): { selection: DocumentSelection; structural: boolean; transformedFieldIds?: ReadonlySet<string>; mapColumn?: (column: number) => number | undefined } {
+function applyMutation(model: DocumentModel, selection: DocumentSelection | undefined, command: DocumentTableCommand, target: DocumentTableMutationTarget): { selection: DocumentSelection | undefined; structural: boolean; transformedFieldIds?: ReadonlySet<string>; mapColumn?: (column: number) => number | undefined } {
   const block = findDocumentBlock(model, target.blockId)!, table = tableForBlock(block)!, grid = documentTableGrid(table), range = target.range
   assertDocumentTableRange(grid, range)
   const contentBefore = JSON.stringify(model)
@@ -1019,7 +1038,8 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       const sourceRow = index(command.row ?? (command.position === 'before' ? range.startRow : range.endRow), grid.rowCount, '插入行')
       const at = sourceRow + (command.position === 'after' ? 1 : 0)
       insertRows(table, grid, at, count(command.count), sourceRow)
-      next = documentTableSelectionForCell(model, block.id, at, range.startColumn); structural = true; break
+      if (selection) next = documentTableSelectionForCell(model, block.id, at, range.startColumn)
+      structural = true; break
     }
     case 'doc.command.table-insert-column': {
       const sourceColumn = index(command.column ?? (command.position === 'before' ? range.startColumn : range.endColumn), grid.columnCount, '插入列')
@@ -1027,11 +1047,12 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       const amount = count(command.count)
       insertColumns(table, grid, at, amount, sourceColumn, documentUsesModernFlavor(model))
       mapColumn = column => column < at ? column : column + amount
-      next = documentTableSelectionForCell(model, block.id, range.startRow, at); structural = true; break
+      if (selection) next = documentTableSelectionForCell(model, block.id, range.startRow, at)
+      structural = true; break
     }
     case 'doc.command.table-delete-rows': {
       if (range.startRow === 0 && range.endRow === grid.rowCount - 1) next = deleteTable(model, block)
-      else { deleteRows(table, grid, range.startRow, range.endRow); next = documentTableSelectionForCell(model, block.id, Math.min(range.startRow, table.rows.length - 1), range.startColumn) }
+      else { deleteRows(table, grid, range.startRow, range.endRow); if (selection) next = documentTableSelectionForCell(model, block.id, Math.min(range.startRow, table.rows.length - 1), range.startColumn) }
       structural = true; break
     }
     case 'doc.command.table-delete-columns': {
@@ -1040,12 +1061,22 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
         const { startColumn, endColumn } = range, amount = endColumn - startColumn + 1
         if (table.style) delete table.style.nativeGridTwips
         deleteColumns(table, grid, startColumn, endColumn)
-        next = documentTableSelectionForCell(model, block.id, range.startRow, Math.min(startColumn, grid.columnCount - amount - 1))
+        if (selection) next = documentTableSelectionForCell(model, block.id, range.startRow, Math.min(startColumn, grid.columnCount - amount - 1))
       }
       structural = true; break
     }
-    case 'doc.command.table-delete': next = deleteTable(model, block); structural = true; break
-    case 'doc.command.table-merge-cells': mergeCells(table, grid, range); next = documentTableSelectionForCell(model, block.id, range.startRow, range.startColumn); structural = true; break
+    case 'doc.command.table-delete': {
+      if (selection) next = deleteTable(model, block)
+      else {
+        // Empty note bodies and object-only cells are legal. Do not synthesize
+        // a paragraph just to reuse the body editor's caret fallback.
+        const container = findDocumentBlockContainer(model, block.id), at = container?.indexOf(block) ?? -1
+        if (!container || at < 0) throw new RangeError('无法确定注释表格所属的块容器。')
+        container.splice(at, 1)
+      }
+      structural = true; break
+    }
+    case 'doc.command.table-merge-cells': mergeCells(table, grid, range); if (selection) next = documentTableSelectionForCell(model, block.id, range.startRow, range.startColumn); structural = true; break
     case 'doc.command.table-unmerge-cells': unmergeCells(table, grid, range); structural = true; break
     case 'doc.command.table-move-rows': moveAxis(table, grid, 'row', command.fromRow ?? range.startRow, count(command.count ?? range.endRow - range.startRow + 1), command.toRow, command.position); structural = true; break
     case 'doc.command.table-move-columns': {
@@ -1239,7 +1270,7 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
   }
   if (findDocumentBlock(model, block.id)) documentTableGrid(table)
   if (JSON.stringify(model) !== contentBefore) for (const ancestor of [...originalAncestors, ...(documentBlockAncestry(model, block.id) ?? [])]) delete ancestor.metadata.html
-  return { selection: { anchor: clampPoint(model, next.anchor), focus: clampPoint(model, next.focus) }, structural, transformedFieldIds, mapColumn }
+  return { selection: next && { anchor: clampPoint(model, next.anchor), focus: clampPoint(model, next.focus) }, structural, transformedFieldIds, mapColumn }
 }
 
 /** Grid edits supersede the original tcW of changed intervals. Retain an
@@ -1279,13 +1310,13 @@ function reconcileNativeCellWidths(before: DocumentTableGrid, after: DocumentTab
   }
 }
 
-/** Every mutation, anchor plan and permission check completes before the caller publishes the model. */
-export function prepareDocumentTableMutation(before: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, target: DocumentTableMutationTarget, context: DocumentPermissionContext): DocumentTableMutationPlan {
-  command = withSelectedInsertCount(command, selection, target)
+/** The detached plan is shared by text editing and note objects. Only text
+ * editing resolves a caret and rebases text endpoints after publication. */
+function planTableMutation(before: DocumentModel, selection: DocumentSelection | undefined, command: DocumentTableCommand,
+  target: DocumentTableMutationTarget, context: DocumentPermissionContext) {
   assertDocumentTableMutation(before, selection, command, target, context)
   const sourceBlock = findDocumentBlock(before, target.blockId)!, sourceGrid = documentTableGrid(tableForBlock(sourceBlock)!)
   assertDocumentTableRange(sourceGrid, target.range)
-  const merging = command.id === 'doc.command.table-merge-cells'
   const splitting = command.id === 'doc.command.table-unmerge-cells'
   if (splitting) target = { ...target, range: documentTableMergeState(sourceGrid, target.range).splitRange! }
   assertDocumentPermission(before.permissionRules ?? [], context, 'edit', documentTablePermissionTargets(before, sourceGrid, target, command))
@@ -1328,6 +1359,153 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
       [...permissionTargetsForBlock(before, block.id), ...permissionTargetsForBlock(model, block.id)]) : []
   }) ?? []
   assertDocumentPermission(before.permissionRules ?? [], context, 'edit', [...permissionTargetsForChangedBlocks(before, model), ...afterTargets, ...changedCellTargets])
+  return { model, result, afterGrid, target }
+}
+
+export function resolveDocumentNoteTableCommandTarget(before: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, context: DocumentPermissionContext) {
+  if (!command || !isDocumentNoteTableCommand(command) || textTargets(before).length) throw new RangeError('需要无文字注释的表格对象命令。')
+  const view = resolveDocumentTableViewSelection(before, selection), { tableId, range } = view
+  if (command.tableId !== undefined && command.tableId !== tableId || command.range !== undefined && (!command.range
+    || command.range.startRow !== range.startRow || command.range.endRow !== range.endRow
+    || command.range.startColumn !== range.startColumn || command.range.endColumn !== range.endColumn)) throw new RangeError('注释表格选区已变化。')
+  if (command.id === 'doc.command.table-resize-row' && command.row !== undefined && (command.row < range.startRow || command.row > range.endRow)
+    || command.id === 'doc.command.table-resize-column' && command.column !== undefined && (command.column < range.startColumn || command.column > range.endColumn)) {
+    throw new RangeError('调整尺寸的行列不在注释表格选区中。')
+  }
+  const block = findDocumentBlock(before, tableId)!, grid = documentTableGrid(tableForBlock(block)!)
+  const movingRows = command.id === 'doc.command.table-move-rows', movingColumns = command.id === 'doc.command.table-move-columns'
+  const deletingRows = command.id === 'doc.command.table-delete-rows', deletingColumns = command.id === 'doc.command.table-delete-columns'
+  const inserting = command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-insert-column'
+  if (inserting && (!['before', 'after'].includes(command.position)
+    || command.id === 'doc.command.table-insert-row' && command.row !== undefined && (command.row < range.startRow || command.row > range.endRow)
+    || command.id === 'doc.command.table-insert-column' && command.column !== undefined && (command.column < range.startColumn || command.column > range.endColumn))) {
+    throw new RangeError('插入位置与当前注释表格选区不一致。')
+  }
+  if (movingRows || movingColumns || deletingRows || deletingColumns || inserting || command.id === 'doc.command.table-delete') {
+    const review = documentRevisionState(before)
+    if (isDocumentReviewOnly(before) || review.tracking || documentTracksWholeParagraphEdits(before) || review.tableRows?.some(change => change.tableId === tableId)) {
+      throw new RangeError('注释表格行列编辑暂不支持绘图修订归档。')
+    }
+    if (deletingRows && range.endRow - range.startRow + 1 === grid.rowCount
+      || deletingColumns && range.endColumn - range.startColumn + 1 === grid.columnCount) throw new RangeError('需要保留注释表格中的行和列。')
+    if (movingRows || movingColumns) {
+      const first = movingRows ? range.startRow : range.startColumn, last = movingRows ? range.endRow : range.endColumn
+      const from = movingRows ? command.fromRow : command.fromColumn
+      if (from !== undefined && from !== first || command.count !== undefined && command.count !== last - first + 1
+        || !['before', 'after'].includes(command.position)) throw new RangeError('移动的行列与当前注释选区不一致。')
+    }
+  }
+  if (command.id === 'doc.command.table-set-column-type' && command.column !== undefined
+    && (command.column < range.startColumn || command.column > range.endColumn)) throw new RangeError('类型列不在注释表格选区中。')
+  const source = { blockId: tableId, range }
+  assertDocumentPermission(before.permissionRules ?? [], context, 'view', documentTablePermissionTargets(before, grid, source, command))
+  return { view, source }
+}
+
+/** Use the same implicit count for the Ribbon, Canvas and command API. The
+ * insertion dots pass an explicit count of one even for a multi-axis view. */
+export function noteTableInsertCount(command: DocumentNoteTableCommand, range: DocumentTableCellRange): DocumentNoteTableCommand {
+  if (command.id !== 'doc.command.table-insert-row' && command.id !== 'doc.command.table-insert-column' || command.count !== undefined) return command
+  const count = command.id === 'doc.command.table-insert-row' ? range.endRow - range.startRow + 1 : range.endColumn - range.startColumn + 1
+  return { ...command, count }
+}
+
+function remainingNoteTarget(model: DocumentModel, context: DocumentPermissionContext): DocumentNoteTableEditResult {
+  for (const block of allBlocks(model.blocks)) {
+    const table = block.type === 'table' && tableForBlock(block)
+    if (!table) continue
+    const tableSelection = { tableId: block.id, kind: 'table' as const, range: documentTableWholeRange(documentTableGrid(table)) }
+    if (resolveDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForTableView(model, tableSelection)).allowed) {
+      return { kind: 'table', tableSelection }
+    }
+  }
+  const imageId = documentNoteImageTarget(model, context)
+  return imageId ? { kind: 'image', imageId } : { kind: 'clear' }
+}
+
+export function prepareDocumentNoteTableEdit(before: DocumentModel, selection: DocumentTableViewSelection,
+  command: Extract<DocumentNoteTableCommand, { id: 'doc.command.table-insert-row' | 'doc.command.table-insert-column' | 'doc.command.table-delete' }>,
+  context: DocumentPermissionContext): { model: DocumentModel; result: DocumentNoteTableEditResult } {
+  const { view, source } = resolveDocumentNoteTableCommandTarget(before, selection, command, context)
+  const normalized = noteTableInsertCount(command, source.range)
+  const { model, afterGrid, result } = planTableMutation(before, undefined, normalized, source, context)
+  if (command.id === 'doc.command.table-delete') {
+    reconcileDocumentDrawingOwners(before, model)
+    return { model, result: remainingNoteTarget(model, context) }
+  }
+  if (!afterGrid) throw new RangeError('插入后的注释表格不存在。')
+  // The old note had no text. Only paragraphs actually created in new cells
+  // can receive input. A spanning original owner must remain untouched.
+  const targets = textTargets(model)
+  if (targets.length) {
+    const preferred = targets.find(target => {
+      if (target.blockId !== view.tableId || target.row === undefined || target.col === undefined) return false
+      const owner = afterGrid.storedCell(target.row, target.col)
+      if (!owner) return false
+      const row = command.id === 'doc.command.table-insert-row'
+      const start = row ? view.range.startColumn : view.range.startRow
+      const origin = row ? owner.column : owner.row
+      return origin <= start && start < origin + (row ? owner.colSpan : owner.rowSpan)
+    }) ?? targets[0]!
+    assertDocumentPermission(before.permissionRules ?? [], context, 'view', permissionTargetsForBlock(model, preferred.cellBlockId ?? preferred.blockId))
+    return { model, result: { kind: 'text', selection: collapsedSelection({ ...preferred, offset: 0 }) } }
+  }
+  const moved = rebaseDocumentTableViewSelection(before, model, view, true, result.mapColumn)
+  if (!moved) throw new RangeError('无法恢复插入后的注释表格选区。')
+  const tableSelection = resolveDocumentTableViewSelection(model, moved)
+  assertDocumentPermission(before.permissionRules ?? [], context, 'view', permissionTargetsForTableView(model, tableSelection))
+  return { model, result: { kind: 'table', tableSelection } }
+}
+
+export function prepareDocumentNoteTableMutation(before: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, context: DocumentPermissionContext) {
+  const plan = prepareDocumentNoteTableStructure(before, selection, command, context)
+  if (plan.result.kind !== 'table') throw new RangeError('该操作需要切换至文字编辑。')
+  return { model: plan.model, tableSelection: plan.result.tableSelection, changed: plan.changed }
+}
+
+export function prepareDocumentNoteTableStructure(before: DocumentModel, selection: DocumentTableViewSelection,
+  command: DocumentNoteTableCommand, context: DocumentPermissionContext): {
+    model: DocumentModel; result: Extract<DocumentNoteTableEditResult, { kind: 'text' | 'table' }>; changed: boolean
+  } {
+  const { view, source } = resolveDocumentNoteTableCommandTarget(before, selection, command, context)
+  const { model, afterGrid, target, result } = planTableMutation(before, undefined, command, source, context)
+  if (!afterGrid) throw new RangeError('编辑后的注释表格不存在。')
+  // A native span can lack per-cell origins. Splitting it, or exposing an
+  // inserted slot in a local merge, creates actual editable paragraphs.
+  const first = textTargets(model)[0]
+  if (first) {
+    if (command.id !== 'doc.command.table-unmerge-cells') throw new RangeError('该操作需要切换至文字编辑。')
+    assertDocumentPermission(before.permissionRules ?? [], context, 'view', permissionTargetsForBlock(model, first.cellBlockId ?? first.blockId))
+    return { model, result: { kind: 'text', selection: collapsedSelection({ ...first, offset: 0 }) }, changed: true }
+  }
+  const kind = command.id === 'doc.command.table-merge-cells' ? 'cell' : command.id === 'doc.command.table-unmerge-cells' ? 'range' : view.kind
+  let next: DocumentTableViewSelection = { ...view, kind, range: target.range }
+  if (command.id === 'doc.command.table-delete-rows' || command.id === 'doc.command.table-delete-columns') {
+    reconcileDocumentDrawingOwners(before, model)
+    const axis = command.id === 'doc.command.table-delete-rows' ? 'row' : 'column'
+    next = { tableId: view.tableId, kind, range: documentTableSelectionAfterDeletion(view, axis, target.range, afterGrid) }
+  } else if (command.id === 'doc.command.table-move-rows' || command.id === 'doc.command.table-move-columns') {
+    const moved = rebaseDocumentTableViewSelection(before, model, view, true, result.mapColumn)
+    if (!moved) throw new RangeError('无法恢复移动后的注释表格选区。')
+    next = moved
+  }
+  const tableSelection = resolveDocumentTableViewSelection(model, next)
+  assertDocumentPermission(before.permissionRules ?? [], context, 'view', documentTablePermissionTargets(model, afterGrid,
+    { ...target, range: tableSelection.range }, command))
+  return { model, result: { kind: 'table', tableSelection }, changed: JSON.stringify(before) !== JSON.stringify(model) }
+}
+
+/** Every mutation, anchor plan and permission check completes before the caller publishes the model. */
+export function prepareDocumentTableMutation(before: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, target: DocumentTableMutationTarget, context: DocumentPermissionContext): DocumentTableMutationPlan {
+  command = withSelectedInsertCount(command, selection, target)
+  const planned = planTableMutation(before, selection, command, target, context)
+  const { model, result, afterGrid } = planned
+  target = planned.target
+  const textSelection = result.selection
+  if (!textSelection) throw new RangeError('表格编辑缺少原文字选区。')
+  const merging = command.id === 'doc.command.table-merge-cells', splitting = command.id === 'doc.command.table-unmerge-cells'
   const view = selection.tableSelection
   if (view && afterGrid && view.tableId === target.blockId
     && (command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-insert-column')) {
@@ -1340,7 +1518,7 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
     const amount = count(command.count), range = { ...view.range }
     if (range[start] >= at) range[start] += amount
     if (range[end] >= at) range[end] += amount
-    const next = createDocumentTableViewSelection(model, target.blockId, range, view.kind, undefined, result.selection)
+    const next = createDocumentTableViewSelection(model, target.blockId, range, view.kind, undefined, textSelection)
     return { model, selection: next, changed: JSON.stringify(before) !== JSON.stringify(model) }
   }
   if (view && afterGrid && view.tableId === target.blockId
@@ -1349,20 +1527,20 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
     const whole = range.startRow === 0 && range.startColumn === 0 && range.endRow === afterGrid.rowCount - 1 && range.endColumn === afterGrid.columnCount - 1
     const kind = view.kind === 'row' || view.kind === 'column' || view.kind === 'cell' ? view.kind
       : whole ? 'table' : range.startRow === range.endRow && range.startColumn === range.endColumn ? 'cell' : 'range'
-    const next = createDocumentTableViewSelection(model, target.blockId, range, kind, undefined, result.selection)
+    const next = createDocumentTableViewSelection(model, target.blockId, range, kind, undefined, textSelection)
     return { model, selection: next, changed: JSON.stringify(before) !== JSON.stringify(model) }
   }
   if ((merging || splitting) && afterGrid && (selection.tableSelection?.tableId ?? selection.focus.blockId) === target.blockId) {
     const whole = target.range.startRow === 0 && target.range.startColumn === 0
       && target.range.endRow === afterGrid.rowCount - 1 && target.range.endColumn === afterGrid.columnCount - 1
     const next = createDocumentTableViewSelection(model, target.blockId, target.range, merging ? 'cell' : whole ? 'table' : 'range',
-      undefined, result.selection)
+      undefined, textSelection)
     return { model, selection: next, changed: JSON.stringify(before) !== JSON.stringify(model) }
   }
   const tableSelection = command.id === 'doc.command.table-set-cell-text' || command.id === 'doc.command.table-set-range-text' && command.mode === 'replace' ? undefined
     : rebaseDocumentTableViewSelection(before, model, selection.tableSelection, result.structural,
       selection.tableSelection?.tableId === target.blockId ? result.mapColumn : undefined)
-  return { model, selection: { anchor: clampPoint(model, result.selection.anchor), focus: clampPoint(model, result.selection.focus),
+  return { model, selection: { anchor: clampPoint(model, textSelection.anchor), focus: clampPoint(model, textSelection.focus),
     ...(tableSelection ? { tableSelection } : {}) }, changed: JSON.stringify(before) !== JSON.stringify(model) }
 }
 

@@ -56,7 +56,7 @@ pub(super) fn source(root_source:&Element,root:&Node,target:&Node)->Result<contr
         }
         if drawing::is_drawing(node) || node.namespace.as_deref()==Some(VML) && matches!(node.name.as_str(),"shape"|"shapetype")
             || word(node,"pPr") || word(node,"rPr") || word(node,"instrText") { return Ok(None); }
-        let text=if word(node,"t") { Some(node.text.as_str()) } else if word(node,"tab") { Some("\t") }
+        let text=if word(node,"t") { Some(node.text.as_str()) } else if word(node,"tab") || word(node,"ptab") { Some("\t") }
             else if word(node,"br") || word(node,"cr") { Some("\n") } else if word(node,"noBreakHyphen") { Some("\u{2011}") }
             else if word(node,"softHyphen") { Some("\u{ad}") } else { None };
         if let Some(text)=text { *offset=offset.checked_add(text.encode_utf16().count()).filter(|offset|*offset<=1_000_000).ok_or_else(||invalid("nativePlacementSourceTextBudget"))?; return Ok(None); }

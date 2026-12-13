@@ -23,6 +23,10 @@ const STRICT_XDR: &str = "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawin
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const STRICT_DRAWING: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 const DRAWING_SLICER: &str = "http://schemas.microsoft.com/office/drawing/2010/slicer";
+// Native Excel uses these as Choice requirements even when the actual
+// graphicData contains the 2010 slicer namespace (table vs pivot hosts).
+const SLICER_CHOICE_2012: &str = "http://schemas.microsoft.com/office/drawing/2012/slicer";
+const DRAWING_CHOICE_2010: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
 const DRAWING_TIMELINE: &str = "http://schemas.microsoft.com/office/drawing/2012/timeslicer";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
@@ -139,6 +143,8 @@ struct NativeView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeCache {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid: Option<String>,
     kind: Kind,
     part_path: String,
     name: String,
@@ -154,6 +160,8 @@ struct NativeCache {
     settings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     member_states: Vec<NativeMemberState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsupported_filter: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeline_state: Option<NativeTimelineState>,
 }
@@ -204,6 +212,57 @@ struct NativeTimelineState {
     use_whole_day: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<TimelineComparison>,
+}
+
+#[derive(Debug, Serialize)]
+struct TimelineComparison {
+    operators: Vec<String>,
+    values: Vec<f64>,
+    and: bool,
+}
+
+// Absence permits selection-only files. A present predicate that cannot be
+// represented must never be replaced by the display selection.
+fn valid_timeline_filter(filter: &Element, comparison: Option<&TimelineComparison>) -> bool {
+    (attribute(filter, "fld").is_none() || number::<u32>(filter, "fld").is_some())
+        && (attribute(filter, "useWholeDay").is_none() || boolean(filter, "useWholeDay").is_some())
+        && (comparison.is_some() || !filter.children.iter().any(|child| child.name == "autoFilter"))
+}
+
+fn timeline_comparison(filter: &Element) -> Option<TimelineComparison> {
+    // The X15 wrapper can contain either SpreadsheetML vocabulary. Keep
+    // the full predicate in one vocabulary, including its custom rules.
+    let mut autos = filter.children.iter().filter(|node| node.name == "autoFilter");
+    let auto = autos.next()?;
+    if autos.next().is_some() { return None; }
+    let mut columns = auto.children.iter().filter(|node| node.name == "filterColumn");
+    let column = columns.next()?;
+    let main = if column.is(xml::STRICT_MAIN_NAMESPACE, "filterColumn") {
+        xml::STRICT_MAIN_NAMESPACE
+    } else if column.is(xml::MAIN_NAMESPACE, "filterColumn") {
+        xml::MAIN_NAMESPACE
+    } else { return None; };
+    if !(auto.is(main, "autoFilter") || auto.is(X15, "autoFilter"))
+        || columns.next().is_some() || number::<u32>(column, "colId") != Some(0)
+    { return None; }
+    let custom = child(column, main, "customFilters")?;
+    if !(1..=2).contains(&custom.children.len())
+        || column.children.iter().filter(|node| !node.is(main, "extLst")).count() != 1
+        || attribute(custom, "and").is_some() && boolean(custom, "and").is_none()
+    { return None; }
+    let mut comparison = TimelineComparison {
+        operators: Vec::new(), values: Vec::new(), and: boolean(custom, "and").unwrap_or(false),
+    };
+    for rule in &custom.children {
+        if !rule.is(main, "customFilter") { return None; }
+        let value = number::<f64>(rule, "val")?;
+        if !value.is_finite() { return None; }
+        comparison.operators.push(string(rule, "operator").unwrap_or_else(|| "equal".into()));
+        comparison.values.push(value);
+    }
+    Some(comparison)
 }
 
 #[derive(Debug, Serialize)]
@@ -235,6 +294,10 @@ struct SourceFragment {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeDrawing {
+    #[serde(skip)]
+    own_visible: Option<bool>,
+    #[serde(skip)]
+    own_selectable: Option<bool>,
     kind: Kind,
     office_sheet_id: u32,
     name: String,
@@ -539,6 +602,21 @@ fn collect_related(
     Ok(())
 }
 
+// OOXML/XlsxFormat/Slicer/SlicerCache{,Ext}.cpp at the fixed x2t revision.
+// Only a flat cache maps to a single switch. An OLAP level list is retained
+// in the original part and cannot be projected as a global filter.
+fn hides_empty_items(root: &Element) -> bool {
+    child(root, &root.namespace, "extLst").is_some_and(|list| {
+        list.children.iter().any(|ext| {
+            ext.is(xml::MAIN_NAMESPACE, "ext") && ext.attrs.get("uri").is_some_and(|uri| {
+                uri.eq_ignore_ascii_case("{470722E0-AACD-4C17-9CDC-17EF765DBC7E}")
+            }) && child(ext, X15, "slicerCacheHideItemsWithNoData").is_some_and(|flag| {
+                flag.children.is_empty() && flag.attrs.get("count").is_none_or(|count| count == "0")
+            })
+        })
+    })
+}
+
 fn cache(
     archive: &mut Archive<'_>,
     kind: Kind,
@@ -572,14 +650,21 @@ fn cache(
         Some(path) => pivot_field(archive, path, &source_name)?,
         None => (None, Vec::new()),
     };
-    let filter =
-        child(node, X15, "pivotFilter").or_else(|| child(node, X15, "timelinePivotFilter"));
+    let mut filters = node.children.iter().filter(|item| {
+        item.is(X15, "pivotFilter") || item.is(X15, "timelinePivotFilter")
+    });
+    let filter = filters.next();
+    let comparison = filter.and_then(timeline_comparison);
+    let invalid_timeline = filters.next().is_some() || filter.is_some_and(|item| {
+        state.is_none() || !valid_timeline_filter(item, comparison.as_ref())
+    });
     let timeline_state = state.map(|state| NativeTimelineState {
         filter_type: string(state, "filterType"),
         selection: child(state, X15, "selection").and_then(date_bounds),
         bounds: child(state, X15, "bounds").and_then(date_bounds),
         use_whole_day: filter.and_then(|node| boolean(node, "useWholeDay")),
         field: filter.and_then(|node| number(node, "fld")),
+        comparison,
     });
     let reports = node
         .children
@@ -597,13 +682,16 @@ fn cache(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let member_states = tabular
-        .and_then(|node| child(node, xml::X14_NAMESPACE, "items"))
+    let items = tabular.and_then(|node| child(node, xml::X14_NAMESPACE, "items"));
+    let mut invalid_members = false;
+    let member_states = items
         .into_iter()
         .flat_map(|node| &node.children)
         .filter(|node| node.is(xml::X14_NAMESPACE, "i"))
         .filter_map(|node| {
-            let index = number::<u32>(node, "x")?;
+            let index = number::<u32>(node, "x");
+            invalid_members |= index.is_none() || attribute(node, "s").is_some() && boolean(node, "s").is_none();
+            let index = index?;
             Some(NativeMemberState {
                 index,
                 selected: boolean(node, "s").unwrap_or(false),
@@ -626,7 +714,12 @@ fn cache(
             })
         })
         .collect();
+    let mut settings = table_node.or(tabular).or(olap).map(attributes).unwrap_or_default();
+    if kind == Kind::Slicer && olap.is_none() && hides_empty_items(node) {
+        settings.insert("hideItemsWithNoData".into(), "1".into());
+    }
     Ok(NativeCache {
+        uid: node.attribute_ns("http://schemas.microsoft.com/office/spreadsheetml/2016/revision10", "uid").map(str::to_owned),
         kind,
         part_path: path.to_owned(),
         name: required_attribute(node, "name")?,
@@ -636,12 +729,9 @@ fn cache(
         reports,
         table,
         member_states,
+        unsupported_filter: (invalid_timeline || invalid_members).then_some(true),
         timeline_state,
-        settings: table_node
-            .or(tabular)
-            .or(olap)
-            .map(attributes)
-            .unwrap_or_default(),
+        settings,
     })
 }
 
@@ -762,7 +852,7 @@ impl DrawingBindings {
             let local = branch.attrs.get(&format!("xmlns:{prefix}"));
             let bound = local.or_else(|| self.0.iter().rev().find(|(key, _)| key == prefix).map(|(_, value)| value));
             matches!(bound.map(String::as_str), Some(DRAWING_SLICER | DRAWING_TIMELINE | DRAWING | STRICT_DRAWING
-                | XDR | STRICT_XDR | xml::X14_NAMESPACE | X15))
+                | SLICER_CHOICE_2012 | DRAWING_CHOICE_2010 | XDR | STRICT_XDR | xml::X14_NAMESPACE | X15))
         })
     }
 }
@@ -787,8 +877,77 @@ fn single_drawing(mut node: &Element) -> Option<&Element> {
     }
 }
 
+fn replacement_item(branch: &Element) -> Option<&Element> {
+    if xdr(branch, "graphicFrame") || xdr(branch, "pic") || xdr(branch, "sp") || xdr(branch, "grpSp") {
+        Some(branch)
+    } else {
+        single_drawing(branch)
+    }
+}
+
+// Match only within the direct Choice/Fallback pair. Drawing order and
+// localized captions are not identities. Duplicate ids have no unique owner.
+fn direct_replacements(branch: &Element) -> BTreeMap<u32, Option<(&Element, &Element)>> {
+    let mut ids = BTreeMap::new();
+    for child in &branch.children {
+        if !is_anchor(child) && !["pic", "sp", "graphicFrame", "grpSp"].iter().any(|name| xdr(child, name)) {
+            continue;
+        }
+        let Some(item) = replacement_item(child) else { continue };
+        let property = if xdr(item, "graphicFrame") { "nvGraphicFramePr" }
+            else if xdr(item, "pic") { "nvPicPr" }
+            else if xdr(item, "sp") { "nvSpPr" }
+            else if xdr(item, "grpSp") { "nvGrpSpPr" }
+            else { continue };
+        let Some(id) = item.children.iter().find(|node| xdr(node, property))
+            .and_then(|nv| nv.children.iter().find(|node| xdr(node, "cNvPr")))
+            .and_then(|node| number::<u32>(node, "id")).filter(|id| *id > 0) else { continue };
+        ids.entry(id).and_modify(|record| *record = None).or_insert(Some((item, child)));
+        if ids.len() > MAX_CONTROL_PARTS { return BTreeMap::new(); }
+    }
+    ids
+}
+
+fn bind_replacements<'a>(branch: &'a Element, alternate: &'a Element, frames: &mut [ControlFrame<'a>]) {
+    let by_frame: BTreeMap<_, _> = frames.iter().enumerate()
+        .filter(|(_, frame)| frame.fallback.is_none() && frame.alternate_geometry.is_none())
+        .map(|(index, frame)| (std::ptr::from_ref(frame.frame), index)).collect();
+    let mut pending = vec![(branch, alternate, true)];
+    while let Some((choice, other, equivalent)) = pending.pop() {
+        let replacements = direct_replacements(other);
+        for (id, selected) in direct_replacements(choice) {
+            let Some((owner, _)) = selected else { continue };
+            let Some(Some(&(candidate, replacement))) = replacements.get(&id).map(Option::as_ref) else { continue };
+            if xdr(owner, "grpSp") {
+                if xdr(candidate, "grpSp") {
+                    let same = equivalent && compatible_group_basis(owner, candidate);
+                    pending.push((owner, candidate, same));
+                }
+            } else if !xdr(candidate, "grpSp")
+                && let Some(&index) = by_frame.get(&std::ptr::from_ref(owner))
+            {
+                if equivalent {
+                    frames[index].fallback = Some(replacement);
+                } else if !is_anchor(replacement)
+                    && let Some(local) = fallback_transform(replacement)
+                    && let Ok(Some(geometry)) = grouped_control(alternate, candidate, Some(local), false)
+                {
+                    // The alternate hierarchy has a different child space. Resolve
+                    // up to this MC pair, then apply only the common ancestors.
+                    frames[index].alternate_geometry = Some((branch, geometry));
+                }
+            }
+        }
+    }
+}
+
+fn compatible_group_basis(left: &Element, right: &Element) -> bool {
+    let basis = |node| native_groups::transform(node).ok().map(|(m, _)| [m.a, m.b, m.c, m.d, m.e, m.f]);
+    matches!((basis(left), basis(right)), (Some(a), Some(b)) if a == b)
+}
+
 fn fallback_transform(branch: &Element) -> Option<&Element> {
-    let drawing_node = single_drawing(branch)?;
+    let drawing_node = replacement_item(branch)?;
     let transform = if xdr(drawing_node, "graphicFrame") {
         drawing_node.children.iter().find(|child| xdr(child, "xfrm") || drawing(child, "xfrm"))?
     } else if xdr(drawing_node, "pic") || xdr(drawing_node, "sp") {
@@ -798,6 +957,26 @@ fn fallback_transform(branch: &Element) -> Option<&Element> {
         return None;
     };
     has_frame_extent(transform).then_some(transform)
+}
+
+fn anchor_position(node: &Element) -> bool {
+    number::<i64>(node, "x").is_some() && number::<i64>(node, "y").is_some()
+}
+
+fn anchor_extent(node: &Element) -> bool {
+    number::<i64>(node, "cx").is_some_and(|value| value > 0)
+        && number::<i64>(node, "cy").is_some_and(|value| value > 0)
+}
+
+// Replacement pictures sometimes have a separate one-cell or absolute
+// anchor. Its sheet coordinates are only a fallback for an outer frame.
+fn replacement_anchor(branch: &Element) -> Option<&Element> {
+    let item = single_drawing(branch)?;
+    if !xdr(item, "pic") && !xdr(item, "sp") && !xdr(item, "graphicFrame") {
+        return None;
+    }
+    if is_anchor(branch) { return Some(branch); }
+    branch.children.iter().find(|node| is_anchor(node))
 }
 
 fn has_frame_extent(node: &Element) -> bool {
@@ -812,6 +991,7 @@ struct ControlFrame<'a> {
     kind: Kind,
     control: &'a Element,
     fallback: Option<&'a Element>,
+    alternate_geometry: Option<(&'a Element, Affine)>,
     group_hidden: bool,
     group_no_select: bool,
 }
@@ -838,14 +1018,18 @@ fn collect_scoped<'a>(
         if frames.len() >= MAX_CONTROL_PARTS {
             return Err("XLSX_SLICER_LIMIT: too many controls in one drawing anchor".into());
         }
-        frames.push(ControlFrame { anchor, frame: node, kind, control, fallback,
+        frames.push(ControlFrame { anchor, frame: node, kind, control, fallback, alternate_geometry: None,
             group_hidden: false, group_no_select: false });
     } else if node.is(MC, "AlternateContent") {
         if let Some(branch) = control_branch(node, bindings) {
-            let sibling = single_drawing(branch).filter(|part| control_frame(part).is_some())
-                .and_then(|_| node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch)));
+            let alternate = node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch));
+            let sibling = alternate.filter(|other| single_drawing(other).is_some()
+                && single_drawing(branch).is_some_and(|part| control_frame(part).is_some()));
             let start = frames.len();
             collect_scoped(branch, anchor, sibling, frames, bindings)?;
+            if sibling.is_none() && frames.len() > start && let Some(other) = alternate {
+                bind_replacements(branch, other, &mut frames[start..]);
+            }
             // A single alternate picture cannot supply the position of every child of a group.
             if frames.len() > start + 1 {
                 for frame in &mut frames[start..] {
@@ -884,6 +1068,58 @@ fn collect_scoped<'a>(
 }
 
 impl NativeSlicerSource {
+    /// Bind the projection to the IDs used by slicerWorkbookImport. Only
+    /// references backed by one live control on this drawing are admitted.
+    pub(crate) fn bind_group_controls(
+        &mut self,
+        path: &str,
+        sheet: u32,
+        state: &mut serde_json::Value,
+    ) -> Option<()> {
+        let bindings = state.as_object_mut()?.remove("controlBindings")?;
+        let mut owners = BTreeMap::new();
+        for view in self.views.iter().filter(|v| v.office_sheet_id == sheet) {
+            let kind = view.kind.record_name();
+            let key = (kind, view.name.as_str());
+            let id = view.uid.clone().filter(|uid| !uid.is_empty()).unwrap_or_else(|| {
+                serde_json::json!([sheet, kind, view.name]).to_string()
+            });
+            if owners.insert(key, format!("office-slicer:{id}")).is_some() { return None; }
+        }
+        let mut frames = BTreeMap::new();
+        for (index, drawing) in self.drawings.iter().enumerate() {
+            if drawing.office_sheet_id == sheet && drawing.owner == path
+                && frames.insert((drawing.kind.record_name(), drawing.name.clone()), index).is_some() {
+                return None;
+            }
+        }
+        let mut rebound = BTreeSet::new();
+        let mut adopted = Vec::new();
+        let mut rebind = |reference: &mut serde_json::Value| -> Option<()> {
+            let kind = reference["kind"].as_str()?;
+            if !matches!(kind, "slicer" | "timeline") { return Some(()); }
+            let key = format!("{kind}:{}", reference["id"].as_str()?);
+            let name = bindings.get(&key)?.as_str()?;
+            let owner = owners.get(&(kind, name))?;
+            if !rebound.insert(owner.clone()) { return None; }
+            adopted.push(*frames.get(&(kind, name.to_string()))?);
+            reference["id"] = serde_json::Value::String(owner.clone());
+            Some(())
+        };
+        for entry in state["rootOrder"].as_array_mut()? { rebind(entry)?; }
+        for group in state["groups"].as_array_mut()? {
+            for entry in group["members"].as_array_mut()? { rebind(entry)?; }
+        }
+        // A restored parent supplies inherited locks. Keep leaf author flags
+        // independent so making the group visible restores only its own effect.
+        for index in adopted {
+            let item = &mut self.drawings[index];
+            item.visible = item.own_visible;
+            item.selectable = item.own_selectable;
+        }
+        Some(())
+    }
+
     // Remove owned frames and their own compatibility branches only. Keep an
     // anchor with other pictures, charts or shapes for the regular group reader.
     pub(crate) fn remove_controls(&self, path: &str, drawing: &mut Element) {
@@ -969,6 +1205,30 @@ fn prune_scoped(node: &mut Element, names: &BTreeSet<(&str, &str)>, bindings: &m
 
 // The group and frame already own their world offset. Applying the outer
 // two-cell anchor as a translation here would move the control twice.
+// An MC pair can enclose an anchor or be nested inside its group. The
+// alternate geometry already includes every group inside the alternate.
+fn outer_geometry(anchor: &Element, branch: &Element, mut frame: Affine) -> Result<Affine, String> {
+    fn apply(node: &Element, target: &Element, frame: &mut Affine) -> Result<bool, String> {
+        if std::ptr::eq(node, target) {
+            return Ok(true);
+        }
+        for child in &node.children {
+            if apply(child, target, frame)? {
+                if xdr(node, "grpSp") {
+                    let (matrix, _) = native_groups::transform(node)?;
+                    frame.matrix = native_groups::multiply(&matrix, &frame.matrix);
+                    frame.validate()?;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    apply(anchor, branch, &mut frame)?;
+    frame.validate()?;
+    Ok(frame)
+}
+
 fn grouped_control(node: &Element, target: &Element, replacement: Option<&Element>, grouped: bool) -> Result<Option<Affine>, String> {
     if std::ptr::eq(node, target) {
         if !grouped { return Ok(None); }
@@ -1015,7 +1275,9 @@ fn drawing_anchors(
         }
         let xml = outer.render();
         budget.include(xml.len().saturating_mul(frames.len()))?;
-        for ControlFrame { anchor, frame, kind, control, fallback, group_hidden, group_no_select } in frames {
+        for ControlFrame {
+            anchor, frame, kind, control, fallback, alternate_geometry, group_hidden, group_no_select,
+        } in frames {
             let marker = |name| {
                 anchor
                     .children
@@ -1030,20 +1292,22 @@ fn drawing_anchors(
             let transform = authored.filter(|node| has_frame_extent(node))
                 .or_else(|| fallback.and_then(fallback_transform))
                 .or(authored);
-            let off = anchor
-                .children
-                .iter()
-                .find(|node| xdr(node, "pos"))
-                .or_else(|| {
-                    transform.and_then(|node| node.children.iter().find(|node| drawing(node, "off")))
-                });
-            let ext = anchor
-                .children
-                .iter()
-                .find(|node| xdr(node, "ext"))
-                .or_else(|| {
-                    transform.and_then(|node| node.children.iter().find(|node| drawing(node, "ext")))
-                });
+            let alternate = fallback.and_then(replacement_anchor);
+            let off = anchor.children.iter().find(|node| xdr(node, "pos") && anchor_position(node))
+                .or_else(|| transform.and_then(|node| node.children.iter()
+                    .find(|node| drawing(node, "off") && anchor_position(node))))
+                .or_else(|| alternate?.children.iter().find(|node| xdr(node, "pos") && anchor_position(node)));
+            let ext = anchor.children.iter().find(|node| xdr(node, "ext") && anchor_extent(node))
+                .or_else(|| transform.and_then(|node| node.children.iter()
+                    .find(|node| drawing(node, "ext") && anchor_extent(node))))
+                .or_else(|| alternate?.children.iter().find(|node| xdr(node, "ext") && anchor_extent(node)));
+            let mut from = marker("from");
+            let mut to = marker("to");
+            if from.is_none() && off.is_none() && let Some(other) = alternate {
+                from = other.children.iter().find(|node| xdr(node, "from")).and_then(axis_marker);
+                // Never combine endpoints from two different anchors.
+                to = other.children.iter().find(|node| xdr(node, "to")).and_then(axis_marker);
+            }
             let anchor_type = match (anchor.name.as_str(), attribute(anchor, "editAs")) {
                 ("absoluteAnchor", _) | (_, Some("absolute")) => "none",
                 ("oneCellAnchor", _) | (_, Some("oneCell")) => "position",
@@ -1051,9 +1315,15 @@ fn drawing_anchors(
             };
             let (properties, locks) = control_metadata(frame);
             // A fallback with its own anchor belongs to sheet coordinates.
-            let local = fallback.filter(|branch| !branch.children.iter().any(is_anchor))
+            let local = fallback.filter(|branch| !is_anchor(branch) && !branch.children.iter().any(is_anchor))
                 .filter(|_| !authored.is_some_and(has_frame_extent)).and_then(fallback_transform);
-            let drawing_geometry = grouped_control(anchor, frame, local, false)?;
+            let drawing_geometry = if let Some((branch, geometry)) = alternate_geometry
+                && !authored.is_some_and(has_frame_extent)
+            {
+                Some(outer_geometry(anchor, branch, geometry)?)
+            } else {
+                grouped_control(anchor, frame, local, false)?
+            };
             result.push(NativeDrawing {
                 drawing_geometry,
                 keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
@@ -1065,14 +1335,16 @@ fn drawing_anchors(
                 anchor_type,
                 title: properties.and_then(|node| string(node, "title")),
                 description: properties.and_then(|node| string(node, "descr")),
+                own_visible: properties.and_then(|node| boolean(node, "hidden")).map(|hidden| !hidden),
+                own_selectable: locks.and_then(|locks| boolean(locks, "noSelect")).map(|locked| !locked),
                 visible: if group_hidden { Some(false) } else {
                     properties.and_then(|node| boolean(node, "hidden")).map(|hidden| !hidden)
                 },
                 selectable: if group_no_select { Some(false) } else {
                     locks.and_then(|locks| boolean(locks, "noSelect")).map(|locked| !locked)
                 },
-                from: marker("from"),
-                to: marker("to"),
+                from,
+                to,
                 frame: NativeFrame {
                     x: off.and_then(|node| number(node, "x")),
                     y: off.and_then(|node| number(node, "y")),
@@ -1122,21 +1394,32 @@ fn styles(
     Ok(())
 }
 
-pub(crate) fn read(bytes: &[u8]) -> Result<Option<NativeSlicerSource>, String> {
+type SlicerImport = (Option<NativeSlicerSource>, Vec<office_io_common::unbound_slicer_sources::Source>);
+
+pub(crate) fn read(bytes: &[u8]) -> Result<SlicerImport, String> {
+    use office_io_common::unbound_slicer_sources as retained;
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
-    // Most workbooks have no related control parts. Gate on native content
-    // types before traversing sheet metadata, including relocated XML paths.
     let types = xlsx_parts::required_xml_part(&mut archive, "[Content_Types].xml")?;
-    if ![
-        "application/vnd.ms-excel.slicer",
-        "application/vnd.ms-excel.timeline",
-    ]
-    .iter()
-    .any(|mime| types.contains(mime))
-    {
-        return Ok(None);
+    let native = ["application/vnd.ms-excel.slicer", "application/vnd.ms-excel.timeline"]
+        .iter().any(|mime| types.contains(mime));
+    if !native && !types.contains(retained::MIME) {
+        return Ok(Default::default());
     }
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
+    let mut unbound = Vec::new();
+    if types.contains(retained::MIME) {
+        let mut links = parts.relationships.values().filter(|rel| rel.type_uri == retained::REL);
+        if let Some(rel) = links.next() {
+            if rel.external || links.next().is_some() {
+                return Err("Unbound slicer source must have one internal relationship".into());
+            }
+            let path = xlsx_parts::resolve_target(&parts.workbook_path, &rel.target)
+                .ok_or("Invalid unbound slicer source path")?;
+            let text = xlsx_parts::required_xml_part_bounded(&mut archive, &path, retained::MAX_BYTES as u64)?;
+            unbound = retained::decode(&text)?;
+        }
+    }
+    if !native { return Ok((None, unbound)); }
     let mut source = NativeSlicerSource::default();
     source.sheets = parts
         .sheets
@@ -1230,7 +1513,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<NativeSlicerSource>, String> {
         }
     }
     if source.parts.is_empty() {
-        return Ok(None);
+        return Ok((None, unbound));
     }
     if let Some(path) = parts
         .relationships
@@ -1240,9 +1523,13 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<NativeSlicerSource>, String> {
     {
         styles(&mut archive, &mut budget, &path, &mut source)?;
     }
-    Ok(Some(source))
+    Ok((Some(source), unbound))
 }
 
 #[cfg(test)]
 #[path = "native_slicer_source_tests.rs"]
 mod tests;
+
+#[path = "native_slicer_groups.rs"]
+mod groups;
+pub(crate) use groups::ControlOrder;

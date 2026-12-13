@@ -264,11 +264,26 @@ impl TableThemes {
     ) -> Result<source::OfficeTableSource, String> {
         let mut formats = BTreeMap::new();
         let mut needs_theme = false;
-        for id in source::differential_ids(root)? {
-            let dxf = self
-                .dxfs
-                .get(id as usize)
-                .ok_or("TABLE_SOURCE_INVALID: table differential format is missing")?;
+        let ids = source::differential_ids(root)?;
+        if ids.iter().any(|&id| id as usize >= self.dxfs.len()) {
+            // A missing color predicate prevents filter projection, not table
+            // import. All formatting and sort resources remain mandatory.
+            let mut required = root.clone();
+            for filter in required.children.iter_mut().filter(|node| source::spreadsheet(node, "autoFilter")) {
+                for column in filter.children.iter_mut().filter(|node| source::spreadsheet(node, "filterColumn")) {
+                    for color in column.children.iter_mut().filter(|node| source::spreadsheet(node, "colorFilter")) {
+                        color.attrs.remove("dxfId");
+                    }
+                }
+            }
+            if source::differential_ids(&required)?.iter().any(|&id| id as usize >= self.dxfs.len()) {
+                return Err("TABLE_SOURCE_INVALID: table differential format is missing".into());
+            }
+        }
+        for id in ids {
+            // Preserve the original XML and let the filter importer issue its
+            // diagnostic while retaining the actual hidden rows.
+            let Some(dxf) = self.dxfs.get(id as usize) else { continue };
             needs_theme |= office_io_common::conditional_format_color::uses_theme(dxf);
             formats.insert(id.to_string(), dxf.render());
         }

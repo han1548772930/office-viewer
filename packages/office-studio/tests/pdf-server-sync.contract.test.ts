@@ -46,6 +46,9 @@ test('PDF replay rejects holes and incompatible adjacent-show records before dis
     unmanagedSourceOnly: true as const, joinAdjacentShows: true as const }
   const page = { ...original.pages[0]!, sourceContentObjectIds: [], textEdits: [edit] }
   assert.doesNotThrow(() => validatePdfTextEdits([page]))
+  const ordinal = { ...edit, occurrence: 0, unmanagedSourceOnly: undefined }
+  assert.doesNotThrow(() => validatePdfTextEdits([{ ...page, textEdits: [ordinal], textEditsBeforeObjects: 1 }]))
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...ordinal, occurrence: 16_000 }] }]), TypeError)
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: Array(1) }]), TypeError)
   assert.throws(() => validatePdfTextEdits([{ ...page, textEditsBeforeObjects: 1 }]), TypeError)
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, occurrence: 0 }] }]), TypeError)
@@ -333,11 +336,75 @@ test('PDF encoding failures can retry the same author revision, and closing drai
     await session.drained()
     const record = await journal.read(client.baseUrl, userId, unitId)
     assert.equal(record?.pending.length, 1)
-    assert.deepEqual(applySyncMutations(record!.confirmed.model, record!.pending[0]!.mutations).pages,
+    const pages = applySyncMutations(record!.confirmed.model, record!.pending[0]!.mutations).pages
+    assert.ok(Array.isArray(pages))
+    assert.deepEqual(pages.map(page => {
+      assert.ok(page && typeof page === 'object' && !Array.isArray(page))
+      assert.equal(Object.getPrototypeOf(page), null)
+      return { ...page }
+    }),
       [{ id: 'first-page', sourceIndex: 0, width: 240, height: 320, rotation: 180,
         links: [], removedLinks: [], annotations: [], removedAnnotations: [], formValues: [] }])
   } finally {
     session.dispose()
+    client.dispose()
+  }
+})
+
+test('canceling PDF export while encoding returns immediately and leaves the edit in the outbox', async () => {
+  const { server, client, journal } = await fixture()
+  const started = gate(), pending = gate()
+  class PausedTransport extends OfficeServerPdfTransport {
+    override async encodeLocal(snapshot: PdfSnapshot, cache: OfficePdfResourceCache, signal?: AbortSignal): Promise<SyncRecord> {
+      if (snapshot.pages[0]?.rotation === 90) {
+        started.release()
+        await pending.promise
+      }
+      return super.encodeLocal(snapshot, cache, signal)
+    }
+  }
+  const author = new Author(), session = await connectOfficeServerPdf(author, new PausedTransport(client), author.options(journal))
+  try {
+    author.edit(90)
+    await started.promise
+    const controller = new AbortController()
+    const waiting = session.confirmExportRevision(controller.signal)
+    controller.abort()
+    await assert.rejects(waiting, { name: 'AbortError' })
+    assert.equal(server.versions.length, 1)
+    pending.release()
+    assert.equal(await session.confirmExportRevision(), 1)
+    assert.equal(server.changes.length, 1)
+  } finally {
+    pending.release()
+    session.dispose()
+    await session.drained()
+    client.dispose()
+  }
+})
+
+test('PDF download waits for accepted edits and pins the acknowledged revision across newer edits', async () => {
+  const { server, client, transport, journal } = await fixture()
+  const author = new Author(), session = await connectOfficeServerPdf(author, transport, author.options(journal))
+  try {
+    author.edit(90)
+    const revision = await session.confirmExportRevision()
+    assert.equal(revision, 1)
+    author.edit(180)
+    assert.equal(await session.confirmExportRevision(), 2)
+    const copy = await transport.exportConfirmed(unitId, async snapshot =>
+      new File([String(snapshot.pages[0]?.rotation)], 'copy.pdf'), { revision })
+    assert.equal(await copy.text(), '90')
+    const canceled = new AbortController()
+    canceled.abort()
+    await assert.rejects(session.confirmExportRevision(canceled.signal), { name: 'AbortError' })
+    server.online = false
+    author.edit(270)
+    await assert.rejects(session.confirmExportRevision())
+    assert.deepEqual(server.exportRequests, [1])
+  } finally {
+    session.dispose()
+    await session.drained()
     client.dispose()
   }
 })

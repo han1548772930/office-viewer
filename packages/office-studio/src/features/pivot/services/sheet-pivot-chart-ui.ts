@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../sheet-workbench/sheet-worksheet-visibility.ts'
 import type { OfficeStudio } from '../../../api/office-studio.ts'
 import { bindWorkbookCommandGuard } from '../../../api/workbook-command-guards.ts'
 import { randomId } from '../../../api/model-utils.ts'
@@ -51,7 +52,7 @@ export function createSheetPivotTableInsertDraft(request: Pick<SheetPivotChartUi
 }
 function readReference(workbook: WorkbookModel, sheetId: string, value: string): { sheet: SpreadsheetSheet; range: CellRange } {
   const split = splitSheetA1Reference(value), sheet = workbook.sheets.find(item => split.sheetName === undefined ? item.id === sheetId : item.name === split.sheetName)
-  if (!sheet || sheet.visible === false || sheet.chartSheet) throw new Error('指定工作表不可用。')
+  if (!sheet || !isVisibleSheetGrid(sheet)) throw new Error('指定工作表不可用。')
   const range = parseSheetA1Range(split.reference, sheet)
   return { sheet, range: { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn } }
 }

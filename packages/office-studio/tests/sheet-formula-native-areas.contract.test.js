@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
-import { evaluateFormula, evaluateFormulaArray, createFormulaDependencyGraph, recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
+import { encodeCustomCall, decodeCustomCall } from '../src/compute/formula-custom-codec.ts'
+import { createFormulaRecalculationSession, evaluateFormula, evaluateFormulaArray, createFormulaDependencyGraph, recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { parseFormula, readFormulaNodeSourceSpan } from '../src/features/formula/formula-parser.ts'
 
 function fixture() {
@@ -252,4 +253,451 @@ test('a scalar lexical result in a merge is not a spill and an obsolete owner yi
   delete stale.sheet.cells['0:0'].metadata.formulaSpill
   stale.sheet.cells['1:0'] = { ...createCell(1, 0, null), formula: '=SEQUENCE(2,1,5)' }
   assert.equal(evaluateFormula('=A3', stale.book, stale.sheet.id, { initialCalculation: 'whenEmpty' }), 6)
+})
+
+async function roundTripCallback(expression) {
+  const { book, sheet } = fixture()
+  book.metadata.definedNames.push({ name: 'ReadLocal', localSheetId: 1, refersTo: '=LAMBDA(x,INDIRECT("A1")+x)' })
+  let call
+  const result = evaluateFormula(expression, book, sheet.id, {
+    customFunctions: [{ id: 7, name: 'RUNTEST', asynchronous: false }],
+    customKernel: input => { call = input; return 1 },
+  })
+  assert.equal(result, 1)
+  const transport = [1048576, () => {}, async () => {}]
+  const packet = structuredClone(await encodeCustomCall(call, ...transport))
+  const decoded = await decodeCustomCall(packet, ...transport)
+  const run = (options = {}, descriptor = decoded.arguments[0]) => {
+    const session = createFormulaRecalculationSession(book, undefined, options)
+    const value = session.evaluateLambda(descriptor, [5], decoded.sheetId, decoded.formulaCell, 'callback')
+    return value?.kind === 'array' ? value.values[0] : value
+  }
+  return { packet, run, decoded, transport }
+}
+
+test('custom callback packets retain root, captured and inline function declaration sheets', async () => {
+  for (const expression of ["=RUNTEST('O''Brien'!ReadLocal)", "=LET(fn,'O''Brien'!ReadLocal,RUNTEST(LAMBDA(x,fn(x))))",
+    "=RUNTEST(LAMBDA(x,'O''Brien'!ReadLocal(x)))"]) {
+    const { run, decoded } = await roundTripCallback(expression)
+    assert.equal(run(), 75)
+    assert.deepEqual(run({}, { ...decoded.arguments[0], sheetId: 'removed' }), error('#REF!'))
+  }
+})
+
+test('custom closures preserve area order and reject unreadable or malformed secondary addresses', async () => {
+  const { run, packet, transport } = await roundTripCallback('=LET(parts,Blocks,RUNTEST(LAMBDA(x,INDEX(parts,2,1,2)+AREAS(parts)+x)))')
+  assert.equal(run(), 39)
+  assert.deepEqual(run({ canReadRange: (_, range) => range.startCol !== 2 }), error('#REF!'))
+  const captured = packet.arguments[0].captures[0].value
+  const area = captured.additionalAreas[0]
+  captured.additionalAreas = Array(255).fill(area)
+  await assert.rejects(decodeCustomCall(packet, ...transport))
+  captured.additionalAreas = [area]
+  area.reference.end.column = 16384
+  await assert.rejects(decodeCustomCall(packet, ...transport))
+})
+
+test('conditional aggregates distinguish worksheet references, calculated arrays and blank criterion references', () => {
+  const { sheet, scalar, array } = fixture()
+  for (const source of ['=COUNTIF({11;12},11)', '=SUMIF(A1:A2,11,{3;4})', '=COUNTIFS(SEQUENCE(2),1)',
+    '=AVERAGEIF({11;12},11,C1)', '=SUMIFS({3;4},A1:A2,11)', '=AVERAGEIFS(A1:A2,{1;2},1)']) {
+    assert.deepEqual(scalar(source), error('#VALUE!'), source)
+  }
+  sheet.cells['0:4'] = createCell(0, 4, 0)
+  sheet.cells['1:4'] = createCell(1, 4, 11)
+  sheet.cells['1:5'] = createCell(1, 5, 11)
+  assert.equal(scalar('=COUNTIF(E1:E2,F1)'), 1)
+  assert.deepEqual(array('=COUNTIF(E1:E2,F1:F2)').values, [1, 1])
+  assert.equal(scalar('=SUMIF(INDEX(A1:A2,0,1),11,C1)'), 31)
+})
+
+test('external cached name unions bind all areas and aliases in the external declaration scope', () => {
+  const { book, scalar } = fixture()
+  book.externalLinks = { links: [{ relationships: [], sheetNames: ['Data', 'Second'], definedNames: [
+    { name: 'Blocks', refersTo: '=Data!FirstBlock,Data!$C$1:$C$2' },
+    { name: 'FirstBlock', sheetId: 0, refersTo: '=$A$1:$A$2' },
+    { name: 'FirstBlock', refersTo: '=Second!$A$1' },
+    { name: 'Alias', refersTo: '=Blocks' },
+    { name: 'Cycle', refersTo: '=Cycle' },
+    { name: 'NotLocal', refersTo: '=Rate' },
+    { name: 'Foreign', refersTo: '=[2]Data!A1' },
+  ], sheets: [{ sheetId: 0, cells: [[0,0,5],[1,0,6],[0,2,8],[1,2,9]].map(([row,col,value]) => ({ row,col,kind:'n',value:String(value) })) },
+    { sheetId: 1, cells: [{ row: 0, col: 0, kind: 'n', value: '76' }] }] }] }
+  assert.equal(scalar('=AREAS([1]Alias)'), 2)
+  assert.equal(scalar('=INDEX([1]Blocks,2,1,2)'), 9)
+  assert.equal(scalar('=SUM(INDEX([1]Alias,0,1,1))'), 11)
+  assert.equal(scalar('=[1]FirstBlock'), 76)
+  assert.deepEqual(scalar('=[1]Cycle'), error('#CIRCULAR!'))
+  assert.deepEqual(scalar('=[1]NotLocal'), error('#NAME?'))
+  assert.deepEqual(scalar('=[1]Foreign'), error('#REF!'))
+})
+
+
+test('cached expressions resolve arithmetic, computed area endpoints and arrays entirely inside the external slot', () => {
+  const { book, sheet, scalar, array } = fixture()
+  book.externalLinks = { links: [{ relationships: [], sheetNames: ['Data'], definedNames: [
+    { name: 'Base', sheetId: 0, refersTo: '=$A$1' },
+    { name: 'Rate', refersTo: '=-2' },
+    { name: 'Computed', refersTo: '=SUM(Data!Base:OFFSET(Data!Base,1,0))*Rate' },
+    { name: 'Area', refersTo: '=INDEX((Data!$A$1:$A$2,Data!$C$1:$C$2),0,1,2)' },
+    { name: 'ArrayValue', refersTo: '=Area+{1;2}' },
+    { name: 'Other', refersTo: '=IF(1=1,Computed,Missing)' },
+    { name: 'NoCallback', refersTo: '=AddTax(10)' },
+    { name: 'NoLocal', refersTo: '=INDIRECT("Data!A1")' },
+  ], sheets: [{ sheetId: 0, cells: [[0,0,5],[1,0,6],[0,2,8],[1,2,9]].map(([row,col,value]) => ({ row,col,kind:'n',value:String(value) })) }] }] }
+  assert.equal(scalar('=[1]Computed'), -22)
+  assert.equal(scalar('=[1]Other'), -22)
+  assert.equal(scalar('=SUM([1]Area)'), 17)
+  assert.deepEqual(array('=[1]ArrayValue').values, [9, 11])
+  assert.deepEqual(scalar('=[1]NoCallback'), error('#NAME?'))
+  assert.equal(scalar('=[1]NoLocal'), 5)
+  assert.deepEqual(evaluateFormula('=[1]Area', book, sheet.id, { canReadRange: (_, range) => range.startCol !== 2 }), error('#REF!'))
+  assert.equal(evaluateFormula('=[1]Computed', book, sheet.id, {
+    customFunctions: [{ name: 'SUM', id: 'caller-sum' }], customKernel() { throw new Error('unexpected caller dispatch') },
+  }), -22)
+})
+
+
+test('INDIRECT follows the cached declaration and denies missing, recursive or cross-slot targets', () => {
+  const { book, sheet, scalar } = fixture()
+  book.externalLinks = { links: [{ relationships: [], sheetNames: ['Data'], definedNames: [
+    { name: 'Local', sheetId: 0, refersTo: '=INDIRECT("A"&B1)' },
+    { name: 'Area', refersTo: '=INDIRECT("Data!R1C1:R2C1",0)' },
+    { name: 'Alias', refersTo: '=INDIRECT("Data!Local")' },
+    { name: 'Foreign', refersTo: '=INDIRECT("[2]Data!A1")' },
+    { name: 'Missing', refersTo: '=INDIRECT("A1")' },
+    { name: 'Cycle', refersTo: '=INDIRECT("Cycle")' },
+  ], sheets: [{ sheetId: 0, cells: [[0,0,55],[1,0,66],[0,1,2]].map(([row,col,value]) => ({ row,col,kind:'n',value:String(value) })) }] }] }
+  assert.equal(scalar('=[1]Data!Local'), 66)
+  assert.equal(scalar('=[1]Alias'), 66)
+  assert.equal(scalar('=SUM([1]Area)'), 121)
+  assert.deepEqual(scalar('=[1]Missing'), error('#REF!'))
+  assert.deepEqual(scalar('=[1]Foreign'), error('#REF!'))
+  assert.deepEqual(scalar('=[1]Cycle'), error('#CIRCULAR!'))
+  assert.deepEqual(evaluateFormula('=[1]Alias', book, sheet.id, { canReadRange: (_, r) => r.startRow !== 1 }), error('#REF!'))
+})
+
+
+function cachedClosures(book) {
+  book.externalLinks = { links: [{ sheetNames: ['Data'], relationships: [], definedNames: [
+    { name: 'Rate', refersTo: '=3' },
+    { name: 'Scale', sheetId: 0, refersTo: '=_xlfn.LAMBDA(_xlpm.amount,SUM(_xlpm.amount,INDIRECT("A1"))*Rate)' },
+    { name: 'Apply', sheetId: 0, refersTo: '=LET(rate,Rate+1,fn,LAMBDA(item,Scale(item)+rate),fn(A2))' },
+    { name: 'Inline', refersTo: '=LAMBDA(x,LET(y,x*2,y+Rate))(5)' },
+    { name: 'Series', sheetId: 0, refersTo: '=MAP(A1:A2,LAMBDA(item,Scale(item)))' },
+    { name: 'Absolute', refersTo: '=ABS({-1;-2})' },
+    { name: 'Blocks', sheetId: 0, refersTo: '=LET(parts,(A1:A2,C1:C2),INDEX(parts,0,1,2))' },
+    { name: 'RowsOfBlocks', refersTo: '=ROW(Data!Blocks)' },
+    { name: 'NoOrigin', refersTo: '=ROW()' },
+    { name: 'CallLocal', refersTo: '=AddTax(2)' },
+    { name: 'Recursion', refersTo: '=Recursion(2)' },
+  ], sheets: [{ sheetId: 0, cells: [[0,0,7],[1,0,8],[0,2,9],[1,2,10]].map(([row,col,value]) => ({ row,col,kind:'n',value:String(value) })) }] }] }
+}
+
+test('cached LET, native LAMBDA calls and array helpers keep the declaring slot and lexical variables', () => {
+  const { book, sheet, scalar, array } = fixture()
+  cachedClosures(book)
+  assert.equal(scalar('=LET(rate,1000,[1]Data!Apply)'), 49)
+  assert.equal(scalar('=[1]Inline'), 13)
+  assert.equal(scalar('=[1]Data!Scale(5)'), 36)
+  assert.deepEqual(scalar('=[1]Series'), error('#NAME?'))
+  assert.deepEqual(array('=[1]Data!Series').values, [42, 45])
+  assert.deepEqual(array('=[1]Data!Blocks').values, [9, 10])
+  assert.deepEqual(array('=[1]RowsOfBlocks').values, [1, 2])
+  assert.deepEqual(scalar('=[1]NoOrigin'), error('#REF!'))
+  assert.deepEqual(scalar('=[1]CallLocal'), error('#NAME?'))
+  assert.deepEqual(scalar('=[1]Recursion'), error('#CIRCULAR!'))
+  assert.deepEqual(evaluateFormulaArray('=[1]Absolute', book, sheet.id, {
+    customFunctions: [{ name: 'ABS', id: 14, asynchronous: false }],
+    customKernel() { throw new Error('caller callback must not be dispatched during broadcasting') },
+  }).values, [1, 2])
+})
+
+test('cached lambda bodies retain local arguments and dynamic external references across the Worker codec', async () => {
+  const { book, sheet } = fixture()
+  cachedClosures(book)
+  let call
+  assert.equal(evaluateFormula('=LET(rate,1000,RUNTEST([1]Data!Scale))', book, sheet.id, {
+    customFunctions: [{ id: 8, name: 'RUNTEST', asynchronous: false }],
+    customKernel(input) { call = input; return 1 },
+  }), 1)
+  const transport = [1048576, () => {}, async () => {}]
+  const packet = structuredClone(await encodeCustomCall(call, ...transport))
+  const decoded = await decodeCustomCall(packet, ...transport)
+  for (const allowed of [true, false]) {
+    const session = createFormulaRecalculationSession(book, undefined, { canReadRange: () => allowed })
+    const result = session.evaluateLambda(decoded.arguments[0], [5], decoded.sheetId, decoded.formulaCell, 'callback')
+    assert.deepEqual(result?.kind === 'array' ? result.values[0] : result, allowed ? 36 : error('#REF!'))
+  }
+})
+
+test('native external dates use the evaluating calendar without aliasing cached projections or mutating raw ISO values', () => {
+  const { book, scalar } = fixture()
+  const dates = ['1904-01-01T12:00:00', '1900-02-29T06:00:00', '1900-03-01T01:00:00+02:00',
+    '2023-02-29', '1904-01-01T12:30:30.125Z', '1904-01-01T12:00:00+14:03']
+  book.externalLinks = { links: [{ relationships: [], sheetNames: ['Data'], definedNames: [
+    { name: 'Parts', sheetId: 0, refersTo: '=YEAR(A1)+MONTH(A1)+DAY(A1)' },
+  ], sheets: [{ sheetId: 0, cells: dates.map((value, row) => ({ row, col: 0, kind: 'd', value })) }] }] }
+  const before = structuredClone(book.externalLinks)
+  book.date1904 = false
+  assert.equal(scalar('=[1]Data!A1'), 1462.5)
+  assert.equal(scalar('=[1]Data!A2'), 60.25)
+  assert.equal(scalar('=[1]Data!A3'), 59 + 23 / 24)
+  assert.deepEqual(scalar('=[1]Data!A4'), error('#VALUE!'))
+  assert.deepEqual(scalar('=[1]Data!A6'), error('#VALUE!'))
+  book.date1904 = true
+  assert.equal(scalar('=[1]Data!A1'), 0.5)
+  assert.equal(scalar('=[1]Data!A5'), 45030.125 / 86400)
+  assert.equal(scalar('=[1]Data!Parts'), 1906)
+  assert.deepEqual(scalar('=[1]Data!A2'), error('#VALUE!'))
+  assert.deepEqual(book.externalLinks, before)
+})
+
+test('cached named LAMBDA recursion stays lazy, slot-scoped and finite across a Worker callback', async () => {
+  const { book, sheet, scalar } = fixture()
+  cachedClosures(book)
+  book.externalLinks.links[0].definedNames.push(
+    { name: 'Factor', sheetId: 0, refersTo: '=LAMBDA(n,IF(n<=1,1,n*Factor(n-1)))' },
+    { name: 'EvenStep', refersTo: '=LAMBDA(n,IF(n<=0,1,OddStep(n-1)))' },
+    { name: 'OddStep', refersTo: '=LAMBDA(n,IF(n<=0,0,EvenStep(n-1)))' },
+    { name: 'Endless', refersTo: '=LAMBDA(n,Endless(n))' })
+  assert.equal(scalar('=LET(Factor,LAMBDA(n,0),[1]Data!Factor(5))'), 120)
+  assert.equal(scalar('=[1]EvenStep(5)'), 0)
+  assert.equal(scalar('=[1]EvenStep(6)'), 1)
+  assert.deepEqual(scalar('=[1]Endless(2)'), error('#NUM!'))
+  assert.deepEqual(scalar('=[1]Recursion'), error('#CIRCULAR!'))
+  let call
+  evaluateFormula('=RUNTEST([1]Data!Factor)', book, sheet.id, {
+    customFunctions: [{ id: 9, name: 'RUNTEST', asynchronous: false }], customKernel(input) { call = input; return 0 },
+  })
+  const transport = [1048576, () => {}, async () => {}]
+  const decoded = await decodeCustomCall(structuredClone(await encodeCustomCall(call, ...transport)), ...transport)
+  const session = createFormulaRecalculationSession(book)
+  const result = session.evaluateLambda(decoded.arguments[0], [4], decoded.sheetId, decoded.formulaCell, 'recursive')
+  assert.equal(result?.kind === 'array' ? result.values[0] : result, 24)
+})
+
+
+test('external recursion can cross LET and alias declarations but never an eager circular binding', async () => {
+  const { book, sheet, scalar } = fixture()
+  cachedClosures(book)
+  book.externalLinks.links[0].definedNames.push(
+    { name: 'AddSteps', sheetId: 0, refersTo: '=LET(increment,A1,LAMBDA(n,IF(n<=0,0,increment+AddSteps(n-1))))' },
+    { name: 'Forward', refersTo: '=Definition' },
+    { name: 'Definition', refersTo: '=LAMBDA(n,IF(n<=0,1,n*Forward(n-1)))' },
+    { name: 'Eager', refersTo: '=LET(seed,Eager(0),LAMBDA(n,n+seed))' },
+    { name: 'EagerInBody', refersTo: '=LAMBDA(n,BadBinding)' },
+    { name: 'BadBinding', refersTo: '=BadBinding+1' })
+  assert.equal(scalar('=LET(increment,80,[1]Data!AddSteps(3))'), 21)
+  assert.equal(scalar('=[1]Forward(5)'), 120)
+  assert.deepEqual(scalar('=[1]Eager(2)'), error('#CIRCULAR!'))
+  assert.deepEqual(scalar('=[1]EagerInBody(1)'), error('#CIRCULAR!'))
+  let call
+  evaluateFormula('=RUNTEST([1]Data!AddSteps)', book, sheet.id, {
+    customFunctions: [{ id: 10, name: 'RUNTEST', asynchronous: false }], customKernel(input) { call = input; return 0 },
+  })
+  const transport = [1048576, () => {}, async () => {}]
+  const decoded = await decodeCustomCall(structuredClone(await encodeCustomCall(call, ...transport)), ...transport)
+  const session = createFormulaRecalculationSession(book)
+  const result = session.evaluateLambda(decoded.arguments[0], [3], decoded.sheetId, decoded.formulaCell, 'indirect')
+  assert.equal(result?.kind === 'array' ? result.values[0] : result, 21)
+})
+
+test('external implicit intersection accepts fixed scalars and computed arrays without borrowing the caller row', () => {
+  const { book, sheet, scalar } = fixture()
+  cachedClosures(book)
+  book.externalLinks.links[0].definedNames.push(
+    { name: 'OnlyCell', sheetId: 0, refersTo: '=@A1' },
+    { name: 'OnlyArray', refersTo: '=@SEQUENCE(2,1,9)' },
+    { name: 'NeedsOrigin', sheetId: 0, refersTo: '=@(A1:A2)' },
+    { name: 'WithInput', refersTo: '=LAMBDA(n,@n)' })
+  assert.equal(scalar('=[1]Data!OnlyCell'), 7)
+  assert.equal(scalar('=[1]OnlyArray'), 9)
+  assert.equal(scalar('=[1]WithInput(6)'), 6)
+  sheet.cells['1:5'] = { ...createCell(1, 5, null), formula: '=[1]Data!NeedsOrigin' }
+  const recalculated = recalculateWorkbookFormulas(book).workbook
+  assert.equal(recalculated.sheets[0].cells['1:5'].value, '#REF!')
+  assert.equal(sheet.cells['1:5'].value, null)
+})
+
+
+test('Worker callbacks rebind each captured external reference and reject slot drift or lost access', async () => {
+  const { book, sheet } = fixture()
+  cachedClosures(book)
+  book.externalLinks.links[0].definedNames.push({ name: 'BlockReader', sheetId: 0,
+    refersTo: '=LET(blocks,(A1:A2,C1:C2),LAMBDA(k,SUM(INDEX(blocks,0,1,k))))' })
+  let call
+  evaluateFormula('=RUNTEST([1]Data!BlockReader)', book, sheet.id, {
+    customFunctions: [{ id: 11, name: 'RUNTEST', asynchronous: false }], customKernel(input) { call = input; return 0 },
+  })
+  const transport = [1048576, () => {}, async () => {}]
+  const decoded = await decodeCustomCall(structuredClone(await encodeCustomCall(call, ...transport)), ...transport)
+  const captured = decoded.arguments[0].captures.find(entry => entry.name === 'BLOCKS').value
+  assert.equal(captured.additionalAreas.length, 1)
+  const run = (lambda, k, allow = true) => {
+    const session = createFormulaRecalculationSession(book, undefined, {
+      canReadRange: (_sheet, range) => allow || range.startCol < 2,
+    })
+    const output = session.evaluateLambda(lambda, [k], decoded.sheetId, decoded.formulaCell, 'areas')
+    return output?.kind === 'array' ? output.values[0] : output
+  }
+  assert.equal(run(decoded.arguments[0], 1), 15)
+  assert.equal(run(decoded.arguments[0], 2), 19)
+  assert.deepEqual(run(decoded.arguments[0], 2, false), error('#REF!'))
+  const rebound = structuredClone(decoded.arguments[0])
+  rebound.captures[0].value.additionalAreas[0].sheetId = sheet.id
+  assert.deepEqual(run(rebound, 2), error('#REF!'))
+  const stale = structuredClone(decoded.arguments[0])
+  stale.captures[0].value.additionalAreas[0].reference.end.sheetName = '[1]Other'
+  assert.deepEqual(run(stale, 2), error('#REF!'))
+  book.externalLinks = structuredClone(book.externalLinks)
+  book.externalLinks.links[0].sheetNames[0] = 'Replaced'
+  assert.deepEqual(run(decoded.arguments[0], 1), error('#REF!'))
+})
+
+test('cached external array pipelines select, order and reshape only the declared slot', () => {
+  const { book, sheet, scalar, array } = fixture()
+  cachedClosures(book)
+  const definitions = [
+    ['SortedPairs', '=SORTBY(HSTACK(A1:A2,C1:C2),C1:C2,-1)'],
+    ['Picked', '=VSTACK(TAKE(CHOOSECOLS(SortedPairs,2,1),1),DROP(SortedPairs,1))'],
+    ['Reshaped', '=WRAPROWS(TOCOL(SortedPairs,0,TRUE),3,99)'],
+    ['Tail', '=TOROW(EXPAND(CHOOSEROWS(SortedPairs,-1),2,2,99))'],
+    ['Locate', '=XMATCH(8,A1:A2)'], ['Mapped', '=XLOOKUP(8,A1:A2,SortedPairs)'],
+    ['LookupMissing', '=XLOOKUP(80,A1:A2,C1:C2,99)'], ['LookupTable', '=VLOOKUP(8,HSTACK(A1:A2,C1:C2),2,FALSE)'],
+    ['ApplySelf', '=LAMBDA(n,IF(n<=0,1,LET(fn,ApplySelf,fn(n-1)+1)))'],
+    ['UseMap', '=LAMBDA(n,IF(n<=0,1,SUM(MAP({1;1},LAMBDA(item,UseMap(n-item))))))'],
+  ]
+  book.externalLinks.links[0].definedNames.push(...definitions.map(([name, refersTo]) => ({ name, sheetId: 0, refersTo })))
+  assert.deepEqual(array('=[1]Data!SortedPairs').values, [8,10,7,9])
+  assert.deepEqual(array('=[1]Data!Picked').values, [10,8,7,9])
+  assert.deepEqual(array('=[1]Data!Reshaped').values, [8,7,10,9,99,99])
+  assert.deepEqual(array('=[1]Data!Tail').values, [7,9,99,99])
+  assert.deepEqual(array('=[1]Data!Mapped').values, [7,9])
+  assert.equal(scalar('=[1]Data!Locate'), 2)
+  assert.equal(scalar('=[1]Data!LookupMissing'), 99)
+  assert.equal(scalar('=[1]Data!LookupTable'), 10)
+  assert.equal(scalar('=[1]Data!ApplySelf(4)'), 5)
+  assert.equal(scalar('=[1]Data!UseMap(3)'), 8)
+  assert.equal(evaluateFormula('=[1]Data!Locate', book, sheet.id, {
+    customFunctions: [{ name: 'XMATCH', id: 'host-lookup' }], customKernel() { throw new Error('unexpected host lookup') },
+  }), 2)
+})
+
+test('table and vector lookups resolve calculated matrices and retain the array bounds', () => {
+  const { scalar } = fixture()
+  assert.equal(scalar('=VLOOKUP(12,HSTACK(A1:A2,C1:C2),2,FALSE)'), 32)
+  assert.equal(scalar('=HLOOKUP(12,TRANSPOSE(HSTACK(A1:A2,C1:C2)),2,FALSE)'), 32)
+  assert.equal(scalar('=HLOOKUP(12,{11,13;31,33},2,TRUE)'), 31)
+  assert.equal(scalar('=MATCH(12,SEQUENCE(2,1,11),0)'), 2)
+  assert.deepEqual(scalar('=VLOOKUP(11,HSTACK(A1:A2,C1:C2),3,FALSE)'), error('#REF!'))
+  assert.deepEqual(scalar('=HLOOKUP(12,{11,13;31,33},2,FALSE)'), error('#N/A'))
+})
+
+
+test('VLOOKUP selects a block of columns only for a single key and mode, including in cached external names', () => {
+  const { book, sheet, array, scalar } = fixture()
+  const lookup = '=VLOOKUP(12,HSTACK(A1:A2,C1:C2),{2,1;1,2},FALSE)'
+  assert.deepEqual(array(lookup).values, [32,12,12,32])
+  assert.deepEqual(scalar('=VLOOKUP(11,A1:C2,{1,4,0},FALSE)'), error('#REF!'))
+  assert.deepEqual(scalar('=VLOOKUP(14,A1:C2,0,FALSE)'), error('#N/A'))
+  assert.equal(scalar('=VLOOKUP(11,A1:C2,"3.9",FALSE)'), 31)
+  assert.deepEqual(array('=VLOOKUP({11;12},A1:C2,{3,1},{0,1})').values, [31,31,32,32])
+  assert.deepEqual(array('=VLOOKUP(12,{11,31;13,33},2,{1,0})').values, [31,error('#N/A')])
+  assert.deepEqual(array('=HLOOKUP({11;12},{11,12;31,32},{2,1},{0,1})').values, [31,32])
+  assert.deepEqual(scalar('=HLOOKUP(10,{11,12;31,32},5,FALSE)'), error('#N/A'))
+  cachedClosures(book)
+  book.externalLinks.links[0].definedNames.push({ name: 'PickedColumns', sheetId: 0, refersTo: '=VLOOKUP(8,A1:C2,{3,1},FALSE)' })
+  assert.deepEqual(array('=[1]Data!PickedColumns').values, [10,8])
+  sheet.cells['3:5'] = { ...createCell(3, 5, null), formula: lookup }
+  sheet.cells['5:5'] = { ...createCell(5, 5, null), formula: '=SUM(F4#)' }
+  const cells = recalculateWorkbookFormulas(book).workbook.sheets[0].cells
+  assert.deepEqual(['3:5','3:6','4:5','4:6','5:5'].map(key => cells[key].value), [32,12,12,32,88])
+})
+
+test('exact table lookups distinguish empty keys, zero and empty results, MATCH returns the nearest descending candidate', () => {
+  const { sheet, scalar, array } = fixture()
+  sheet.cells['1:1'] = createCell(1, 1, 0)
+  assert.equal(scalar('=VLOOKUP(F1,B1:C2,2,FALSE)'), 32)
+  assert.equal(scalar('=VLOOKUP(11,A1:B2,2,FALSE)'), 0)
+  assert.equal(scalar('=HLOOKUP(31,C1:D3,3,FALSE)'), 0)
+  assert.equal(scalar('=MATCH(F1,B1:B2,0)'), 2)
+  assert.deepEqual(scalar('=MATCH("",B1:B2,0)'), error('#N/A'))
+  assert.equal(scalar('=MATCH(5,{7,6,3,2},-1)'), 2)
+  assert.deepEqual(array('=MATCH({2;6;7},{7,6,3,2},0)').values, [4,2,1])
+  assert.deepEqual(scalar('=MATCH(5,{2,3,6,7},)'), error('#N/A'))
+  assert.equal(scalar('=MATCH(5,{2,3,6,7})'), 2)
+})
+
+test('approximate lookup bisects each type in source order, retaining original result offsets', () => {
+  const { scalar, array } = fixture()
+  assert.equal(scalar('=VLOOKUP(4,{1,10;4,20;4,30;4,40;7,50},2)'), 30)
+  assert.equal(scalar('=VLOOKUP(4,{1,10;4,20;4,30;4,40;7,50},2,FALSE)'), 20)
+  assert.equal(scalar('=HLOOKUP(6,{1,9,4,6,8;10,90,40,60,80},2)'), 60)
+  assert.deepEqual(array('=VLOOKUP({4;"4"},{1,10;"2",20;4,40;"5",50},2)').values, [40,20])
+  assert.equal(scalar('=VLOOKUP(11,A1:B2,2)'), 0)
+  assert.equal(scalar('=MATCH(5,{4,1,3},1)'), 1)
+  assert.equal(scalar('=MATCH(5,{6,6,9},-1)'), 2)
+  assert.equal(scalar('=MATCH(6,{6,6,9},-1)'), 1)
+})
+
+function externalDirectory(book) {
+  cachedClosures(book)
+  const link = book.externalLinks.links[0]
+  link.sheetNames = ['Front', 'Data', 'Last Page']
+  link.sheets[0].sheetId = 1
+  link.definedNames = [
+    { name: 'CountTabs', refersTo: '=SHEETS()' },
+    { name: 'Unscoped', refersTo: '=SHEET()' },
+    { name: 'Ordinal', sheetId: 1, refersTo: '=SHEET()' },
+    { name: 'FromText', refersTo: '=SHEET("last PAGE")' },
+    { name: 'FromRef', refersTo: '=SHEET(Data!A1:A2)' },
+    { name: 'Missing', refersTo: `=SHEET("O'Brien")` },
+    { name: 'Route', sheetId: 1, refersTo: '=CHOOSE(SHEET(),1/0,INDIRECT(ADDRESS(2,1)))' },
+    { name: 'Cases', sheetId: 1, refersTo: '=IFS(SHEET()=2,SWITCH(SHEETS(),3,A1,1/0),TRUE,1/0)' },
+    { name: 'Catalog', sheetId: 1, refersTo: '=LAMBDA(label,SHEETS()*100+SHEET()*10+SHEET(label))' },
+  ]
+}
+
+test('sheet information uses the declaring external directory even without cells on other tabs', () => {
+  const { book, sheet, scalar } = fixture()
+  externalDirectory(book)
+  assert.equal(scalar('=SHEETS()'), 2)
+  assert.equal(scalar('=SHEET(A1)'), 1)
+  assert.deepEqual(scalar('=SHEET({1,2})'), error('#N/A'))
+  assert.deepEqual(scalar('=SHEET(1/0)'), error('#DIV/0!'))
+  assert.equal(scalar('=[1]CountTabs'), 3)
+  assert.equal(scalar('=[1]Data!Ordinal'), 2)
+  assert.equal(scalar('=[1]FromText'), 3)
+  assert.equal(scalar('=[1]FromRef'), 2)
+  assert.equal(scalar('=[1]Data!Route'), 8)
+  assert.equal(scalar('=[1]Data!Cases'), 7)
+  assert.deepEqual(scalar('=[1]Unscoped'), error('#REF!'))
+  assert.deepEqual(scalar('=[1]Missing'), error('#N/A'))
+  assert.deepEqual(evaluateFormula('=[1]FromRef', book, sheet.id, { canReadRange: () => false }), error('#REF!'))
+  book.externalLinks = structuredClone(book.externalLinks)
+  book.externalLinks.links[0].sheetNames.push('Last page')
+  assert.deepEqual(scalar('=[1]FromText'), error('#N/A'))
+})
+
+test('Worker sheet information retains the source slot and rechecks the owner after refresh', async () => {
+  const { book, sheet } = fixture()
+  externalDirectory(book)
+  let call
+  evaluateFormula('=RUNTEST([1]Data!Catalog)', book, sheet.id, {
+    customFunctions: [{ id: 12, name: 'RUNTEST', asynchronous: false }], customKernel(input) { call = input; return 0 },
+  })
+  const transport = [1048576, () => {}, async () => {}]
+  const decoded = await decodeCustomCall(structuredClone(await encodeCustomCall(call, ...transport)), ...transport)
+  const run = () => {
+    const session = createFormulaRecalculationSession(book)
+    const output = session.evaluateLambda(decoded.arguments[0], ['Front'], decoded.sheetId, decoded.formulaCell, 'directory')
+    return output?.kind === 'array' ? output.values[0] : output
+  }
+  assert.equal(run(), 321)
+  book.externalLinks = structuredClone(book.externalLinks)
+  book.externalLinks.links[0].sheetNames[1] = 'Removed'
+  assert.deepEqual(run(), error('#REF!'))
+  delete book.externalLinks
+  assert.deepEqual(run(), error('#REF!'))
 })

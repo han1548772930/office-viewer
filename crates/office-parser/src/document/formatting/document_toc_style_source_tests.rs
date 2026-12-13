@@ -207,10 +207,11 @@ fn native_docx(styles: &str) -> Vec<u8> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..input.len() {
         let mut part = input.by_index(index).expect("native part exists");
+        let name = part.name().expect("native part name is valid");
         output
-            .start_file(part.name(), SimpleFileOptions::default())
+            .start_file(name.as_ref(), SimpleFileOptions::default())
             .expect("native part is writable");
-        if part.name() == "word/styles.xml" {
+        if name == "word/styles.xml" {
             output
                 .write_all(styles.as_bytes())
                 .expect("native styles can be written");

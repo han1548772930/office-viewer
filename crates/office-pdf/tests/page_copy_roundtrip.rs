@@ -287,8 +287,8 @@ fn self_links_other_page_targets_reply_threads_quads_and_page_labels_keep_their_
         .find(|note| note.content == "reply")
         .expect("copied reply");
     assert_eq!(
-        reply.parent_id.as_deref(),
-        Some(parent.id.as_str()),
+        reply.parent_ordinal,
+        Some(parent.ordinal),
         "the copied reply belongs to the copied parent"
     );
     assert_ne!(

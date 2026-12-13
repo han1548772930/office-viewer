@@ -18,7 +18,7 @@ pub(super) fn output_sheet_id(ids: &[u32], index: usize) -> usize {
 pub(super) fn take_source(
     workbook: &mut WorkbookInput,
 ) -> Result<Option<WorkbookRevisions>, ExportError> {
-    workbook
+    let mut source: Option<WorkbookRevisions> = workbook
         .metadata
         .as_mut()
         .and_then(|metadata| metadata.as_object_mut()?.remove("nativeWorkbookRevisions"))
@@ -26,7 +26,13 @@ pub(super) fn take_source(
             serde_json::from_value(value)
                 .map_err(|error| ExportError::invalid(error.to_string()))
         })
-        .transpose()
+        .transpose()?;
+    if let Some(history) = &mut source {
+        history.bind_review_captions(workbook.sheets.iter().map(|sheet| {
+            (sheet.id.as_str(), sheet.name.as_str())
+        }));
+    }
+    Ok(source)
 }
 
 pub(super) fn sheet_ids(

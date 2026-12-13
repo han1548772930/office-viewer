@@ -524,7 +524,9 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         || original.is_null()
                         || edit.get("occurrence").is_some()
                 }) || edit.get("joinAdjacentShows").is_some_and(|flag| {
-                    flag.as_bool() != Some(true) || edit["unmanagedSourceOnly"].as_bool() != Some(true)
+                    flag.as_bool() != Some(true)
+                        || (edit["unmanagedSourceOnly"].as_bool() != Some(true)
+                            && !matches!(edit["occurrence"].as_u64(), Some(0..=15_999)))
                 })
             }) {
                 return Err(ApiError::invalid("Invalid PDF source text edit scope."));
@@ -812,6 +814,10 @@ mod tests {
             .expect("an imported image reuses this unit's native PDF media");
         let mut invalid = model.clone();
         invalid["pages"][0]["textEdits"][0]["joinAdjacentShows"] = json!(true);
+        assert!(validate(&invalid, "pdf-native").is_err());
+        invalid["pages"][0]["textEdits"][0]["occurrence"] = json!(0);
+        validate(&invalid, "pdf-native").expect("joined ordinal in the source prefix");
+        invalid["pages"][0]["textEdits"][0]["occurrence"] = json!(16_000);
         assert!(validate(&invalid, "pdf-native").is_err());
         let mut invalid = model.clone();
         invalid["pages"][0]["textEditsBeforeObjects"] = json!(2);

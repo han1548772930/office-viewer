@@ -121,7 +121,7 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
   if (!sheet || !selection) return
   const explicit = input.sourceRange
   if (explicit && (commandId !== SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange
-    || explicit.endRow >= sheet.rowCount || explicit.endCol >= sheet.columnCount)) throw new RangeError('透视表来源范围与工作表目标不一致。')
+    || explicit.endRow >= (sheet.rowCount ?? 1_048_576) || explicit.endCol >= (sheet.columnCount ?? 16_384))) throw new RangeError('透视表来源范围与工作表目标不一致。')
   const menuSelection = explicit ? { ranges: [explicit] } : { primary: selection.primary,
     ranges: selection.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn })) }
   const menuSource = readPivotChartMenuSource(source, sheetId, menuSelection)

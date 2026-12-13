@@ -1,4 +1,4 @@
-import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentGlossaryEntry, type DocumentModel, type DocumentPageField, type DocumentParagraphStyle, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
+import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentGlossaryEntry, type DocumentModel, type DocumentPageField, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
 import type { ParseEnvelope } from './contracts.ts'
 import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
 import { applyImportedDocumentShapes } from './documentShapes.ts'
@@ -39,7 +39,6 @@ import { setDocumentImageAtom } from '../features/document/images/document-image
 import { normalizeDocumentImage } from '../features/document/images/document-image-model'
 import { readLatexNativeSource, type LatexFormula } from '../features/document/latex/latex-types'
 
-const pointToPixel = (value: number): number => value * 96 / 72
 const optionalNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 function normalizeRun(value: unknown, id: string): InlineRun {
@@ -95,6 +94,14 @@ function normalizeRun(value: unknown, id: string): InlineRun {
   }
   if (raw.sourceFormat !== undefined) {
     validateStorySourceFormat(raw.sourceFormat)
+    const declaration = record(raw.sourceFormat).positionedTab
+    if (declaration !== undefined) {
+      const { alignment, relativeTo, leader } = record(declaration)
+      if (run.text !== '\t' || alignment !== 1 && alignment !== 2 && alignment !== 3
+        || relativeTo !== 'margin' && relativeTo !== 'indent'
+        || typeof leader !== 'number' || ![1, 2, 3, 4, 6].includes(leader)) throw new TypeError('原生定位制表符格式无效。')
+      run.metadata = { ...run.metadata, univerTextStyle: { positionedTab: { alignment, relativeTo, leader } } }
+    }
     const { id: _id, text: _text, metadata: _metadata, ...baseline } = run
     run.metadata = { ...run.metadata, officeTextStyleBaseline: baseline }
   }
@@ -292,21 +299,62 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   return block
 }
 
-function normalizeSectionHeaderFooters(data: Record<string, unknown>, blocks: DocumentBlock[], model: DocumentModel, lists: ReturnType<typeof documentNumberingIndex>, claimed: Set<string>): Record<string, DocumentSectionHeaderFooter> {
+/** The native reader names each break after the section's starting body
+ * node. Unattached sections must leave a hole instead of shifting all later
+ * headers, columns, notes and grids onto the previous owner's block. */
+function parsedSectionMarkers(data: Record<string, unknown>, blocks: DocumentBlock[], legacy?: DocumentModel) {
+  const layout = array(data.sectionLayout), documentId = text(data.documentId)
+  const markers = blocks.filter(block => block.type === 'sectionBreak')
+  const bySource = new Map<string, DocumentBlock | undefined>(), byId = new Map<string, DocumentBlock | undefined>()
+  for (const marker of markers) {
+    const sourceId = text(record(marker.metadata.source).id) || marker.id
+    bySource.set(sourceId, bySource.has(sourceId) ? undefined : marker)
+    byId.set(marker.id, byId.has(marker.id) ? undefined : marker)
+  }
+  const owners = legacy?.metadata?.officeSectionLayoutOwners
+  const saved = record(owners), ids = array(saved.ids)
+  const declared = layout.slice(1).map(value => {
+    const node = record(value).startNodeIndex
+    return documentId && typeof node === 'number' && Number.isSafeInteger(node) && node > 0
+      ? `${documentId}-section-break-${node}` : undefined
+  })
+  const nativePrefix = `${documentId}-section-break-`
+  const native = !!documentId && [...bySource.keys()].some(id => id.startsWith(nativePrefix)
+    && /^\d+$/.test(id.slice(nativePrefix.length)))
+  const original = legacy && owners === undefined ? array(data.blocks).map(record).filter(block => {
+    const story = text(record(array(block.sourceRefs)[0]).story, 'body')
+    return story === 'body' && !!(record(record(block.details).sectionBreak).type ?? record(block.sectionBreak).type)
+  }) : []
+  const used = new Set<string>(), duplicates = new Set<string>()
+  const resolved = declared.map((id, index) => {
+    let marker: DocumentBlock | undefined
+    if (owners !== undefined) {
+      if (saved.version !== 1 || ids.length !== layout.length || ids[0] !== 'first') return undefined
+      marker = byId.get(text(ids[index + 1]))
+    } else if (native) marker = id ? bySource.get(id) : undefined
+    else if (legacy) {
+      if (original.length === declared.length) marker = bySource.get(text(original[index]?.id))
+    } else if (markers.length === declared.length) marker = markers[index]
+    if (!marker || marker.id === 'first') return undefined
+    if (used.has(marker.id)) duplicates.add(marker.id)
+    used.add(marker.id)
+    return marker
+  })
+  return resolved.map(marker => marker && !duplicates.has(marker.id) ? marker : undefined)
+}
+
+function normalizeSectionHeaderFooters(data: Record<string, unknown>, sectionBreaks: readonly (DocumentBlock | undefined)[], model: DocumentModel, lists: ReturnType<typeof documentNumberingIndex>, claimed: Set<string>): Record<string, DocumentSectionHeaderFooter> {
   const layout = array(data.sectionLayout)
   if (!layout.length) return {}
   const parsedBlocks = array(data.blocks).map(record)
-  const documentId = text(data.documentId)
   const result: Record<string, DocumentSectionHeaderFooter> = {}
-  const sectionBreaks = blocks.filter((block) => block.type === 'sectionBreak')
   const sourceStory = (partName: string, kind: 'header' | 'footer') => parsedBlocks.find(block => block.type === kind
     && (array(block.sourceRefs).some(source => text(record(source).partName) === partName)
       || text(block.id).endsWith(`/${partName}/story`)))
   for (const [index, rawSection] of layout.entries()) {
     const section = record(rawSection)
-    const sectionId = index === 0
-      ? 'first'
-      : text(sectionBreaks[index - 1]?.id, `${documentId}-section-break-${finite(section.startNodeIndex)}`)
+    const sectionId = index === 0 ? 'first' : sectionBreaks[index - 1]?.id
+    if (!sectionId) continue
     const headerFields: Record<string, 'header' | 'firstPageHeader' | 'evenPageHeader'> = {
       default: 'header', first: 'firstPageHeader', even: 'evenPageHeader',
     }
@@ -316,7 +364,8 @@ function normalizeSectionHeaderFooters(data: Record<string, unknown>, blocks: Do
     const value: DocumentSectionHeaderFooter = {
       header: '', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
       pageFields: [],
-      differentFirstPage: text(section.sectionPropertiesXml).includes('titlePg'),
+      differentFirstPage: typeof section.differentFirstPage === 'boolean' ? section.differentFirstPage
+        : text(section.sectionPropertiesXml).includes('titlePg'),
       differentOddEven: data.evenAndOddHeaders === true,
       linkToPrevious: index > 0 && !array(section.headerSections).length && !array(section.footerSections).length,
     }
@@ -396,11 +445,27 @@ export function upgradeDocumentLegacyStoryBlocks(model: DocumentModel): Document
   for (const section of Object.values(model.sectionHeaderFooters ?? {})) for (const content of Object.values(section.storyContent ?? {})) {
     for (const id of parsedDocumentBlockOwnership(content?.blocks ?? [])) claimed.add(id)
   }
-  const restored = normalizeSectionHeaderFooters(source, model.blocks, model, documentNumberingIndex(source.numberingDefinitions), claimed)
+  const markers = parsedSectionMarkers(source, model.blocks, model)
+  // Removed or ambiguous sections have no local target. Their original
+  // dormant parts stay in the retained snapshot. Fresh imports still require
+  // a valid unique owner for every dormant part.
+  const retained = source.dormantStoryOwners
+  const recoverySource = Array.isArray(retained) ? { ...source, dormantStoryOwners: retained.filter(raw => {
+    const index = record(raw).sectionIndex
+    return typeof index !== 'number' || !Number.isSafeInteger(index) || index <= 0 || index > markers.length
+      || markers[index - 1] !== undefined
+  }) } : source
+  const restored = normalizeSectionHeaderFooters(recoverySource, markers, model, documentNumberingIndex(source.numberingDefinitions), claimed)
   let result: DocumentModel | undefined
   for (const { sectionId, story, content } of eligible) {
     const replacement = restored[sectionId]?.storyContent?.[story]
     if (!replacement?.blocks) continue
+    // Local IDs can be reused after a section is removed. The original part
+    // and its relationships must still describe this exact flat story.
+    const previous = record(content.metadata?.officeSource), candidate = record(replacement.metadata?.officeSource)
+    if (previous.xml !== candidate.xml || previous.relationshipsXml !== candidate.relationshipsXml) continue
+    const owner = record(content.metadata?.officeStoryBlockSource).partName
+    if (owner !== undefined && owner !== record(replacement.metadata?.officeStoryBlockSource).partName) continue
     result ??= cloneModel(model)
     const section = result.sectionHeaderFooters![sectionId]!
     section.storyContent = { ...section.storyContent, [story]: { ...replacement, metadata: { ...content.metadata, ...replacement.metadata } } }
@@ -467,7 +532,11 @@ function readStory(section: DocumentSectionHeaderFooter, story: DocumentPageFiel
     validateDocumentStoryLocks(rich.locks, storyBuffer(section, story).value)
     const baseline = {
       text: section[story],
-      runs: rich.runs.map(({ id: _id, metadata, ...run }) => ({ ...run, ...(typeof metadata?.link === 'string' ? { href: metadata.link } : {}) })),
+      runs: rich.runs.map(({ id: _id, metadata, ...run }) => {
+        const { positionedTab } = record(metadata?.univerTextStyle)
+        return { ...run, ...(typeof metadata?.link === 'string' ? { href: metadata.link } : {}),
+          ...(positionedTab !== undefined ? { positionedTab } : {}) }
+      }),
       paragraphs: rich.paragraphs.map(({ metadata: _metadata, ...paragraph }) => paragraph),
       fields: (section.pageFields ?? []).filter(field => field.story === story).map(({ story: _story, metadata, ...field }) => ({ ...field,
         ...(metadata?.officeStoryFieldCache !== undefined ? { cachedRuns: metadata.officeStoryFieldCache } : {}) })),
@@ -669,8 +738,8 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
   projectParsedDocumentFieldRanges(result.blocks)
   documentTextFieldRanges(result)
   const claimed = parsedDocumentBlockOwnership(result.blocks)
-  result.sectionHeaderFooters = normalizeSectionHeaderFooters(data, result.blocks, result, lists, claimed)
-  const breaks = result.blocks.filter(block => block.type === 'sectionBreak')
+  const breaks = parsedSectionMarkers(data, result.blocks)
+  result.sectionHeaderFooters = normalizeSectionHeaderFooters(data, breaks, result, lists, claimed)
   array(data.sectionLayout).forEach((raw, index) => {
     const section = record(raw)
     const distance = (val: unknown) => typeof val === 'number' && Number.isFinite(val) && val >= 0
@@ -708,6 +777,9 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
+  // The original section array never follows later insertions or moves. Bind
+  // retained XML to the imported marker once, without copying or parsing XML.
+  const sectionOwners = array(data.sectionLayout).map((_, index) => index === 0 ? 'first' : breaks[index - 1]?.id ?? null)
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
   const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries, glossaryNumberingDefinitions)
@@ -721,6 +793,7 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
     ...(creator ? { creator } : {}), ...(lastModifiedBy ? { lastModifiedBy } : {}),
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
+    ...(sectionOwners.length ? { officeSectionLayoutOwners: { version: 1, ids: sectionOwners } } : {}),
     ...(documentCompatibility === undefined ? {} : { documentCompatibility: normalizeDocumentCompatibility(documentCompatibility) }),
     ...(documentTocStyleSource === undefined ? {} : { documentTocStyleSource: normalizeDocumentTocStyleSource(documentTocStyleSource) }),
     ...(documentMailMergeConnection === undefined ? {} : { documentMailMergeConnection: normalizeDocumentMailMergeConnection(documentMailMergeConnection) }),

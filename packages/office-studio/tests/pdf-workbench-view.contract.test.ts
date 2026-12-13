@@ -114,7 +114,8 @@ describe('PDF page viewport', () => {
     const marker = { x: .49, y: .35, width: .5, height: .5 }, pixels = { width: 60, height: 80 }
     const expand = pdfThumbnailZoomDrag(geometry, marker, pixels, 10, 40)!
     expect(expand.zoom).toBeCloseTo(200 / 1.5)
-    expect(expand.region).toEqual({ width: .75, height: .75, x: .25, y: .25 })
+    expect(expand.region).toEqual({ width: expect.closeTo(.75, 12), height: expect.closeTo(.75, 12),
+      x: expect.closeTo(.25, 12), y: expect.closeTo(.25, 12) })
     expect(pdfThumbnailZoomDrag(geometry, marker, pixels, -40, 5)!.zoom).toBe(400)
     expect(pdfThumbnailZoomDrag(geometry, marker, pixels, 600, 0)!.zoom).toBeCloseTo(402 / 450 * 100)
     expect(pdfThumbnailFitPercent({ width: 4000, height: 2000 }, geometry.viewport)).toBeCloseTo(10.05)

@@ -96,11 +96,11 @@ watch(() => [props.inactive, props.disabled, props.selectedCount, props.rectangl
     </template>
     <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => menuOpen('arrange',value)">
       <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><template #icon><Layers :size="16" /></template></Button></Tooltip>
-      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown="event=>escapeMenu(event,'arrange')" /></div></template>
+      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown="escapeMenu($event,'arrange')" /></div></template>
     </Dropdown>
     <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => menuOpen('align',value)">
       <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><template #icon><AlignHorizontalJustifyCenter :size="16" /></template></Button></Tooltip>
-      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown="event=>escapeMenu(event,'align')" /></div></template>
+      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown="escapeMenu($event,'align')" /></div></template>
     </Dropdown>
   </div>
   <DocumentDrawingContextMenu v-if="contextPoint && image && count && !inactive" :point="contextPoint" :target="target" :owner="owner" :items="contextItems" label="图片右键菜单"

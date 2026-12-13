@@ -1,6 +1,6 @@
 import { cloneModel } from '../../../domain/serialization.ts'
 import type { DocumentModel } from '../../../domain/model.ts'
-import { clampPoint, sameTarget, selectionCollapsed, type DocumentSelection, type RunPatch } from './document-model.ts'
+import { clampPoint, sameTarget, selectionCollapsed, type DocumentSelection, type DocumentTableViewSelection, type RunPatch } from './document-model.ts'
 import type { DocumentStoryRange } from './document-story.ts'
 import { validateDocumentRunPatch } from './document-run-range.ts'
 import { cloneDocumentSelection, createDocumentTableViewSelection, resolveDocumentTableViewSelection, sameDocumentTableViewSelection } from './document-table-selection.ts'
@@ -20,6 +20,37 @@ export function sameDocumentNoteObjectFocus(left?: DocumentNoteObjectFocus, righ
   return !!left && !!right && left.imageId === right.imageId && sameDocumentBlockHost(left.host, right.host)
 }
 
+export const SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION = 'doc.operation.set-note-table-focus'
+export interface DocumentNoteTableFocus {
+  host: DocumentNoteObjectFocus['host']
+  tableSelection: DocumentTableViewSelection
+}
+export function sameDocumentNoteTableFocus(left?: DocumentNoteTableFocus, right?: DocumentNoteTableFocus): boolean {
+  return !!left && !!right && sameDocumentBlockHost(left.host, right.host)
+    && sameDocumentTableViewSelection(left.tableSelection, right.tableSelection)
+}
+
+/** Local post-edit destination. Only the authenticated source supplies its host. */
+export type DocumentNoteTableEditResult =
+  | { kind: 'table'; tableSelection: DocumentTableViewSelection }
+  | { kind: 'text'; selection: DocumentSelection }
+  | { kind: 'image'; imageId: string }
+  | { kind: 'clear' }
+
+/** Publish one focus transition without exposing an intermediate text session. */
+export function documentNoteTableEditSession(previous: DocumentInputSession, focus: DocumentNoteTableFocus,
+  result: DocumentNoteTableEditResult, modelRevision: number): DocumentInputSession {
+  const state = { marks: {}, modelRevision, generation: previous.generation + 1 }
+  if (result.kind === 'text') return { ...state, valid: true, location: documentInputLocation(result.selection, undefined, focus.host) }
+  const inactive = { ...state, location: cloneDocumentInputLocation(previous.location), valid: false }
+  switch (result.kind) {
+    case 'table': return { ...inactive, noteTable: { host: { ...focus.host }, tableSelection: cloneModel(result.tableSelection) } }
+    case 'image': return { ...inactive, noteObject: { host: { ...focus.host }, imageId: result.imageId } }
+    case 'clear': return { ...inactive, noteFocusCleared: true }
+    default: throw new TypeError('注释表格编辑后的焦点无效。')
+  }
+}
+
 export type DocumentInputLocation = { kind: 'body'; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost;
   /** Explicit inspection of the real stored owner, including a dormant linked
    * story. This session flag never becomes a persisted block-host address. */
@@ -27,6 +58,9 @@ export type DocumentInputLocation = { kind: 'body'; selection: DocumentSelection
 export interface DocumentInputSession {
   /** While an object owns focus, valid is false and location is only the previous real text position. */
   noteObject?: DocumentNoteObjectFocus
+  noteTable?: DocumentNoteTableFocus
+  /** Explicit blur permits a new note target, never text input at the retained location. */
+  noteFocusCleared?: true
   location: DocumentInputLocation
   marks: RunPatch
   modelRevision: number
@@ -101,6 +135,7 @@ export function sameDocumentInputMarks(left: RunPatch, right: RunPatch): boolean
 }
 
 export function cloneDocumentInputSession(session: DocumentInputSession): DocumentInputSession {
-  return { ...session, ...(session.noteObject ? { noteObject: cloneModel(session.noteObject) } : {}),
+  return { ...session, ...(session.noteTable ? { noteTable: cloneModel(session.noteTable) } : {}),
+    ...(session.noteObject ? { noteObject: cloneModel(session.noteObject) } : {}),
     location: cloneDocumentInputLocation(session.location), marks: cloneDocumentInputMarks(session.marks) }
 }

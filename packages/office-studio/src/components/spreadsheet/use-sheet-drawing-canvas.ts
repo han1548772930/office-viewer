@@ -92,7 +92,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     const object = graph.value!.objects.get(drawingRefKey(ref)); return object ? [object] : []
   }) : [])
   const allowedHandle = (handle: SheetDrawingHandle) => drawingResizeHandleAllowed(selectedObjects.value, handle)
-  const hitControls = (position: { x: number; y: number }, pointerType?: string) => {
+  const hitControls = (position: { x: number; y: number }, pointerType?: string): { layout: SheetDrawingPaneLayout; handle?: SheetDrawingHandle; cursor?: string } | undefined => {
     const hit = transformable.value ? hitSheetDrawingControlPanes(layouts.value, position, pointerType) : undefined
     return hit ?? hitSheetDrawingFrame(layouts.value, position, false)
   }
@@ -158,12 +158,12 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
       const scene = context.scene(), before = frame.value
       if (!scene || !before || !transformable.value) return true
       error.value = ''
-      gesture.value = { scene, signature: JSON.stringify(scene), selection: selection.value.map(ref => ({ ...ref })), frame: before, preview: before,
+      const state: DrawingGesture = { scene, signature: JSON.stringify(scene), selection: selection.value.map(ref => ({ ...ref })), frame: before, preview: before,
         start: sheetDrawingWorldPoint(context.viewport(), position, pane), pane, viewport: { ...context.viewport() }, handle,
         pointerId: event.pointerId, revision: context.revision(), userId: context.userId(), unitId: context.unitId?.(), generation: context.generation?.(),
-        cursor: control && 'cursor' in control ? control.cursor : 'move',
+        cursor: control?.cursor ?? 'move',
         keepRatio: context.keepRatio?.() || selectedObjects.value.some(object => object.resizeBehavior === 'aspect-ratio') }
-      const state = gesture.value
+      gesture.value = state
       event.preventDefault(); event.stopPropagation(); context.focus()
       if (gesture.value !== state || !current(state)) { cancel(); return true }
       try { context.capture(event.pointerId) } catch (reason) { cancel(); error.value = reason instanceof Error ? reason.message : '无法捕获绘图指针。' }
@@ -258,7 +258,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     dragCursor: () => gesture.value?.cursor,
     controlCursor: (position: { x: number; y: number }, pointerType?: string) => {
       const control = hitControls(position, pointerType)
-      return control && 'cursor' in control ? control.cursor : undefined
+      return control?.cursor
     },
     bodyCursor: (target: SheetDrawingRef) => {
       const index = graph.value

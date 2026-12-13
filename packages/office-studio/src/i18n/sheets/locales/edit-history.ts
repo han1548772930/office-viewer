@@ -10,7 +10,7 @@ const labels: Record<OfficeLocale, string> = {
   'zh-CN': '历史记录', 'zh-HK': '編輯歷程', 'zh-TW': '編輯歷程',
 }
 
-export const sheetEditHistoryLocales = Object.fromEntries(Object.entries(labels).map(([locale, label]) => [locale, {
+export const sheetEditHistoryLocales = Object.fromEntries<Record<string, string>>(Object.entries(labels).map(([locale, label]) => [locale, {
   'sheets-history-ui.loader.panel.title': label,
   'items.sheets-history-ui.operation.open': label,
 }])) as Record<OfficeLocale, Record<string, string>>

@@ -1,4 +1,5 @@
-import type { DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
+import { sheetCellBodyContent } from '../features/sheet-images/sheet-cell-body-content.ts'
+import type { DocumentNoteObjectFocus, DocumentNoteTableFocus } from '../features/document/model/document-input-session.ts'
 import type { DocumentImageObjectCommand } from '../features/document/commands/document-image-commands.ts'
 import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
 import { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput } from './sheet-image-commands.ts'
@@ -232,7 +233,7 @@ import { FDocumentTable, getDocumentTables, findDocumentTables, getDocumentTable
   DocsTableSelectionKinds, DocsTableRowInsertPositions, DocsTableColumnInsertPositions, DocsTableSortDirections,
   DocsTableColumnTypes, DocsTableRowHeightRules, DocsTableBorderPresets,
   type DocumentTableFindQuery } from './document-tables.ts'
-import type { DocumentTableInsertOptions } from '../features/document/commands/table-command-types.ts'
+import type { DocumentNoteTableCommand, DocumentTableInsertOptions } from '../features/document/commands/table-command-types.ts'
 import { assertDocumentTableRequestData } from './document-table-command-host.ts'
 import { documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import { insertWorksheetShape, getWorksheetShape, getWorksheetShapes, type SheetShapePublicCreateInput,
@@ -320,7 +321,7 @@ import { FSparkline, FSparklineGroup, sparklineApiRangeReference, sparklineGroup
 import { sparklineCellAddress } from '../features/sparkline/sparkline-reference.ts'
 import { getSheetDimensionOutlines, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
 import { DimensionOutlineAxis, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
-import { sheetHyperlinkTargetIncludesSelection, parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetHyperlinkTargetIncludesSelection, parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft, type SheetPictureLinkSelection } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetNameDestinations } from '../features/sheet-workbench/sheet-name-destinations.ts'
 import { SHEET_SET_PROTECTION_COMMAND, type SheetProtectionRule } from '../features/sheet-protection/sheet-protection-replacement.ts'
 import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
@@ -3228,6 +3229,29 @@ export class FRange {
     const cell = this.sheet().cells[`${row}:${col}`]
     return cell?.formula ? [] : sheetRichTextHyperlinks(cell?.richText, String(cell?.value ?? ''))
   }
+  /** Visible pictures in the top-left cell, in public body order. Includes unlinked targets. */
+  getPictureHyperLinks(): SheetPictureLinkSelection[] {
+    const cell = this.cellAt(this.range.startRow, this.range.startColumn)
+    if (!cell || cell.formula) return []
+    if (!cell.metadata?.publicBody && cell.image?.id) {
+      if ((cell.image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) return []
+      return [{ pictureId: cell.image.id, expectedTarget: cell.hyperlink ?? null }]
+    }
+    const result: SheetPictureLinkSelection[] = []
+    for (const atom of sheetCellBodyContent(cell)?.atoms ?? []) {
+      if (atom.kind !== 'image' || (atom.image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) continue
+      result.push({ pictureId: atom.image.id, expectedTarget: atom.link?.hyperlink ?? cell.hyperlink ?? null,
+        ...(atom.link?.hyperlinkId !== undefined && { linkId: atom.link.hyperlinkId }) })
+    }
+    return result
+  }
+  setPictureHyperLink(selection: SheetPictureLinkSelection, url: string, tooltip?: string): Promise<boolean> {
+    return this.setHyperlinkAtTopLeft({ target: url, display: '', tooltip, span: { ...selection } })
+  }
+  cancelPictureHyperLink(selection: SheetPictureLinkSelection): boolean {
+    return this.api.executeCommandSync(REMOVE_SHEET_HYPERLINK_COMMAND, { unitId: this.unitId, sheetId: this.sheetId,
+      row: this.range.startRow, col: this.range.startColumn, span: { ...selection } })
+  }
   setRichTextHyperLink(span: SheetHyperlinkSpan, url: string, label?: string, tooltip?: string): Promise<boolean> {
     return this.setHyperlinkAtTopLeft({ target: url, display: label ?? '', tooltip, span })
   }
@@ -3664,6 +3688,7 @@ export class FRange {
     this.api.mutateWorkbook(this.unitId, id, label, update, { ...asRecord(params), unitId: this.unitId, sheetId: this.sheetId })
   }
   private mapCells<T>(read: (cell: SpreadsheetCell | undefined) => T, redactNativeFormula = false): T[][] {
+    this.api.assertCanViewRange(this.unitId, this.sheetId, toCellRange(this.range))
     const model = this.api.getWorkbookModel(this.unitId), sheet = this.sheet(model)
     return Array.from({ length: this.getHeight() }, (_, offsetRow) => Array.from({ length: this.getWidth() }, (_, offsetColumn) => {
       const row = this.range.startRow + offsetRow, column = this.range.startColumn + offsetColumn
@@ -3671,15 +3696,24 @@ export class FRange {
       return read(cell && redactNativeFormula && nativeFormulaHidden(model!, sheet, row, column) ? nativeFormulaValueOnly(cell) : cell)
     }))
   }
+  private assertCellReadable(row: number, column: number): void {
+    this.api.assertCanViewRange(this.unitId, this.sheetId, { startRow: row, endRow: row, startCol: column, endCol: column })
+  }
   private styleAt(row: number, column: number): CellStyle {
+    this.assertCellReadable(row, column)
     const sheet = this.sheet()
     return resolveSheetCellStyle(sheet, row, column, sheet.cells[`${row}:${column}`], this.api.getWorkbookModel(this.unitId))
   }
   private mapStyles<T>(read: (style: CellStyle) => T): T[][] {
-    return Array.from({ length: this.getHeight() }, (_, row) => Array.from({ length: this.getWidth() }, (_, column) =>
-      read(this.styleAt(this.range.startRow + row, this.range.startColumn + column))))
+    this.api.assertCanViewRange(this.unitId, this.sheetId, toCellRange(this.range))
+    const model = this.api.getWorkbookModel(this.unitId), sheet = this.sheet(model)
+    return Array.from({ length: this.getHeight() }, (_, y) => Array.from({ length: this.getWidth() }, (_, x) => {
+      const row = this.range.startRow + y, column = this.range.startColumn + x
+      return read(resolveSheetCellStyle(sheet, row, column, sheet.cells[`${row}:${column}`], model))
+    }))
   }
   private cellAt(row: number, column: number): SpreadsheetCell | undefined {
+    this.assertCellReadable(row, column)
     const model = this.api.getWorkbookModel(this.unitId), sheet = this.sheet(model), cell = sheet.cells[`${row}:${column}`]
     if (!cell) return undefined
     const view = { ...cell, style: resolveSheetCellStyle(sheet, row, column, cell, model) }
@@ -4356,6 +4390,12 @@ export class FDocument {
   createParserClient(): import('../services/wasmAdapter.ts').OfficeParserClient {
     this.model(); return this.api.createParserClient()
   }
+  createWriterClient(): import('../services/exportService.ts').OfficeWriterClient {
+    this.model(); return this.api.createWriterClient()
+  }
+  canRunChartUpdate(): boolean {
+    return !this.isDisposed && !this.api.isReadOnly && !this.api.getCommandDisabledReasons('doc.command.update-chart', this.id).length
+  }
   createAuxiliaryWorker(kind: import('./office-platform-services.ts').OfficeAuxiliaryWorkerKind): Worker {
     this.model(); return this.api.createAuxiliaryWorker(kind, this.id)
   }
@@ -4904,7 +4944,10 @@ export class FDocument {
     } }
   }
   getFieldCacheAdapter() { return this.api.getDocumentFieldCacheAdapter(this.id) }
+  clearNoteFocus(): boolean { return this.api.clearDocumentNoteFocus(this.id) }
+  setNoteTableFocus(focus: DocumentNoteTableFocus): boolean { return this.api.setDocumentNoteTableFocus(this.id, focus) }
   setNoteObjectFocus(focus: DocumentNoteObjectFocus): boolean { return this.api.setDocumentNoteObjectFocus(this.id, focus) }
+  executeNoteTableCommand(command: DocumentNoteTableCommand): boolean { return this.api.executeDocumentNoteTableCommand(this.id, command) }
   executeNoteImageCommand(command: DocumentImageObjectCommand): boolean { return this.api.executeDocumentNoteImageCommand(this.id, command) }
   getInputState() { return this.api.getDocumentInputState(this.id) }
   onInputStateChanged(listener: (event: ApiEventMap['DocumentInputStateChanged']) => void): Disposable {

@@ -66,6 +66,11 @@ pub(super) fn prepare(
         let runs = get(paragraph.block, "runs")
             .as_array()
             .ok_or_else(|| invalid("paragraph runs are missing"))?;
+        if matches!(get(paragraph.block, "type").as_str(), Some("image" | "divider" | "pageBreak" | "columnBreak"))
+            && !paragraph.text.is_empty()
+        {
+            return Err(invalid("structural marker paragraph contains unexpected text"));
+        }
         let positions = NotePositions::from_runs(runs)?;
         let mut previous = None;
         let mut events = Vec::with_capacity(markers.len().min(4096));
@@ -188,11 +193,11 @@ pub(in super::super) fn break_markers(
             .get("officeNoteBodyMarkers")
             .is_some()
         {
-            return Err(invalid("break marker has no matching note owner"));
+            return Err(invalid("structural marker has no matching note owner"));
         }
         return Ok(String::new());
     };
-    // Native break-only paragraphs have no editable text or reference offsets.
+    // Standalone image and break paragraphs have no editable text or reference offsets.
     // Deletions retain their ordinal relative to the visible markers.
     let visible = events
         .iter()
@@ -212,7 +217,7 @@ pub(in super::super) fn break_markers(
             || event.deleted_order.is_some_and(|rank| rank > visible)
         {
             return Err(invalid(
-                "break marker must use the structural paragraph boundary",
+                "marker must use the structural paragraph boundary",
             ));
         }
         xml.push_str(&event.xml);

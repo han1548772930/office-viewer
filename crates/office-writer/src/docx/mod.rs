@@ -581,7 +581,7 @@ impl<'a> WriteContext<'a> {
             }
             for (column, text) in text.split('\t').enumerate() {
                 if column > 0 {
-                    content.push_str("<w:tab/>");
+                    content.push_str(&paragraph_tabs::run_tab(run)?);
                 }
                 content.push_str(&format!(
                     "<w:t xml:space=\"preserve\">{}</w:t>",
@@ -1456,7 +1456,8 @@ impl<'a> WriteContext<'a> {
                     )
                 });
                 let watermark = watermark_writer::object_events(self, block)?;
-                Ok(format!("<w:p>{watermark}{contents}</w:p>"))
+                let markers = note_writer::break_markers(self, block)?;
+                Ok(format!("<w:p>{markers}{watermark}{contents}</w:p>"))
             }
             "divider" => Ok(self.paragraph(block)?),
             "pageBreak" => self.break_paragraph(block, "page"),
@@ -3058,12 +3059,13 @@ fn section_properties_with_headers(
         }
         header_footer.push_str(&section_refs.note_properties_xml);
     }
-    let title_page = if header_footer_refs.is_some_and(|r| r.different_first_page) {
-        "<w:titlePg/>"
-    } else {
-        ""
-    };
+    let different_first_page = header_footer_refs.is_some_and(|refs| refs.different_first_page);
+    let title_page = geometry.map_or_else(
+        || if different_first_page { "<w:titlePg/>" } else { "" },
+        |section| section.title_page_xml(different_first_page),
+    );
     let columns = geometry.map_or_else(String::new, section_geometry::Section::columns_xml);
+    let grid = geometry.map_or("", |section| section.grid_xml.as_str());
     let endnote_suppression =
         header_footer_refs.map_or("", |refs| refs.endnote_suppression_xml.as_str());
     let numbering = geometry
@@ -3071,7 +3073,7 @@ fn section_properties_with_headers(
         .map(|start| format!("<w:pgNumType w:start=\"{start}\"/>"))
         .unwrap_or_default();
     format!(
-        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{endnote_suppression}{title_page}</w:sectPr>",
+        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{endnote_suppression}{title_page}{grid}</w:sectPr>",
         page.width,
         page.height,
         page.top,

@@ -1,3 +1,8 @@
+import { worksheetHiddenState } from '../sheet-workbench/sheet-worksheet-visibility.ts'
+import { printableFrame, sheetPrintVisibility } from './sheet-print-drawings.ts'
+import { sheetImageFrame } from '../sheet-images/sheet-image-placement.ts'
+import { sheetShapeDrawingGeometry, sheetShapeFrame } from '../sheet-shapes/sheet-shape-placement.ts'
+import { resolveSlicerBounds, slicerDrawingGeometry } from '../slicer/slicer-drawing.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import type { SheetPrintAxisRange, SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSelection, SheetPrintSettings, SheetPrintSheetSettings } from '../../domain/sheet-print.ts'
 import type { RenderRect } from '../../rendering/contracts.ts'
@@ -145,14 +150,22 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endRow = Math.max(endRow, Number(match[2]) - 1); endCol = Math.max(endCol, col - 1)
   }
   for (const merge of geometry.merges) { endRow = Math.max(endRow, merge.endRow); endCol = Math.max(endCol, merge.endColumn) }
-  for (const image of sheet.images ?? []) { const range = sheetImageGeometryRange(geometry, image); endRow = Math.max(endRow, range.endRow); endCol = Math.max(endCol, range.endCol) }
+  const visible = sheetPrintVisibility(workbook, sheet.id)
+  for (const image of sheet.images ?? []) {
+    if (!visible('image', image) || !printableFrame(sheetImageFrame(image, geometry))) continue
+    const range = sheetImageGeometryRange(geometry, image)
+    endRow = Math.max(endRow, range.endRow); endCol = Math.max(endCol, range.endCol)
+  }
   const addBounds = (bounds: { left: number; top: number; width: number; height: number }) => {
     endRow = Math.max(endRow, geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)))
     endCol = Math.max(endCol, geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)))
   }
-  for (const chart of workbook.charts ?? []) if (chart.sheetId === sheet.id) { const bounds = chartDrawingWorldBounds(chart); addBounds({ ...bounds, left: bounds.left - GRID_HEADER_WIDTH, top: bounds.top - GRID_HEADER_HEIGHT }) }
+  for (const chart of workbook.charts ?? []) if (chart.sheetId === sheet.id && visible('chart', chart)) { const bounds = chartDrawingWorldBounds(chart); addBounds({ ...bounds, left: bounds.left - GRID_HEADER_WIDTH, top: bounds.top - GRID_HEADER_HEIGHT }) }
   const source = workbook.sheets.find(item => item.id === sheet.id)
-  for (const shape of source?.shapes ?? []) addBounds(drawingAffineBounds(shape.geometry))
+  for (const shape of source?.shapes ?? []) {
+    if (!visible('shape', shape) || !printableFrame(sheetShapeFrame(shape, geometry))) continue
+    addBounds(drawingAffineBounds(sheetShapeDrawingGeometry(shape, geometry)))
+  }
   // Merges are included above. A standalone VML popup is authorized and
   // paginated by its author cell, never by the far edge of its floating box.
   if (includePinned) for (const note of source?.cellNotes ?? []) {
@@ -162,9 +175,8 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endCol = Math.max(endCol, note.col)
   }
   for (const slicer of workbook.slicers ?? []) if (slicer.hostSheetId === sheet.id) {
-    if (slicer.drawingGeometry) addBounds(drawingAffineBounds(slicer.drawingGeometry))
-    else if (slicer.layout) addBounds(slicer.layout)
-    else { endRow = Math.max(endRow, slicer.position.row + slicer.size.rows - 1); endCol = Math.max(endCol, slicer.position.column + slicer.size.columns - 1) }
+    if (!visible(slicer.type, slicer) || !printableFrame(resolveSlicerBounds(slicer, geometry))) continue
+    addBounds(drawingAffineBounds(slicerDrawingGeometry(slicer, geometry)))
   }
   return { startRow: 0, startCol: 0, endRow: Math.min(1048575, endRow), endCol: Math.min(16383, endCol) }
 }
@@ -189,7 +201,7 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; ignorePrintArea?: boolean
 } = {}): Promise<SheetPrintPlan> {
   assertSheetPrintTask(context)
-  const settings = normalizeSheetPrintSettings(input), view = toExcelWorkbookView(workbook), sheets = new Map<string, SheetPrintSheetPlan>(), pages: SheetPrintPage[] = [], targets: SheetPrintPlan['targets'] = []
+  const settings = normalizeSheetPrintSettings(input), sheets = new Map<string, SheetPrintSheetPlan>(), pages: SheetPrintPage[] = [], targets: SheetPrintPlan['targets'] = []
   const maxPages = context.maxPages ?? 10000
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 100000) throw new SheetPrintError('SHEET_PRINT_LIMIT', '分页预算无效。')
   const activeId = context.activeSheetId ?? workbook.activeSheetId ?? workbook.sheets[0]?.id
@@ -201,7 +213,19 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
     if (!requested.length) throw new SheetPrintError('SHEET_PRINT_SELECTION', '没有可打印的选区。')
   } else if (settings.layout.area === 'CurrentSheet') { if (activeId) requested.push({ id: activeId }) }
   else if (settings.layout.subUnitIds.length) for (const target of settings.layout.subUnitIds) requested.push(typeof target === 'string' ? { id: target } : target)
-  else for (const sheet of view.sheets) if (sheet.visible !== false) requested.push({ id: sheet.id })
+  else for (const sheet of workbook.sheets) if (worksheetHiddenState(sheet) === 0) requested.push({ id: sheet.id })
+  // Cross-sheet sparkline sources still need their cells, styles and axes. Do
+  // not read or normalize unrelated drawing collections (including accessors).
+  const hosts = new Set(requested.map(target => target.id))
+  const view = toExcelWorkbookView({ ...workbook, sheets: workbook.sheets.map(sheet => {
+    if (hosts.has(sheet.id)) return sheet
+    const fields = Object.getOwnPropertyDescriptors(sheet)
+    delete fields.shapes
+    delete fields.images
+    delete fields.drawingState
+    delete fields.backgroundImage
+    return Object.defineProperties({}, fields) as typeof sheet
+  }) })
   let processed = 0, visibleAreas = 0
   const candidates = requested.flatMap((target, areaIndex) => {
     assertSheetPrintTask(context)

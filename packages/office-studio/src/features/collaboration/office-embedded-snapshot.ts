@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { OfficeStudio } from '../../api/office-studio'
+import { createEmbeddedOfficeStudio, type OfficeStudio } from '../../api/office-studio'
 import { readOfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
 import type { OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { resolveDocumentPermission } from '../document/permissions/document-permissions'
@@ -30,7 +30,7 @@ export async function openStoredOfficeEmbedding(studio: OfficeStudio, unitId: st
   signal?.throwIfAborted()
   const snapshot = readOfficeEmbeddedSnapshot(anchor.snapshot, anchor.childId)
   if (!snapshot || !canViewStoredOfficeEmbedding(studio, unitId)) throw new Error('当前无法查看嵌入快照。')
-  const child = new OfficeStudio({ currentUserId: studio.currentUserId })
+  const child = createEmbeddedOfficeStudio(studio)
   const active = shallowRef(true)
   const dispose = () => {
     if (!active.value) return

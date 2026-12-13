@@ -103,8 +103,8 @@ export function tableHeaderConditionPath(draft: SheetTableConditionDraft): [stri
 
 export function selectTableHeaderCondition(path: unknown, now = new Date()): SheetTableConditionDraft | undefined {
   if (!Array.isArray(path) || path.length !== 2) return
-  const [type, compare] = path
+  const [type, compare]: readonly unknown[] = path
   if (type !== 'string' && type !== 'number' && type !== 'date') return
-  if (!tableHeaderComparisons[type].some(item => item === compare)) return
+  if (typeof compare !== 'string' || !tableHeaderComparisons[type].some(item => item === compare)) return
   return changeTableConditionComparison({ ...sheetTableConditionDraft(), type, compare: '' }, compare, now)
 }

@@ -1,0 +1,21 @@
+import type { DocumentModel } from '../../../domain/model'
+import { documentImageEntries } from '../images/document-image-model'
+import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
+import { permissionTargetsForImage, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+
+/** The host has already been authorized. Only independently selectable block images own focus. */
+export function documentNoteImageTarget(scoped: DocumentModel, permission: DocumentPermissionContext, imageId?: string): string | undefined {
+  const entries = documentImageEntries(scoped).filter(entry => !entry.inline)
+  const ids = new Set(entries.map(entry => entry.imageId))
+  if (!entries.length || ids.size !== entries.length) return undefined
+  const rules = scoped.permissionRules ?? []
+  const roots = scoped.drawingState && new Set(scoped.drawingState.rootOrder.filter(ref => ref.kind === 'image').map(ref => ref.id))
+  const properties = documentDrawingEffectiveProperties(scoped)
+  for (const entry of entries) {
+    if (!entry.imageId.trim() || roots && !roots.has(entry.imageId) || imageId !== undefined && entry.imageId !== imageId) continue
+    const effective = properties.get('image:' + entry.imageId)
+    if (effective?.visible === false || effective?.selectable === false
+      || !resolveDocumentPermission(rules, permission, 'view', permissionTargetsForImage(scoped, entry.imageId)).allowed) continue
+    return entry.imageId
+  }
+}

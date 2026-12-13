@@ -446,13 +446,18 @@ export function usePdfInlineText(host: {
     if (!editing) return undefined
     const base = pdfInlineAppearance(editing.object, editing.body, editing.recordId,
       layoutCurrent.value ? recordLayout.value : undefined, editing.selection), pending = insertionStyle.value
-    return pending ? { ...base, fontName: pending.fontFamily ?? base.fontName, fontSize: pending.fontSize ?? base.fontSize,
-      bold: pending.bold ?? base.bold, italic: pending.italic ?? base.italic,
-      underline: pending.underline ?? base.underline, strikeout: pending.strikeout ?? base.strikeout,
-      baseline: pending.baseline ?? base.baseline,
-      textBackgroundColor: pending.textBackgroundColor === undefined ? base.textBackgroundColor
+    if (!pending) return base
+    // The pending run is complete. A cleared attribute inherits the object,
+    // not the preceding run that supplied the initial caret appearance.
+    const defaults = editing.object
+    return { ...base, fontName: pending.fontFamily ?? defaults.fontName, fontSize: pending.fontSize ?? defaults.fontSize,
+      horizontalScale: pending.horizontalScale ?? defaults.horizontalScale, charSpacing: pending.charSpacing ?? defaults.charSpacing,
+      bold: pending.bold ?? defaults.bold, italic: pending.italic ?? defaults.italic,
+      underline: pending.underline ?? defaults.underline, strikeout: pending.strikeout ?? defaults.strikeout,
+      baseline: pending.baseline ?? defaults.baseline,
+      textBackgroundColor: pending.textBackgroundColor === undefined ? defaults.textBackgroundColor
         : pending.textBackgroundColor === null ? null : pdfStructuredRgb(pending.textBackgroundColor),
-      textColor: pending.fill ? pdfStructuredRgb(pending.fill) : base.textColor } : base
+      textColor: pending.fill ? pdfStructuredRgb(pending.fill) : defaults.textColor }
   })
   const bounds = computed(() => recordLayout.value?.editorBounds ?? recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)

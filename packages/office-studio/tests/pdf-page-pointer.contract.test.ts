@@ -5,6 +5,9 @@ import { pdfAnnotationStyle } from '../src/components/pdf/pdf-annotation-tools.t
 import { projectAnnotationGesture, usePdfPagePointer, type PdfPagePointerContext } from '../src/components/pdf/use-pdf-page-pointer.ts'
 import { pdfPointerFixture } from './helpers/pdf-pointer-fixture.ts'
 
+const stampFixture: PdfAnnotation = { id: 'stamp', kind: 'stamp', bounds: [.2, .2, .4, .4],
+  author: '', content: '', quads: [], strokes: [], color: [0, 0, 0], lineWidth: 1, opacity: 1 }
+
 const frames = new Map<number, FrameRequestCallback>()
 let nextFrame = 0
 beforeEach(() => {
@@ -23,8 +26,8 @@ function fixture(kind: 'region' | 'text' | 'ink' | 'note' | 'stamp' | 'transform
     region: kind === 'region' ? 'link' : undefined, annotation: kind === 'ink' ? 'ink' : kind === 'note' ? 'text' : undefined,
     style: pdfAnnotationStyle('ink'), startText,
   })
-  const stamp = { id: 'stamp', kind: 'stamp', bounds: [.2, .2, .4, .4] } as PdfAnnotation
-  const selected = shallowRef<string>(kind === 'transform' ? 'mark' : undefined)
+  const stamp = { ...stampFixture }
+  const selected = shallowRef<string | undefined>(kind === 'transform' ? 'mark' : undefined)
   const mark = { ...stamp, id: 'mark', kind: 'highlight' as const }
   const callbacks = { applyAnnotation: vi.fn(), annotationHit: () => kind === 'transform' ? { item: mark } : undefined,
     selectStamp: vi.fn((id: string) => { selected.value = id; return true }),
@@ -200,7 +203,8 @@ describe('active PDF annotation controls', () => {
     } finally { h.scope.stop() }
   })
   it('rotates about the physical center and limits motion to the projected page bounds', () => {
-    const item = { bounds: [.2, .1, .8, .9], frame: { bounds: [.25, .25, .75, .75], angle: 30 } } as PdfAnnotation
+    const item: PdfAnnotation = { ...stampFixture, bounds: [.2, .1, .8, .9],
+      frame: { bounds: [.25, .25, .75, .75], angle: 30, flipX: false, flipY: false } }
     const projected = projectAnnotationGesture(item, 'rotate', { x: .5, y: 0 }, { x: 1, y: .5 }, 500, 200)
     expect(projected.angle).toBeCloseTo(120)
     const moved = projectAnnotationGesture(item, undefined, { x: 0, y: 0 }, { x: 1, y: 1 }, 500, 200)

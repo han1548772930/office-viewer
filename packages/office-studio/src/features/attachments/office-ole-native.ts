@@ -200,7 +200,8 @@ export function replaceOfficeOleEditablePart(carrier: OfficeOleCarrier, part: Of
   carrier.metadata[OFFICE_OLE_DRAWING] = { ...carrier.occurrence, attachmentId: afterId }
 }
 
-export type OfficeOlePresentationType = 'image/png' | 'image/jpeg'
+export type BrowserPresentationType = 'image/png' | 'image/jpeg' | 'image/webp'
+export type OfficeOlePresentationType = BrowserPresentationType | 'image/bmp' | 'image/gif'
 function* officeOlePresentations(carrier: OfficeOleCarrier) {
   const source = carrier.nativeSource
   if (!source || typeof source.objectXml !== 'string') return
@@ -216,7 +217,8 @@ function* officeOlePresentations(carrier: OfficeOleCarrier) {
       .filter(link => !link.external && link.relationshipType.endsWith('/image')).map(link => resolveTarget(owner, link.target)))
     for (const raw of closure.parts) {
       const part = oleRecord(raw)
-      if (!part || part.contentType !== 'image/png' && part.contentType !== 'image/jpeg') continue
+      if (!part || part.contentType !== 'image/png' && part.contentType !== 'image/jpeg' && part.contentType !== 'image/webp'
+        && part.contentType !== 'image/bmp' && part.contentType !== 'image/gif') continue
       const path = partName(part.partName), id = refs[path]
       if (!imagePaths.has(path) || typeof id !== 'string') continue
       yield { id, part, refs, path, mimeType: part.contentType as OfficeOlePresentationType }

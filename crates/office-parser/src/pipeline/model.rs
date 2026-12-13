@@ -232,6 +232,7 @@ pub struct DocumentSectionLayoutPayload {
     pub margin_footer: Option<f64>,
     pub start_node_index: i64,
     pub section_properties_xml: Option<String>,
+    pub different_first_page: bool,
     pub header_sections: Vec<DocumentStoryReferencePayload>,
     pub footer_sections: Vec<DocumentStoryReferencePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -493,6 +494,8 @@ pub struct WorkbookPayload {
     /// Slicer and timeline projections from related XLSX parts and drawing anchors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_slicers: Option<crate::native_slicer_source::NativeSlicerSource>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unbound_slicer_sources: Vec<office_io_common::unbound_slicer_sources::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_cell_metadata: Option<office_io_common::native_cell_metadata::CellMetadataCatalog>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -547,6 +550,10 @@ pub struct WorkbookPayload {
 pub struct DefinedNamePayload {
     pub name: String,
     pub refers_to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -555,6 +562,10 @@ pub struct LocalDefinedNamePayload {
     pub sheet: String,
     pub name: String,
     pub refers_to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1027,6 +1038,7 @@ mod tests {
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
             native_slicers: None,
+            unbound_slicer_sources: Vec::new(),
             native_cell_metadata: None,
             native_workbook_views: None,
             native_workbook_revisions: None,

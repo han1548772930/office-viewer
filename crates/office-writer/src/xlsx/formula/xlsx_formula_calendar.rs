@@ -373,7 +373,9 @@ impl Projection<'_> {
 }
 
 fn local_identifier(value: &str) -> String {
-    let lower = value.to_lowercase(); lower.strip_prefix("_xlpm.").unwrap_or(&lower).to_owned()
+    // A native parameter and an unqualified workbook name may coexist.
+    // Keep their source keys distinct until emitting the bound spelling.
+    value.to_lowercase()
 }
 fn native_local_name(value: &str) -> String {
     let value = value.trim();
@@ -523,7 +525,10 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
                     let calendar = context["date1904"].as_bool().unwrap();
                     if calendar == *frame {
                         let alias_owner = context.get("aliasSheetId").and_then(Value::as_str).map_or(Some(owner), |id| workbook.sheets.iter().position(|sheet| sheet.id == id));
-                        projection.expression(context["formula"].as_str().unwrap().trim_start_matches('='), owner, *frame, alias_owner, 0)?
+                        let mapped = projection.expression(context["formula"].as_str().unwrap().trim_start_matches('='), owner, *frame, alias_owner, 0)?;
+                        // Bind the source names and dates before lowering spill
+                        // operators. Only the calculation copy is rewritten.
+                        future::native_formula(&mapped)?.unwrap_or(mapped)
                     }
                     else {
                         let reference = format!("{}{address}", quote_sheet(&projection.mirror(calendar, owner).name));
@@ -657,6 +662,18 @@ mod tests {
         })).unwrap();
         let source = prepare(&mut workbook, &mut Vec::new()).unwrap().unwrap();
         source.sheets[0].cells[0].calculation_formula.clone().unwrap()
+    }
+
+    #[test]
+    fn calendar_spill_consumers_keep_their_mirror_and_lexical_identity() {
+        let expression = projected("=LET(ptr,B2,SUM(ptr#,'Other''s data'!$D$4#,INDEX(B2,1)#))", json!({}));
+        assert_eq!(expression, concat!("=_xlfn.LET(_xlpm.ptr,'_ovcal1900_1'!B2,SUM(",
+            "_xlfn.ANCHORARRAY(_xlpm.ptr),_xlfn.ANCHORARRAY('_ovcal1900_2'!$D$4),",
+            "_xlfn.ANCHORARRAY(INDEX('_ovcal1900_1'!B2,1))))"));
+        let formula = projected("=_xlfn.LET(_xlpm.Rate,7,_xlpm.rate+Rate)", json!({ "definedNames": [
+            { "name": "Rate", "refersTo": "=9" }
+        ] }));
+        assert_eq!(formula, "=_xlfn.LET(_xlpm.Rate,7,_xlpm.Rate+'_ovcal1900_1'!_ovcal_name_0_1)");
     }
 
     #[test]

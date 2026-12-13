@@ -12,7 +12,8 @@ import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-
 import type { WorkbookModel } from '../../domain/model.ts'
 
 /** Cells are deliberately absent: entry prediction does not normalize or clone the workbook. */
-export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount' | 'nativeProtection'>, SheetWorksheetProtectionState {
+export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount'>, SheetWorksheetProtectionState {
+  nativeProtection?: SpreadsheetSheet['nativeProtection'] | null
   visible?: boolean
   mergedRanges?: CellRange[]
   filteredRows?: readonly number[]
@@ -173,8 +174,8 @@ function permissionReason(input: SheetClipboardCapabilitiesInput, sheet: SheetCl
   point: SheetClipboardPermissionPoint, phase: 'source' | 'target', mode?: SheetPasteMode): string | undefined {
   if (point === 'view' && (!canViewWorksheetProtection(sheet, input.userId) || !canViewProtectedRanges(sheet, ranges, input.userId))) return permissionReasons.view
   if (point === 'edit' && (!canEditWorksheetProtection(sheet, input.userId) || !canEditProtectedRanges(sheet, ranges, input.userId))) return permissionReasons.edit
-  if (point === 'setCellStyle' && nativeSheetRestriction(sheet.nativeProtection, 'formatCells')) return permissionReasons.setCellStyle
-  if (point === 'setColumnWidth' && nativeSheetRestriction(sheet.nativeProtection, 'formatColumns')) return permissionReasons.setColumnWidth
+  if (point === 'setCellStyle' && nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'formatCells')) return permissionReasons.setCellStyle
+  if (point === 'setColumnWidth' && nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'formatColumns')) return permissionReasons.setColumnWidth
   const decision = input.permission?.({ point, phase, workbook: input.workbook, sheet, unitId: input.workbook.id, sheetId: sheet.id, ranges, userId: input.userId, mode })
   if (decision === false || typeof decision === 'object' && !decision.allowed) return typeof decision === 'object' ? decision.reason ?? permissionReasons[point] : permissionReasons[point]
   return undefined

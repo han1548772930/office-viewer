@@ -1,3 +1,4 @@
+import { worksheetHiddenState, type WorksheetHiddenState } from './sheet-worksheet-visibility.ts'
 import { createBlankSheet, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
@@ -14,7 +15,7 @@ export const WORKSHEET_LIFECYCLE_COMMANDS = {
   hidden: 'sheet.command.set-worksheet-hidden', show: 'sheet.command.set-worksheet-show',
   order: 'sheet.command.set-worksheet-order', tabColor: 'sheet.command.set-tab-color',
 } as const
-export type WorksheetHiddenState = 0 | 1 | 2
+export { worksheetHiddenState, type WorksheetHiddenState } from './sheet-worksheet-visibility.ts'
 export type WorksheetLifecycleCommandId = typeof WORKSHEET_LIFECYCLE_COMMANDS[keyof typeof WORKSHEET_LIFECYCLE_COMMANDS]
 export interface WorksheetLifecycleCommandInput extends CopyWorksheetCommandInput {
   index?: number
@@ -25,13 +26,6 @@ export interface WorksheetLifecycleCommandInput extends CopyWorksheetCommandInpu
   value?: string
 }
 export interface WorksheetLifecyclePlan { workbook: WorkbookModel; sheetId: string; changed: boolean }
-
-export function worksheetHiddenState(sheet: Pick<SpreadsheetSheet, 'visible' | 'metadata'>): WorksheetHiddenState {
-  const state = sheet.metadata?.hiddenState
-  if (state === 2 || state === 'veryHidden') return 2
-  if (state === 1 || state === 'hidden' || sheet.visible === false) return 1
-  return 0
-}
 
 function targetSheet(workbook: WorkbookModel, id: string, userId: string): SpreadsheetSheet {
   const sheet = workbook.sheets.find(item => item.id === id)

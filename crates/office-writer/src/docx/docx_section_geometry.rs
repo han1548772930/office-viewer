@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::{NoteKind, PageGeometry, get, source_xml};
 use crate::ExportError;
 
+#[path = "docx_section_grid.rs"]
+mod grid;
 #[path = "docx_section_legacy_geometry.rs"]
 mod legacy;
 pub(super) fn migrate_legacy_section_geometry(model: &mut Value) -> Result<usize, ExportError> {
@@ -40,6 +42,8 @@ pub(super) struct Section {
     pub setup: Value,
     pub columns: Vec<Column>,
     column_xml: String,
+    pub grid_xml: String,
+    title_value: Option<&'static str>,
 }
 #[derive(Clone)]
 pub(super) struct Column {
@@ -47,6 +51,19 @@ pub(super) struct Column {
     pub padding_end: f64,
 }
 impl Section {
+    pub fn title_page_xml(&self, enabled: bool) -> &'static str {
+        match (enabled, self.title_value) {
+            (true, Some("1")) => r#"<w:titlePg w:val="1"/>"#,
+            (true, Some("on")) => r#"<w:titlePg w:val="on"/>"#,
+            (true, Some("true")) => r#"<w:titlePg w:val="true"/>"#,
+            (false, Some("0")) => r#"<w:titlePg w:val="0"/>"#,
+            (false, Some("off")) => r#"<w:titlePg w:val="off"/>"#,
+            (false, Some("false")) => r#"<w:titlePg w:val="false"/>"#,
+            (true, _) => "<w:titlePg/>",
+            (false, _) => "",
+        }
+    }
+
     pub fn content_width(&self) -> f64 {
         f64::from(self.page.width - self.page.left - self.page.right) / 15.0
     }
@@ -302,6 +319,7 @@ impl Plan {
         }
         let modern = get(get(model, "metadata"), "documentFlavor").as_u64() == Some(2);
         let base = get(model, "page");
+        let mut retained = grid::retained(model)?;
         let mut sections = Vec::new();
         let mut index = HashMap::new();
         for (id, setup) in setups {
@@ -419,6 +437,7 @@ impl Plan {
                 &columns,
                 available,
             )?;
+            let source = retained.remove(&id).unwrap_or_default();
             let section = Section {
                 id: id.clone(),
                 page,
@@ -427,6 +446,8 @@ impl Plan {
                 gap,
                 columns,
                 column_xml,
+                grid_xml: source.grid,
+                title_value: source.title_value,
                 header: (number(&setup, "marginHeader", 48.0, 0.0, 200.0)? * 15.0).round() as u32,
                 footer: (number(&setup, "marginFooter", 48.0, 0.0, 200.0)? * 15.0).round() as u32,
                 page_start,

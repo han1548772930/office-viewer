@@ -339,3 +339,109 @@ fn a_nested_note_inherits_its_real_parent_reference_sections_without_unbounded_e
         BTreeSet::from([0])
     );
 }
+
+
+#[test]
+fn retained_grid_is_local_to_the_marker_and_never_replays_section_history() {
+    let mut input = model();
+    let xml = r#"<w:sectPr><w:headerReference r:id="rOld"/>
+        <w:docGrid w:type="linesAndChars" w:charSpace="-4096" w:linePitch="360"/>
+        <w:sectPrChange><w:sectPr><w:docGrid w:linePitch="888"/></w:sectPr></w:sectPrChange>
+        </w:sectPr>"#;
+    input["metadata"] = json!({
+        "officeSectionLayoutOwners":{"version":1,"ids":["first","original"]},
+        "source":{"sectionLayout":[{"sectionPropertiesXml":"<w:sectPr/>"},
+            {"sectionPropertiesXml":xml}]}
+    });
+    input["blocks"] = json!([paragraph(), {"id":"new","type":"sectionBreak"},
+        {"id":"original","type":"sectionBreak"}]);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.is_empty());
+    assert!(plan.sections[1].grid_xml.is_empty());
+    let grid = &plan.sections[2].grid_xml;
+    assert!(grid.contains("-4096") && grid.contains("360"));
+    assert!(!grid.contains("888") && !grid.contains("rOld"));
+    input["blocks"].as_array_mut().unwrap().pop();
+    let deleted = Plan::new(&input).unwrap();
+    assert!(deleted.sections.iter().all(|item| item.grid_xml.is_empty()));
+}
+
+#[test]
+fn native_grid_uses_expanded_names_and_refuses_ambiguous_or_unmapped_content() {
+    let mut input = model();
+    input["metadata"] = json!({"source":{"sectionLayout":[{}]}});
+    let xml = r#"<s:sectPr xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:f="urn:foreign">
+        <f:docGrid/><s:docGrid s:type="lines" s:linePitch="420"/></s:sectPr>"#;
+    input["metadata"]["source"]["sectionLayout"][0]["sectionPropertiesXml"] = json!(xml);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.contains("w:linePitch=\"420\""));
+    for leaf in [
+        "<w:docGrid/><w:docGrid/>",
+        "<w:docGrid><w:p/></w:docGrid>",
+        "<w:docGrid w:charSpace=\"12px\"/>",
+        "<w:docGrid r:id=\"rId1\"/>",
+    ] {
+        input["metadata"]["source"]["sectionLayout"][0]["sectionPropertiesXml"] =
+            json!(format!("<w:sectPr>{leaf}</w:sectPr>"));
+        assert!(Plan::new(&input).is_err());
+    }
+}
+
+#[test]
+fn pre_owner_grid_follows_only_a_unique_original_native_break() {
+    let mut input = model();
+    input["metadata"] = json!({"source":{"documentId":"doc","sectionLayout":[{},
+        {"startNodeIndex":12,"sectionPropertiesXml":"<w:sectPr><w:docGrid w:linePitch=\"345\"/></w:sectPr>"}]}});
+    input["blocks"] = json!([paragraph(), {"type":"sectionBreak","id":"inserted"},
+        {"type":"sectionBreak","id":"local","metadata":{"source":{"id":"doc-section-break-12"}}}]);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[1].grid_xml.is_empty());
+    assert!(plan.sections[2].grid_xml.contains("345"));
+    input["blocks"][1]["metadata"] = json!({"source":{"id":"doc-section-break-12"}});
+    assert!(Plan::new(&input).is_err());
+    input["metadata"]["officeSectionLayoutOwners"] = json!({"version":1,"ids":["first","local"]});
+    let explicit = Plan::new(&input).unwrap();
+    assert!(explicit.sections[1].grid_xml.is_empty());
+    assert!(explicit.sections[2].grid_xml.contains("345"));
+}
+
+#[test]
+fn title_page_spelling_follows_the_owner_and_never_overrides_an_edit() {
+    let mut input = model();
+    input["blocks"] = json!([paragraph(), {"type":"sectionBreak", "id":"inserted"},
+        {"type":"sectionBreak", "id":"stored"}]);
+    let xml = r#"<s:sectPr xmlns:s="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:f="urn:foreign">
+        <f:titlePg s:val="true"/><s:titlePg s:val="off"/><s:docGrid s:linePitch="345"/>
+        <s:sectPrChange><s:sectPr><s:titlePg s:val="1"/></s:sectPr></s:sectPrChange></s:sectPr>"#;
+    input["metadata"] = json!({"source":{"sectionLayout":[{}, {"sectionPropertiesXml":xml}]},
+        "officeSectionLayoutOwners":{"version":1,"ids":["first","stored"]}});
+    let plan = Plan::new(&input).unwrap();
+    assert_eq!(plan.sections[1].title_page_xml(false), "");
+    assert_eq!(plan.sections[2].title_page_xml(false), r#"<w:titlePg w:val="off"/>"#);
+    assert_eq!(plan.sections[2].title_page_xml(true), "<w:titlePg/>");
+    assert!(plan.sections[2].grid_xml.contains("345"));
+    for leaf in [
+        r#"<w:titlePg w:val="1"/><w:titlePg w:val="0"/>"#,
+        r#"<w:sectPrChange><w:sectPr><w:titlePg w:val="0"/></w:sectPr></w:sectPrChange>"#,
+        r#"<w:titlePg w:val="unknown"/>"#,
+    ] {
+        input["metadata"]["source"]["sectionLayout"][1]["sectionPropertiesXml"] =
+            json!(format!("<w:sectPr>{leaf}</w:sectPr>"));
+        let fallback = Plan::new(&input).unwrap();
+        assert_eq!(fallback.sections[2].title_page_xml(false), "");
+        assert_eq!(fallback.sections[2].title_page_xml(true), "<w:titlePg/>");
+    }
+}
+
+#[test]
+fn legacy_unbound_siblings_do_not_block_live_title_setting() {
+    let mut input = model();
+    input["metadata"] = json!({"source":{"sectionLayout":[{"sectionPropertiesXml":
+        "<w:sectPr><x:extension/><w:titlePg w:val='off'/></w:sectPr>"}]}});
+    let plan = Plan::new(&input).unwrap();
+    assert_eq!(plan.sections[0].title_page_xml(false), "");
+    assert_eq!(plan.sections[0].title_page_xml(true), "<w:titlePg/>");
+    input["metadata"]["source"]["sectionLayout"][0]["sectionPropertiesXml"] =
+        json!("<w:sectPr><x:extension/><w:docGrid w:charSpace='-10'/></w:sectPr>");
+    assert!(Plan::new(&input).is_err());
+}

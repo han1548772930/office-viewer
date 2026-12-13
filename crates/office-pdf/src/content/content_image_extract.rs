@@ -1,6 +1,7 @@
 //! Recover an authored image from the native XObject and its optional soft mask.
 
 mod clean_crop;
+pub(crate) use clean_crop::clean_native_crop;
 pub(super) use clean_crop::{clean_crop, redact_samples, sample_clip};
 
 use std::borrow::Cow;
@@ -83,11 +84,11 @@ fn filter<'stream>(
     Ok(stream.dict.get_deref(b"Filter", document)?.as_name()?)
 }
 
-fn decode_mask<'source>(
+fn validated_mask<'source>(
     document: &'source Document,
     image: &'source Stream,
     image_layout: ImageLayout,
-) -> Result<Option<&'source [u8]>, PdfError> {
+) -> Result<Option<&'source Stream>, PdfError> {
     if !image.dict.has(b"SMask") {
         return Ok(None);
     }
@@ -97,10 +98,23 @@ fn decode_mask<'source>(
         || dimensions.height != image_layout.height
         || dimensions.depth != image_layout.depth
         || dimensions.components != 1
-        || filter(document, mask)? != b"FlateDecode"
         || mask.dict.has(b"SMask")
         || mask.dict.has(b"Matte")
     {
+        return Err(PdfError::Invalid("Invalid authored PDF image soft mask"));
+    }
+    Ok(Some(mask))
+}
+
+fn decode_mask<'source>(
+    document: &'source Document,
+    image: &'source Stream,
+    image_layout: ImageLayout,
+) -> Result<Option<&'source [u8]>, PdfError> {
+    let Some(mask) = validated_mask(document, image, image_layout)? else {
+        return Ok(None);
+    };
+    if filter(document, mask)? != b"FlateDecode" {
         return Err(PdfError::Invalid("Invalid authored PDF image soft mask"));
     }
     Ok(Some(&mask.content))

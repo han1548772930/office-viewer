@@ -184,7 +184,7 @@ export function* iterateSheetClipboardPastePlan(
       sourceDraft.rangeThemeRules = themes.sourceRules; targetDraft.rangeThemeRules = themes.targetRules
     }
   }
-  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry, !!move)
+  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry, !!move || !!foreignCut)
   if (actualMode === 'columnWidths') {
     const columnVisibility = { ...targetDraft, columnCount: Math.max(targetDraft.columnCount ?? 16_384, geometry.columns.at(-1)! + 1) }
     const hiddenColumns = hiddenSheetColumns(columnVisibility)

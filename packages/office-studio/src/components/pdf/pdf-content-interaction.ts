@@ -143,7 +143,12 @@ function constrainedObjectResize(bounds: PdfObjectBounds, dx: number, dy: number
   localY = (newHeight - h) * (fromTop ? -1 : 1)
   const cx = (left + right) / 2 + (localX * width * cosine - localY * height * sine) / (2 * width)
   const cy = (top + bottom) / 2 + (localX * width * sine + localY * height * cosine) / (2 * height)
-  const candidate = [cx - newWidth / 2, cy - newHeight / 2, cx + newWidth / 2, cy + newHeight / 2] as const
+  // Reconstructing an unchanged edge from the center can push an off-page
+  // anchor outside by one ULP, incorrectly clamping the entire drag to zero.
+  const candidate: PdfObjectBounds = angle === 0
+    ? [fromLeft ? left + localX : left, fromTop ? top + localY : top,
+      fromLeft ? right : right + localX, fromTop ? bottom : bottom + localY]
+    : [cx - newWidth / 2, cy - newHeight / 2, cx + newWidth / 2, cy + newHeight / 2]
   let fraction = 1
   for (let index = 0; index < candidate.length; index++) {
     const origin = bounds[index]!, value = candidate[index]!, delta = value - origin

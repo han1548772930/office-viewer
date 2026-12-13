@@ -101,6 +101,95 @@ test('crosshair operations keep the cell input draft and return focus without co
   expect(await capture(page)).toEqual(before)
 })
 
+test('comment host ignores a cancelled empty read and keeps the draft for one successful retry', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon'), dialog = page.getByRole('dialog')
+  await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
+  const open = ribbon.getByRole('button', { name: '新建评论', exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const once = new Set(['sheet.operation.read-cell-thread', 'sheet.command.change-cell-thread'])
+    const hook = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (once.delete(event.id)) event.cancel = true
+      if (!once.size) hook.dispose()
+    })
+  })
+  const before = await capture(page)
+  await open.click()
+  await expect(dialog).toBeHidden()
+  await open.click()
+  const text = dialog.getByRole('textbox', { name: '评论内容' }), send = dialog.getByRole('button', { name: '发表评论' })
+  await text.fill('保留等待重试')
+  await send.click()
+  await expect(dialog).toContainText('评论未能保存，请重试。')
+  await expect(text).toHaveValue('保留等待重试')
+  expect(await capture(page)).toEqual(before)
+  await send.click()
+  await expect(dialog.getByText('保留等待重试', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '回复评论' })).toHaveValue('')
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+})
+
+test('a comment opened by the read observer owns the dialog even after the outer command returns', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
+  const before = await capture(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const hook = studio.events.addEvent('CommandExecuted', event => {
+      if (event.id !== 'sheet.operation.read-cell-thread') return
+      hook.dispose()
+      const unitId = studio.activeWorkbookId, sheetId = studio.getWorkbookModel(unitId)!.sheets[0]!.id
+      studio.executeCommandSync('sheet.operation.open-cell-thread', { unitId, sheetId, row: 2, col: 2 })
+    })
+  })
+  await ribbon.getByRole('button', { name: '新建评论', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveAccessibleName(/新建评论 · C3/)
+  expect(await capture(page)).toEqual(before)
+})
+
+test('reply to the author binds the actual workbook person and places the caret after the mention', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
+  await ribbon.getByRole('button', { name: '新建评论', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox', { name: '评论内容', exact: true }).fill('请核对')
+  await dialog.getByRole('button', { name: '发表评论', exact: true }).click()
+  const root = dialog.locator('.sheet-thread__message').first()
+  await root.hover()
+  const before = await capture(page)
+  const author = before.model.sheets[0]!.cellThreads![0]!.root.author
+  const label = `@${author.displayName || author.userId || author.id}`
+  await root.getByRole('button', { name: /^回复 / }).click()
+  const field = dialog.getByRole('textbox', { name: '回复评论', exact: true })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(`${label} `)
+  expect((await capture(page)).revision).toBe(before.revision)
+  await page.keyboard.insertText('已核对')
+  await root.getByRole('button', { name: '编辑', exact: true }).click()
+  await dialog.getByRole('textbox', { name: '编辑评论', exact: true }).fill('不提交的编辑')
+  await dialog.getByRole('button', { name: '取消编辑', exact: true }).click()
+  await expect(field).toHaveValue(`${label} 已核对`)
+  expect((await capture(page)).revision).toBe(before.revision)
+  await dialog.getByRole('button', { name: '发送回复', exact: true }).click()
+  await expect(dialog.locator('.sheet-thread__message')).toHaveCount(2)
+  const reply = (await capture(page)).model.sheets[0]!.cellThreads![0]!.replies![0]!
+  expect(reply.text).toBe(`${label} 已核对`)
+  expect(reply.mentions).toMatchObject([{ person: author, start: 0, length: label.length }])
+  await dialog.getByRole('button', { name: '解决评论', exact: true }).click()
+  await expect(dialog.locator('.sheet-thread__reply')).toHaveCount(0)
+  await expect(dialog.locator('.sheet-thread__message').last().getByRole('button', { name: '删除' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '重新打开', exact: true }).click()
+  const last = dialog.locator('.sheet-thread__message').last()
+  await last.hover()
+  await last.getByRole('button', { name: /^回复 / }).click()
+  await expect(field).toHaveValue(`${label} `)
+  await dialog.getByRole('button', { name: '取消回复', exact: true }).click()
+  await expect(field).toHaveValue('')
+  await expect(dialog.locator('.sheet-thread__message')).toHaveCount(2)
+})
+
 test('workbook comments compose, reply and resolve through the same modal and retain worksheet focus', async ({ page }) => {
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
@@ -144,7 +233,19 @@ test('Insert media opens the selected-cell discussion by shortcut and lists it w
   await panel.getByRole('button', { name: '重置' }).click()
   await panel.locator('.ant-select').last().click()
   await page.locator('.ant-select-item-option').filter({ hasText: '与我有关' }).click()
-  await panel.getByRole('button', { name: /!B2$/ }).hover()
+  const location = panel.getByRole('button', { name: /!B2$/ })
+  const focusErrors: string[] = []
+  const collect = (error: Error) => { focusErrors.push(error.message) }
+  page.on('pageerror', collect)
+  try {
+    await location.focus()
+    await location.evaluate(node => {
+      node.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: node.ownerDocument.defaultView }))
+    })
+    await location.hover()
+    await expect(panel).toContainText('media thread')
+    expect(focusErrors).toEqual([])
+  } finally { page.off('pageerror', collect) }
   expect(await capture(page)).toEqual(before)
   const body = panel.locator('.thread-card p').filter({ hasText: 'media thread' })
   await body.evaluate(node => {
@@ -1160,7 +1261,11 @@ test('comment composition protects the draft and a repeated same-turn action pub
   await expect(publish).toBeDisabled()
   await editor.press('Escape')
   await expect(modal).toBeVisible()
-  await editor.dispatchEvent('compositionend')
+  await editor.evaluate(node => {
+    node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  await expect(modal).toBeVisible()
   await expect(publish).toBeEnabled()
   const before = await capture(page)
   await publish.evaluate(button => { (button as HTMLElement).click(); (button as HTMLElement).click() })

@@ -1,3 +1,4 @@
+import { mergePdfTableCellStyle } from './pdf-table-theme.ts'
 import type { PdfContentObject, PdfContentAlignment } from './pdf-content-object-model.ts'
 import type { PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent, PdfTextBaseline, PdfTextListStyle } from './pdf-structured-content.ts'
 import { pdfTextRecordStyleAt, setPdfListItemLevel, setPdfTextRecordStyle, validatePdfTextRecordSelection } from './pdf-structured-records.ts'
@@ -69,7 +70,7 @@ export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTe
     }
     body.cells.forEach((cell, index) => {
       if (selection.recordId ? cell.id === selection.recordId : !hidden.has(index)) {
-        const { fill: _background, ...style } = { ...body.defaultCellStyle, ...cell.style }
+        const { fill: _background, ...style } = mergePdfTableCellStyle(body.defaultCellStyle, cell.style ?? {})
         add(style, style.horizontalAlignment, style.fontColor, cell.list ?? null)
       }
     })

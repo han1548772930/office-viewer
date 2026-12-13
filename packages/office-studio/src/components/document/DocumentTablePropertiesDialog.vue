@@ -5,7 +5,7 @@ import { computed, reactive, shallowRef, watch } from 'vue'
 import { Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch, theme } from 'antdv-next'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
-import { documentId, findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableCellMargin,
+import { documentId, findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection, type DocumentTableCellMargin,
   type DocumentTableColumnTypeConfig, type DocumentTableBorder, type DocumentTablePositioning } from '../../features/document/model/document-model'
 import { assertDocumentTablePositioning, copyDocumentTablePositioning, defaultDocumentTablePositioning } from '../../features/document/model/document-table-positioning'
 import { equivalentModelData } from '../../platform/commands/model-equivalence'
@@ -16,7 +16,7 @@ import { DOCUMENT_TABLE_BORDER_SIDES, documentTableCellFill, documentTableCellMa
 import { documentTableCellBorder, type DocumentTableBorderPreset } from '../../features/document/model/document-table-style'
 import { DOCUMENT_TABLE_BORDER_LABELS } from './document-table-ribbon'
 import { documentTableReferenceWidth } from '../../features/document/commands/table-mutations'
-import { documentTableCommandState } from '../../features/document/commands/table-commands'
+import { documentNoteTableCommandState, documentTableCommandState } from '../../features/document/commands/table-commands'
 import type { DocumentTableCommand, DocumentTableStylePatch } from '../../features/document/commands/table-command-types'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
@@ -24,7 +24,7 @@ import { documentFloatingTablePagePosition, documentTableAnchorOffsets } from '.
 
 export type DocumentTablePropertiesKind = 'table' | 'row' | 'column' | 'cell' | 'header' | 'type' | 'move' | 'background' | 'border'
 const props = defineProps<{
-  open: boolean; model: DocumentModel; selection: DocumentSelection; permission: DocumentPermissionContext
+  open: boolean; model: DocumentModel; selection?: DocumentSelection; noteTable?: DocumentTableViewSelection; permission: DocumentPermissionContext
   tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind; type?: DocumentTableColumnTypeConfig['type']; composing?: boolean
   stale?: boolean; disabledCommands?: readonly string[]
   layout?: DocumentLayout
@@ -38,7 +38,8 @@ const hasMeasuredWidths = shallowRef(false)
 const titles: Record<DocumentTablePropertiesKind, string> = { table: '表格属性', row: '行高与跨页', column: '列宽', cell: '单元格边距', header: '固定表头', type: '列类型选项', move: '移动表格或行列', background: '单元格背景', border: '单元格边框' }
 const modern = computed(() => documentUsesModernFlavor(props.model))
 const source = computed(() => { const block = findDocumentBlock(props.model, props.tableId); return block && tableForBlock(block) })
-const columnOptions = computed(() => source.value ? Array.from({ length: documentTableGrid(source.value).columnCount }, (_, column) => ({ value: column, label: `第 ${column + 1} 列` })) : [])
+const columnOptions = computed(() => source.value ? Array.from({ length: documentTableGrid(source.value).columnCount }, (_, column) => ({ value: column, label: `第 ${column + 1} 列`,
+  disabled: !!props.noteTable && (column < props.range.startColumn || column > props.range.endColumn) })) : [])
 type PropertyNumber = number | undefined | null
 interface TablePropertiesForm {
   inheritedCellSpacing?: number; cellSpacing: PropertyNumber; width: PropertyNumber; height: PropertyNumber; align: 'left' | 'center' | 'right'; indent: number; layout: 'auto' | 'fixed'
@@ -203,7 +204,10 @@ const state = computed(() => props.composing ? { available: false, reason: '请�
   : props.stale || requestModel.value !== props.model ? { available: false, reason: '表格内容或选区已更改，请重新打开属性' }
   : inputIssue.value ? { available: false, reason: inputIssue.value }
   : command.value && props.disabledCommands?.includes(command.value.id) ? { available: false, reason: '当前表格命令已被禁用' }
-  : command.value ? documentTableCommandState(props.model, props.selection, command.value, props.permission) : { available: false, reason: source.value ? '请更改需要应用的属性' : '表格已不存在' })
+  : !command.value ? { available: false, reason: source.value ? '请更改需要应用的属性' : '表格已不存在' }
+  : props.noteTable ? documentNoteTableCommandState(props.model, props.noteTable, command.value, props.permission)
+  : props.selection ? documentTableCommandState(props.model, props.selection, command.value, props.permission)
+  : { available: false, reason: '表格选区已失效' })
 function submit() { if (state.value.available && command.value) emit('submit', command.value) }
 function addOption() { form.options.push({ id: documentId('table-option'), label: '' }) }
 </script>

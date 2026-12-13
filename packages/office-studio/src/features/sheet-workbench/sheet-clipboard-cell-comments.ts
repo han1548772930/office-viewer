@@ -6,8 +6,8 @@ import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-cap
 import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 
-/** ONLYOFFICE 9.4 cell/sdk-all.js: comments travel independently of the value
- * and formatting (including xlPasteComments). Only full cut/paste moves IDs. */
+/** SheetsThreadCommentCopyPasteController moves a cut thread across sheets
+ * and workbooks with the same IDs. Comments-only paste remains a copy. */
 export function pasteSheetClipboardCellComments(sheet: SpreadsheetSheet, snapshot: SheetClipboardSnapshot,
   geometry: SheetClipboardTargetGeometry, moving = false): void {
   if (!snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return

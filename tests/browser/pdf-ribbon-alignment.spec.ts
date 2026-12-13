@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-async function openPdf(page: Page) {
-  await page.goto('/')
+async function openPdf(page: Page, recording = false) {
+  await page.goto(recording ? '/?pdfRecording=1' : '/')
   await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF' }).click()
   const workbench = page.locator('.pdf-workbench')
   await expect(workbench).toBeVisible()
@@ -1036,4 +1036,108 @@ test('PDF workbench recording follows accepted edits and replays through ordinar
   })
   expect(result).toEqual({ started: true, first: true, stopped: true, replayed: true, after: 180, undo: true, restored: 90 })
   await expect(workbench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled()
+})
+
+
+test('recording angle edits follow the selected step and reset independently of PDF history', async ({ page }) => {
+  await openPdf(page, true)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const run = (id: string) => studio.executeCommandSync<{ unitId: string }, boolean>(`pdf.ui.${id}-recording`, { unitId })
+    return run('start') && pdf.getPageByIndex(0)!.rotate(90) && run('stop') && run('edit')
+  })).toBe(true)
+  const dialog = page.getByRole('dialog', { name: '编辑录制步骤' })
+  await dialog.getByText('顺时针 90°', { exact: true }).click()
+  await page.getByText('逆时针 90°', { exact: true }).last().click()
+  await dialog.getByRole('button', { name: '还原顺序和步骤' }).click()
+  await dialog.getByText('顺时针 90°', { exact: true }).click()
+  await page.getByText('旋转 180°', { exact: true }).last().click()
+  await dialog.getByRole('button', { name: '保存步骤' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const before = pdf.getPages()[0]!.rotation
+    const replay = studio.executeCommandSync('pdf.ui.replay-recording', { unitId })
+    const after = pdf.getPages()[0]!.rotation
+    return [before, replay, after, pdf.undo(), pdf.getPages()[0]!.rotation]
+  })).toEqual([90, true, 270, true, 90])
+})
+
+test('editing a recording trims the take without adding document history', async ({ page }) => {
+  await openPdf(page, true)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const run = (id: string) => studio.executeCommandSync<{ unitId: string }, boolean>(`pdf.ui.${id}-recording`, { unitId })
+    return run('start') && pdf.getPageByIndex(0)!.rotate(90) && pdf.getPageByIndex(0)!.rotate(180) && run('stop') && run('edit')
+  })).toBe(true)
+  const dialog = page.getByRole('dialog', { name: '编辑录制步骤' })
+  await dialog.getByRole('button', { name: /下\s*移/ }).click()
+  await dialog.getByRole('button', { name: '删除步骤' }).click()
+  await expect(dialog).toContainText('保留 1 / 2 步')
+  await dialog.getByRole('button', { name: '保存步骤' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const before = pdf.getPages()[0]!.rotation
+    const replay = studio.executeCommandSync('pdf.ui.replay-recording', { unitId })
+    const after = pdf.getPages()[0]!.rotation
+    pdf.undo(); pdf.undo()
+    return [before, replay, after, pdf.getPages()[0]!.rotation]
+  })).toEqual([270, true, 90, 90])
+})
+
+test('recorded local image, crop and stamp replay after undo without refetching or serializing the file', async ({ page }) => {
+  await openPdf(page)
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, pageId = pdf.getPages()[0]!.id
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 32
+    canvas.getContext('2d')!.fillRect(0, 0, 32, 32)
+    const file = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'))
+    pdf.startRecording()
+    const id = await pdf.addImage(pageId, file, [.2, .2, .7, .7])
+    const image = pdf.getContentObjects(pageId).find(item => item.id === id)!.image!
+    pdf.cropImage(pageId, id!, image.assetId, [.2, .2, .8, .8])
+    const stamp = await pdf.addImageStamp(pageId, file, [.1, .1, .25, .25])
+    const steps = pdf.stopRecording()
+    const undone = [pdf.undo(), pdf.undo(), pdf.undo()]
+    const rejected = [{ width: 64 }, { visualSignature: 'image' }].map(patch => {
+      const altered = structuredClone(steps)
+      const first = altered[0]!
+      if (first.id !== 'pdf.command.add-content-object') throw new Error('Missing image step')
+      Object.assign(first.params.input.image!, patch)
+      return pdf.runSequence(altered).result
+    })
+    const replay = await pdf.runSequenceAsync(structuredClone(steps))
+    const copy = pdf.getContentObjects(pageId).find(item => item.image?.assetId === image.assetId)
+    return { count: steps.length, rejected, undone, replay, crop: copy?.image?.crop, fresh: copy?.id !== id,
+      stamp: pdf.getAnnotations(pageId).some(item => item.stampImageAssetId && item.id !== stamp),
+      embedded: JSON.stringify(steps).includes('data:image') }
+  })
+  expect(result).toEqual({ count: 3, rejected: [false, false], undone: [true, true, true], replay: { result: true, index: -1 },
+    crop: [.2, .2, .8, .8], fresh: true, stamp: true, embedded: false })
+})
+
+
+test('recording checkbox edits preserve native on-state names and replay through form history', async ({ page }) => {
+  await openPdf(page, true)
+  expect(await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), pageId = pdf.getPages()[0]!.id
+    await pdf.designFormFields({ fields: [{ id: 'record-check', name: 'Confirm', kind: 'checkbox',
+      widgets: [{ pageId, bounds: [.1, .1, .2, .2], onValue: 'Accepted' }] }] })
+    const target = pdf.getFormFields().find(field => field.name === 'Confirm')!
+    const run = (id: string) => studio.executeCommandSync<{ unitId: string }, boolean>(`pdf.ui.${id}-recording`, { unitId })
+    return run('start') && pdf.setFormFieldValue(target.fieldId, { kind: 'button', name: 'Accepted' }) && run('stop') && run('edit')
+  })).toBe(true)
+  const dialog = page.getByRole('dialog', { name: '编辑录制步骤' })
+  const checkbox = dialog.getByRole('checkbox')
+  await expect(checkbox).toBeChecked()
+  await checkbox.uncheck()
+  await dialog.getByRole('button', { name: '保存步骤' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const current = () => pdf.getFormFields().find(field => field.name === 'Confirm')!.value
+    return [current(), studio.executeCommandSync('pdf.ui.replay-recording', { unitId }), current(), pdf.undo(), current()]
+  })).toEqual([{ kind: 'button', name: 'Accepted' }, true, { kind: 'button', name: null }, true, { kind: 'button', name: 'Accepted' }])
 })

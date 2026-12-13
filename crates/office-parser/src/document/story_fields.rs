@@ -40,6 +40,8 @@ pub struct StoryRun {
 pub struct StorySourceFormat {
     pub version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub positioned_tab: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub properties_xml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph_style_id: Option<String>,
@@ -184,7 +186,7 @@ impl StoryReader<'_> {
     fn source_format(&self, properties: Option<&Element>, paragraph_style: Option<&str>, inherited: &BTreeMap<String, String>) -> StorySourceFormat {
         let mut namespaces = inherited.clone();
         if let Some(properties) = properties { namespaces.extend(properties.namespaces.iter().map(|(prefix, namespace)| (prefix.clone(), namespace.clone()))); }
-        StorySourceFormat { version: 1, properties_xml: properties.map(|node| self.xml[node.start..node.end].to_owned()),
+        StorySourceFormat { version: 1, positioned_tab: None, properties_xml: properties.map(|node| self.xml[node.start..node.end].to_owned()),
             paragraph_style_id: paragraph_style.map(str::to_owned), namespaces }
     }
 
@@ -306,6 +308,16 @@ impl StoryReader<'_> {
                 for child in &node.children {
                     match child.name.as_str() {
                         "t" => self.append(&child.text, style.clone(), link.clone(), Some(source_format.clone())),
+                        "ptab" => {
+                            match crate::parser::positioned_tab::read(self.xml, child, &scope) {
+                                Ok(tab) => {
+                                    let mut format = source_format.clone();
+                                    format.positioned_tab = Some(tab);
+                                    self.append("\t", style.clone(), link.clone(), Some(format));
+                                }
+                                Err(_) => self.unsupported("ptab"),
+                            }
+                        }
                         "tab" => self.append("\t", style.clone(), link.clone(), Some(source_format.clone())),
                         "br" | "cr" => self.append("\u{2028}", style.clone(), link.clone(), Some(source_format.clone())),
                         "instrText" => self.pending.as_mut().ok_or("A story has an instruction outside a field.")?.instruction.push_str(&child.text),

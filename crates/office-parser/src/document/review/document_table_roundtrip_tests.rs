@@ -1598,8 +1598,19 @@ fn repeat_header_stops_at_declared_row_inside_a_vertical_merge() {
     let parsed = reopen(&bytes);
     let raw = tables(&parsed)[0];
     assert_eq!(raw["details"]["officeTable"]["data"]["headerRowCount"], 1);
-    assert_eq!(raw["children"][0]["details"]["rowSpan"], 2);
-    assert_eq!(raw["children"][1]["details"]["style"]["vMergeContinuation"], true);
+    // Repeated rows own a table_head container. Non-header cells stay direct children.
+    let children = raw["children"].as_array().expect("reopened table children");
+    assert_eq!(children.len(), 2);
+    let header = &children[0];
+    assert_eq!(header["type"], "table_head");
+    assert_eq!(header["details"]["rowIndex"], 0);
+    let cells = header["children"].as_array().expect("header cells");
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0]["details"]["rowSpan"], 2);
+    let continuation = &children[1]["details"];
+    assert_eq!(continuation["rowIndex"], 1);
+    assert_eq!(continuation["columnIndex"], cells[0]["details"]["columnIndex"]);
+    assert_eq!(continuation["style"]["vMergeContinuation"], true);
 }
 
 #[test]
@@ -1623,4 +1634,177 @@ fn row_default_margins_are_sparse_and_do_not_become_direct_cell_margins() {
     let records = &tables(&parsed)[0]["details"]["nativeTableProperties"]["rows"];
     assert_eq!(records[0]["tableExceptions"]["cellMarginTwips"], json!({"leftTwips":0,"bottomTwips":38}));
     assert_eq!(records[1]["tableExceptions"]["cellMarginTwips"], json!({"rightTwips":180}));
+}
+
+#[test]
+fn archived_row_reopens_embedded_picture_at_utf16_offset_in_body_and_header() {
+    let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    for story in [false, true] {
+        let mut document = model();
+        document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+            {"id":"live-row","cells":[cell("live-cell", "Keep")]}
+        ]);
+        let mut removed = cell("retired-cell", "");
+        removed["blocks"][0]["runs"] = json!([
+            {"id":"left","text":"A😀"},
+            {"id":"picture-run","text":"\u{fffc}","metadata":{"imageAtom":{"version":1,
+                "imageId":"picture","runId":"picture-run","image":{"src":src,"alt":"Retired",
+                "width":40,"height":30,"wrappingStyle":"inline"}}}},
+            {"id":"right","text":"B"}
+        ]);
+        document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,
+            "changes":[],"unresolved":[],"tableRows":[{"kind":"deletion","id":"review-picture",
+                "tableId":"stable-table","rowId":"removed","author":"Editor","beforeRowId":"live-row",
+                "header":false,"row":{"id":"removed","cells":[removed]}}]});
+        if story {
+            let table = document["blocks"][0].take();
+            document["blocks"] = json!([{"id":"body","type":"paragraph","runs":[{"text":"Body"}]}]);
+            document["sectionHeaderFooters"] = json!({"first":{"storyContent":{"header":{"blocks":[table]}}}});
+        }
+        let bytes = export(&document);
+        let xml = part(&bytes, if story { "word/header1.xml" } else { "word/document.xml" });
+        assert!(xml.contains("w:del") && xml.contains("r:embed"));
+        let parsed = reopen(&bytes);
+        let table = if story { auxiliary_tables(&parsed).remove("stable-table").unwrap() } else { tables(&parsed)[0] };
+        let row = &table["details"]["nativeTableProperties"]["deletedRows"][0];
+        let paragraph = &row["table"]["children"][0]["children"][0];
+        assert_eq!(paragraph["content"], "A😀\u{fffc}B");
+        let run = paragraph["details"]["inlines"].as_array().unwrap().iter()
+            .find(|item| item.get("documentImageRef").is_some()).unwrap();
+        assert_eq!(run["start"], 3);
+        assert_eq!(run["end"], 4);
+        assert_eq!(run["documentImageRef"]["image"]["src"], src);
+        assert_eq!(run["documentImageRef"]["imageId"], "picture");
+        assert!(paragraph["details"].get("archivedDrawingTokens").is_none());
+    }
+}
+
+
+#[test]
+fn archived_row_retains_positioned_tab_beside_a_regular_tab_in_body_and_header() {
+    for story in [false, true] {
+        let mut document = model();
+        document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+            {"id":"live-row","cells":[cell("live-cell", "Keep")]}
+        ]);
+        let mut removed = cell("retired-cell", "");
+        let tab = json!({"alignment":3,"relativeTo":"margin","leader":4});
+        removed["blocks"][0]["runs"] = json!([
+            {"id":"left","text":"A😀"},
+            {"id":"aligned","text":"\t","metadata":{"univerTextStyle":{"positionedTab":tab}}},
+            {"id":"right","text":"\tB"}
+        ]);
+        document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,
+            "changes":[],"unresolved":[],"tableRows":[{"kind":"deletion","id":"review-tab",
+                "tableId":"stable-table","rowId":"removed","author":"Editor","beforeRowId":"live-row",
+                "header":false,"row":{"id":"removed","cells":[removed]}}]});
+        if story {
+            let table = document["blocks"][0].take();
+            document["blocks"] = json!([{"id":"body","type":"paragraph","runs":[{"text":"Body"}]}]);
+            document["sectionHeaderFooters"] = json!({"first":{"storyContent":{"header":{"blocks":[table]}}}});
+        }
+        let bytes = export(&document);
+        let xml = part(&bytes, if story { "word/header1.xml" } else { "word/document.xml" });
+        assert!(xml.contains("w:del") && xml.contains("<w:ptab ") && xml.contains("<w:tab/>"));
+        let parsed = reopen(&bytes);
+        let table = if story { auxiliary_tables(&parsed).remove("stable-table").unwrap() } else { tables(&parsed)[0] };
+        let row = &table["details"]["nativeTableProperties"]["deletedRows"][0];
+        let paragraph = &row["table"]["children"][0]["children"][0];
+        assert_eq!(paragraph["content"], "A😀\t\tB");
+        let inlines = paragraph["details"]["inlines"].as_array().unwrap();
+        let tabs = inlines.iter().filter(|item| item["sourceFormat"]["positionedTab"].is_object()).collect::<Vec<_>>();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["start"], 3);
+        assert_eq!(tabs[0]["end"], 4);
+        assert_eq!(tabs[0]["sourceFormat"]["positionedTab"], tab);
+    }
+}
+
+
+#[test]
+fn whole_deleted_table_reopens_inline_picture_in_body_and_header() {
+    let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    for story in [false, true] {
+        let mut document = model();
+        let mut table = document["blocks"][0].take();
+        let mut removed = cell("retired-cell", "");
+        removed["blocks"][0]["runs"] = json!([
+            {"id":"left","text":"A😀"},
+            {"id":"picture-run","text":"\u{fffc}","metadata":{"imageAtom":{"version":1,
+                "imageId":"picture","runId":"picture-run","image":{"src":src,"alt":"Retired",
+                "width":40,"height":30,"wrappingStyle":"inline"}}}},
+            {"id":"right","text":"B"}
+        ]);
+        table["metadata"]["table"]["rows"] = json!([{"id":"retired","cells":[removed]}]);
+        let mut change = json!({"id":"removed-table","kind":"deletion","block":table,
+            "beforeBlockId":"live-body","rows":[{"rowId":"retired","author":"Editor"}]});
+        document["blocks"] = json!([{"id":"live-body","type":"paragraph","runs":[{"text":"Body"}]}]);
+        if story {
+            change["host"] = json!({"kind":"story","sectionId":"first","story":"header"});
+            change["beforeBlockId"] = json!("live-header");
+            document["sectionHeaderFooters"] = json!({"first":{"storyContent":{"header":{"blocks":[
+                {"id":"live-header","type":"paragraph","runs":[{"text":"Header"}]}
+            ]}}}});
+        }
+        document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,
+            "changes":[],"unresolved":[],"tableDeletions":[change]});
+        let bytes = export(&document);
+        let xml = part(&bytes, if story { "word/header1.xml" } else { "word/document.xml" });
+        assert_eq!(xml.matches("<w:del ").count(), 1);
+        assert_eq!(xml.matches("r:embed=").count(), 1);
+        let parsed = reopen(&bytes);
+        let table = if story { auxiliary_tables(&parsed).remove("stable-table").unwrap() } else { tables(&parsed)[0] };
+        let native = &table["details"]["nativeTableProperties"];
+        assert_eq!(native["wholeDeletion"][0]["cellTexts"], json!([["A😀\u{fffc}B"]]));
+        assert!(native.get("deletedRows").is_none());
+        let paragraph = &table["children"][0]["children"][0];
+        let images: Vec<_> = paragraph["details"]["inlines"].as_array().unwrap().iter()
+            .filter(|item| item.get("documentImageRef").is_some()).collect();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["start"], 3);
+        assert_eq!(images[0]["end"], 4);
+        assert_eq!(images[0]["documentImageRef"]["image"]["src"], src);
+        assert_eq!(images[0]["documentImageRef"]["imageId"], "picture");
+        assert!(paragraph["details"].get("archivedDrawingTokens").is_none());
+    }
+}
+
+
+#[test]
+fn archived_row_picture_next_to_closed_field_preserves_both_offsets() {
+    let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    for before in [true, false] {
+        let mut document = model();
+        document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+            {"id":"live-row","cells":[cell("live-cell", "Keep")]}
+        ]);
+        let mut removed = cell("retired-cell", "2026");
+        let picture = json!({"id":"picture-run","text":"\u{fffc}","metadata":{"imageAtom":{
+            "version":1,"imageId":"retired-picture","runId":"picture-run",
+            "image":{"src":src,"width":40,"height":30,"alt":"Adjacent","wrappingStyle":"inline"}}}});
+        let block = &mut removed["blocks"][0];
+        block["runs"].as_array_mut().unwrap().insert(if before { 0 } else { 1 }, picture);
+        let start = usize::from(before);
+        block["metadata"]["documentTextFields"] = json!({"version":1,"fields":[{
+            "id":"retained-date","field":"DATE","instruction":"DATE","startOffset":start,
+            "endOffset":start+4,"locked":true
+        }]});
+        document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,
+            "changes":[],"unresolved":[],"tableRows":[{"kind":"deletion","id":"review-picture",
+                "tableId":"stable-table","rowId":"removed","author":"Editor","beforeRowId":"live-row",
+                "header":false,"row":{"id":"removed","cells":[removed]}}]});
+        let bytes = export(&document);
+        let parsed = reopen(&bytes);
+        let row = &tables(&parsed)[0]["details"]["nativeTableProperties"]["deletedRows"][0];
+        let details = &row["table"]["children"][0]["children"][0]["details"];
+        let field = &details["documentTextFields"]["fields"][0];
+        assert_eq!(field["id"], "retained-date");
+        assert_eq!(field["cachedResult"], "2026");
+        assert_eq!(field["startOffset"], start);
+        assert_eq!(field["endOffset"], start + 4);
+        let image = details["inlines"].as_array().unwrap().iter()
+            .find(|item| item.get("documentImageRef").is_some()).unwrap();
+        assert_eq!(image["start"], if before { 0 } else { 4 });
+        assert_eq!(image["documentImageRef"]["image"]["src"], src);
+    }
 }

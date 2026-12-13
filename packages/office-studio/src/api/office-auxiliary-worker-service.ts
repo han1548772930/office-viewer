@@ -14,6 +14,7 @@ import documentMailMergeQueryUrl from '../features/document/services/document-ma
 import documentSnapshotUrl from '../parser/document-snapshot.worker.ts?worker&url'
 import documentSpellingUrl from '../features/document/spelling/document-spelling.worker.ts?worker&url'
 import documentChartDataUrl from '../features/document/charts/document-chart-data.worker.ts?worker&url'
+import officeOlePreviewUrl from '../features/attachments/office-ole-preview.worker.ts?worker&url'
 import officeSignatureUrl from '../features/signatures/office-signature.worker.ts?worker&url'
 
 interface Owner { studio: OfficeStudio; unitId?: string; stop(message: string): void }
@@ -26,7 +27,7 @@ export function defaultAuxiliaryWorkerRequest(kind: OfficeAuxiliaryWorkerKind, u
     formulaExpressions: formulaExpressionsUrl, smartArt: smartArtUrl, pdfWriter: pdfWriterUrl, pdfNative: pdfNativeUrl,
     documentSearch: documentSearchUrl, documentMath: documentMathUrl, documentPagination: documentPaginationUrl,
     documentMailMergeQuery: documentMailMergeQueryUrl, documentSnapshot: documentSnapshotUrl, documentSpelling: documentSpellingUrl,
-    documentChartData: documentChartDataUrl, officeSignature: officeSignatureUrl,
+    documentChartData: documentChartDataUrl, officeSignature: officeSignatureUrl, officeOlePreview: officeOlePreviewUrl,
   }
   if (!Object.hasOwn(urls, kind)) throw new TypeError('功能 Worker 类型无效。')
   return { kind, url: new URL(urls[kind], import.meta.url), options: { type: 'module', name: `office-${kind}` }, unitId }
@@ -89,7 +90,7 @@ export function createStudioAuxiliaryWorker(studio: OfficeStudio, request: Offic
   const release = () => {
     if (released) return
     released = true; subscription?.dispose(); owners.delete(owner)
-    if (!owners.size) instances.delete(authority)
+    if (!owners.size && instances.get(authority) === owners) instances.delete(authority)
     try { if (typeof worker.terminate === 'function') worker.terminate() }
     catch (error) { studio.reportObserverError('LifeCycleChanged', error) }
   }

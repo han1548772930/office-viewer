@@ -3,7 +3,7 @@ import { appendDocumentGroupImages } from '../src/features/document/layout/docum
 import { projectDocumentTableViewports } from '../src/features/document/layout/document-table-viewport.ts'
 import { assertDocumentPrintPlacements, captureDocumentPrintDialogInstances, matchesDocumentPrintDrawingInstance as matchesPrint } from '../src/features/document/printing/document-print-drawings.ts'
 import { documentShapeProjectionForInstance } from '../src/features/document/controllers/document-shape-canvas.ts'
-import { documentDrawingInstanceKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
+import { documentDrawingInstanceKey, documentDrawingReflowKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
 import { projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -17,7 +17,7 @@ function repeated() {
   const geometry = { width: 20, height: 12, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
   const placement = { wrappingStyle: 'inline', anchor: { paragraphId: 'p', runId: 'r' } }
   const group = { id: 'g', primaryId: 's', primaryRef: { kind: 'shape', id: 's' }, frame: geometry, placement,
-    images: [], shapes: [{ id: 's', geometry, placement }], charts: [{ id: 'c', geometry, placement }, { id: 'hidden', geometry, placement, visible: false }] }
+    images: [], shapes: [{ id: 's', source: { kind: 'preset', preset: 'rect' }, geometry, placement }], charts: [{ id: 'c', geometry, placement }, { id: 'hidden', geometry, placement, visible: false }] }
   const shapeAtom = { shapeId: 's', shape: group.shapes[0], group, box: { width: 20 } }
   const lines = [0, 1].map(column => ({ page: 1, column, tableCellId: 'cell', repeatedHeader: true,
     clip: { x: column * 100, y: 0, width: 10, height: 12 }, glyphs: [{ offset: 0, x: column * 100, y: 0, shapeAtom }] }))
@@ -30,6 +30,7 @@ test('a repeated group uses the clicked column for bounds, chart hover and neste
   assert.notEqual(charts[0].key, charts[1].key); assert.notEqual(shapes[0].key, shapes[1].key)
   assert.deepEqual(documentLayoutShapes(layout, [layout.lines[1]]).map(shape => shape.x), [100])
   const model = createBlankDocument(), objects = documentDrawingCanvasObjects(model, layout)
+  assert.equal(objects.some(object => object.inkPath), false, 'preset members use their affine outline')
   const hit = documentDrawingAtPoint(objects, 105, 3)
   assert.equal(hit.ref.kind, 'group'); assert.equal(documentDrawingAtPoint(objects, 115, 3), undefined)
   const ordered = documentDrawingSelectionInstances(objects, new Map([['group:g', hit]]))
@@ -63,7 +64,7 @@ test('shape format geometry follows the clicked instance within its story and pa
   const header = { ...left, host }, earlier = { ...left, key: 'first', page: 0 }
   const instances = [header, earlier, left, right]
   assert.equal(documentShapeProjectionForInstance(instances, 's', undefined, right), right)
-  assert.equal(documentShapeProjectionForInstance(instances, 's', undefined, { page: 1, key: 'old' }), left)
+  assert.equal(documentShapeProjectionForInstance(instances, 's', undefined, { page: 1, key: 'old' }), undefined)
   assert.equal(documentShapeProjectionForInstance(instances, 's', host, right), header)
   assert.equal(documentShapeProjectionForInstance(instances, 's', { ...host, story: 'footer' }, right), undefined)
   assert.equal(documentShapeProjectionForInstance(instances, 's'), earlier)
@@ -176,4 +177,96 @@ test('each printed group needs its own visible leaves at its physical anchor', (
   assert.doesNotThrow(() => assertDocumentPrintPlacements(layout, leaves, exact))
   layout.lines = [left]
   assert.throws(() => assertDocumentPrintPlacements(layout, leaves, exact))
+})
+
+
+test('a shifted repeated group keeps its original column for editing while print rejects the stale coordinates', () => {
+  const model = createBlankDocument(), layout = repeated()
+  const old = documentDrawingAtPoint(documentDrawingCanvasObjects(model, layout), 105, 3)
+  const shape = documentLayoutShapes(layout)[1]
+  const preferred = new Map([['group:g', { page: old.page, key: old.key }]])
+  layout.lines[1].glyphs[0].x += 17
+  layout.lines[1].glyphs[0].y += 2
+  layout.lines[1].clip.x += 17
+  const objects = documentDrawingCanvasObjects(model, layout), current = documentDrawingSelectionInstances(objects, preferred)
+  for (const kind of ['group', 'chart', 'shape']) assert.equal(current.find(item => item.ref.kind === kind).x, 117)
+  assert.equal(documentShapeProjectionForInstance(documentLayoutShapes(layout), 's', undefined, shape).x, 117)
+  assert.throws(() => captureDocumentDrawingInstances(objects, [old.ref], preferred))
+  layout.lines[1].tableCellId = 'other'
+  assert.equal(documentShapeProjectionForInstance(documentLayoutShapes(layout), 's', undefined, shape), undefined)
+})
+
+
+for (const change of ['row', 'column', 'both']) test(`a repeated drawing survives a ${change} change when a unique anchor stays`, () => {
+  const model = createBlankDocument(), layout = repeated(), [, right] = layout.lines
+  right.rowKey = 'right-row'
+  const shape = documentLayoutShapes(layout)[1], old = documentDrawingAtPoint(documentDrawingCanvasObjects(model, layout), 105, 3)
+  const preferred = new Map([['group:g', old]])
+  if (change !== 'column') right.rowKey = 'new-row'
+  if (change !== 'row') right.column = 3
+  if (change !== 'both') right.glyphs[0].x += 8
+  const objects = documentDrawingCanvasObjects(model, layout), order = documentDrawingSelectionInstances(objects, preferred)
+  for (const kind of ['shape', 'group', 'chart']) assert.equal(order.find(item => item.ref.kind === kind).x, right.glyphs[0].x)
+  assert.equal(documentShapeProjectionForInstance(documentLayoutShapes(layout), 's', undefined, shape).line, right)
+  assert.throws(() => captureDocumentDrawingInstances(objects, [old.ref], preferred))
+})
+
+test('editing recovery avoids contradictory row and column matches and never crosses repeated header roles', () => {
+  const [, right] = repeated().lines, glyph = right.glyphs[0]
+  const key = patch => documentDrawingInstanceKey({ ...right, rowKey: 'row', ...patch }, glyph)
+  const old = key({})
+  assert.equal(documentDrawingReflowKey([key({ rowKey: 'other' }), key({ column: 4 })], old), undefined)
+  for (const patch of [{ tableCellId: 'other' }, { repeatedHeader: false }, { sectionFragment: 9 }, { page: 3 }]) {
+    assert.equal(documentDrawingReflowKey([key(patch)], old), undefined)
+  }
+  assert.equal(documentDrawingReflowKey([key({ column: 4 }), old], old), old)
+})
+
+
+test('editing identifies a unique intersection independently of traversal order and treats author IDs as opaque', () => {
+  const [, line] = repeated().lines
+  const key = (column, rowKey, x, author = '章:[1,2]:α') => `shape:${author}:` + documentDrawingInstanceKey(
+    { ...line, column, rowKey, tableCellId: '格:[2,3]', fragmentIndex: 2 }, { offset: 0, x, y: 10 })
+  const old = key(1, 'old', 9), moved = key(1, 'new', 9)
+  const candidates = [key(1, 'other', 2), moved, key(3, 'other', 9), key(1, 'old', 9, 'other')]
+  for (const order of [candidates, [...candidates].reverse()]) assert.equal(documentDrawingReflowKey(order, old), moved)
+  assert.equal(documentDrawingReflowKey([key(1, 'old', 4), key(1, 'old', 5)], old), undefined)
+  assert.equal(documentDrawingReflowKey([key(4, 'new', 5)], old), key(4, 'new', 5))
+  assert.equal(documentDrawingReflowKey([key(4, 'new', 5, 'other')], old), undefined)
+})
+
+
+test('an ambiguous repeated primary cannot lend the first copy to editing or leave half of a mixed selection active', () => {
+  const layout = repeated(), model = createBlankDocument()
+  const objects = documentDrawingCanvasObjects(model, layout), root = documentDrawingAtPoint(objects, 105, 3)
+  const shapes = documentLayoutShapes(layout), preferred = new Map([['group:g', root]])
+  const other = { ...root, ref: { kind: 'shape', id: 'other' } }
+  const leftOut = objects.filter(item => item.groupId)
+  for (const invalid of [leftOut, [...objects, { ...root }], objects.map(item => ({ ...item, page: 0 }))]) {
+    for (const sequence of [invalid, [...invalid].reverse()]) {
+      const result = documentDrawingSelectionInstances([...sequence, other], preferred)
+      assert.deepEqual(result, [other])
+      assert.deepEqual(documentDrawingSelectedObjects(result, [other.ref, root.ref]), [])
+      assert.deepEqual(documentDrawingSelectedObjects(result, [other.ref]), [other])
+    }
+  }
+  assert.equal(documentShapeProjectionForInstance([...shapes, { ...shapes[1] }], 's', undefined, shapes[1]), undefined)
+  assert.equal(documentShapeProjectionForInstance(shapes, 's', undefined, { page: 1 }), undefined)
+  assert.equal(documentShapeProjectionForInstance(shapes, 's', undefined, { page: 2 }), undefined)
+  assert.equal(documentShapeProjectionForInstance([shapes[0]], 's', undefined, { page: 1 }), shapes[0])
+})
+
+
+test('a reassigned flow slot blocks weak recovery to a neighbouring header copy in either order', () => {
+  const [left, right] = repeated().lines
+  const key = (line, x) => documentDrawingInstanceKey(line, { offset: 0, x, y: 0 })
+  const old = key(right, 100), neighbour = key(left, 0), shifted = key(right, 118)
+  for (const patch of [{ tableCellId: 'different' }, { repeatedHeader: false }]) {
+    const occupied = key({ ...right, ...patch }, 118)
+    for (const keys of [[neighbour, occupied], [occupied, neighbour]]) {
+      assert.equal(documentDrawingReflowKey(keys, old), undefined)
+      assert.equal(documentDrawingReflowKey([...keys, shifted], old), shifted)
+    }
+  }
+  assert.equal(documentDrawingReflowKey([neighbour], old), neighbour)
 })

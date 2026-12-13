@@ -14,11 +14,21 @@ export function canEditSheetThreadMessage(message: SheetCellThreadMessage, userI
   return message.author.providerId === LOCAL_PROVIDER && message.author.userId === userId
 }
 
-function authorFor(workbook: WorkbookModel, userId: string): SheetCellThreadPerson {
+function authorFor(workbook: WorkbookModel, userId: string, target?: SheetCellThread): SheetCellThreadPerson {
   for (const sheet of workbook.sheets) for (const thread of sheet.cellThreads ?? []) for (const message of sheetThreadMessages(thread)) {
     if (canEditSheetThreadMessage(message, userId)) return message.author
   }
-  return { id: newSheetThreadId(), providerId: LOCAL_PROVIDER, userId, displayName: userId }
+  // A mention can carry the native GUID of a first-time respondent. Only reuse
+  // it within this thread and when every field agrees with the local identity.
+  let candidate: SheetCellThreadPerson | undefined
+  if (target) for (const message of sheetThreadMessages(target)) for (const { person } of message.mentions ?? []) {
+    if (person.providerId !== LOCAL_PROVIDER || person.userId !== userId) continue
+    if (person.displayName !== userId || (candidate && person.id !== candidate.id)) {
+      return { id: newSheetThreadId(), providerId: LOCAL_PROVIDER, userId, displayName: userId }
+    }
+    candidate = person
+  }
+  return candidate ?? { id: newSheetThreadId(), providerId: LOCAL_PROVIDER, userId, displayName: userId }
 }
 
 /** One content transaction; never mutates the cell's formula, value or rich text. */
@@ -32,7 +42,7 @@ export function applySheetCellThreadChange(workbook: WorkbookModel, sheetId: str
   let next: SheetCellThread | undefined = prior
   const compose = (text: string, mentions?: SheetCellThreadMention[]): SheetCellThreadMessage => {
     if (typeof text !== 'string' || !text.trim()) throw new TypeError('请输入评论文字。')
-    return { id: newSheetThreadId(), author: authorFor(workbook, userId), date: new Date().toISOString(), text,
+    return { id: newSheetThreadId(), author: authorFor(workbook, userId, prior), date: new Date().toISOString(), text,
       ...(mentions?.length ? { mentions } : {}) }
   }
   if (change.kind === 'create') {

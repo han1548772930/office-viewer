@@ -5,12 +5,12 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } fr
 import { Button, Checkbox, ConfigProvider, Popover, Select, Tooltip, theme } from 'antdv-next'
 import { ChevronDown, Grid2X2, GripHorizontal, GripVertical, Merge, PaintBucket, Palette, Plus, Split, Trash2, Type } from 'lucide-vue-next'
 import { createDocumentDefaultStyle, type DocumentModel } from '../../domain/model'
-import { blockAtPoint, collapsedSelection, findDocumentBlock, marksAtPoint, runText, tableForBlock, type DocumentSelection } from '../../features/document/model/document-model'
-import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
+import { blockAtPoint, collapsedSelection, findDocumentBlock, marksAtPoint, runText, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../../features/document/model/document-model'
+import { documentTableGrid, documentTableMergeState, documentTableWholeRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellBorder, documentTableCellFill, documentTableCellMargin, documentTableRowProperties } from '../../features/document/model/document-table-style'
 import { documentTableSelectedTextTargets } from '../../features/document/model/document-table-selection'
-import { documentTableCommandState, documentTableSelection } from '../../features/document/commands/table-commands'
-import type { DocumentTableCommand } from '../../features/document/commands/table-command-types'
+import { documentNoteTableCommandState, documentTableCommandState, documentTableSelection } from '../../features/document/commands/table-commands'
+import { isDocumentNoteTableCommand, type DocumentTableCommand } from '../../features/document/commands/table-command-types'
 import { canFormatDocumentParagraphs, documentNamedParagraphStyleState, orderedNumberingParagraph, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { blockHasNumbering } from '../../features/document/model/document-numbering'
 import { documentFontSizeFormattingState, documentTextFormattingState } from '../../features/document/services/document-text-formatting'
@@ -20,7 +20,7 @@ import { documentTableDropBands, documentTableParagraphDrop } from '../../featur
 import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutRect, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
 import { documentTableTypedControlRect, documentTableHeaderDrop, documentTableRangeDrop, documentTableDropChangesOrder, documentTableLiveResize, documentTableResizeGuide, type DocumentTableControlInterval, documentTableRowHeaderInsert, documentTableControlSlices, documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
-import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableCanvasPopupAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview } from '../../features/document/layout/document-table-interaction'
+import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableAxisView, documentTableCanvasPopupAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextContains, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { DOCUMENT_MAX_FONT_SIZE } from '../../features/document/model/document-font-size'
@@ -35,15 +35,18 @@ import DocumentTableFloatingBorderPanel from './DocumentTableFloatingBorderPanel
 import DocumentTableFloatingTextPanel from './DocumentTableFloatingTextPanel.vue'
 import type { DocumentTablePanelSurface } from './document-table-panel-viewport'
 import DocumentTableMobileToolbar from './DocumentTableMobileToolbar.vue'
-import { documentTableDisplayFragments, documentTableSliceSelection, documentTableTouchKey } from '../../features/document/layout/document-table-touch-slice'
+import { documentTableDisplayFragments, documentTableSliceSelection, documentTableSliceView, documentTableTouchKey } from '../../features/document/layout/document-table-touch-slice'
 import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import type { DocumentColorParams } from '../../features/document/services/document-colors'
 import { documentTableCellBlocks } from '../../features/document/model/document-table-continuations'
 
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
+  noteView?: DocumentTableViewSelection; noteOwnerKey?: string; captureNoteGesture?: () => (() => boolean) | undefined;
   permission?: DocumentPermissionContext; hover?: LayoutTableFragment; mobileFocused?: boolean; mobileTableSliceKey?: string; desktopTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
   commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
-const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection, fragment?: LayoutTableFragment]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
+const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection, fragment?: LayoutTableFragment]; command: [command: DocumentCommand, restoreFocus?: boolean, ownerKey?: string]; operation: [id: string, params?: unknown];
+  'note-context': [view: DocumentTableViewSelection, event: MouseEvent, fragment: LayoutTableFragment];
+  'note-selection': [view: DocumentTableViewSelection, fragment: LayoutTableFragment]; 'note-preview': [view?: DocumentTableViewSelection];
   preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer]; 'control-hover': [fragment: LayoutTableFragment];
   'context-menu': [selection: DocumentSelection, event: MouseEvent, fragment: LayoutTableFragment]; 'delete-preview': [headers?: readonly LayoutRect[]]; focus: []; notify: [message: string] }>()
 const { token } = theme.useToken()
@@ -66,9 +69,11 @@ const floatingPanel = ref<FloatingPanel>()
 const floatingPopupKeys = new Set(['text-color', 'highlight', 'background', 'named-style', 'font-family', 'font-size'])
 const context = computed(() => props.permission ?? { documentId: props.model.id ?? '', userId: 'local-user' })
 const defaultTextColor = computed(() => props.model.defaultStyle?.text.color ?? createDocumentDefaultStyle().text.color)
-const selectionOwner = computed(() => props.storyActive ? undefined : documentTableSelection(props.model, props.selection))
+const structuralView = computed(() => props.noteView ?? props.selection.tableSelection)
+const selectionOwner = computed(() => props.storyActive || props.noteView ? undefined : documentTableSelection(props.model, props.selection))
 const tableId = computed(() => {
   if (props.storyActive) return
+  if (props.noteView) return props.noteView.tableId
   const owner = selectionOwner.value?.blockId
   if (props.mobileFocused || props.selection.tableSelection) return owner
   return props.hover?.tableId ?? owner
@@ -90,13 +95,13 @@ const visible = (rectangle: { x: number; y: number; width: number; height: numbe
 }
 const tableSlices = computed(() => {
   const strips = documentTableDisplayFragments(props.layout.tableFragments ?? [],
-    props.mobileFocused ? props.mobileTableSliceKey : undefined, props.selection.tableSelection)
+    props.mobileFocused ? props.mobileTableSliceKey : undefined, structuralView.value)
     .filter(fragment => fragment.tableId === tableId.value)
   return props.mobileFocused ? strips : documentTableControlSlices(strips)
 })
 const fragments = computed(() => tableSlices.value.filter(fragment => visible(documentTableVisibleRect(fragment))))
-const selectedRange = computed<DocumentTableCellRange | undefined>(() => selected.value ? { startRow: selected.value.startRow, endRow: selected.value.endRow,
-  startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined)
+const selectedRange = computed<DocumentTableCellRange | undefined>(() => props.noteView?.range ?? (selected.value ? { startRow: selected.value.startRow, endRow: selected.value.endRow,
+  startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined))
 const target = computed(() => tableId.value && selectedRange.value ? { tableId: tableId.value, range: selectedRange.value } : undefined)
 const mobile = computed(() => usesCompactTableTools(props.viewport.width))
 const tableEditable = computed(() => {
@@ -107,12 +112,12 @@ const tableEditable = computed(() => {
     && resolveDocumentPermission(rules, context.value, 'edit', targets).allowed
 })
 const floatingAllowed = computed(() => (mobile.value || !!props.floatingToolbar) && tableEditable.value
-  && props.selection.tableSelection?.tableId === tableId.value)
+  && structuralView.value?.tableId === tableId.value)
 const floatingAnchor = computed(() => {
-  const view = props.selection.tableSelection, k = scale.value, origin = offset.value
+  const view = structuralView.value, k = scale.value, origin = offset.value
   if (!floatingAllowed.value || floatingDismissed.value || gesture.value || !view || !target.value
     || !Number.isFinite(k) || k <= 0 || props.viewport.width <= 16 || props.viewport.height <= 16) return undefined
-  const activeView = { ...view, range: target.value.range, pageAffinity: view.pageAffinity ?? props.selection.focus.pageAffinity }
+  const activeView = props.noteView ?? { ...view, range: target.value.range, pageAffinity: view.pageAffinity ?? props.selection.focus.pageAffinity }
   const slices = props.desktopTableSliceKey && !props.mobileFocused
     ? tableSlices.value.filter(item => documentTableTouchKey(item) === props.desktopTableSliceKey) : tableSlices.value
   return documentTableCanvasPopupAnchor(slices, activeView, origin, props.viewport, k)
@@ -120,7 +125,7 @@ const floatingAnchor = computed(() => {
 // The table's clipped bounds remain valid as its selection scrolls under a
 // drawer. Keep the portal mounted while the canvas is resized and revealed.
 const keepPanel = computed(() => mobile.value && panelOpen.value && floatingAllowed.value && !floatingDismissed.value
-  && !!target.value && !!props.selection.tableSelection)
+  && !!target.value && !!structuralView.value)
 const toolbarStyle = computed(() => {
   const maxWidth = `${Math.max(0, props.viewport.width - 16)}px`
   if (!floatingAnchor.value || !floatingSize.value || keepPanel.value) return { maxWidth, visibility: 'hidden' as const }
@@ -192,17 +197,19 @@ function point(event: Pick<PointerEvent, 'clientX' | 'clientY'>): { x: number; y
 function state(command: DocumentTableCommand) {
   if (props.disabled || props.storyActive) return { available: false, reason: '请先完成当前输入' }
   if (props.commandLocked?.(command.id)) return { available: false, reason: '此表格命令已禁用' }
+  if (props.noteView) return documentNoteTableCommandState(props.model, props.noteView, command, context.value)
   return documentTableCommandState(props.model, props.selection, command, context.value)
 }
 function commit(command: DocumentCommand, restoreFocus = true) {
   if (props.disabled || props.storyActive || props.commandLocked?.(command.id)) return
+  if (props.noteView && !isDocumentNoteTableCommand(command)) return
   if (command.id.startsWith('doc.command.table-') && command.id !== 'doc.command.table-tab') {
     const availability = state(command as DocumentTableCommand)
     if (!availability.available) { if (availability.reason) emit('notify', availability.reason); return }
   }
   popup.value = undefined
   if (restoreFocus) floatingPanel.value = undefined
-  emit('command', command, restoreFocus)
+  emit('command', command, restoreFocus, props.noteOwnerKey)
   if (restoreFocus) emit('focus')
 }
 function canSelectAxis(selection: DocumentSelection): boolean {
@@ -211,6 +218,13 @@ function canSelectAxis(selection: DocumentSelection): boolean {
 }
 function axisSelection(fragment: LayoutTableFragment, kind: 'table' | 'row' | 'column', index: number | undefined, event: MouseEvent) {
   if (props.disabled || props.storyActive) return
+  if (props.noteView) {
+    if (!tableEditable.value || !props.captureNoteGesture?.()?.()) return
+    const view = kind === 'table' ? documentTableSliceView(props.model, fragment)
+      : documentTableAxisView(props.model, fragment.tableId, kind, index, fragment.page, event.shiftKey ? props.noteView : undefined)
+    if (view) emit('note-selection', view, fragment)
+    return
+  }
   const selection = kind === 'table' ? documentTableSliceSelection(props.model, fragment, props.selection)
     : documentTableAxisSelection(props.model, fragment.tableId, kind, index, fragment.page, props.selection, event.shiftKey)
   if (!selection || !canSelectAxis(selection)) return
@@ -222,17 +236,30 @@ function openHeaderContext(fragment: LayoutTableFragment, axis: 'row' | 'column'
   const grid = tableGrid.value
   if (gesture.value || props.disabled || props.storyActive || !grid || fragment.tableId !== tableId.value
     || index >= (axis === 'row' ? grid.rowCount : grid.columnCount)) return
+  if (props.noteView) {
+    if (!tableEditable.value || !props.captureNoteGesture?.()?.()) return
+    const view = documentTableHeaderContextContains(props.noteView, fragment.tableId, axis, index) ? props.noteView
+      : documentTableAxisView(props.model, fragment.tableId, axis, index, fragment.page)
+    popup.value = undefined
+    emit('note-context', view, event, fragment)
+    return
+  }
   const selection = documentTableHeaderContextSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection)
   if (!canSelectAxis(selection)) return
   popup.value = undefined
   emit('context-menu', selection, event, fragment)
 }
+function insertionVisible(axis: 'row' | 'column', index: number) {
+  const range = props.noteView?.range
+  if (!range) return true
+  return axis === 'row' ? index >= range.startRow && index <= range.endRow : index >= range.startColumn && index <= range.endColumn
+}
 function rowCommand(fragment: LayoutTableFragment, row: number, position: 'before' | 'after'): DocumentTableCommand {
-  return { id: 'doc.command.table-insert-row', tableId: fragment.tableId, count: 1, row, position, range: { startRow: row, endRow: row, startColumn: 0, endColumn: fragment.columnWidths.length - 1 } }
+  return { id: 'doc.command.table-insert-row', tableId: fragment.tableId, count: 1, row, position, range: props.noteView?.range ?? { startRow: row, endRow: row, startColumn: 0, endColumn: fragment.columnWidths.length - 1 } }
 }
 function columnCommand(fragment: LayoutTableFragment, column: number, position: 'before' | 'after'): DocumentTableCommand {
   const rows = tableGrid.value!.rowCount
-  return { id: 'doc.command.table-insert-column', tableId: fragment.tableId, count: 1, column, position, range: { startRow: 0, endRow: rows - 1, startColumn: column, endColumn: column } }
+  return { id: 'doc.command.table-insert-column', tableId: fragment.tableId, count: 1, column, position, range: props.noteView?.range ?? { startRow: 0, endRow: rows - 1, startColumn: column, endColumn: column } }
 }
 function prepareGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment, index?: number) {
   const block = findDocumentBlock(props.model, fragment.tableId), table = block && tableForBlock(block)
@@ -241,12 +268,14 @@ function prepareGesture(kind: MutationGesture['kind'], fragment: LayoutTableFrag
   if (index !== undefined && (!Number.isSafeInteger(index) || index < 0
     || (kind === 'row-size' || kind === 'row-move') && index >= grid.rowCount
     || (kind === 'column-size' || kind === 'column-move') && index >= grid.columnCount)) return undefined
-  const selectedAxis = documentTableAxisSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection)
-  const existing = props.selection.tableSelection
+  const selectedAxis = props.noteView ? undefined : documentTableAxisSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection)
+  const existing = structuralView.value
   const keepSelection = existing?.tableId === fragment.tableId && index !== undefined
     && (kind === 'row-move' && existing.kind === 'row' && index >= existing.range.startRow && index <= existing.range.endRow
       || kind === 'column-move' && existing.kind === 'column' && index >= existing.range.startColumn && index <= existing.range.endColumn)
-  const range = keepSelection ? { ...existing!.range } : selectedAxis.tableSelection?.range ?? documentTableWholeRange(grid)
+  if (props.noteView && (kind === 'table-move' || (kind === 'row-move' || kind === 'column-move') && !keepSelection)) return
+  const range = props.noteView ? { ...props.noteView.range } : keepSelection ? { ...existing!.range }
+    : selectedAxis?.tableSelection?.range ?? documentTableWholeRange(grid)
   const row = fragment.rows.find(row => row.row === index)
   const size = kind === 'row-size' ? row && Math.max(1, (row.contentHeight ?? row.height) - (row.resizeInset ?? 0)) : kind === 'column-size' ? fragment.columnWidths[index!] : undefined
   const target = { tableId: fragment.tableId, range }
@@ -255,7 +284,7 @@ function prepareGesture(kind: MutationGesture['kind'], fragment: LayoutTableFrag
     : kind === 'row-move' ? { id: 'doc.command.table-move-rows', ...target, fromRow: range.startRow, count: range.endRow - range.startRow + 1, toRow: range.startRow, position: 'before' }
     : kind === 'column-move' ? { id: 'doc.command.table-move-columns', ...target, fromColumn: range.startColumn, count: range.endColumn - range.startColumn + 1, toColumn: range.startColumn, position: 'before' }
     : { id: 'doc.command.table-move', ...target, deltaX: 0, deltaY: 0 }
-  return { range, size, probe, selection: { ...selectedAxis, tableSelection: { ...selectedAxis.tableSelection!, range } } }
+  return { range, size, probe, selection: selectedAxis && { ...selectedAxis, tableSelection: { ...selectedAxis.tableSelection!, range } } }
 }
 function canGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment, index?: number): boolean {
   const prepared = prepareGesture(kind, fragment, index)
@@ -292,7 +321,7 @@ const controls = computed(() => {
 
 interface PointerGesture {
   source: DocumentModel; permission: DocumentPermissionContext; fragment: LayoutTableFragment;
-  pointerId: number; element: HTMLElement;
+  pointerId: number; element: HTMLElement; noteCurrent?: () => boolean;
 }
 interface MutationGesture extends PointerGesture {
   kind: 'row-size' | 'column-size' | 'table-move' | 'row-move' | 'column-move';
@@ -302,7 +331,10 @@ interface MutationGesture extends PointerGesture {
 interface HeaderSelectionGesture extends PointerGesture {
   kind: 'header-selection'; axis: 'row' | 'column'; baseline: DocumentSelection; index: number; page: number;
 }
-type Gesture = MutationGesture | HeaderSelectionGesture
+interface NoteHeaderGesture extends PointerGesture {
+  kind: 'note-header'; axis: 'row' | 'column'; baseline: DocumentTableViewSelection; view: DocumentTableViewSelection; index: number
+}
+type Gesture = MutationGesture | HeaderSelectionGesture | NoteHeaderGesture
 const gesture = shallowRef<Gesture>()
 
 const resizeHover = shallowRef<DocumentTableControlInterval>()
@@ -347,7 +379,7 @@ function capturePointer(event: PointerEvent): HTMLElement | undefined {
 function startRowHeader(fragment: LayoutTableFragment, row: number, segment: { start: number; end: number }, event: PointerEvent) {
   if (gesture.value || event.button !== 0 || props.disabled || props.storyActive) return
   const location = point(event)
-  if (location && documentTableRowHeaderInsert(segment, location.y, scale.value)) {
+  if (!props.noteView && location && documentTableRowHeaderInsert(segment, location.y, scale.value)) {
     event.preventDefault()
     commit(rowCommand(fragment, row, 'after'))
     return
@@ -360,6 +392,24 @@ function columnDotStyle(box: LayoutRect, edge: number, table: LayoutRect) {
 }
 function startHeaderGesture(fragment: LayoutTableFragment, axis: 'row' | 'column', index: number, event: PointerEvent) {
   if (gesture.value || event.button !== 0 || props.disabled || props.storyActive) return
+  if (props.noteView) {
+    const noteCurrent = props.captureNoteGesture?.()
+    if (!tableEditable.value || !noteCurrent || !noteCurrent() || event.isPrimary === false) return
+    const kind = axis === 'row' ? 'row-move' : 'column-move'
+    if (!event.shiftKey && documentTableHeaderCanReorder(props.noteView, fragment.tableId, axis, index) && canGesture(kind, fragment, index)) {
+      startGesture(kind, fragment, index, event, axis)
+      return
+    }
+    const previous = event.shiftKey && props.noteView.kind === axis ? props.noteView : undefined
+    const view = documentTableAxisView(props.model, fragment.tableId, axis, index, fragment.page, previous)
+    const element = capturePointer(event)
+    if (!element) { axisSelection(fragment, axis, index, event); return }
+    event.preventDefault(); event.stopPropagation(); clearResizeHover()
+    gesture.value = { kind: 'note-header', axis, source: props.model, permission: context.value, fragment,
+      pointerId: event.pointerId, element, index, view, baseline: previous ?? view, noteCurrent }
+    emit('note-preview', view)
+    return
+  }
   const selectedHeader = documentTableAxisSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection, event.shiftKey)
   if (!canSelectAxis(selectedHeader)) return
   const kind = axis === 'row' ? 'row-move' : 'column-move'
@@ -392,12 +442,14 @@ function startGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragme
   }
   if (kind !== 'table-move' && !availability.available) { if (availability.reason) emit('notify', availability.reason); return }
   popup.value = undefined
-  if (!headerAxis && (kind === 'row-move' || kind === 'column-move')) emit('selection', selection, fragment)
+  const noteCurrent = props.noteView && props.captureNoteGesture?.()
+  if (props.noteView && !noteCurrent?.()) return
+  if (selection && !headerAxis && (kind === 'row-move' || kind === 'column-move')) emit('selection', selection, fragment)
   if (source !== props.model) return
   const element = capturePointer(event)
   if (!element) return
   clearResizeHover()
-  gesture.value = { kind, source, seam, permission: context.value, fragment, index, size, range, pointerId: event.pointerId, element, start, moved: false, headerAxis }
+  gesture.value = { kind, source, seam, noteCurrent, permission: context.value, fragment, index, size, range, pointerId: event.pointerId, element, start, moved: false, headerAxis }
   // Suppress the selection as soon as the pointer is captured, before the
   // movement threshold. A resize also draws its pressed segment immediately.
   if (kind === 'row-size' || kind === 'column-size') continueGesture(event)
@@ -413,12 +465,24 @@ function moveGesture(event: PointerEvent) {
   }
   continueGesture(event)
   const current = gesture.value
-  if (event.type === 'pointermove' && current && (current.kind === 'header-selection' || current.moved || !current.headerAxis && current.kind !== 'table-move')) emit('drag-pointer', event)
+  if (event.type === 'pointermove' && current && (current.kind === 'header-selection' || current.kind === 'note-header' || current.moved || !current.headerAxis && current.kind !== 'table-move')) emit('drag-pointer', event)
 }
 function continueGesture(event: DocumentTableDragPointer) {
   const drag = gesture.value, position = point(event)
   if (!drag || drag.pointerId !== event.pointerId) return
   if (!position || drag.source !== props.model || drag.permission !== context.value || !tableEditable.value) { cancelGesture(); return }
+  if (drag.noteCurrent && !drag.noteCurrent() || !!props.noteView !== !!drag.noteCurrent) { cancelGesture(); return }
+  if (drag.kind === 'note-header') {
+    const active = fragments.value.find(item => documentTableFragmentKey(item) === documentTableFragmentKey(drag.fragment))
+    if (!active) { cancelGesture(); return }
+    const hit = documentTableHeaderHit([active], drag.axis, position.x, position.y)
+    if (hit && hit.index !== drag.index) {
+      const view = documentTableAxisView(props.model, active.tableId, drag.axis, hit.index, active.page, drag.baseline)
+      gesture.value = { ...drag, index: hit.index, view }
+      emit('note-preview', view)
+    }
+    return
+  }
   if (drag.kind === 'header-selection') {
     const active = fragments.value.find(item => documentTableFragmentKey(item) === documentTableFragmentKey(drag.fragment))
     const hit = active && documentTableHeaderHit([active], drag.axis, position.x, position.y)
@@ -431,7 +495,7 @@ function continueGesture(event: DocumentTableDragPointer) {
     return
   }
   if (drag.headerAxis) {
-    if (!documentTableHeaderCanReorder(props.selection.tableSelection, drag.fragment.tableId, drag.headerAxis, drag.index!)) { cancelGesture(); return }
+    if (!documentTableHeaderCanReorder(structuralView.value, drag.fragment.tableId, drag.headerAxis, drag.index!)) { cancelGesture(); return }
     if (!drag.moved && !documentTableHeaderDragStarted(drag.start, position)) return
   }
   if (drag.kind === 'table-move' && !drag.moved && !documentTableHeaderDragStarted(drag.start, position)) return
@@ -501,6 +565,11 @@ function endGesture(event: PointerEvent) {
   const current = gesture.value
   cancelGesture()
   if (!current || current.source !== props.model || current.permission !== context.value || !tableEditable.value) return
+  if (current.noteCurrent && !current.noteCurrent()) return
+  if (current.kind === 'note-header') {
+    if (event.type === 'pointerup') emit('note-selection', current.view, current.fragment)
+    return
+  }
   if (event.type === 'pointerup' && current.kind === 'table-move' && !current.moved) {
     axisSelection(current.fragment, 'table', undefined, event)
     return
@@ -514,6 +583,7 @@ function endGesture(event: PointerEvent) {
 function cancelGesture() {
   const current = gesture.value
   gesture.value = undefined
+  if (current?.kind === 'note-header') emit('note-preview', undefined)
   current?.element.ownerDocument.defaultView?.removeEventListener('blur', cancelInteraction)
   current?.element.ownerDocument.removeEventListener('keydown', escape, true)
   if (current?.element.hasPointerCapture(current.pointerId)) current.element.releasePointerCapture(current.pointerId)
@@ -549,10 +619,11 @@ function escape(event: KeyboardEvent) {
     cancelInteraction(); emit('focus')
   }
 }
+watch(() => props.noteView, cancelInteraction)
 watch(() => props.model, () => { cancelGesture(); popup.value = undefined; deleteHovered.value = false })
 watch([() => JSON.stringify(props.permission), () => props.disabled, () => props.storyActive, () => props.viewport.zoom], cancelInteraction)
-watch([mobile, () => props.mobileFocused, () => props.mobileTableSliceKey, () => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => props.selection.tableSelection?.kind,
-  () => props.selection.tableSelection?.pageAffinity, () => props.floatingToolbar], () => {
+watch([mobile, () => props.mobileFocused, () => props.mobileTableSliceKey, () => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => structuralView.value?.kind,
+  () => structuralView.value?.pageAffinity, () => props.desktopTableSliceKey, () => props.floatingToolbar], () => {
   floatingDismissed.value = false
   deleteHovered.value = false
   popup.value = undefined
@@ -588,7 +659,7 @@ function toggleChecklist(control: typeof checklistControls.value[number]) {
 }
 const typedControls = computed(() => {
   const grid = tableGrid.value, table = source.value, id = tableId.value, zoom = scale.value
-  if (!grid || !table || !id || !tableEditable.value || zoom <= 0) return []
+  if (props.noteView || !grid || !table || !id || !tableEditable.value || zoom <= 0) return []
   const viewport = { x: -offset.value.x / zoom, y: -offset.value.y / zoom,
     width: props.viewport.width / zoom, height: props.viewport.height / zoom }
   let occupied: Set<string> | undefined
@@ -632,6 +703,7 @@ function typedValue(control: typeof typedControls.value[number], value: unknown)
     text: option ? option.label : String(value), ...(option ? { optionId: option.id } : {}) })
 }
 const firstTextPoint = computed(() => {
+  if (props.noteView) return undefined
   const view = props.selection.tableSelection
   if (!view || !selectedRange.value) return undefined
   const first = documentTableSelectedTextTargets(props.model, view, 'top-left')[0]
@@ -665,21 +737,22 @@ function setTableFontSize(value: string | number, restoreFocus = true) {
 const resetState = computed(() => !props.disabled && selected.value && !props.commandLocked?.('doc.command.clear-formatting')
   ? documentClearFormattingState(props.model, props.selection, context.value) : { available: false })
 const quickMerge = computed(() => {
-  if (!target.value || !selected.value) return undefined
-  if (selected.value.canUnmergeCells) return { title: '拆分单元格', icon: Split,
+  if (!target.value) return undefined
+  const merge = props.noteView && tableGrid.value ? documentTableMergeState(tableGrid.value, target.value.range) : selected.value
+  if (merge?.canUnmergeCells) return { title: '拆分单元格', icon: Split,
     command: { id: 'doc.command.table-unmerge-cells', ...target.value } satisfies DocumentTableCommand }
-  if (selected.value.canMergeCells) return { title: '合并单元格', icon: Merge,
+  if (merge?.canMergeCells) return { title: '合并单元格', icon: Merge,
     command: { id: 'doc.command.table-merge-cells', ...target.value } satisfies DocumentTableCommand }
 })
 const quickDelete = computed(() => {
   if (!target.value) return undefined
-  const kind = props.selection.tableSelection?.kind
+  const kind = structuralView.value?.kind
   if (kind === 'row') return { title: '删除行', command: { id: 'doc.command.table-delete-rows', ...target.value } satisfies DocumentTableCommand }
   if (kind === 'column') return { title: '删除列', command: { id: 'doc.command.table-delete-columns', ...target.value } satisfies DocumentTableCommand }
 })
 const quickDeleteEnabled = computed(() => !!quickDelete.value && state(quickDelete.value.command).available)
 const deleteAxis = computed(() => {
-  const kind = props.selection.tableSelection?.kind
+  const kind = structuralView.value?.kind
   return deleteHovered.value && floatingAnchor.value && quickDeleteEnabled.value && (kind === 'row' || kind === 'column') ? kind : undefined
 })
 function deleteHeaderActive(axis: 'row' | 'column', index: number): boolean {
@@ -687,7 +760,7 @@ function deleteHeaderActive(axis: 'row' | 'column', index: number): boolean {
 }
 function selectedHeader(axis: 'row' | 'column', index: number): boolean {
   const range = selectedRange.value
-  if (props.selection.tableSelection?.kind !== axis || !range) return false
+  if (structuralView.value?.kind !== axis || !range) return false
   return axis === 'row' ? index >= range.startRow && index <= range.endRow : index >= range.startColumn && index <= range.endColumn
 }
 const deleteHeaders = computed(() => {
@@ -765,29 +838,29 @@ function setParagraphType(value: unknown) {
 <template>
   <div ref="root" class="document-table-overlay" :class="{ 'table-sizing-rows': gesture?.kind === 'row-size', 'table-sizing-columns': gesture?.kind === 'column-size' }" :style="overlayStyle" @keydown="escape" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture" @lostpointercapture="lostPointerCapture">
     <template v-for="control in controls" :key="`rows-${control.key}`">
-      <Tooltip title="单击选择整个表格，拖动移动表格，Ctrl 拖动调整偏移"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-select table-move" size="small"
+      <Tooltip :title="noteView ? '选择当前表格片段' : '单击选择整个表格，拖动移动表格，Ctrl 拖动调整偏移'"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-select table-move" size="small"
         :style="{ ...at(control.rect.x - DOCUMENT_TABLE_CORNER_OFFSET / scale, control.rect.y - DOCUMENT_TABLE_CORNER_OFFSET / scale), width: `${DOCUMENT_TABLE_CORNER_SIZE}px`, height: `${DOCUMENT_TABLE_CORNER_SIZE}px` }"
-        :disabled="disabled" aria-label="选择整个表格" :aria-pressed="selection.tableSelection?.tableId === control.fragment.tableId && selection.tableSelection.kind === 'table'"
-        @pointerdown="startGesture('table-move', control.fragment, undefined, $event)" @click="event => { if (!event.detail && !gesture) axisSelection(control.fragment, 'table', undefined, event) }">
+        :disabled="disabled" aria-label="选择整个表格" :aria-pressed="structuralView?.tableId === control.fragment.tableId && structuralView.kind === 'table'"
+        @pointerdown="!noteView && startGesture('table-move', control.fragment, undefined, $event)" @click="event => { if ((noteView || !event.detail) && !gesture) axisSelection(control.fragment, 'table', undefined, event) }">
         <GripVertical :size="16" aria-hidden="true" />
       </Button></Tooltip>
       <template v-for="row in control.rows" :key="row.id">
         <Tooltip v-for="segment in row.headers" :key="`row-${segment.start}`" :title="`选择第 ${row.row + 1} 行`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-row-select" :aria-pressed="selectedHeader('row', row.row)" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="{ ...at(control.rect.x - 5 / scale, (segment.start + segment.end) / 2), height: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startRowHeader(control.fragment, row.row, segment, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)"></Button></Tooltip>
-        <Tooltip :title="`移动第 ${row.row + 1} 行`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(control.rect.x - 35 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="!canGesture('row-move', control.fragment, row.row)" :aria-label="`移动第 ${row.row + 1} 行`" @pointerdown="startGesture('row-move', control.fragment, row.row, $event)"><GripVertical :size="12" /></Button></Tooltip>
-        <Tooltip v-if="row.showBefore" :title="`在第 ${row.row + 1} 行上方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-if="!noteView || selectedHeader('row', row.row)" :title="`移动第 ${row.row + 1} 行`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(control.rect.x - 35 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="!canGesture('row-move', control.fragment, row.row)" :aria-label="`移动第 ${row.row + 1} 行`" @pointerdown="startGesture('row-move', control.fragment, row.row, $event)"><GripVertical :size="12" /></Button></Tooltip>
+        <Tooltip v-if="row.showBefore && insertionVisible('row', row.row)" :title="`在第 ${row.row + 1} 行上方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
         <template v-if="row.ownsBottom">
           <Tooltip v-for="seam in row.seams" :key="seam.start" :open="resizeHover === seam" :title="`调整第 ${row.row + 1} 行高度`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-resize table-row-resize" :class="{ 'table-resize-ready': resizeHover === seam }" @pointerenter="scheduleResizeHover(seam, $event)" @pointerleave="clearResizeHover" @focus="resizeHover = seam" @blur="clearResizeHover" type="text" :style="{ ...at(seam.start, row.y + row.height, false), width: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('row-size', control.fragment, row.row)" :aria-label="`调整第 ${row.row + 1} 行高度`" @pointerdown="startGesture('row-size', control.fragment, row.row, $event, undefined, seam)" /></Tooltip>
-          <Tooltip v-if="row.showAfter" :title="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y + row.height), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertAfter).available"  :aria-label="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+          <Tooltip v-if="row.showAfter && insertionVisible('row', row.row)" :title="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y + row.height), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertAfter).available"  :aria-label="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
         </template>
       </template>
     </template>
     <template v-for="control in controls" :key="`columns-${control.key}`">
       <template v-for="column in control.columns" :key="column.column">
         <Tooltip v-for="segment in column.headers" :key="`col-${segment.start}`" :title="`选择第 ${column.column + 1} 列`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-column-select" :aria-pressed="selectedHeader('column', column.column)" :class="{ 'table-header-delete-preview': deleteHeaderActive('column', column.column) }" size="small" :style="{ ...at((segment.start + segment.end) / 2, control.rect.y - 5 / scale), width: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${column.column + 1} 列`" @pointerdown.stop="startHeaderGesture(control.fragment, 'column', column.column, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'column', column.column, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'column', column.column, $event)"></Button></Tooltip>
-        <Tooltip :title="`移动第 ${column.column + 1} 列`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(column.midpoint, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
-        <Tooltip v-if="column.beforeDot" :title="`在第 ${column.column + 1} 列左侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.beforeDot, column.start, control.rect)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-if="!noteView || selectedHeader('column', column.column)" :title="`移动第 ${column.column + 1} 列`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(column.midpoint, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
+        <Tooltip v-if="column.beforeDot && insertionVisible('column', column.column)" :title="`在第 ${column.column + 1} 列左侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.beforeDot, column.start, control.rect)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
         <Tooltip v-for="seam in column.seams" :key="seam.start" :open="resizeHover === seam" :title="`调整第 ${column.column + 1} 列宽度`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-resize table-column-resize" :class="{ 'table-resize-ready': resizeHover === seam }" @pointerenter="scheduleResizeHover(seam, $event)" @pointerleave="clearResizeHover" @focus="resizeHover = seam" @blur="clearResizeHover" type="text" :style="{ ...at(column.end, seam.start, false), width: `${column.seamWidth}px`, marginLeft: `${-column.seamWidth / 2}px`, height: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('column-size', control.fragment, column.column)" :aria-label="`调整第 ${column.column + 1} 列宽度`" @pointerdown="startGesture('column-size', control.fragment, column.column, $event, undefined, seam)" /></Tooltip>
-        <Tooltip v-if="column.afterDot" :title="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.afterDot, column.end, control.rect)" :disabled="!state(column.insertAfter).available" :aria-label="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-if="column.afterDot && insertionVisible('column', column.column)" :title="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.afterDot, column.end, control.rect)" :disabled="!state(column.insertAfter).available" :aria-label="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
       </template>
     </template>
     <div v-for="control in checklistControls" :key="control.key" class="document-checklist-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), transform: `scale(${scale})` }" @pointerdown.stop @dblclick.stop>
@@ -805,13 +878,13 @@ function setParagraphType(value: unknown) {
     </Teleport>
     <ConfigProvider v-if="(floatingAnchor || keepPanel) && target" :get-popup-container="floatingPopupContainer">
     <div ref="floatingElement" class="document-table-floating-toolbar" :style="toolbarStyle" role="toolbar" aria-label="表格浮动工具栏" @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop>
-      <DocumentTableMobileToolbar v-if="mobile" :model="model" :selection="selection" :permission="context" :table-id="target.tableId" :range="target.range"
+      <DocumentTableMobileToolbar v-if="mobile" :note-view="noteView" :model="model" :selection="selection" :permission="context" :table-id="target.tableId" :range="target.range"
         :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :border="border" :background="background" :default-text-color="defaultTextColor"
         :text-available="textState.available" :font-family="fontFamilyItem" :font-size="fontSizeItem" :command-locked="commandLocked" :command-state="state"
         :popup-container="floatingPopupContainer" @panel="panelChanged" @command="commit" @font-family="value => setTableFontFamily(value, false)" @font-size="value => setTableFontSize(value, false)" @focus="emit('focus')" />
       <template v-else>
-      <div class="table-floating-group">
-        <Select size="small" class="table-floating-style" placeholder="文字样式" :value="activeParagraphStyle" :options="paragraphStyleOptions" :open="popup === 'named-style'"
+      <div v-if="!noteView || quickMerge" class="table-floating-group">
+        <Select v-if="!noteView" size="small" class="table-floating-style" placeholder="文字样式" :value="activeParagraphStyle" :options="paragraphStyleOptions" :open="popup === 'named-style'"
           :disabled="!namedStyleAvailable && !listStyleAvailable" aria-label="文字样式" @open-change="value => setPopup('named-style', value)" @select="setParagraphType" />
         <Tooltip v-if="quickMerge" :title="quickMerge.title"><Button type="text" size="small" :disabled="!state(quickMerge.command).available"
           :aria-label="quickMerge.title" @pointerdown.prevent @click="commit(quickMerge.command)"><component :is="quickMerge.icon" :size="14" /></Button></Tooltip>
@@ -827,7 +900,7 @@ function setParagraphType(value: unknown) {
             :aria-controls="panelId('border')" :disabled="!borderPanelAvailable" @pointerdown.prevent><Grid2X2 :size="16" /><ChevronDown :size="12" /></Button>
         </Popover>
       </div>
-      <div class="table-floating-group">
+      <div v-if="!noteView" class="table-floating-group">
         <RibbonEditableSelect class="table-floating-font-family" :item="fontFamilyItem" :input-id="`${overlayId}-font-family`" :open="popup === 'font-family'" :measurement="false"
           @update:open="value => setPopup('font-family', value)" @execute="setTableFontFamily" />
         <RibbonEditableSelect class="table-floating-font-size" :item="fontSizeItem" :input-id="`${overlayId}-font-size`" :open="popup === 'font-size'" :measurement="false"
@@ -837,14 +910,14 @@ function setParagraphType(value: unknown) {
         <Popover :open="floatingPanel === 'text-format'" trigger="click" placement="bottomLeft" :arrow="false" destroy-on-hidden @open-change="value => setFloatingPanel('text-format', value)">
           <template #content>
             <DocumentTableFloatingTextPanel v-if="floatingPanel === 'text-format'" :id="panelId('text-format')" :table-id="target.tableId" :range="target.range"
-              :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :text-available="textState.available" :clear-available="resetState.available"
+              :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :text-available="textState.available" :clear-available="resetState.available" :part="noteView ? 'vertical' : undefined"
               :command-state="state" @command="commit" />
           </template>
-          <Button :id="`${panelId('text-format')}-trigger`" type="text" size="small" aria-label="文字格式" :aria-expanded="floatingPanel === 'text-format'"
+          <Button :id="`${panelId('text-format')}-trigger`" type="text" size="small" :aria-label="noteView ? '单元格垂直对齐' : '文字格式'" :aria-expanded="floatingPanel === 'text-format'"
             :aria-controls="panelId('text-format')" :disabled="!textPanelAvailable" @pointerdown.prevent><Type :size="16" /><ChevronDown :size="12" /></Button>
         </Popover>
       </div>
-      <div class="table-floating-group">
+      <div v-if="!noteView" class="table-floating-group">
         <DocumentColorControl title="文字颜色" field="color" :icon="Palette" :default-color="defaultTextColor" :selected-color="marks.color" :disabled="!textState.available" :open="popup === 'text-color'" @update:open="value => setPopup('text-color', value)" @insert="textColor" />
         <DocumentColorControl title="文本高亮颜色" field="highlight" :icon="PaintBucket" default-color="#ffff00" :selected-color="marks.highlight" :disabled="!textState.available" :open="popup === 'highlight'" @update:open="value => setPopup('highlight', value)" @insert="textColor" />
       </div>

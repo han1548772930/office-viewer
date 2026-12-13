@@ -1,7 +1,8 @@
 import type { DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { imageForBlock, tableForBlock, textTargets, blockAtPoint } from '../model/document-model'
+import { imageForBlock, tableForBlock, textTargets } from '../model/document-model'
+import { isDocumentStructuredBlock, isDocumentTextBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
 import { documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -12,18 +13,19 @@ import { defaultDocumentNoteDecoration, type DocumentNoteDecorationKind } from '
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentNoteKind } from '../notes/document-note-types'
 import { appendDocumentBlocks } from './document-block-layout'
-import { DocumentSectionFlow } from './document-section-flow'
+import { DocumentSectionFlow, type DocumentParagraphDestinationFrame } from './document-section-flow'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
-import { documentImageBox } from './document-image-layout'
-import { measureDocumentNoteImageLabel } from './document-note-image-label'
+import { documentDividerMetrics, documentNoteLabelBand, documentNotePictureMetrics, documentNotePicturePlacement, documentNoteBlockLabels, measureDocumentNoteImageLabel } from './document-note-image-label'
 import { paragraphGeometry } from './document-paragraph-layout'
+import { documentParagraphGroupOpening } from './document-pagination-layout'
+import { documentTableOpeningHeight } from './document-table-opening'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import { documentParagraphDirection } from './document-bidi-line'
 import { documentParagraphBorderPlan } from './document-paragraph-border'
-import { documentTocLayoutContext } from '../toc/document-toc-layout-context'
+import { documentSectionTabDisplay, documentTocLayoutContext } from '../toc/document-toc-layout-context'
 
 export function createDocumentFlowResult(flow: DocumentSectionFlow): DocumentLayout {
   return { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [],
@@ -38,24 +40,31 @@ export function documentNoteReferenceDisplay(labels: ReadonlyMap<string, Documen
 
 export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNoteLabel, references: DocumentTextLayoutDisplay): DocumentTextLayoutDisplay {
   const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id }
-  const scoped = documentModelForBlockHost(model, host), targets = textTargets(scoped), target = targets[0]
+  references = documentSectionTabDisplay(references, label.reference.sectionId)
+  const scoped = documentModelForBlockHost(model, host)
   const positioned = new Map<string, LayoutPositionedNoteGlyphDisplay[]>()
   const native = label.reference.note.metadata?.officeNoteSource
   const layout = native && typeof native === 'object' ? Reflect.get(native, 'bodyMarkerLayout') : undefined
   let explicit = !!layout && typeof layout === 'object' && Reflect.get(layout, 'version') === 1 && Reflect.get(layout, 'complete') === true
-  for (const point of targets) {
-    const block = blockAtPoint(scoped, point)!, collection = documentNoteBodyMarkerCollection(block)
-    if (!collection) continue
+  // A native break-only paragraph owns ordinal-zero symbols even though it
+  // cannot participate in the list of editable targets.
+  visitDocumentBlocks(scoped.blocks, block => {
+    if (block.metadata.officeNoteBodyMarkers === undefined) return
+    const collection = documentNoteBodyMarkerCollection(block)
+    if (!collection) return
     explicit = true
     positioned.set(block.id, label.reference.note.showBodyReference === false ? [] : collection.markers.map(marker => ({
       noteKind: label.reference.kind, noteId: label.reference.note.id, label: label.label, textStyle: label.reference.note.referenceTextStyle,
       markerId: marker.id, offset: marker.offset, noteReferenceCount: marker.noteReferenceCount,
       ...(marker.source.officeReviewMarkup === 'insertion' || marker.source.officeReviewMarkup === 'deletion' ? { revision: marker.source.officeReviewMarkup } : {}),
     })))
-  }
+  })
   if (explicit) return { ...references, leadingLabels: undefined, positionedNoteLabels: positioned }
-  const first = scoped.blocks[0]
-  const owner = target ? target.cellBlockId ?? target.blockId : first?.type === 'image' ? first.id : undefined
+  const first = scoped.blocks[0], target = textTargets(scoped)[0]
+  // DOCX block_body inserts the implicit reference in the first emitted
+  // paragraph. A later editable paragraph must not inherit it.
+  const owner = first && (isDocumentStructuredBlock(first) || ['table', 'image', 'divider', 'columnBreak', 'pageBreak'].includes(first.type))
+    ? first.id : target?.cellBlockId ?? target?.blockId
   return { ...references, leadingLabels: label.reference.note.showBodyReference === false || !owner ? undefined : new Map([
     [owner, { noteKind: label.reference.kind, noteId: label.reference.note.id,
       label: label.label, textStyle: label.reference.note.referenceTextStyle }],
@@ -63,23 +72,40 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
 }
 
 export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNoteLabel, width: number, maximum: number, measurer: LayoutMeasurer,
-  display: DocumentTextLayoutDisplay): number {
+  display: DocumentTextLayoutDisplay, frame?: DocumentParagraphDestinationFrame, flow?: DocumentSectionFlow): number {
   const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id })
   const block = scoped.blocks[0]
   if (!block) return 1
+  const labelHeight = (marker: { width: number; height: number }, before = 0) => frame
+    ? documentNoteLabelBand(frame.column.x, frame.cursor + before, width, marker, frame.obstacles).height : marker.height
+  // A table (including projected layout tables) has a separate native
+  // paragraph before it. That paragraph may be the only content in the frame.
+  if (block.type === 'table' || isDocumentStructuredBlock(block)) {
+    const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
+    if (prefix) return labelHeight(prefix)
+  }
   const markers = paragraphListMarkers(scoped.blocks), table = tableForBlock(block)
   if (table) {
     const measured = measureDocumentTable(block, width, markers, measurer, 0, maximum, display)
-    const first = measured.indivisible.find(interval => interval.kind === 'line' || interval.kind === 'image')
-    return block.style.spaceBefore + (first?.end ?? Math.min(measured.height, 1)) + Math.max(0, table.style?.offsetY ?? 0)
+    return Math.max(1, documentTableOpeningHeight(block, measured, maximum))
   }
   const image = imageForBlock(block)
   if (image) {
-    const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
-    const box = documentImageBox(image, width - (marker?.width ?? 0), maximum)
-    return block.style.spaceBefore + Math.max(marker?.height ?? 1, (image.wrappingStyle ?? 'inline') === 'inline' ? box.height : 1)
+    const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
+    const before = block.style.spaceBefore
+    const placement = frame ? documentNotePicturePlacement(image, { ...frame, cursor: frame.cursor + before }, frame.column.x,
+      width, maximum, block.style.align, marker) : documentNotePictureMetrics(image, width, maximum, marker)
+    return before + Math.max(1, placement.occupied)
   }
-  if (block.type === 'divider') return block.style.spaceBefore + 18
+  if (block.type === 'divider' || block.type === 'pageBreak' || block.type === 'columnBreak') {
+    const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
+    if (block.type === 'divider') return block.style.spaceBefore + documentDividerMetrics(block, marker ? labelHeight(marker, block.style.spaceBefore) : 0).height
+    return marker ? labelHeight(marker) : 1
+  }
+  if (frame && flow && flow.paginationEnabled && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)) {
+    const opening = documentParagraphGroupOpening(scoped.blocks, 0, flow, { markers, measurer, display }, frame)
+    return Math.max(1, opening.height)
+  }
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
     { ...display, leading: display.leadingLabels?.get(block.id), bodyLabels: display.positionedNoteLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
@@ -116,7 +142,7 @@ export class DocumentNoteDecorationLayout {
     const host: DocumentAuxiliaryBlockHost = { kind: 'noteDecoration', noteKind: kind, decoration }
     const content = migrateDocumentStoryBlocks(cloneModel(source), [], host, documentDefaultStyle(this.model))
     const laidOut = createDocumentFlowResult(flow)
-    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentTocLayoutContext(this.model) } })
+    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentSectionTabDisplay(documentTocLayoutContext(this.model), sectionId) } })
     const fragments = documentFlowContentFragments(laidOut, flow, host, sectionId).map(fragment => ({
       x: fragment.x, y: fragment.y, width: fragment.width, height: fragment.height, page: fragment.page,
       noteKind: kind, kind: decoration, continuedBefore: fragment.continuedBefore, continuedAfter: fragment.continuedAfter,
@@ -144,7 +170,7 @@ export class DocumentNoteDecorationLayout {
       content: { x: 0, y: 0, width, height: Number.POSITIVE_INFINITY }, sectionId, orientation: setup.orientation,
       pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Number.POSITIVE_INFINITY }) })
     const result = createDocumentFlowResult(flow)
-    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentTocLayoutContext(this.model) } })
+    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentSectionTabDisplay(documentTocLayoutContext(this.model), sectionId) } })
     const measured: LayoutNoteDecoration = { x: 0, y: 0, width, height: Math.max(0, flow.cursor), page: 0, noteKind: kind, kind: decoration,
       lines: result.lines, cells: result.cells, images: result.images, dividers: result.dividers, tableFragments: result.tableFragments ?? [] }
     measured.containers = result.containers; measured.sourceBreaks = result.sourceBreaks; measured.structureFragments = result.structureFragments
@@ -207,7 +233,9 @@ export function documentFlowContentFragments(result: DocumentLayout, flow: Docum
     const lines = result.lines.filter(belongs), cells = result.cells.filter(belongs), images = result.images.filter(belongs), dividers = result.dividers.filter(belongs)
     const tableFragments = (result.tableFragments ?? []).filter(belongs)
     const containers = result.containers?.filter(belongs), sourceBreaks = result.sourceBreaks?.filter(belongs), structureFragments = result.structureFragments?.filter(belongs)
-    const all = [...lines, ...cells, ...images, ...dividers, ...tableFragments, ...(containers ?? []), ...(sourceBreaks ?? []), ...(structureFragments ?? [])],
+    const labels = [...images, ...dividers, ...(sourceBreaks ?? [])].flatMap(item =>
+      item.noteBodyLabel ? documentNoteBlockLabels(item).map(label => label.glyph) : [])
+    const all = [...lines, ...cells, ...images, ...dividers, ...labels, ...tableFragments, ...(containers ?? []), ...(sourceBreaks ?? []), ...(structureFragments ?? [])],
       top = Math.min(...all.map(item => item.y)), bottom = Math.max(...all.map(item => item.y + item.height))
     const clip = { x: column.x, y: column.y, width: column.width, height: column.height }
     const tagged = <T extends LayoutRect & { clip?: LayoutRect }>(item: T) => ({ ...item, host: { ...host }, sectionId,

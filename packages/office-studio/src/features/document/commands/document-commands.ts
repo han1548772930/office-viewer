@@ -447,7 +447,7 @@ export function selectDocumentListMarker(model: DocumentModel, point: DocumentPo
   previous?: DocumentListMarkerSelection): DocumentListMarkerSelection {
   const selection = { anchor: point, focus: point }, blockId = point.cellBlockId ?? point.blockId
   const { index, paragraphs } = markerParagraphs(model, selection, 'list')
-  const sameList = previous?.listIds.has(blockId), sameLevel = sameList && previous.level === index
+  const sameList = previous?.listIds.has(blockId), sameLevel = sameList && previous?.level === index
   const mode = gesture === 'click' ? sameLevel ? 'item' : 'level'
     : gesture === 'context' ? previous && (sameLevel || sameList && previous.mode === 'list') ? previous.mode : 'level' : gesture
   const members = new Map<string, ListKind>(), listIds = new Set<string>()

@@ -11,6 +11,11 @@ export interface WorkbookExternalLink {
 }
 export interface WorkbookExternalRelationship { id: string; kind: string; target: string }
 export interface WorkbookExternalName { name: string; refersTo?: string; sheetId?: number }
+/** Input alias only. Normalization stores one native expression, never two competing ones. */
+export interface WorkbookExternalNameInput extends WorkbookExternalName { formulaOrRefString?: string }
+export type WorkbookExternalLinksInput = Omit<WorkbookExternalLinks, 'links'> & {
+  links: Array<Omit<WorkbookExternalLink, 'definedNames'> & { definedNames: WorkbookExternalNameInput[] }>
+}
 export interface WorkbookExternalSheet { sheetId: number; refreshError?: boolean; cells: WorkbookExternalCell[] }
 export type WorkbookExternalCellType = 'n' | 'b' | 'e' | 's' | 'str' | 'd' | 'inlineStr'
 export interface WorkbookExternalCell { row: number; col: number; kind: WorkbookExternalCellType; value?: string; metadataIndex?: number }
@@ -56,8 +61,10 @@ export function normalizeWorkbookExternalLinks(input: unknown): WorkbookExternal
     if (new Set(sheetNames.map(name => name.toLowerCase())).size !== sheetNames.length) return invalid()
     const definedNames = array(entry.definedNames, 65536).map(value => {
       const name = object(value)
+      if (name.refersTo !== undefined && name.formulaOrRefString !== undefined && name.refersTo !== name.formulaOrRefString) return invalid()
+      const expression = name.refersTo === undefined ? name.formulaOrRefString : name.refersTo
       return { name: text(name.name, 1024),
-        ...(name.refersTo === undefined ? {} : { refersTo: text(name.refersTo, 262144, true) }),
+        ...(expression === undefined ? {} : { refersTo: text(expression, 262144, true) }),
         ...(name.sheetId === undefined ? {} : { sheetId: integer(name.sheetId, sheetNames.length) }) }
     })
     const sheets = array(entry.sheets, sheetNames.length).map(value => {

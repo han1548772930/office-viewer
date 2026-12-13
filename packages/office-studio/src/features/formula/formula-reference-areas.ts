@@ -289,17 +289,24 @@ export function translateFormulaReferenceAreas(formula: string, rowDelta: number
 }
 
 export function transformFormulaReferenceAreasForAxisEdit(formula: string, edit: SheetAxisEdit, formulaSheetName: string | undefined, targetSheetName: string): string {
-  return mapFormulaReferenceAreas(formula, area => {
+  return projectFormulaAxisReferences(formula, edit, formulaSheetName, targetSheetName).formula
+}
+
+/** Track only references lost by this edit. Existing error tokens and text are preserved. */
+export function projectFormulaAxisReferences(formula: string, edit: SheetAxisEdit, formulaSheetName: string | undefined, targetSheetName: string) {
+  let lostReference = false
+  const projected = mapFormulaReferenceAreas(formula, area => {
     const owner = area.sheetName ?? formulaSheetName, endpointOwner = area.endSheetName ?? owner
     if (area.external || area.threeDimensional || owner?.toLowerCase() !== targetSheetName.toLowerCase()
       || endpointOwner?.toLowerCase() !== targetSheetName.toLowerCase()
       || edit.axis === 'row' && area.kind === 'wholeColumn' || edit.axis === 'column' && area.kind === 'wholeRow') return { ...area }
     const first = edit.axis === 'row' ? area.startRow : area.startColumn, last = edit.axis === 'row' ? area.endRow : area.endColumn
     const interval = transformSheetAxisReferenceInterval({ start: Math.min(first, last), end: Math.max(first, last) }, edit)
-    if (!interval) return null
+    if (!interval) { lostReference = true; return null }
     const start = first <= last ? interval.start : interval.end, end = first <= last ? interval.end : interval.start
     return edit.axis === 'row' ? { ...area, startRow: start, endRow: end } : { ...area, startColumn: start, endColumn: end }
   })
+  return { formula: projected, lostReference }
 }
 
 /** Fixed-version range references change only when their whole perpendicular span lies in the moved band. */

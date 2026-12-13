@@ -78,7 +78,7 @@ test('quarter rotation, reflection and shear keep screen artwork orthogonal and 
   }
   const geometry = { ...frame(), matrix: { a: 1.2, b: .3, c: -.25, d: 1.1, e: 400, f: 300 } }, controls = sheetDrawingControlLayout(geometry, clip)!
   const origin = drawingAffinePoint(geometry.matrix, 0, 0), right = drawingAffinePoint(geometry.matrix, geometry.width, 0),
-    u = { x: geometry.matrix.a, y: geometry.matrix.b }, v = { x: geometry.matrix.c, y: geometry.matrix.d }
+    v = { x: geometry.matrix.c, y: geometry.matrix.d }
   for (const control of controls.resize) {
     if (control.handle.includes('w')) near(Math.abs(v.x * (control.center.y - origin.y) - v.y * (control.center.x - origin.x)) / Math.hypot(v.x, v.y), 3.75)
     if (control.handle.includes('e')) near(Math.abs(v.x * (control.center.y - right.y) - v.y * (control.center.x - right.x)) / Math.hypot(v.x, v.y), 2.25)
@@ -130,7 +130,7 @@ test('frozen panes use one world origin and half-open seams for the content and 
     for (const control of pane.controls.resize) {
       if (!sheetDrawingPointInPane(control.center, pane.clip)) continue
       const hit = hitSheetDrawingControlPanes(panes, control.center)
-      assert.ok(hit); assert.equal(hit.layout.frozenX, pane.frozenX); assert.equal(hit.layout.frozenY, pane.frozenY)
+      assert.deepEqual(hit && [hit.layout.frozenX, hit.layout.frozenY], [pane.frozenX, pane.frozenY])
     }
     assert.equal(hitSheetDrawingControls(pane.controls, { x: pane.clip.x + pane.clip.width, y: pane.clip.y + pane.clip.height / 2 }, 'touch'), undefined)
   }

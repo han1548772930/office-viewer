@@ -15,6 +15,7 @@ import { documentBidiInvisible, documentBidiVisualOrder, documentRtlBidiText, ty
 import { documentShapingContext } from './document-shaped-text'
 import { DocumentNativeShaping } from './document-native-shaping'
 import { documentLineBreakForbidden, documentWordJoiningCharacter } from './document-line-breaking'
+import { documentPositionedTab, type DocumentPositionedTabFrame } from './document-positioned-tab'
 import { documentCombGlyphs } from './document-form-comb-layout'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
@@ -61,6 +62,7 @@ export interface TextWrappingOptions {
   /** Native paragraph grids reuse the same tab measurement as code containers. */
   paragraphTabGrid?: DocumentCodeTabGrid
   paragraphTabOffsets?: ReadonlySet<number>
+  positionedTabFrame?: DocumentPositionedTabFrame
   tabOriginPx?: (line: number) => number
   direction?: DocumentTextDirection
   runRightToLeft?(run: DocumentRun): boolean | undefined
@@ -292,24 +294,40 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   const tabGrid = options.codeTabGrid ?? options.paragraphTabGrid
   const implicit = options.codeTabGrid?.implicitDecimal && options.codeTabGrid.decimal && options.codeTabGrid.nativeStops?.find(stop => stop.alignment === 'decimal')
   const availableWidth = () => Math.max(1, typeof width === 'number' ? width : width(lines.length))
-  const resolveTabPlacement = (grid: DocumentCodeTabGrid, position: number, origin: number, following: readonly RawGlyph[]) => {
+  const resolveTabPlacement = (glyph: RawGlyph, grid: DocumentCodeTabGrid, position: number, origin: number, following: readonly RawGlyph[], ordinal: number) => {
     const followingWidth = following.reduce((sum, glyph) => sum + glyph.width, 0)
+    if (options.positionedTabFrame && grid === options.paragraphTabGrid) {
+      const positioned = documentPositionedTab(glyph.run.metadata, options.positionedTabFrame, origin + position,
+        followingWidth, grid.defaultStepPx ?? grid.stepPx)
+      if (positioned) return positioned
+    }
     const decimalWidth = grid.decimal ? decimalAnchorWidth(following, grid.decimal, measurer) : followingWidth
-    const stop = grid.nativeStops?.find(stop => stop.positionPx > position + origin + 1e-7), rtl = grid.direction === 'rtl'
+    const stop = grid.fixedTabStops ? grid.nativeStops?.[ordinal] : grid.nativeStops?.find(stop => stop.positionPx > position + origin + 1e-7)
+    const rtl = grid.direction === 'rtl'
     const anchor = stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? rtl ? followingWidth - decimalWidth : decimalWidth
       : stop?.alignment === (rtl ? 'left' : 'right') ? followingWidth : 0
-    const advance = stop ? stop.positionPx - origin - position - anchor : documentCodeTabAdvance(grid, position, origin)
-    return { advance, leader: stop?.leader ?? 'none', aligned: anchor > 0,
-      positionPx: stop?.positionPx ?? position + origin + advance,
+    // A fixed stop belongs to this line's tab ordinal even after the preceding
+    // text has overrun it. Its origin is the line start, without paragraph indent.
+    const fixed = grid.fixedTabStops && stop !== undefined
+    const target = stop && (fixed ? Math.min(stop.positionPx, availableWidth()) : stop.positionPx - origin)
+    let advance = target === undefined ? documentCodeTabAdvance(grid, position, origin) : target - position - anchor
+    if (fixed && stop) {
+      if (stop.alignment === 'center') advance = Math.min(advance, availableWidth() - followingWidth - position)
+      advance = Math.max(0, advance)
+    }
+    return { advance, leader: stop?.leader ?? 'none', aligned: anchor > 0 && (!fixed || advance > 0),
+      positionPx: fixed && target !== undefined ? target : stop?.positionPx ?? position + origin + advance,
       alignment: stop?.alignment ?? (rtl ? 'right' : 'left') as NonNullable<LayoutTabGlyph['alignment']> }
   }
   const repositionParagraphTabs = (input: RawGlyph[]): RawGlyph[] => {
-    if (!options.paragraphTabGrid || options.codeTabGrid) return input
+    const grid = options.paragraphTabGrid
+    if (!grid || options.codeTabGrid) return input
     const origin = options.tabOriginPx?.(lines.length) ?? 0
-    let position = 0
+    let position = 0, tabOrdinal = 0
     return input.map((glyph, index) => {
       let next = glyph
       if (glyph.text === '\t') {
+        const ordinal = tabOrdinal++
         const following: RawGlyph[] = []
         for (let cursor = index + 1; cursor < input.length; cursor++) {
           const item = input[cursor]!
@@ -324,7 +342,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
           next = { ...glyph, width: advance, tab: { ...tabLeaderGlyph(advance, explicit.leader, glyph.font, measurer),
             positionPx: origin + target, alignment: explicit.alignment ?? 'right' } }
         } else if (options.paragraphTabOffsets?.has(glyph.offset)) {
-          const target = resolveTabPlacement(options.paragraphTabGrid, position, origin, following), advance = Math.max(0, target.advance)
+          const target = resolveTabPlacement(glyph, grid, position, origin, following, ordinal), advance = Math.max(0, target.advance)
           next = { ...glyph, width: advance, tab: { ...tabLeaderGlyph(advance, target.leader, glyph.font, measurer),
             positionPx: target.positionPx, alignment: target.alignment } }
         }
@@ -419,7 +437,8 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
         followingGlyphs.push(glyph)
       }
       const followingWidth = followingGlyphs.reduce((sum, glyph) => sum + glyph.width, 0)
-      const placement = () => resolveTabPlacement(grid, lineWidth, options.tabOriginPx?.(lines.length) ?? 0, followingGlyphs)
+      const placement = () => resolveTabPlacement(token, grid, lineWidth, options.tabOriginPx?.(lines.length) ?? 0, followingGlyphs,
+        grid.fixedTabStops ? glyphs.reduce((count, glyph) => count + Number(glyph.text === '\t'), 0) : 0)
       let target = placement()
       if (options.softWrap !== false && lineWidth > 0 && (target.advance < -1e-7 || lineWidth + target.advance + (target.aligned ? followingWidth : 0) > availableWidth())) {
         commit(token.offset); target = placement()

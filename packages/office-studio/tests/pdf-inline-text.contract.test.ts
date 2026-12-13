@@ -838,7 +838,8 @@ describe('PDF native record input sessions', () => {
     const h = fixture()
     try {
       h.object.value = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .1, .7, .5], fontSize: 12,
-        body: { kind: 'table', rowCount: 1, columnCount: 1, defaultCellStyle: { fontFamily: 'Courier', fontSize: 28 },
+        body: { kind: 'table', rowCount: 1, columnCount: 1, rowSizes: [1], columnSizes: [1], merges: [],
+          defaultCellStyle: { fontFamily: 'Courier', fontSize: 28 },
           cells: [{ id: 'first', text: 'Cell text' }] } }), id: 'object', basisRotation: 0 }
       const opening = h.editor.start(h.object.value)
       h.requests[0]!.resolve([{ id: 'first', bounds: [0, 0, 1, 1], textBounds: [0, 0, 1, 1], textColor: [0, 0, 1] }])
@@ -857,7 +858,7 @@ describe('PDF native record input sessions', () => {
     const h = fixture()
     try {
       h.object.value = { ...normalizeContentObject({ kind: 'list', bounds: [.1, .1, .7, .5],
-        body: { kind: 'list', listKind: 'ordered', items: [{ id: 'empty', text: '', level: 0 }] } }), id: 'object', basisRotation: 0 }
+        body: { kind: 'list', listKind: 'ordered', preset: 'orderedDecimalDot', startNumber: 1, items: [{ id: 'empty', text: '', level: 0 }] } }), id: 'object', basisRotation: 0 }
       const opening = h.editor.start(h.object.value); h.resolve(); await opening
       h.editor.split(0, 0); h.resolve(); await settleLayout()
       expect(h.editor.draft.value?.body).toMatchObject({ items: [{ id: 'empty', paragraph: true, level: 0 }] })

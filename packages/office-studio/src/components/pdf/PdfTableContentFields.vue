@@ -225,7 +225,7 @@ function setBorder(change: { color?: string; width?: number }): void {
   </div>
   <FormItem label="单元格文字" :html-for="fieldsId + '-text'">
     <Input.TextArea :id="fieldsId + '-text'" :key="selected.id" ref="editor" :value="selected.text" :rows="3" :maxlength="65536" size="small"
-      :change-on-composing="false" aria-label="单元格文字" @update:value="setText" @keydown="selectAdjacent" />
+      :change-on-composing="false" aria-label="单元格文字" @update:value="value => setText(String(value ?? ''))" @keydown="selectAdjacent" />
   </FormItem>
   <Collapse :items="[{ key: 'grid', label: '表格结构' }, { key: 'theme', label: '表格样式' }, { key: 'cell', label: '单元格格式' }]" ghost size="small">
     <template #contentRender="{ item }">

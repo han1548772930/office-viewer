@@ -58,8 +58,13 @@ function selectBody(row: SheetThreadRow, event: MouseEvent) {
   }
   select(row)
 }
-function trackFocus(event: FocusEvent) {
-  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) focus.value = undefined
+function trackFocus(row: SheetThreadRow, event: FocusEvent) {
+  if (focus.value?.sheetId !== row.sheetId || focus.value.rootId !== row.thread.root.id) return
+  const card = event.currentTarget as HTMLElement, nodeType = card.ownerDocument.defaultView?.Node
+  if (!nodeType || !(event.relatedTarget instanceof nodeType) || !card.contains(event.relatedTarget)) focus.value = undefined
+}
+function leaveCard(row: SheetThreadRow) {
+  if (pointer.value?.sheetId === row.sheetId && pointer.value.rootId === row.thread.root.id) pointer.value = undefined
 }
 </script>
 
@@ -80,8 +85,8 @@ function trackFocus(event: FocusEvent) {
         <li v-for="(row, index) in visible" :key="JSON.stringify([row.sheetId, row.thread.root.id])">
           <h4 v-if="row.thread.resolved && !visible[index - 1]?.thread.resolved">{{ labels.panel.solved }}</h4>
           <div class="thread-card" :class="{ solved: row.thread.resolved }" :aria-current="activeRow === row ? 'true' : undefined"
-            @pointerenter="pointer = target(row)" @pointerleave="pointer = undefined" @pointercancel="pointer = undefined"
-            @focusin="focus = target(row)" @focusout="trackFocus" @click="selectBody(row, $event)">
+            @pointerenter="pointer = target(row)" @pointerleave="leaveCard(row)" @pointercancel="leaveCard(row)"
+            @focusin="focus = target(row)" @focusout="trackFocus(row, $event)" @click="selectBody(row, $event)">
             <Button type="link" @click.stop="select(row)">{{ row.sheetName }}!{{ row.key }}</Button>
             <p><strong>{{ row.thread.root.author.displayName }}</strong> <SheetThreadMessageText :message="row.thread.root" /></p>
             <p v-for="reply in row.thread.replies" :key="reply.id" class="thread-reply"><strong>{{ reply.author.displayName }}</strong> <SheetThreadMessageText :message="reply" /></p>

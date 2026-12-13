@@ -79,7 +79,9 @@ export function usePdfPageCopy(options: {
     warnings.value = []
     options.clearError()
     void context.pdf.copyPageAsync(pageId, { signal: task.controller.signal }).then(result => {
-      if (active !== task || !result || !sameView(context) || options.context().revision !== context.revision + 1
+      if (active !== task) return
+      if (!result) { active = undefined; busy.value = false; return }
+      if (!sameView(context) || options.context().revision !== context.revision + 1
         || context.pdf.getRevision() !== context.revision + 1) return
       warningOwner = context
       warnings.value = result.warnings

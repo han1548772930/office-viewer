@@ -155,3 +155,16 @@ fn competing_offsets_that_map_to_the_same_twip_are_rejected() {
         "the format error must identify the collision"
     );
 }
+
+#[test]
+fn positioned_tab_inheritance_clear_and_unsupported_leader() {
+    let mut run = json!({"text":"\t","metadata":{"univerTextStyleResolution":{"version":1,
+        "inherited":{"positionedTab":{"alignment":2,"relativeTo":"margin","leader":3}}}}});
+    assert_eq!(super::run_tab(&run).unwrap(), r#"<w:ptab w:alignment="center" w:relativeTo="margin" w:leader="hyphen"/>"#);
+    run["metadata"]["univerTextStyle"] = json!({"positionedTab":null});
+    assert_eq!(super::run_tab(&run).unwrap(), "<w:tab/>");
+    run["metadata"]["univerTextStyle"]["positionedTab"] = json!({"alignment":1,"relativeTo":"indent","leader":5});
+    assert!(super::run_tab(&run).is_err());
+    run["metadata"]["univerTextStyle"]["positionedTab"]["leader"] = json!(4);
+    assert_eq!(super::run_tab(&run).unwrap(), r#"<w:ptab w:alignment="left" w:relativeTo="indent" w:leader="underscore"/>"#);
+}

@@ -50,7 +50,8 @@ export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHo
   type SheetSlicerInsertTarget, type SheetSlicerResolvedTarget, type SheetSlicerInsertSelection } from './api/sheet-slicer-ui-commands.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
-export { PDF_SEQUENCE_COMMANDS, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceStep, type PdfSequenceResult } from './features/pdf/pdf-command-sequence.ts'
+export type { PdfRecordingParameter } from './features/pdf/pdf-recording-parameters.ts'
+export { editPdfRecording, PDF_SEQUENCE_COMMANDS, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceStep, type PdfSequenceResult } from './features/pdf/pdf-command-sequence.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type PdfSubmitFormOptions, type PdfElementLayer, type PdfElementSlot, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
   PdfImageStampOptions, PdfImageStampCommandParams, PdfImageInsertCommandParams } from './api/pdf-facade.ts'
@@ -582,9 +583,10 @@ export type { DocumentTableCellRange, DocumentTableGridCell } from './features/d
 export { documentTableCellContentContainers, documentTableCellBlocks, documentTableContinuationEntries,
   assertDocumentTableContinuationRows } from './features/document/model/document-table-continuations.ts'
 export type { DocumentStoryRange } from './features/document/model/document-story.ts'
-export { EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteObjectRequest } from './api/document-note-object.ts'
+export { DOCUMENT_NOTE_TABLE_COMMAND_IDS, isDocumentNoteTableCommand, type DocumentNoteTableCommand } from './features/document/commands/table-command-types.ts'
+export { CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteTableCommandRequest, type DocumentNoteImageRequest, type DocumentNoteTableRequest, type DocumentNoteObjectRequest } from './api/document-note-object.ts'
 export type { DocumentImageObjectCommand } from './features/document/commands/document-image-commands.ts'
-export { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, type DocumentNoteObjectFocus, SET_DOCUMENT_INPUT_SELECTION_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPERATION, ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION,
+export { SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION, type DocumentNoteTableFocus, type DocumentNoteTableEditResult, SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, type DocumentNoteObjectFocus, SET_DOCUMENT_INPUT_SELECTION_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPERATION, ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION,
   type DocumentInputLocation, type DocumentInputSession, type DocumentStoryInputCommit } from './features/document/model/document-input-session.ts'
 export type { DocumentInputSelectionRequest } from './api/document-input-commands.ts'
 export { useDocumentInputStore } from './features/document/stores/document-input-store.ts'
@@ -817,7 +819,8 @@ export type { ExternalWorkbookLinkCommandInput, ExternalWorkbookLinkRuntime, Wor
 export { WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL } from './features/sheet-workbench/sheet-external-link-refresh.ts'
 export type { ExternalLinkRefreshState } from './features/sheet-workbench/sheet-external-link-refresh.ts'
 export type { ExternalWorkbookLinkChange, ExternalWorkbookLinkSource, WorkbookExternalLinkSummary } from './features/sheet-workbench/sheet-external-link-service.ts'
-export type { WorkbookExternalLinks, WorkbookExternalLink, WorkbookLinkUpdateMode } from './domain/sheet-external-links.ts'
+export { normalizeWorkbookExternalLinks } from './domain/sheet-external-links.ts'
+export type { WorkbookExternalLinksInput, WorkbookExternalNameInput, WorkbookExternalName, WorkbookExternalLinks, WorkbookExternalLink, WorkbookLinkUpdateMode } from './domain/sheet-external-links.ts'
 export type { ImportedOfficeModel, ParseEnvelope, ParseProgress, NativeCellFormulaDto, NativeCellStyleDto } from './parser/contracts.ts'
 export { WASM_PROTOCOL_VERSION, createWasmTaskControl, WasmProtocolError } from './platform/wasm/task-protocol.ts'
 export type { WasmTaskKind, WasmTaskControl, WasmTaskBudget, WasmTaskMetrics, BoundaryCopyStats, WorkerTransportStats } from './platform/wasm/task-protocol.ts'
@@ -1028,3 +1031,7 @@ export { resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationReques
 
 export { documentImageInstanceKey } from './features/document/layout/document-image-layout.ts'
 export { snapshotDocumentPrintInstances } from './features/document/printing/document-print-drawings.ts'
+
+export type { PdfSigner } from './features/pdf/pdf-certificate-signing.ts'
+export type { PdfSignOptions } from './api/pdf-facade.ts'
+export type { SheetPictureLinkSelection } from './features/sheet-workbench/sheet-hyperlink.ts'

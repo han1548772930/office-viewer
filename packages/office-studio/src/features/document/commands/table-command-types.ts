@@ -104,3 +104,19 @@ export type DocumentTableCommand = DocumentTableCommandTarget & (
 export function isDocumentTableCommand(command: { id: string }): command is DocumentTableCommand {
   return (DOCUMENT_TABLE_COMMAND_IDS as readonly string[]).includes(command.id)
 }
+
+/** Commands that can start from a note table without a text position. */
+export const DOCUMENT_NOTE_TABLE_COMMAND_IDS = [
+  'doc.command.table-insert-row', 'doc.command.table-insert-column', 'doc.command.table-delete',
+  'doc.command.table-move-rows', 'doc.command.table-move-columns', 'doc.command.table-delete-rows', 'doc.command.table-delete-columns',
+  'doc.command.table-set-column-type',
+  'doc.command.table-merge-cells', 'doc.command.table-unmerge-cells',
+  'doc.command.table-resize-row', 'doc.command.table-resize-column', 'doc.command.table-distribute-rows', 'doc.command.table-distribute-columns',
+  'doc.command.table-set-background', 'doc.command.table-set-border', 'doc.command.table-set-border-color',
+  'doc.command.table-set-border-width', 'doc.command.table-set-border-style', 'doc.command.table-set-vertical-align',
+  'doc.command.table-set-align', 'doc.command.table-set-cell-margin', 'doc.command.table-set-header-row-count', 'doc.command.table-set-style',
+] as const satisfies readonly DocumentTableCommand['id'][]
+export type DocumentNoteTableCommand = Extract<DocumentTableCommand, { id: typeof DOCUMENT_NOTE_TABLE_COMMAND_IDS[number] }>
+export function isDocumentNoteTableCommand(command: { id: string }): command is DocumentNoteTableCommand {
+  return (DOCUMENT_NOTE_TABLE_COMMAND_IDS as readonly string[]).includes(command.id)
+}

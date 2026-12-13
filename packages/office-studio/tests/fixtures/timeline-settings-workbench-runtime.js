@@ -2,7 +2,7 @@ import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
-import { CalculationMode, OfficeStudio, FOffice, FSheetTimeline } from '../../src/index.ts'
+import { CalculationMode, OfficeStudio, FOffice, FSheetSlicer } from '../../src/index.ts'
 import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 import { setSheetDrawingSelection, getSheetDrawingSelection } from '../../src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '../../src/platform/workbench-display.ts'
@@ -13,8 +13,10 @@ import { preparePivotFixtureReports } from './prepare-pivot-fixture.js'
 
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
 watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
-const commands = [], notices = [], pending = [], originals = { settings: FSheetTimeline.prototype.updateSettings,
-  presentation: FSheetTimeline.prototype.updatePresentation, range: FSheetTimeline.prototype.setDateRange, bounds: FSheetTimeline.prototype.getDateBounds }
+const commands = [], notices = [], pending = []
+const originalMetadata = FSheetSlicer.prototype.getCanvasSourceMetadata
+const commandIds = { settings: 'sheet.command.update-timeline-settings', presentation: 'sheet.command.update-slicer-presentation',
+  range: 'sheet.command.set-timeline-date-range', clear: 'sheet.command.set-timeline-date-range', condition: 'sheet.command.set-timeline-date-condition' }
 let app, stopView, originalExecute
 const json = value => JSON.parse(JSON.stringify(value)), studio = () => slot.value, book = () => FOffice.newAPI(studio()).getActiveWorkbook()
 const model = () => studio().getWorkbookModel(book().getId()), unitId = () => book().getId()
@@ -37,8 +39,7 @@ function state() {
 }
 async function release() {
   pending.splice(0).forEach(entry => entry.resolve())
-  FSheetTimeline.prototype.updateSettings = originals.settings; FSheetTimeline.prototype.updatePresentation = originals.presentation
-  FSheetTimeline.prototype.setDateRange = originals.range; FSheetTimeline.prototype.getDateBounds = originals.bounds
+  FSheetSlicer.prototype.getCanvasSourceMetadata = originalMetadata
   if (slot.value && originalExecute) slot.value.executeCommand = originalExecute
   originalExecute = undefined
   app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled()
@@ -82,15 +83,24 @@ const readyFixture = { ids, mount, state, history: historyState,
   async appearance(value, layout = 'classic') { dark.value = value; variant.value = layout; await settled(); return state() },
   async undo() { book().undo(); await settled(); return state() }, async redo() { book().redo(); await settled(); return state() },
   async reopen() { return mount({ model: json(book().save()), currentUserId: studio().currentUserId, dark: dark.value, variant: variant.value }) },
-  delay(kind) {
-    const method = kind === 'settings' ? 'updateSettings' : kind === 'presentation' ? 'updatePresentation' : kind === 'range' ? 'setDateRange' : kind === 'bounds' ? 'getDateBounds' : undefined
-    if (method) FSheetTimeline.prototype[method] = async function(...args) { await new Promise(resolve => pending.push({ kind, resolve })); return originals[kind].apply(this, args) }
-    else if (kind === 'condition' || kind === 'clear') {
-      const execute = originalExecute
-      studio().executeCommand = async function(id, params) {
-        if (id === (kind === 'condition' ? 'sheet.command.set-timeline-date-condition' : 'sheet.command.set-timeline-date-range')) await new Promise(resolve => pending.push({ kind, resolve }))
-        return execute.call(this, id, params)
+  delay(kind, timelineId = ids.primary) {
+    const owner = studio(), workbookId = unitId(), execute = originalExecute
+    const wait = () => new Promise(resolve => pending.push({ kind, resolve }))
+    if (kind === 'bounds') {
+      FSheetSlicer.prototype.getCanvasSourceMetadata = async function(...args) {
+        if (studio() === owner && this.getUnitId() === workbookId && this.getSubUnitId() === ids.host
+          && this.getId() === timelineId && args[0] && !args[0].aborted) await wait()
+        return originalMetadata.apply(this, args)
       }
+      return
+    }
+    const commandId = commandIds[kind]
+    if (!commandId) throw new Error(`Unknown timeline command gate: ${kind}`)
+    // The panel owns the signal and matches receipts by the original input object.
+    owner.executeCommand = function(id, params, ...rest) {
+      const dispatch = () => execute.call(this, id, params, ...rest)
+      if (id !== commandId || params?.unitId !== workbookId || params.slicerId !== timelineId || !params.signal) return dispatch()
+      return wait().then(dispatch)
     }
   },
   pending(kind) { return pending.filter(entry => entry.kind === kind).length },

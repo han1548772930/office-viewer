@@ -1,3 +1,4 @@
+import type { PdfSigner } from '../features/pdf/pdf-certificate-signing.ts'
 import type { OfficeServiceKey } from './office-plugins.ts'
 import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import type { OfficeWriterClient } from '../services/exportService.ts'
@@ -20,7 +21,7 @@ export type OfficeWriterFactory = () => OfficeWriterClient
 export type OfficeComputeWorkerFactory = () => ComputeWorkerPort
 export type OfficeSignatureFactory = () => OfficeSignatureClient
 export type OfficeAuxiliaryWorkerKind = 'formulaExpressions' | 'smartArt' | 'pdfWriter' | 'pdfNative' | 'documentSearch'
-  | 'documentMath' | 'documentPagination' | 'documentMailMergeQuery' | 'documentSnapshot' | 'documentSpelling' | 'documentChartData' | 'officeSignature'
+  | 'documentMath' | 'documentPagination' | 'documentMailMergeQuery' | 'documentSnapshot' | 'documentSpelling' | 'documentChartData' | 'officeSignature' | 'officeOlePreview'
 export interface OfficeAuxiliaryWorkerRequest { kind: OfficeAuxiliaryWorkerKind; url: URL; options: WorkerOptions; unitId?: string }
 /** The existing feature protocol and authoritative engine remain unchanged. */
 export type OfficeAuxiliaryWorkerFactory = (request: Readonly<OfficeAuxiliaryWorkerRequest>) => Worker
@@ -30,6 +31,7 @@ export const OFFICE_PLATFORM_SERVICES = Object.freeze({
   computeWorker: Symbol('office.platform.compute-worker') as OfficeServiceKey<OfficeComputeWorkerFactory>,
   signatures: Symbol('office.platform.signatures') as OfficeServiceKey<OfficeSignatureFactory>,
   pdfImageResolver: Symbol('office.platform.pdf-image-resolver') as OfficeServiceKey<PdfImageResolver>,
+  pdfSigner: Symbol('office.platform.pdf-signer') as OfficeServiceKey<PdfSigner>,
   pdfOcr: Symbol('office.platform.pdf-ocr') as OfficeServiceKey<PdfOcrServiceFactory>,
   pdfFormSubmission: Symbol('office.platform.pdf-form-submission') as OfficeServiceKey<PdfFormSubmissionService>,
   auxiliaryWorker: Symbol('office.platform.auxiliary-worker') as OfficeServiceKey<OfficeAuxiliaryWorkerFactory>,
@@ -45,6 +47,7 @@ export function assertOfficePlatformService(key: OfficeServiceKey, value: unknow
     }
   }
   if (key === OFFICE_PLATFORM_SERVICES.pdfImageResolver && typeof value !== 'function') throw new TypeError('Invalid PDF image resolver.')
+  if (key === OFFICE_PLATFORM_SERVICES.pdfSigner && typeof value !== 'function') throw new TypeError('Invalid PDF signing service.')
   if (key === OFFICE_PLATFORM_SERVICES.pdfOcr && typeof value !== 'function') throw new TypeError('Invalid PDF OCR service factory.')
   if (key === OFFICE_PLATFORM_SERVICES.parser && typeof value !== 'function') throw new TypeError('办公解析服务必须提供独立解析器工厂。')
   if (key === OFFICE_PLATFORM_SERVICES.writer && typeof value !== 'function') throw new TypeError('办公写出服务必须提供独立写出器工厂。')

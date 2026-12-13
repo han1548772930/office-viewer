@@ -192,9 +192,9 @@ mod tests {
     fn fixture() -> (Document, ObjectId) {
         let mut document = Document::new();
         let parent = document
-            .add_object(dictionary! { "Type" => "Pages", "MediaBox" => vec![10, 20, 610, 820] });
+            .add_object(dictionary! { "Type" => "Pages", "MediaBox" => vec![10.into(), 20.into(), 610.into(), 820.into()] });
         let page = document.add_object(dictionary! { "Type" => "Page", "Parent" => parent,
-        "CropBox" => vec![110, 220, 510, 620], "Rotate" => 90, "UserUnit" => 2 });
+        "CropBox" => vec![110.into(), 220.into(), 510.into(), 620.into()], "Rotate" => 90, "UserUnit" => 2 });
         (document, page)
     }
 

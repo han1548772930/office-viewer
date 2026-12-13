@@ -124,17 +124,21 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
     return !formulaOnly && cell.style.font.script && cell.style.font.script !== 'baseline' ? fontHtml(cell, html) : html
   }
   const hyperlink = effectiveFormulaHyperlink(cell)
+  const body = sheetCellBodyContent(cell)
+  const image = body ? undefined : effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
+  // Style runs and image slots inheriting one hyperlink share a range id.
+  const inheritedId = hyperlink && ((body?.atoms.length ?? 0) > 1 || (cell.richText?.length ?? 0) > 1 || image)
+    ? crypto.randomUUID() : undefined
   const linkText = (html: string, run?: Record<string, unknown>): string => {
     const target = run?.hyperlink ?? hyperlink
     const href = typeof target === 'string' ? safeHref(target) : null
     if (!href || !html) return html
     const tooltip = run?.hyperlinkTooltip ?? (target === hyperlink && hyperlink === cell.hyperlink ? cell.metadata?.hyperlinkTooltip : undefined)
-    const id = run?.hyperlinkId
+    const id = run?.hyperlinkId ?? (run?.hyperlink == null ? inheritedId : undefined)
     const title = typeof tooltip === 'string' && tooltip ? ` title="${escapeHtml(tooltip)}"` : ''
     const range = typeof id === 'string' && id ? ` data-rangeid="${escapeHtml(id)}"` : ''
     return `<a href="${escapeHtml(href)}"${range}${title}>${html}</a>`
   }
-  const body = sheetCellBodyContent(cell)
   if (body) {
     const runs = cell.richText, styled = runs?.length && runs.map(run => String(run.text ?? '')).join('') === body.text
     const textHtml = (text: string, offset: number): string => {
@@ -158,12 +162,11 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
   const linked = runs?.length && runs.every(run => typeof run.text === 'string')
     ? runs.map(run => linkText(fontHtml(cell, cellTextHtml(String(run.text)), run), run)).join('')
     : linkText(fontHtml(cell, cellTextHtml(displayText(cell, false))))
-  const image = effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
   const calculated = readFormulaPresentation(cell)
   const dimensions = calculated?.kind === 'image'
     ? calculated.sizing === 3 ? `${calculated.width && calculated.width > 0 ? ` width="${calculated.width}"` : ''}${calculated.height && calculated.height > 0 ? ` height="${calculated.height}"` : ''}` : ''
     : image ? ` width="${image.resource.width}" height="${image.resource.height}"` : ''
-  return image ? `${linked}<img src="${escapeHtml(image.resource.source)}"${dimensions} alt="${escapeHtml(image.altText)}" title="${escapeHtml(image.title)}">` : linked
+  return image ? linked + linkText(`<img src="${escapeHtml(image.resource.source)}"${dimensions} alt="${escapeHtml(image.altText)}" title="${escapeHtml(image.title)}">`) : linked
 }
 
 /** Plain text carries evaluated values; HTML carries a store token and a validated portable author snapshot. */
@@ -611,7 +614,11 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
     let col = 0
     for (const cell of Array.from(element.cells)) {
       while (occupied.has(cellKey(row, col))) col++
-      const rowSpan = cell.rowSpan === 0 ? (sectionEnds.get(element.parentElement!) ?? rows.length) - row : cell.rowSpan, colSpan = cell.colSpan
+      // Some DOM adapters clamp an explicit zero to 1. Only an authored
+      // zero extends to the end of this row group, never an absent attribute.
+      const throughGroup = cell.rowSpan === 0 || /^\+?0+$/.test(cell.getAttribute('rowspan')?.trim() ?? '')
+      const rowSpan = throughGroup ? (sectionEnds.get(element.parentElement!) ?? rows.length) - row : cell.rowSpan
+      const colSpan = cell.colSpan
       rowCount = Math.max(rowCount, row + rowSpan); columnCount = Math.max(columnCount, col + colSpan)
       assertSheetClipboardArea(rowCount, columnCount)
       // Any prior row span intersecting the rectangle also intersects its

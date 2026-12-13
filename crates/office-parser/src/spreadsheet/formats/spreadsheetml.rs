@@ -749,6 +749,8 @@ pub(super) fn read(
                 sheet: name.into(),
                 name: label.into(),
                 refers_to: formula::to_a1(target, 0, 0),
+                hidden: None,
+                comment: None,
             });
         }
         book.sheets.push(item);
@@ -775,6 +777,8 @@ pub(super) fn read(
         book.defined_names.push(DefinedNamePayload {
             name: label.into(),
             refers_to: formula::to_a1(target, 0, 0),
+            hidden: None,
+            comment: None,
         });
     }
     pivot::project(root, &mut book, file_name, &mut budget, &mut warnings)?;

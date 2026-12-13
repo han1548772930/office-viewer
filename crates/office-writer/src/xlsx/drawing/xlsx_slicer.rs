@@ -16,7 +16,36 @@ const MAIN: &str = xml::MAIN_NAMESPACE;
 const X14: &str = xml::X14_NAMESPACE;
 const X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const XR10: &str = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision10";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const CACHE_EXT: &str = "{725AE2AE-9491-48be-B2B4-4EB974FC3084}";
+
+// Only IDs originating in a native revision GUID have an xr10 identity.
+// The synthetic [sheet,kind,name] fallback and application IDs stay local.
+fn native_view_uid(view: &Value) -> Option<&str> {
+    let uid = view["id"].as_str()?.strip_prefix("office-slicer:")?;
+    native_uid(uid)
+}
+
+fn native_uid(uid: &str) -> Option<&str> {
+    let body = uid.strip_prefix('{')?.strip_suffix('}')?;
+    (body.len() == 36 && body.bytes().enumerate().all(|(i, byte)| {
+        if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+    })).then_some(uid)
+}
+
+// Application cache IDs are relationship paths. A rename or reordering must
+// not transfer the revision identity from a different cache with the same name.
+fn native_cache_uids(workbook: &WorkbookInput) -> BTreeMap<(&str, &str), Option<&str>> {
+    let mut identities = BTreeMap::new();
+    let caches = workbook.metadata.as_ref().and_then(|metadata| metadata["nativeSlicers"]["caches"].as_array());
+    for entry in caches.into_iter().flatten() {
+        let (Some(kind), Some(path)) = (entry["kind"].as_str(), entry["partPath"].as_str()) else { continue; };
+        let uid = entry["uid"].as_str().and_then(native_uid);
+        identities.entry((kind, path)).and_modify(|previous| *previous = None).or_insert(uid);
+    }
+    identities
+}
 
 fn invalid(message: impl Into<String>) -> ExportError {
     ExportError::invalid(format!("XLSX_SLICER_INVALID: {}", message.into()))
@@ -83,6 +112,39 @@ fn reference(namespace: &str, container: &str, name: &str, ids: &[String]) -> El
     root
 }
 
+/// Stage the actual control frames before composing groups. Native IDs are
+/// allocated from the same drawing as pictures, charts and authored shapes.
+pub(super) type ControlFrames = BTreeMap<u32, (String, String)>;
+
+pub(super) fn append_controls(
+    workbook: &WorkbookInput,
+    sheet: usize,
+    drawing: String,
+    first_id: u32,
+) -> Result<(String, ControlFrames, u32), ExportError> {
+    let mut root = xml::parse(&drawing).map_err(invalid)?;
+    let mut next = first_id;
+    for node in root.descendants("cNvPr") {
+        if let Some(id) = node.attribute_ns("", "id").and_then(|s| s.parse::<u32>().ok()) {
+            next = next.max(id.checked_add(1).ok_or_else(|| invalid("drawing ID overflow"))?);
+        }
+    }
+    let mut frames = ControlFrames::new();
+    for view in workbook.slicers.iter().filter(|view| view["hostSheetId"] == workbook.sheets[sheet].id) {
+        let id = text(view, "id")?;
+        let kind = text(view, "type")?;
+        if !matches!(kind, "slicer" | "timeline") { return Err(invalid("invalid control type")); }
+        let name = view["name"].as_str().unwrap_or(id);
+        let anchor = drawing::anchor(workbook, view, sheet, next, name)?;
+        frames.insert(next, (format!("{kind}:{id}"), name.to_owned()));
+        // An affine shear is represented by one extra native group.
+        let count = if anchor.descendants("grpSp").is_empty() { 1 } else { 2 };
+        next = next.checked_add(count).ok_or_else(|| invalid("drawing ID overflow"))?;
+        root.push(anchor);
+    }
+    Ok((root.render(), frames, next))
+}
+
 pub(super) fn write(
     workbook: &WorkbookInput,
     sheet_ids: &[u32],
@@ -94,6 +156,8 @@ pub(super) fn write(
     let cache_indices = pivot::cache_indices(workbook.pivot_tables.as_deref().unwrap_or(&[]))?;
     let mut cache_names = BTreeMap::new();
     let mut native_names = BTreeSet::new();
+    let native_ids = native_cache_uids(workbook);
+    let mut cache_uids = BTreeSet::new();
     let mut refs = [Vec::new(), Vec::new(), Vec::new()];
     for (index, value) in workbook.slicer_caches.iter().enumerate() {
         let id = text(value, "id")?;
@@ -128,6 +192,15 @@ pub(super) fn write(
             "slicerCacheDefinition"
         };
         let mut root = node(namespace, tag, &[("name", &name)]);
+        if let Some(path) = id.strip_prefix("office-slicer-cache:")
+            && let Some(Some(uid)) = native_ids.get(&(kind, path))
+        {
+            if !cache_uids.insert(uid.to_ascii_lowercase()) {
+                return Err(invalid("duplicate native cache revision UID"));
+            }
+            root.set_attr_ns(XR10, "xr10:uid", *uid);
+            root.set_attr_ns(MC, "mc:Ignorable", "xr10");
+        }
         cache::write(
             workbook,
             value,
@@ -211,6 +284,7 @@ pub(super) fn write(
         Ok(())
     })?;
     let mut names = BTreeSet::new();
+    let mut uids = BTreeSet::new();
     for (sheet_index, sheet) in workbook.sheets.iter().enumerate() {
         let controls: Vec<_> = workbook
             .slicers
@@ -226,10 +300,7 @@ pub(super) fn write(
             let kind = if timeline { "timeline" } else { "slicer" };
             let list = format!("{kind}s");
             let mut views = Element::new(ns, &list);
-            for (index, view) in controls
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| v["type"] == kind)
+            for view in controls.iter().filter(|v| v["type"] == kind)
             {
                 let cache_id = text(view, "cacheId")?;
                 let cache_name = cache_names
@@ -243,9 +314,14 @@ pub(super) fn write(
                     return Err(invalid("duplicate control name"));
                 }
                 let mut entry = node(ns, kind, &[("name", name), ("cache", cache_name)]);
+                if let Some(uid) = native_view_uid(view) {
+                    if !uids.insert(uid.to_ascii_lowercase()) {
+                        return Err(invalid("duplicate native control revision UID"));
+                    }
+                    entry.set_attr_ns(XR10, "xr10:uid", uid);
+                    entry.set_attr_ns(MC, "mc:Ignorable", "xr10");
+                }
                 drawing::view_attributes(view, timeline, workbook.date1904, &mut entry)?;
-                // Names also bind the DrawingML graphic frame to this part.
-                drawing::write(workbook, view, sheet_index, index, name, package)?;
                 views.push(entry);
             }
             if views.children.is_empty() {

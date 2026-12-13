@@ -50,8 +50,13 @@ export function timelineFirst(workbook) { return timelineCalendarToSerial('2026-
 export function timelineReportTotals(workbook) {
   return filterReports(workbook).map(report => {
     const result = calculatePivotReport(workbook, report)
+    // The page filters can make the output wider than the row labels and Amount.
+    // Each connected report has its own field IDs, including the owned chart.
+    const amount = report.fields.find(field => field.area === 'value' && field.sourceFieldId === 'amount-source')
+    const column = amount && result.columnAxis.find(entry => entry.valueFieldId === amount.id && entry.kind === 'detail')
+    if (!column) throw new Error(`Missing Amount output column for ${report.id}`)
     return result.rowAxis.filter(entry => entry.kind === 'detail' || entry.kind === 'collapsed')
-      .reduce((sum, entry) => sum + Number(result.values[entry.index].at(-1) ?? 0), 0)
+      .reduce((sum, entry) => sum + Number(result.values[entry.index][column.index] ?? 0), 0)
   })
 }
 export { filterReports }

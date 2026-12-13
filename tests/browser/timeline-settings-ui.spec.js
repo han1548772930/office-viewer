@@ -241,15 +241,19 @@ test('cancelling a date dialog preserves the parent Timeline draft and returns f
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, 0)
 })
 
-for (const [kind, change] of ['settings', 'range', 'condition', 'clear'].flatMap(kind => ['source', 'history', 'user', 'host', 'closed'].map(change => [kind, change]))) test(`pending UI ${kind} rejects changed ${change} without a late edit or clearing replacement state`, async () => {
+for (const [kind, change] of ['settings', 'presentation', 'range', 'condition', 'clear'].flatMap(kind => ['source', 'history', 'user', 'host', 'closed'].map(change => [kind, change]))) test(`pending UI ${kind} rejects changed ${change} without a late edit or clearing replacement state`, async () => {
     await mount(); const initial = await state(), day = first(initial)
     if (kind === 'clear') await action('setRange', ids.primary, { startDate: day + .25, endDate: day + 1 })
-    if (kind === 'settings') { await openSettings(); await caption('Old pending settings') }
+    const settingsEdit = kind === 'settings' || kind === 'presentation'
+    if (settingsEdit) {
+      await openSettings(); await caption('Old pending settings')
+      if (kind === 'presentation') { await form().getByText('大小与属性', { exact: true }).click(); await number('宽度', 540) }
+    }
     else { await openFilter(); if (kind === 'range') await editRange(day + .5, day + .75)
       else if (kind === 'condition') await editCondition('equal', '等于', day + .5)
       else await option(filter(), '时间线筛选方式', '全部日期') }
-    await action('delay', kind); await (kind === 'settings' ? form() : filter()).getByRole('button', { name: /^确\s*定$/ }).click(); await waitPending(kind)
-    if (change === 'closed') await (kind === 'settings' ? form() : filter()).getByRole('button', { name: /^取\s*消$/ }).click()
+    await action('delay', kind); await (settingsEdit ? form() : filter()).getByRole('button', { name: /^确\s*定$/ }).click(); await waitPending(kind)
+    if (change === 'closed') await (settingsEdit ? form() : filter()).getByRole('button', { name: /^取\s*消$/ }).click()
     else await changeOwner(change)
     const before = await state(); await action('release', kind)
     assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
@@ -300,4 +304,42 @@ test('viewable read-only Timeline disables the Ribbon entry and formal API edits
   const refused = await action('updateSettings', ids.primary, { caption: 'Refused read-only caption' })
   assert.equal(refused.accepted, false); assert.deepEqual(refused.model, before.model); assert.equal(refused.history.undo, 0)
   assert.ok(refused.timelines[ids.primary].settings)
+})
+
+
+test('day 60 survives numeric and calendar switches and an explicit bounds fill replaces invalid text', async () => {
+  await mount({ compatibilityDay: true }); await openFilter()
+  const field = filter().locator('.timeline-date-input').first()
+  await serial(filter(), '开始日期（含）', '时间线开始日期', 60.375)
+  await field.getByRole('button', { name: '日历输入', exact: true }).click()
+  const input = field.getByRole('textbox', { name: '时间线开始日期', exact: true })
+  await expect(input).toHaveValue('1900-02-29 09:00:00.000')
+  await input.fill('invalid')
+  await expect(filter().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled()
+  await filter().getByRole('button', { name: '填入来源日期的整日范围' }).click()
+  await expect(input).toHaveValue('1900-02-29 00:00:00.000')
+  await expect(filter().getByRole('button', { name: /^确\s*定$/ })).toBeEnabled()
+  await filter().getByRole('button', { name: /^取\s*消$/ }).click()
+  assert.deepEqual((await state()).timelines[ids.primary].range, { startDate: 60.25, endDate: 60.75 })
+})
+
+test('a removed second date cannot block a single date condition', async () => {
+  await mount({ condition: { operator: 'between', expected: [60.25, 60.75] } }); await openFilter()
+  await filter().getByRole('textbox', { name: '时间线条件结束日期', exact: true }).fill('invalid')
+  await option(filter(), '时间线日期条件', '等于')
+  await filter().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
+  assert.deepEqual((await state()).timelines[ids.primary].condition, { operator: 'equal', expected: 60.25 })
+})
+
+
+test('switching user during the bounds read clears the spinner and requires an explicit reread', async () => {
+  await mount(); await openSettings(); await action('delay', 'bounds')
+  await form().getByRole('button', { name: '日期筛选', exact: true }).click(); await waitPending('bounds')
+  await action('switchUser', 'peer'); await action('release', 'bounds')
+  await expect(filter().getByText('正在读取来源中的真实日期边界…', { exact: true })).not.toBeVisible()
+  await expect(filter().getByText(/日期筛选已过期/)).toBeVisible()
+  await expect(filter().getByTestId('timeline-inclusive-date-bounds')).not.toBeVisible()
+  await filter().getByRole('button', { name: '重新读取', exact: true }).click(); await waitPending('bounds')
+  await action('release', 'bounds'); await expect(filter().getByTestId('timeline-inclusive-date-bounds')).toBeVisible()
+  assert.equal((await state()).history.undo, 0)
 })

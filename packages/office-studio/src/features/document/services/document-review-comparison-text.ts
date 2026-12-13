@@ -72,8 +72,15 @@ function runStyle({ id: _id, text: _text, metadata, ...style }: InlineRun): Omit
  * content, part ownership and anchor metadata. */
 function transferRun(run: InlineRun): InlineRun {
   const style = runStyle(run), { officeTextStyleBaseline, officeStoryStyleBaseline } = run.metadata ?? {}
+  // Materialize the effective tab without carrying a foreign style resolution
+  // or unrelated source run identities into the destination document.
+  const direct = comparisonRecord(run.metadata?.univerTextStyle)
+  const resolution = comparisonRecord(run.metadata?.univerTextStyleResolution)
+  const positionedTab = direct.positionedTab === undefined && resolution.version === 1
+    ? comparisonRecord(resolution.inherited).positionedTab : direct.positionedTab
   return cloneModel({ ...style, id: documentId('run'), text: documentRevisionInlineText(run.text),
-    metadata: { ...style.metadata, officeTextStyleBaseline, officeStoryStyleBaseline } })
+    metadata: { ...style.metadata, officeTextStyleBaseline, officeStoryStyleBaseline,
+      ...(run.text.includes('\t') && positionedTab !== undefined ? { univerTextStyle: { positionedTab } } : {}) } })
 }
 
 const publicRunMarks = new Set(['ff', 'eastAsiaFontFamily', 'fs', 'cl', 'bg', 'bl', 'it', 'ul', 'st', 'va'])

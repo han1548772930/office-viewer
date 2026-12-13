@@ -793,6 +793,7 @@ function groupCellCommentAnchors<T extends SheetCellCommentPoint>(items?: readon
 }
 const cellNotesByAddress = computed(() => groupCellCommentAnchors(props.sheet.cellNotes))
 const cellThreadsByAddress = computed(() => groupCellCommentAnchors(props.sheet.cellThreads))
+const composing = ref(false)
 const hoveredNoteAddress = ref<string>()
 function canViewCellNote(row: number, column: number): boolean {
   const merge = geometry.value.mergeAt(row, column), user = props.currentUserId ?? 'local-user'
@@ -1023,7 +1024,7 @@ function onPasteOptionsFocusIn(event: FocusEvent): void {
 function onPasteOptionsOpenChange(open: boolean): void {
   pasteOptionsOpen.value = open
   if (open) { focusPasteOptions(); return }
-  const focused = pasteFocusTarget(host), sheet = props.sheet, revision = props.workbookRevision, host = root.value
+  const host = root.value, focused = pasteFocusTarget(host), sheet = props.sheet, revision = props.workbookRevision
   const options = props.pasteOptions, selection = JSON.stringify(props.selectedRanges), request = pasteOptionsFocusRequest
   if (!focused || !ownsPasteOptions(focused)) return
   void nextTick(() => {
@@ -1105,7 +1106,6 @@ const fillHandleStyle = computed(() => editLayout.value ? {
   width: `${editLayout.value.fillHandle.width}px`, height: `${editLayout.value.fillHandle.height}px`,
   clipPath: editLayout.value.fillHandleClipPath,
 } : { clipPath: 'inset(50%)' })
-const composing = ref(false)
 const drawingOrder = computed(() => props.drawingScene ? drawingPaintOrder(props.drawingScene) : undefined)
 function drawingVisible(ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry): boolean {
   if (ref.kind === 'shape' && freehandCanvas.erased.value?.has(ref.id)) return false
@@ -3571,7 +3571,7 @@ function ensureVisible(address: string, range?: GridRange) {
 }
 function focus() { root.value?.focus({ preventScroll: true }) }
 const screenshotError = ref('')
-function getScreenshot(raw: CellRange, includeHeaders = false, presentationType?: 'image/png' | 'image/jpeg'): string | false {
+function getScreenshot(raw: CellRange, includeHeaders = false, presentationType?: 'image/png' | 'image/jpeg' | 'image/webp'): string | false {
   if (!active || disposed || !root.value?.isConnected || !surface) return false
   const shapeCanvases: HTMLCanvasElement[] = []; let shapeBytes = 0
   try {

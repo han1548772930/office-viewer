@@ -1089,3 +1089,183 @@ fn image_only_notes_reopen_with_a_real_native_marker_and_local_media_relationshi
         assert_eq!(found[0]["sourceOffset"], 0);
     }
 }
+
+#[test]
+fn implicit_reference_precedes_a_leading_structural_block_and_is_not_moved_to_later_text() {
+    for first in ["divider", "pageBreak", "columnBreak"] {
+        let mut model = fixture();
+        model["metadata"]["documentRevisions"]["changes"] = json!([]);
+        for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+            let note = &mut model[format!("{kind}s")][id];
+            note.as_object_mut().unwrap().remove("metadata");
+            note["text"] = json!("Later text");
+            note["showBodyReference"] = json!(true);
+            note["content"]["blocks"] = json!([
+                {"id":format!("{id}-first"),"type":first,"runs":[]},
+                {"id":format!("{id}-next"),"type":"paragraph","runs":[{"id":format!("{id}-run"),"text":"Later text"}]}
+            ]);
+        }
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("write structural notes");
+        let dto = crate::parser::parse_document_bytes(&bytes, "structural-notes.docx").expect("open structural notes");
+        let data = serde_json::to_value(dto).unwrap();
+        let blocks = data["payload"]["data"]["blocks"].as_array().unwrap();
+        for kind in ["footnote", "endnote"] {
+            let xml = part(&bytes, &format!("word/{kind}s.xml"));
+            let story = conditional_format_xml::parse(&xml).unwrap();
+            let marker = format!("{kind}Ref");
+            let note = story.descendants(kind).into_iter()
+                .find(|note| note.descendants("t").iter().any(|text| text.text == "Later text"))
+                .expect("the authored note, not a separator story");
+            let paragraphs = note.descendants("p");
+            assert_eq!(paragraphs.len(), 2);
+            assert_eq!(story.descendants(&marker).len(), 1);
+            assert_eq!(paragraphs[0].descendants(&marker).len(), 1);
+            // An empty divider can have a generated input run (<w:t></w:t>).
+            // The marker must precede all actual text, in the same paragraph as the break.
+            assert!(paragraphs[0].descendants("t").iter().all(|text| text.text.is_empty()));
+            assert!(paragraphs[1].descendants(&marker).is_empty());
+            assert!(paragraphs[1].descendants("t").iter().any(|text| text.text == "Later text"));
+            let breaks = paragraphs[0].descendants("br");
+            if first == "divider" {
+                assert!(breaks.is_empty());
+            } else {
+                assert_eq!(breaks.len(), 1);
+                let expected = if first == "pageBreak" { "page" } else { "column" };
+                assert_eq!(breaks[0].attribute_ns(WORD, "type"), Some(expected));
+            }
+            let found = blocks.iter().find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind).unwrap();
+            assert_eq!(found["details"]["noteBodyMarkers"]["markers"][0]["sourceOffset"], 0);
+        }
+    }
+}
+
+#[test]
+fn columns_in_notes_keep_the_native_reference_before_the_layout_table() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+        let note = &mut model[format!("{kind}s")][id];
+        note.as_object_mut().unwrap().remove("metadata");
+        note["showBodyReference"] = json!(true);
+        note["text"] = json!("Left\nRight");
+        let column = |side: &str| json!({
+            "id": format!("{id}-{side}"), "widthRatio": 1,
+            "blocks": [{"id": format!("{id}-{side}-p"), "type": "paragraph", "level": 0,
+                "runs": [{"id": format!("{id}-{side}-r"), "text": side}], "style": {}, "metadata": {}}]
+        });
+        note["content"]["blocks"] = json!([{
+            "id": format!("{id}-columns"), "type": "columns", "level": 0, "runs": [], "style": {}, "metadata": {},
+            "columns": {"version": 1, "gap": 20, "horizontalPadding": 8, "minHeight": 81,
+                "layout": "fixed", "responsive": "shrink", "columns": [column("Left"), column("Right")]}
+        }]);
+    }
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("write note columns");
+    let opened = crate::parser::parse_document_bytes(&bytes, "note-columns.docx").expect("open note columns");
+    let dto = serde_json::to_value(opened).unwrap();
+    let blocks = dto["payload"]["data"]["blocks"].as_array().unwrap();
+    for kind in ["footnote", "endnote"] {
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        let story = conditional_format_xml::parse(&xml).unwrap();
+        let note = story.descendants(kind).into_iter()
+            .find(|node| !node.descendants("tbl").is_empty()).expect("note with layout table");
+        let marker = format!("{kind}Ref");
+        assert_eq!(note.descendants(&marker).len(), 1);
+        let prefix = &note.descendants("p")[0];
+        assert_eq!(prefix.descendants(&marker).len(), 1);
+        assert!(prefix.descendants("t").is_empty());
+        let table = &note.descendants("tbl")[0];
+        assert!(table.descendants(&marker).is_empty());
+        assert_eq!(table.descendants("tc").len(), 2);
+        for side in ["Left", "Right"] {
+            assert!(table.descendants("t").iter().any(|text| text.text == side));
+        }
+        let owner = blocks.iter().find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind)
+            .expect("reopened prefix marker");
+        assert_eq!(owner["details"]["noteBodyMarkers"]["markers"][0]["sourceOffset"], 0);
+    }
+}
+
+#[test]
+fn tied_structural_markers_stay_in_the_current_picture_or_divider_paragraph() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    for variant in ["image", "divider"] {
+        let mut model = fixture();
+        model["metadata"]["documentRevisions"]["changes"] = json!([]);
+        for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+            let note = &mut model[format!("{kind}s")][id];
+            let mut structural = note["content"]["blocks"][0].clone();
+            structural["type"] = json!(variant);
+            structural["runs"] = json!([]);
+            let markers = &mut structural["metadata"]["officeNoteBodyMarkers"]["markers"];
+            for marker in markers.as_array_mut().unwrap() {
+                marker["offset"] = json!(0);
+            }
+            if variant == "image" {
+                structural["metadata"]["image"] = json!({"src": format!("data:image/png;base64,{PNG}"),
+                    "width": 32, "height": 24, "alt": "Marked illustration", "wrappingStyle": "inline"});
+            }
+            note["text"] = json!("Before");
+            note["content"]["blocks"] = json!([
+                {"id":format!("{id}-before"),"type":"paragraph","runs":[{"text":"Before"}]}, structural
+            ]);
+        }
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("write structural markers");
+        let parsed = crate::parser::parse_document_bytes(&bytes, "marked-picture.docx").expect("open structural markers");
+        let dto = serde_json::to_value(parsed).unwrap();
+        for kind in ["footnote", "endnote"] {
+            let xml = part(&bytes, &format!("word/{kind}s.xml"));
+            let root = conditional_format_xml::parse(&xml).unwrap();
+            let marker = format!("{kind}Ref");
+            assert_eq!(root.descendants(&marker).len(), 2);
+            let owner = root.descendants("p").into_iter().find(|p| p.descendants(&marker).len() == 2).unwrap();
+            assert!(owner.descendants("t").is_empty());
+            assert_eq!(owner.descendants("pic").len(), usize::from(variant == "image"));
+            let blocks = dto["payload"]["data"]["blocks"].as_array().unwrap();
+            let block = blocks.iter().find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind).unwrap();
+            let mut found = Vec::new();
+            markers(block, &mut found);
+            assert_eq!(found.len(), 2);
+            assert!(found.iter().all(|item| item["sourceOffset"] == 0));
+        }
+        model["footnotes"]["foot"]["content"]["blocks"][1]["metadata"]["officeNoteBodyMarkers"]["markers"][0]["offset"] = json!(1);
+        assert!(office_writer::export_docx_bytes(&model.to_string()).is_err());
+    }
+}
+
+
+#[test]
+fn positioned_tabs_keep_footnote_and_endnote_marker_offsets() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    let tab = json!({"alignment":2,"relativeTo":"indent","leader":2});
+    for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+        let note = &mut model[format!("{kind}s")][id];
+        note["text"] = json!("A😀\t\tNew");
+        note["content"]["blocks"][0]["runs"] = json!([
+            {"id":format!("{id}-prefix"),"text":"A😀"},
+            {"id":format!("{id}-aligned"),"text":"\t","metadata":{"univerTextStyle":{"positionedTab":tab}}},
+            {"id":format!("{id}-ordinary"),"text":"\tNew"}
+        ]);
+    }
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).unwrap();
+    let dto = crate::parser::parse_document_bytes(&bytes, "note-tabs.docx").unwrap();
+    let data = serde_json::to_value(dto).unwrap();
+    for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        assert!(xml.contains("<w:ptab ") && xml.contains("<w:tab/>"), "{xml}");
+        let block = data["payload"]["data"]["blocks"].as_array().unwrap().iter()
+            .find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind).unwrap();
+        let mut reopened = Vec::new();
+        markers(block, &mut reopened);
+        assert_eq!(reopened.len(), 2);
+        assert_eq!(reopened[0]["id"], format!("{id}-middle"));
+        assert_eq!(reopened[0]["sourceOffset"], 5);
+        assert_eq!(reopened[1]["sourceOffset"], 8);
+        let tabs = block["details"]["inlines"].as_array().unwrap().iter().filter(|run|
+            run["sourceFormat"]["positionedTab"].is_object()).collect::<Vec<_>>();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["sourceFormat"]["positionedTab"], tab);
+        assert_eq!(tabs[0]["start"], 3);
+        assert_eq!(tabs[0]["end"], 4);
+    }
+}

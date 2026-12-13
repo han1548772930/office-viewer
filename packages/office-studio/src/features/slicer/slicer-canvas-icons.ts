@@ -10,7 +10,8 @@ const pending = new Map<string, Set<() => void>>()
 export function slicerCanvasIcon(name: SlicerIconName, color: string, onReady?: () => void): HTMLImageElement | undefined {
   const key = `${name}:${color}`
   const cached = images.get(key)
-  if (cached || typeof document === 'undefined') return cached
+  if (cached || typeof document === 'undefined' || typeof document.createElementNS !== 'function'
+    || typeof Image === 'undefined' || typeof XMLSerializer === 'undefined') return cached
   const waiting = pending.get(key)
   if (waiting) { if (onReady) waiting.add(onReady); return undefined }
   pending.set(key, new Set(onReady ? [onReady] : []))

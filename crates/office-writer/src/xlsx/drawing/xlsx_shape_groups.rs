@@ -11,14 +11,28 @@ fn frame(value:&Value)->Result<(f64,f64,f64,f64),ExportError>{
     let m=&frame.matrix;let points=[(0.0,0.0),(frame.width,0.0),(0.0,frame.height),(frame.width,frame.height)].map(|(x,y)|(m.a*x+m.c*y+m.e,m.b*x+m.d*y+m.f));
     let left=points.iter().map(|p|p.0).fold(f64::INFINITY,f64::min);let top=points.iter().map(|p|p.1).fold(f64::INFINITY,f64::min);let right=points.iter().map(|p|p.0).fold(f64::NEG_INFINITY,f64::max);let bottom=points.iter().map(|p|p.1).fold(f64::NEG_INFINITY,f64::max);Ok((left,top,right-left,bottom-top))
 }
-pub(super) fn compose(state:&Value,out:String,first_id:u32,resources:Vec<(String,String)>,source:&mut contract::Source,image_source:&office_io_common::sheet_image::Source,charts:&[(&ChartInput,usize)],sheet_index:usize)->Result<String,ExportError>{
+pub(super) fn compose(state:&Value,controls:&super::super::slicer::ControlFrames,out:String,first_id:u32,resources:Vec<(String,String)>,source:&mut contract::Source,image_source:&office_io_common::sheet_image::Source,charts:&[(&ChartInput,usize)],sheet_index:usize)->Result<String,ExportError>{
     let groups=state.get("groups").and_then(Value::as_array).ok_or_else(||ExportError::invalid("invalid native group author state"))?;
     let mut root=xml::parse(&out).map_err(ExportError::invalid)?;
     let mut native_ids=source.projections.iter().filter(|p|p.office_sheet_id==(sheet_index+1)as u32).map(|p|(p.native_id,format!("shape:{}",p.author.id))).collect::<BTreeMap<_,_>>();
     for image in image_source.projections.iter().filter(|image|image.office_sheet_id==(sheet_index+1)as u32){native_ids.insert(image.native_id,format!("image:{}",image.author["id"].as_str().ok_or_else(||ExportError::invalid("image source has no identity"))?));}
     for(index,(chart,_))in charts.iter().enumerate(){native_ids.insert((index+1)as u32,format!("chart:{}",chart.id));}
     let mut objects=BTreeMap::<String,Element>::new();let mut original_order=Vec::new();let mut preserved=Vec::new();
-    for anchor in std::mem::take(&mut root.children){let id=contract::native::anchor_ids(&anchor).ok().and_then(|ids|ids.first().copied()).and_then(|id|native_ids.get(&id));if let Some(id)=id{original_order.push(id.clone());if objects.insert(id.clone(),anchor).is_some(){return Err(ExportError::invalid("duplicate native drawing owner"));}}else{preserved.push(anchor);}}
+    for anchor in std::mem::take(&mut root.children) {
+        let control = anchor.descendants("cNvPr").into_iter()
+            .filter_map(|node| node.attribute_ns("", "id")?.parse::<u32>().ok())
+            .find_map(|id| controls.get(&id).map(|(key, _)| key));
+        let id = control.or_else(|| contract::native::anchor_ids(&anchor).ok()
+            .and_then(|ids| ids.first().copied()).and_then(|id| native_ids.get(&id)));
+        if let Some(id) = id {
+            original_order.push(id.clone());
+            if objects.insert(id.clone(), anchor).is_some() {
+                return Err(ExportError::invalid("duplicate native drawing owner"));
+            }
+        } else {
+            preserved.push(anchor);
+        }
+    }
     root.content.clear();
     let definitions=groups.iter().map(|g|g.get("id").and_then(Value::as_str).map(|id|(id.to_owned(),g)).ok_or_else(||ExportError::invalid("missing drawing group ID"))).collect::<Result<BTreeMap<_,_>,_>>()?;
     let mut supported=BTreeSet::new();
@@ -35,7 +49,9 @@ pub(super) fn compose(state:&Value,out:String,first_id:u32,resources:Vec<(String
         let(x,y,w,h)=(contract::emu(left).map_err(ExportError::invalid)?,contract::emu(top).map_err(ExportError::invalid)?,contract::emu(width).map_err(ExportError::invalid)?.max(1),contract::emu(height).map_err(ExportError::invalid)?.max(1));
         let native_id=ids[id];let name=xml::escape(id);
         let mut children=String::new();for member in group["members"].as_array().unwrap(){let member_key=key(member)?;let anchor=if let Some(child)=member_key.strip_prefix("group:"){build(child,groups,ids,objects,used)?}else{objects.remove(&member_key).ok_or_else(||ExportError::invalid("native shape belongs to multiple group containers"))?};
-            let body=anchor.children.iter().find(|n|["sp","cxnSp","grpSp","pic","graphicFrame"].iter().any(|name|contract::native::drawing(n,name))||contract::native::grouped_ink_part(n).is_some()).ok_or_else(||ExportError::invalid("unsupported native group member"))?;
+            let body=anchor.children.iter().find(|n|["sp","cxnSp","grpSp","pic","graphicFrame"].iter().any(|name|contract::native::drawing(n,name))||contract::native::grouped_ink_part(n).is_some()
+                || (member_key.starts_with("slicer:") || member_key.starts_with("timeline:"))
+                    && n.is("http://schemas.openxmlformats.org/markup-compatibility/2006", "AlternateContent")).ok_or_else(||ExportError::invalid("unsupported native group member"))?;
             let mut body=anchor.detached_child(body);
             if contract::native::drawing(&body,"graphicFrame")&&!body.descendants("chart").is_empty(){let position=anchor.children.iter().find(|node|contract::native::drawing(node,"pos")).ok_or_else(||ExportError::invalid("group chart has no real absolute anchor"))?;let transform=body.children.iter_mut().find(|node|contract::native::drawing(node,"xfrm")).ok_or_else(||ExportError::invalid("group chart has no transform"))?;let offset=transform.children.iter_mut().find(|node|contract::native::main(node,"off")).ok_or_else(||ExportError::invalid("group chart has no local offset"))?;for key in ["x","y"]{let parent=position.attribute_ns("",key).and_then(|value|value.parse::<i64>().ok()).ok_or_else(||ExportError::invalid("invalid chart anchor position"))?;let local=offset.attribute_ns("",key).and_then(|value|value.parse::<i64>().ok()).unwrap_or(0);offset.set_attr(key,parent.checked_add(local).ok_or_else(||ExportError::invalid("chart group position overflow"))?.to_string());}}
             children.push_str(&body.render());
@@ -73,9 +89,12 @@ pub(super) fn compose(state:&Value,out:String,first_id:u32,resources:Vec<(String
     }
     for id in original_order{if let Some(anchor)=objects.remove(&id){next.push(anchor);}}next.extend(preserved);
     for anchor in next{root.push(anchor);}
-    if used.is_empty(){return Ok(root.render());}
+    if used.is_empty() && controls.is_empty(){return Ok(root.render());}
     let state_groups=groups.iter().filter(|group|group.get("id").and_then(Value::as_str).is_some_and(|id|used.contains(id))).cloned().collect::<Vec<_>>();
-    let filtered=json!({"version":1,"revision":state.get("revision").and_then(Value::as_u64).unwrap_or(0),"groups":state_groups,"rootOrder":state["rootOrder"].as_array().unwrap().iter().filter(|entry|match entry.get("kind").and_then(Value::as_str){Some("shape"|"image"|"chart")=>true,Some("group")=>entry.get("id").and_then(Value::as_str).is_some_and(|id|used.contains(id)),_=>false}).cloned().collect::<Vec<_>>()});
+    let mut filtered=json!({"version":1,"revision":state.get("revision").and_then(Value::as_u64).unwrap_or(0),"groups":state_groups,"rootOrder":state["rootOrder"].as_array().unwrap().iter().filter(|entry|match entry.get("kind").and_then(Value::as_str){Some("shape"|"image"|"chart"|"slicer"|"timeline")=>true,Some("group")=>entry.get("id").and_then(Value::as_str).is_some_and(|id|used.contains(id)),_=>false}).cloned().collect::<Vec<_>>()});
+    if !controls.is_empty() {
+        filtered["controlBindings"] = json!(controls.values().map(|(id, name)| (id, name)).collect::<BTreeMap<_, _>>());
+    }
     source.groups.push(contract::GroupProjection{office_sheet_id:(sheet_index+1)as u32,fingerprint:root.fingerprint(),resource_fingerprints:resources,native_group_ids:ids.values().copied().collect(),state:filtered});
     Ok(root.render())
 }

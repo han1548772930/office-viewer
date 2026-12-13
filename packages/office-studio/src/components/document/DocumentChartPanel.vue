@@ -26,19 +26,20 @@ import { planChartEditPanelRoute, type ChartEditPanelNavigation, type ChartEditP
 import type { ChartConfig } from '../../features/charts/chart-engine'
 import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
 import { createOfficeParserClient, type OfficeParserClient } from '../../services/wasmAdapter'
-import { canRefreshDocumentChartFromEmbeddedWorkbook, canRefreshDocumentChartFromWorkbook, loadDocumentChartEmbeddedWorkbookData, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
+import { canEditDocumentChartEmbeddedWorkbook, canRefreshDocumentChartFromEmbeddedWorkbook, canRefreshDocumentChartFromWorkbook, loadDocumentChartEmbeddedWorkbookData, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
 const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; dataPreparing?: boolean; error?: string; inserting?: boolean;
   route?: ChartEditPanelRoute; getContainer?: () => HTMLElement;
   unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient;
-  parserFactory?: () => OfficeParserClient;
+  parserFactory?: () => OfficeParserClient; writerFactory?: () => import('../../services/exportService').OfficeWriterClient;
   userId: string; locale?: string; region?: string; direction?: OfficeDirection; themeService?: WorkbenchThemeService;
   ribbonVariant?: RibbonVariant; assertGridAccess(action: DocumentPermissionAction): void }>()
 const emit = defineEmits<{ (event: 'apply', chart: DocumentDrawingChartDTO): void; (event: 'remove'): void; (event: 'close'): void; (event: 'closed'): void }>()
 const draft = ref<DocumentDrawingChartDTO>(), settings = shallowRef<ChartSettingsDraft>(), projection = shallowRef<ChartSettingsProjection>({}), error = ref(''), composing = ref(false), resourceLoading = ref(false), preparing = ref(false), session = ref(0), activeTab = ref('style'),
   row = ref(0), field = ref(0), textValue = ref(''), scalarType = ref<'text'|'number'|'boolean'|'empty'>('text'), numberValue = ref(0), booleanValue = ref(false)
 const gridOpen = ref(false), gridChart = shallowRef<DocumentDrawingChartDTO>(), gridButton = ref<{ $el?: HTMLElement }>()
+const embeddedGrid = ref(false), embeddedButton = ref<{ $el?: HTMLElement }>()
 const sourceLoading = ref(false)
 const navigation = shallowRef<ChartEditPanelNavigation>(), navigationKey = ref(0), navigationError = ref(''), dialogShown = ref(false)
 let dataFocusTicket = 0
@@ -52,7 +53,7 @@ function cancelWorkbookSource(): void {
   workbookSource = undefined
   sourceLoading.value = false
 }
-watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory, props.unitId], cancelWorkbookSource, { flush: 'sync' })
+watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory, props.writerFactory, props.unitId], cancelWorkbookSource, { flush: 'sync' })
 watch(() => [props.computeClientFactory, props.unitId], () => {
   controller?.abort(); computer.dispose(); computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
   session.value++
@@ -176,11 +177,12 @@ function appendField(): void {
 }
 function renameField(value: string): void { updateData(data => { data.fields[field.value] = value; clearFormula(data, '0:' + field.value) }) }
 function changeConfig(value: ChartConfig): void { if(settings.value)settings.value={...settings.value,config:cloneChartDraftConfig(value)} }
-function openDataGrid(): void {
+function openDataGrid(embedded = false): void {
   if (!draft.value || !settings.value || controlsDisabled.value || dataEdited && preparing.value) return
   try {
     props.assertGridAccess('edit')
     gridChart.value = documentChartWithSettings({ ...draft.value, data: previewData() ?? draft.value.data }, settings.value)
+    embeddedGrid.value = embedded
     gridOpen.value = true
     error.value = ''
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
@@ -219,7 +221,7 @@ function replaceGridData(chart: DocumentDrawingChartDTO, recalculate = false): v
   if (!draft.value) return
   dataEdited = recalculate
   calculated.value = undefined
-  draft.value = { ...draft.value, data: chart.data }
+  draft.value = { ...draft.value, data: chart.data, metadata: chart.metadata }
   settings.value = documentChartSettingsDraft(chart)
   row.value = Math.min(row.value, Math.max(0, chart.data.records.length - 1))
   field.value = Math.min(field.value, chart.data.fields.length - 1)
@@ -228,7 +230,7 @@ function replaceGridData(chart: DocumentDrawingChartDTO, recalculate = false): v
 function dataGridClosed(): void {
   if (gridOpen.value) return
   gridChart.value = undefined
-  if (props.open && !props.disabled) void nextTick(() => gridButton.value?.$el?.focus())
+  if (props.open && !props.disabled) void nextTick(() => (embeddedGrid.value ? embeddedButton : gridButton).value?.$el?.focus())
 }
 function submit(): void {
   if (!draft.value || !settings.value || controlsDisabled.value || gridOpen.value || preparing.value || projection.value.error) return
@@ -254,7 +256,8 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
           <template v-else-if="tab.key==='data'">
             <FormItem>
               <Space wrap>
-                <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>
+                <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid()"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>
+                <Button v-if="canEditDocumentChartEmbeddedWorkbook(draft)" ref="embeddedButton" :disabled="controlsDisabled || preparing" @click="openDataGrid(true)">编辑嵌入工作簿</Button>
                 <Button v-if="canRefreshDocumentChartFromEmbeddedWorkbook(draft)" :disabled="controlsDisabled" @click="chooseWorkbookSource()">从嵌入工作簿更新</Button>
                 <Upload v-if="canRefreshDocumentChartFromWorkbook(draft)" accept=".xlsx,.xlsm,.xlsb,.xls,.ods" :show-upload-list="false"
                   :disabled="controlsDisabled" :before-upload="chooseWorkbookSource">
@@ -288,7 +291,7 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
       <Space class="document-chart-actions"><Button type="primary" html-type="submit" :disabled="controlsDisabled||preparing||!!projection.error">{{inserting?'插入':'应用'}}</Button><Button v-if="!inserting" danger :disabled="controlsDisabled" @click="emit('remove')">删除图表</Button><Button :disabled="composing||gridOpen" @click="emit('close')">关闭</Button></Space>
     </Form>
   </Modal>
-  <DocumentChartDataGrid v-model:open="gridOpen" :chart="gridChart" :disabled="disabled || !open" :user-id="userId"
+  <DocumentChartDataGrid v-model:open="gridOpen" :embedded="embeddedGrid" :parser-factory="parserFactory" :writer-factory="writerFactory" :unit-id="unitId" :chart="gridChart" :disabled="disabled || !open" :user-id="userId"
     :locale="locale" :region="region" :direction="direction" :theme-service="themeService" :ribbon-variant="ribbonVariant"
     :assert-access="assertGridAccess" @apply="acceptGridData" @closed="dataGridClosed" />
 </template>

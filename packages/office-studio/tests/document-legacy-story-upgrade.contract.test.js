@@ -63,3 +63,48 @@ test('Facade reopening upgrades before editing and retains the new story tree th
   assert.equal(reopened.getDocumentModel(document.id).sectionHeaderFooters.first.header, 'Header!')
   assert.equal(reopened.getDocumentModel(document.id).sectionHeaderFooters.first.storyContent.header.blocks[0].id, 'header-paragraph')
 })
+
+for (const savedIds of [false, true]) test(`recover a moved legacy section by ${savedIds ? 'stored identity' : 'native source ID'}`, () => {
+  const model = legacy(), source = model.metadata.source
+  const raw = { id: 'legacy-story-section-break-9', type: 'text', details: { sectionBreak: { type: 'continuous' } } }
+  source.blocks.push(raw)
+  source.sectionLayout = [{ startNodeIndex: 0 }, { ...source.sectionLayout[0], startNodeIndex: 9 }]
+  model.sectionHeaderFooters = { original: model.sectionHeaderFooters.first }
+  const marker = { ...copy(model.blocks[0]), id: 'original', runs: [], type: 'sectionBreak', sectionBreak: { type: 'continuous' },
+    metadata: { source: raw } }
+  model.blocks.push({ ...marker, id: 'new', metadata: {} }, marker)
+  if (savedIds) model.metadata.officeSectionLayoutOwners = { version: 1, ids: ['first', 'original'] }
+  else delete model.metadata.officeSectionLayoutOwners
+  const before = copy(model), restored = upgradeDocumentLegacyStoryBlocks(model)
+  assert.deepEqual(restored.sectionHeaderFooters.original.storyContent.header.blocks.map(block => block.id), ['header-paragraph'])
+  assert.equal(restored.sectionHeaderFooters.new, undefined)
+  assert.deepEqual(model, before)
+  if (!savedIds) {
+    model.blocks.push({ ...copy(marker), id: 'ambiguous' })
+    assert.equal(upgradeDocumentLegacyStoryBlocks(model), model)
+  }
+})
+
+
+test('removed sections leave their dormant parts intact without blocking unrelated story recovery', () => {
+  const model = legacy(), source = model.metadata.source
+  source.sectionLayout.push({ startNodeIndex: 9 })
+  model.metadata.officeSectionLayoutOwners = { version: 1, ids: ['first', 'removed'] }
+  source.dormantStoryOwners = [{ sectionIndex: 1, story: 'footer', reference: { partName: 'word/footer9.xml' },
+    source: { story: 'footer', partName: 'word/footer9.xml' } }]
+  const before = copy(model), restored = upgradeDocumentLegacyStoryBlocks(model)
+  assert.equal(restored.sectionHeaderFooters.first.storyContent.header.blocks[0].id, 'header-paragraph')
+  assert.equal(restored.sectionHeaderFooters.removed, undefined)
+  assert.deepEqual(restored.metadata.source, before.metadata.source)
+  assert.deepEqual(model, before)
+})
+
+for (const change of ['sourceXml', 'relationshipsXml', 'owner']) test(`skip an unrelated retained part after a ${change} change`, () => {
+  const model = legacy(), story = model.metadata.source.sectionLayout[0].headerSections[0].storyText
+  if (change === 'owner') model.sectionHeaderFooters.first.storyContent.header.metadata.officeStoryBlockSource = { version: 1, partName: 'word/header9.xml' }
+  else if (change === 'sourceXml') story.sourceXml = story.sourceXml.replace('Header', 'Different')
+  else story.relationshipsXml = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'
+  const before = copy(model)
+  assert.equal(upgradeDocumentLegacyStoryBlocks(model), model)
+  assert.deepEqual(model, before)
+})

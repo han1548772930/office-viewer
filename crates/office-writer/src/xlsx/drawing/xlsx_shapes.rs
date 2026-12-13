@@ -693,6 +693,7 @@ pub(super) fn write_sheet(
 pub(super) fn compose_groups(
     sheet: &SheetInput,
     drawing: String,
+    controls: &super::slicer::ControlFrames,
     sheet_index: usize,
     first_id: u32,
     source: &mut contract::Source,
@@ -817,6 +818,7 @@ pub(super) fn compose_groups(
         .collect::<Result<Vec<_>, ExportError>>()?;
     let mut drawing = groups::compose(
         &state,
+        controls,
         drawing,
         first_id,
         resources,

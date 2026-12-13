@@ -13,6 +13,11 @@ pub const PERSON_REL: &str = "http://schemas.microsoft.com/office/2017/10/relati
 pub const MAX_MESSAGES: usize = 100_000;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_TEXT_UNITS: usize = 32_767;
+pub const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
+// Match the parser's reservation before cloning each author or mention.
+pub const MESSAGE_BYTES: usize = 200;
+pub const MENTION_BYTES: usize = 150;
+const CANONICAL_GUID_BYTES: usize = 38;
 
 /// Workbook person-table identity projected beside every reference to that person.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +49,7 @@ impl Person {
 
     /// Size of the projected identity, not just the shared XML table element.
     pub fn projected_bytes(&self) -> usize {
-        110 + self.id.len() + self.display_name.len() + self.user_id.as_ref().map_or(0, String::len)
+        110 + CANONICAL_GUID_BYTES + self.display_name.len() + self.user_id.as_ref().map_or(0, String::len)
             + self.provider_id.as_ref().map_or(0, String::len)
     }
 }
@@ -109,9 +114,8 @@ impl Message {
     }
 
     pub fn projected_bytes(&self) -> usize {
-        let base = 128 + self.id.len() + self.author.projected_bytes() + self.text.len()
-            + self.date.as_ref().map_or(0, String::len);
-        self.mentions.iter().fold(base, |size, mention| size.saturating_add(96 + mention.id.len() + mention.person.projected_bytes()))
+        let base = MESSAGE_BYTES + self.author.projected_bytes() + self.text.len();
+        self.mentions.iter().fold(base, |size, mention| size.saturating_add(MENTION_BYTES + mention.person.projected_bytes()))
     }
 }
 

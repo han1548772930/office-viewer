@@ -9,6 +9,7 @@ import { officeOleUsesFile, officeOleEditablePart, replaceOfficeOleEditablePart,
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForImage } from '../document/permissions/document-permissions'
 import { assertDocumentImageEditable } from '../document/commands/document-image-commands'
 import { sheetDrawingRefAffectedRanges, removeSheetDrawings } from '../sheet-drawings/sheet-drawing-host'
+import { hydrateOfficeImageResource } from '../sheet-images/sheet-image-native-resource'
 import { executeDocumentCommand } from '../document/commands/document-commands'
 import { officeOleFor } from './office-ole-runtime'
 
@@ -75,6 +76,17 @@ export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleT
     const obsolete = new Set<string>()
     for (const preview of Array.isArray(previews) ? previews : [previews]) {
       const replaced = replaceOfficeOlePresentation(carrier, preview)
+      // Only refresh the generated worksheet projection while it still shows
+      // the replaced native media. An authored picture fill belongs to the user.
+      const fill = carrier.kind === 'sheet' ? carrier.shape.shapeData?.fill : undefined
+      const picture = fill?.kind === 'picture' ? fill.picture : undefined
+      if (picture?.resource.id.startsWith('ole-preview-') && preview.dataBase64 && picture.resource.mimeType === preview.mimeType
+        && replaced.some(id => {
+          const original = resource.files[id]
+          return original?.dataBase64 && picture.resource.source === `data:${original.mimeType};base64,${original.dataBase64}`
+        })) {
+        picture.resource = hydrateOfficeImageResource({ ...picture.resource, source: `data:${preview.mimeType};base64,${preview.dataBase64}` })
+      }
       if (replaced.length) resource.files[preview.sha256] = preview
       for (const id of replaced) obsolete.add(id)
     }

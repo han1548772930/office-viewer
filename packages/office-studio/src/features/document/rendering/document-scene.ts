@@ -1,4 +1,4 @@
-import { documentNoteImageLabel } from '../layout/document-note-image-label'
+import { documentNoteBlockLabels } from '../layout/document-note-image-label'
 import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
@@ -33,7 +33,7 @@ import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/d
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
 import { appendDocumentPageWatermarks } from './document-author-watermark-scene'
 import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
-import { drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import type { DocumentLayoutShape } from '../layout/document-shape-layout'
 import { documentShapeCanvasTransformer, documentShapeCanvasControlPolygon, type DocumentShapeCanvasTransformer } from '../controllers/document-shape-canvas'
 import {documentLayoutCharts} from '../layout/document-chart-layout'
@@ -79,7 +79,7 @@ export interface DocumentSceneOptions { drawingControls?: ReadonlyMap<string,Doc
 export interface DocumentSceneOptions { imageSelectionKey?: string }
 export interface DocumentSceneOptions { tableDeleteHeaders?: readonly LayoutRect[]; mobileFocusedTableId?: string; mobileTableSliceKey?: string; desktopTableSliceKey?: string }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
-export interface DocumentSceneOptions { objectFocus?: boolean; printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
+export interface DocumentSceneOptions { tableFocus?: DocumentSelection['tableSelection']; objectFocus?: boolean; printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
@@ -200,7 +200,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   const primary = parseColor(primaryColor).slice(0, 3).map(value => Math.round(value * 255)).join(', ')
   const selectionModel = editor?.selectionModel ?? model, selectionLayout = editor?.selectionLayout ?? layout
-  const tableView = story || editor?.objectFocus ? undefined : editor?.selection.tableSelection
+  const tableView = story ? undefined : editor?.tableFocus ?? (editor?.objectFocus ? undefined : editor?.selection.tableSelection)
   // Univer v1.6.3 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
   const snapTableBorders = editor !== undefined && documentUsesTraditionalPagination(model)
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
@@ -310,14 +310,21 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px ${interaction?.fontFamily ?? 'Arial'}`, color: interaction?.placeholderText ?? '#738096', clip })
     }
     }
-    for (const image of content.images) {
-      if (!image.noteBodyLabel || drawingProperties.get('image:' + image.blockId)?.visible === false) continue
-      const label = documentNoteImageLabel(image)
-      if (!label || !visible(label.glyph)) continue
-      const page = rect(layout.pages[pageIndex]!), clip = image.clip ? intersectRect(page, rect(image.clip)) : page
+    for (const item of [...content.images, ...content.dividers, ...auxiliary.flatMap(entry => entry.sourceBreaks ?? [])]) {
+      if (!item.noteBodyLabel || 'src' in item && drawingProperties.get('image:' + item.blockId)?.visible === false) continue
+      const labels = documentNoteBlockLabels(item).filter(label => visible(label.glyph))
+      if (!labels.length) continue
+      const page = rect(layout.pages[pageIndex]!), clip = item.clip ? intersectRect(page, rect(item.clip)) : page
       const painter = new DocumentTextScenePainter(commands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
-      painter.append(label.glyph, label.baseline, documentTextColor(label.glyph.run.color))
+      for (const { glyph, baseline } of labels) painter.append(glyph, baseline, documentTextColor(glyph.run.color))
       painter.flush()
+      for (const { glyph, baseline } of labels) {
+        const color = documentTextColor(glyph.run.color)
+        const stroke = (at: number) => commands.push({ kind: 'line', x1: x(glyph.x), y1: y(at),
+          x2: x(glyph.x + glyph.width), y2: y(at), color, width: Math.max(0.7, scale), clip })
+        if (glyph.run.underline) stroke(baseline + 2)
+        if (glyph.run.strike) stroke(baseline - glyph.run.fontSize * 0.4)
+      }
     }
     appendShapes(pageIndex, false)
   }

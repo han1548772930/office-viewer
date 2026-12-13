@@ -5,6 +5,7 @@ import { FDocument } from '../src/api/facade.ts'
 import * as domain from '../src/domain/model.ts'
 import * as modelUtils from '../src/features/document/model/document-model.ts'
 import * as codec from '../src/api/document-body-codec.ts'
+import { documentParagraphTabs } from '../src/features/document/layout/document-paragraph-tabs.ts'
 import * as layout from '../src/features/document/layout/document-layout.ts'
 import * as borders from '../src/features/document/model/document-horizontal-line.ts'
 import * as segments from '../src/api/document-segments.ts'
@@ -171,4 +172,26 @@ test('inherited public tab declarations merge by offset before direct clear and 
   const model = { ...domain.createBlankDocument(), blocks: content.blocks }
   assert.deepEqual(tabGeometry(model, 'a'), [{ positionPx: 80, width: 72, alignment: 'left', leader: 'none' },
     { positionPx: 110, width: 22, alignment: 'left', leader: 'none' }, { positionPx: 118, width: 0, alignment: 'left', leader: 'none' }])
+})
+
+test('fixed tab stops retain inheritance and an explicit off switch through history and public snapshots', () => {
+  const styles = { base: { paragraphStyle: { fixedTabStops: 1, tabStops: [{ offset: 36, alignment: 1 }] } }, child: { basedOn: 'base' } }
+  const { document, studio } = open({ id: 'fixed-tabs', styles, body: { dataStream: 'A\tB\rC\tD\r\n', paragraphs: [
+    { startIndex: 3, paragraphId: 'a', styleId: 'child' }, { startIndex: 7, paragraphId: 'b', styleId: 'child' },
+  ] } })
+  const flags = doc => doc.getModel().blocks.map(block => documentParagraphTabs(block).grid.fixedTabStops === true)
+  const authored = doc => doc.getBody().paragraphs.map(item => item.paragraphStyle.fixedTabStops)
+  assert.deepEqual(flags(document), [true, true])
+  assert.throws(() => document.getParagraph('a').setStyle({ fixedTabStops: 2 }), /fixedTabStops/)
+  assert.equal(document.getParagraph('a').setStyle({ fixedTabStops: 0 }), true)
+  assert.equal(history(studio, document.id), 1)
+  assert.deepEqual(flags(document), [false, true])
+  assert.equal(document.undo(), true)
+  assert.deepEqual(authored(document), [undefined, undefined])
+  assert.equal(document.redo(), true)
+  const reopened = open(document.save()).document
+  assert.deepEqual(authored(reopened), [0, undefined])
+  assert.deepEqual(flags(reopened), [false, true])
+  assert.equal(reopened.getParagraph('a').setStyle({ fixedTabStops: 1 }), true)
+  assert.deepEqual(authored(reopened), [1, undefined])
 })

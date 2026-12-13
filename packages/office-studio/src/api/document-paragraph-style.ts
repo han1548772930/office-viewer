@@ -23,13 +23,13 @@ export interface UniverDocumentParagraphStyle extends Record<string, unknown> {
   borderRight?: DocumentParagraphBorderValue; borderBetween?: DocumentParagraphBorderValue
   textStyle?: UniverDocumentTextStyle; paragraphMarkTextStyle?: UniverDocumentTextStyle; paragraphMarkStyleId?: string
   horizontalAlign?: number; direction?: number; spacingRule?: number; lineSpacing?: number
-  defaultTabStop?: number; tabStops?: readonly UniverDocumentTabStop[]
+  defaultTabStop?: number; fixedTabStops?: 0 | 1; tabStops?: readonly UniverDocumentTabStop[]
   keepLines?: 0 | 1; keepNext?: 0 | 1; widowControl?: 0 | 1; pageBreakBefore?: 0 | 1
 }
 export interface DocumentParagraphStyleCommandParams {
   unitId: string; segmentId?: string; paragraphId: string; startOffset: number; endOffset: number; style: UniverDocumentParagraphStyle
 }
-const BOOLEAN_FIELDS = ['eastAsianLineBreak', 'hangingPunctuation', 'topLinePunct', 'snapToGrid', 'beforeAutoSpacing', 'afterAutoSpacing',
+const BOOLEAN_FIELDS = ['fixedTabStops', 'eastAsianLineBreak', 'hangingPunctuation', 'topLinePunct', 'snapToGrid', 'beforeAutoSpacing', 'afterAutoSpacing',
   'contextualSpacing', 'keepLines', 'keepNext', 'pageBreakBefore', 'wordWrap', 'widowControl', 'suppressHyphenation'] as const
 const LENGTH_FIELDS = ['indentFirstLine', 'hanging', 'indentStart', 'indentEnd', 'spaceAbove', 'spaceBelow'] as const
 const FIELDS = new Set(['headingId', 'namedStyleType', 'outlineLevel', 'defaultTabStop', 'fontAlign', 'horizontalAlign', 'lineSpacing',

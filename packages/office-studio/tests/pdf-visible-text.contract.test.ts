@@ -29,6 +29,22 @@ function harness() {
 }
 
 describe('PDF mounted page text ownership', () => {
+  it('enables selection when an already observed empty layer finishes after a tool change', async () => {
+    const h = harness()
+    try {
+      h.allowed.value = false
+      expect(h.text.ready.value).toBe(false)
+      h.allowed.value = true
+      expect(h.text.ready.value).toBe(false)
+      h.calls[0]!.resolve([span]); await nextTick()
+      expect(h.text.ready.value).toBe(false)
+      h.calls[2]!.resolve([span]); await nextTick()
+      expect(h.text.ready.value).toBe(true)
+      expect(h.text.selectAll()).toBe(true)
+      expect(h.text.selectedText()).toBe('AB')
+    } finally { h.scope.stop() }
+  })
+
   it('uses the visible neighbor on its first gesture without extracting it again', async () => {
     const h = harness()
     try {

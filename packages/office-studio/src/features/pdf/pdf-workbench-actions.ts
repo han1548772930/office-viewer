@@ -14,6 +14,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   startRecording: 'pdf.ui.start-recording',
   stopRecording: 'pdf.ui.stop-recording',
   cancelRecording: 'pdf.ui.cancel-recording',
+  editRecording: 'pdf.ui.edit-recording',
   replayRecording: 'pdf.ui.replay-recording',
   versionHistory: 'pdf.ui.version-history',
   formTools: 'pdf.ui.open-form-tools',

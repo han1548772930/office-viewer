@@ -1,4 +1,4 @@
-//! Deferred native directory paragraph and ZIP contracts. No tests run in this phase.
+//! Native directory paragraph, resource validation and ZIP contracts.
 
 use std::io::{Cursor, Read};
 
@@ -6,18 +6,21 @@ use serde_json::{Value, json};
 
 use super::{SourceStyles, WORD_NAMESPACE, parse_xml};
 
+// Retain a non-Word property prefix within the supported Office extension
+// vocabulary. Arbitrary resource namespaces remain a separate rejection case.
+const EXTENSION: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const GENERATED: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#;
 const NATIVE: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="TOC 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:ind w:left="480"/><w:tabs><w:tab w:val="right" w:pos="6000" w:leader="dot"/></w:tabs></w:pPr></w:style></w:styles>"#;
 
 fn model(style_id: &str) -> Value {
-    json!({"kind":"document","name":"Native directory","metadata":{"source":{"officeSource":{"version":1,"styles":{"xml":NATIVE}}}},"blocks":[{
+    json!({"kind":"document","name":"Native directory","metadata":{"source":{"officeSource":{"version":1,"styles":{"partName":"word/styles.xml","xml":NATIVE}}}},"blocks":[{
         "id":"entry","type":"paragraph","level":0,
         "runs":[{"id":"text","text":"3.\tAlpha\t4","fontFamily":"Arial","fontSize":11,"bold":false,"italic":false,"color":"#111111"}],
         "style":{"align":"left","indent":0,"indentStart":32,"lineHeight":1,"spaceBefore":2,"spaceAfter":4,"keepNext":true},
         "metadata":{"documentToc":{"id":"toc","role":"entry","level":1,"native":{"fieldId":"toc","hyperlinks":true},
             "numberingTabContext":{"resetEntryParagraphFormatting":true,"resolvedParagraphFormatting":true,"paragraphStyleId":style_id}},
             "source":{"details":{"style":{"tabStops":[{"alignment":"left","positionTwips":960,"leader":"none"},{"alignment":"right","positionTwips":6000,"leader":"dot"}]},
-            "sourceFormat":{"version":1,"propertiesXml":"<w:pPr><w:pStyle w:val=\"Normal\"/><f:extension/><w:tabs f:owner=\"retained\"><w:tab w:val=\"left\" w:pos=\"1800\"/><w:tab w:val=\"right\" w:pos=\"6000\" f:keep=\"yes\"><f:child/></w:tab></w:tabs><w:spacing w:after=\"900\"/><w:ind w:left=\"1800\"/></w:pPr>","paragraphStyleId":"Normal","namespaces":{"w":WORD_NAMESPACE,"f":"urn:directory:foreign"}}}}}
+            "sourceFormat":{"version":1,"propertiesXml":"<w:pPr><w:pStyle w:val=\"Normal\"/><f:extension/><w:tabs f:owner=\"retained\"><w:tab w:val=\"left\" w:pos=\"1800\"/><w:tab w:val=\"right\" w:pos=\"6000\" f:keep=\"yes\"><f:child/></w:tab></w:tabs><w:spacing w:after=\"900\"/><w:ind w:left=\"1800\"/></w:pPr>","paragraphStyleId":"Normal","namespaces":{"w":WORD_NAMESPACE,"f":EXTENSION}}}}}
     }]})
 }
 
@@ -31,6 +34,22 @@ fn part(bytes: &[u8], name: &str) -> String {
         .read_to_string(&mut output)
         .expect("DOCX part is UTF-8");
     output
+}
+
+#[test]
+fn directory_resources_reject_unknown_namespaces_and_missing_part_names() {
+    let mut input = model("TOC1");
+    input["blocks"][0]["metadata"]["source"]["details"]["sourceFormat"]["namespaces"]["f"] =
+        "urn:directory:foreign".into();
+    let mut styles = SourceStyles::new(&input, GENERATED.into()).expect("style registry");
+    let error = styles.native_toc_paragraph_properties("", &input["blocks"][0])
+        .expect_err("unknown resource namespaces must not be silently flattened");
+    assert!(error.contains("urn:directory:foreign"));
+
+    let mut input = model("TOC1");
+    input["metadata"]["source"]["officeSource"]["styles"]
+        .as_object_mut().unwrap().remove("partName");
+    assert!(crate::export_docx_bytes(&input.to_string()).is_err());
 }
 
 #[test]
@@ -69,7 +88,7 @@ fn canonical_native_directory_properties_replace_old_cache_indents_and_stops() {
     );
     assert!(
         root.children()
-            .any(|node| node.namespace == "urn:directory:foreign"),
+            .any(|node| node.namespace == EXTENSION),
         "foreign paragraph children survive"
     );
     assert!(

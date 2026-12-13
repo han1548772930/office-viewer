@@ -48,6 +48,7 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   const namedStyleDetached = typeof styleIdentity === 'string' && styleIdentity.startsWith('named:')
   const inherited = resolution.version === 1 && !namedStyleDetached ? record(resolution.inherited) : {}
   const authored = source.version === 1 ? record(record(source.paragraph).paragraphStyle) : {}
+  const fixed = authored.fixedTabStops ?? inherited.fixedTabStops
   const authoredStep = authored.defaultTabStop ?? inherited.defaultTabStop
   if (authoredStep != null && (typeof authoredStep !== 'number' || !Number.isFinite(authoredStep) || authoredStep < 0)) return undefined
   // GridType.LINES_AND_CHARS and SNAP_TO_CHARS use character units for
@@ -83,7 +84,7 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   if ((block.style.hanging ?? 0) > 0 && options.noTabHangIndent !== true && !stops.has(start))
     stops.set(start, { positionPx: start, alignment: rtl ? 'right' : 'left', leader: 'none' })
   const nativeStops = [...stops.values()].sort((a, b) => a.positionPx - b.positionPx)
-  return { offsets, grid: { stepPx: defaultStepPx, defaultStepPx, direction: rtl ? 'rtl' : 'ltr', nativeStops,
+  return { offsets, grid: { ...(fixed === true || fixed === 1 ? { fixedTabStops: true as const } : {}), stepPx: defaultStepPx, defaultStepPx, direction: rtl ? 'rtl' : 'ltr', nativeStops,
     ...(bars.size ? { barsPx: [...bars].sort((a, b) => a - b) } : {}),
     ...(nativeStops.some(stop => stop.alignment === 'decimal') ? { decimal: documentCodeDecimalFormat(options.locale) } : {}) } }
 }

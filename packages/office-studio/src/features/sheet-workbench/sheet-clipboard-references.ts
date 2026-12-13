@@ -3,7 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { mapFormulaReferenceAreas, type FormulaReferenceArea } from '../formula/formula-reference-areas.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { rewriteWorkbookFormulaDefinedNames } from '../formula/formula-defined-names.ts'
-import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
+import { parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection } from './sheet-hyperlink.ts'
 import { sheetRangeContainsCell } from './sheet-range-command.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
@@ -45,6 +45,7 @@ export function moveSheetClipboardFormulaReferences(formula: string, beforeOwner
 }
 
 export function moveSheetClipboardHyperlink(value: string, original: WorkbookModel, move: SheetClipboardMove): string {
+  if (!sheetHyperlinkTargetIncludesSelection(value)) return value
   const target = parseSheetHyperlinkTarget(value, original)
   if (target?.type !== 'internal' || target.definedNameId || target.unitId && target.unitId !== original.id || target.sheetId !== move.sourceSheetId
     || !sheetRangeContainsCell(move.sourceRange, target.range.startRow, target.range.startCol)
@@ -62,13 +63,25 @@ export function moveSheetClipboardHyperlink(value: string, original: WorkbookMod
   return `#${params}`
 }
 
+/** The clipboard candidate is detached. Patch URLs in place without rebuilding
+ * public runs: their UTF-16 ranges include pictures and may overlap. */
+export function rewriteSheetClipboardLinks(cell: SpreadsheetCell, rewrite: (url: string) => string): void {
+  if (cell.hyperlink) cell.hyperlink = rewrite(cell.hyperlink)
+  for (const run of cell.richText ?? []) if (typeof run.hyperlink === 'string') run.hyperlink = rewrite(run.hyperlink)
+  const ranges = (cell.metadata?.publicBody as { body?: { customRanges?: unknown } } | undefined)?.body?.customRanges
+  if (!Array.isArray(ranges)) return
+  for (const range of ranges) {
+    if (range?.rangeType !== 0 || typeof range.properties?.url !== 'string') continue
+    const url = rewrite(range.properties.url)
+    if (url !== range.properties.url) range.properties = { ...range.properties, url }
+  }
+}
+
 export function moveSheetClipboardCellReferences(cell: SpreadsheetCell, beforeOwner: string, afterOwner: string, original: WorkbookModel, move: SheetClipboardMove): SpreadsheetCell {
   const next = cloneModel(cell)
   if (next.formula) rewriteFormulaImportCell(next, moveSheetClipboardFormulaReferences(next.formula, beforeOwner, afterOwner, move))
   if (next.sparkline) next.sparkline = mapSparklineReferences(next.sparkline, text => moveSheetClipboardFormulaReferences(text, beforeOwner, afterOwner, move))
-  if (next.hyperlink) next.hyperlink = moveSheetClipboardHyperlink(next.hyperlink, original, move)
-  if (next.richText) next.richText = next.richText.map(run => typeof run.hyperlink === 'string'
-    ? { ...run, hyperlink: moveSheetClipboardHyperlink(run.hyperlink, original, move) } : run)
+  rewriteSheetClipboardLinks(next, value => moveSheetClipboardHyperlink(value, original, move))
   return next
 }
 

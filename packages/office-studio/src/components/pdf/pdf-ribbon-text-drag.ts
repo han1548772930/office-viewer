@@ -88,7 +88,7 @@ export function bindPdfRibbonPlacementDrag(host: HTMLElement, binding: PaletteBi
       clearClick?.()
       win.addEventListener('click', suppress, true)
       const timer = win.setTimeout(() => clearClick?.(), 0)
-      clearClick = () => { win.clearTimeout(timer); win.removeEventListener('click', suppress, true); clearClick = undefined }
+      clearClick = () => { win.clearTimeout(timer); win.removeEventListener('click', suppress, { capture: true }); clearClick = undefined }
       if (!point || !current() || binding.revision() !== sourceRevision || !target.active()) { cancel(); return }
       stop()
       if (!binding.place(point, sourceRevision) && target.owns() && target.active()) binding.cancel()

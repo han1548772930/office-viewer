@@ -452,7 +452,9 @@ export function timelineSerialAtOffset(items: readonly string[], level: Timeline
   const bounds = timelineBounds(items, date1904, source)
   if (!bounds) return undefined
   const index = levelIndex(bounds.first, level)
+  if (Number.isNaN(offset)) return undefined
   const value = Math.max(0, offset)
+  if (value >= levelIndex(bounds.last, level) - index + 1) return bounds.last.serial
   if (value <= 1) return clamp(bounds.first.serial + (timelinePeriodRange(bounds.first.serial, level, date1904).endDate - bounds.first.serial) * value, bounds.first.serial, bounds.last.serial)
   const whole = Math.floor(value)
   const start = periodSerial(index + whole, level, date1904)

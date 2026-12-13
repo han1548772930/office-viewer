@@ -233,7 +233,7 @@ fn native_zip_contains_real_tabs_and_no_writer_only_measurement_sidecar() {
     for index in 0..archive.len() {
         let mut content = String::new();
         let mut item = archive.by_index(index).expect("ZIP entry must be readable");
-        if item.name().ends_with(".xml") {
+        if item.name().expect("valid ZIP entry name").ends_with(".xml") {
             item.read_to_string(&mut content)
                 .expect("DOCX XML must be UTF-8");
             assert!(

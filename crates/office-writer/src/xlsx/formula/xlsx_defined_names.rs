@@ -65,7 +65,14 @@ pub(super) fn write(workbook: &WorkbookInput, safe_names: &[String]) -> Result<S
                 // author area/title removes an imported reserved definition.
                 if scope.is_some_and(|index| workbook.sheets[index].print_projection.is_some())
                     && [office_io_common::sheet_print::PRINT_AREA, office_io_common::sheet_print::PRINT_TITLES].iter().any(|reserved| reserved.eq_ignore_ascii_case(name)) { continue; }
-                let next = DefinedName { name: name.to_owned(), reference: reference.trim_start_matches('=').to_owned(), scope,
+                // Calendar helper definitions already have a source fingerprint.
+                let projected = if metadata.contains_key("formulaCalendarHelper") {
+                    None
+                } else {
+                    super::formula_calendar::future::native_formula(reference)?
+                };
+                let reference = projected.as_deref().unwrap_or(reference).trim_start_matches('=');
+                let next = DefinedName { name: name.to_owned(), reference: reference.to_owned(), scope,
                     hidden: map.get("hidden").and_then(Value::as_bool).unwrap_or(false),
                     comment: map.get("comment").and_then(Value::as_str).map(str::to_owned) };
                 let key = (scope, name.to_lowercase());
@@ -117,7 +124,10 @@ pub(super) fn write(workbook: &WorkbookInput, safe_names: &[String]) -> Result<S
         output.push_str(&format!("<definedName name=\"{}\"", esc(&item.name)));
         if let Some(index) = item.scope { output.push_str(&format!(" localSheetId=\"{index}\"")); }
         if item.hidden { output.push_str(" hidden=\"1\""); }
-        if let Some(comment) = item.comment { output.push_str(&format!(" comment=\"{}\"", esc(&comment))); }
+        if let Some(comment) = item.comment {
+            let escaped = esc(&comment).replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;");
+            output.push_str(&format!(" comment=\"{escaped}\""));
+        }
         output.push_str(&format!(">{}</definedName>", esc(&item.reference)));
     }
     output.push_str("</definedNames>");
@@ -145,6 +155,17 @@ mod tests {
             {"name":"Local", "formulaOrRefString":"=Source!A1", "localSheetId":"s", "hidden":true, "comment":"A & B"}]}})).unwrap();
         assert!(xml.contains("name=\"Global\">2</definedName>"));
         assert!(xml.contains("name=\"Local\" localSheetId=\"0\" hidden=\"1\" comment=\"A &amp; B\""));
+    }
+    #[test]
+    fn name_formulas_share_cell_bindings_and_preserve_literals() {
+        let book = serde_json::json!({"sheets":[{"id":"s","name":"Source"}], "metadata":{"definedNames":[
+            {"name":"Expand", "formulaOrRefString":"=LAMBDA(item,item+A1#)", "comment":"A\nB"},
+            {"name":"AlreadyNative", "refersTo":"=_xlfn.LAMBDA(_xlpm.item,_xlpm.item+1)", "sheetId":"s"},
+            {"name":"Literal", "refersTo":"=\"LET(item,2,item)\""}]}});
+        let xml = project(book).unwrap();
+        assert!(xml.contains("comment=\"A&#10;B\">_xlfn.LAMBDA(_xlpm.item,_xlpm.item+_xlfn.ANCHORARRAY(A1))<"));
+        assert!(xml.contains("localSheetId=\"0\">_xlfn.LAMBDA(_xlpm.item,_xlpm.item+1)<"));
+        assert!(xml.contains("&quot;LET(item,2,item)&quot;"));
     }
     #[test]
     fn missing_local_scope_is_rejected_instead_of_becoming_global() {

@@ -61,7 +61,16 @@ fn serial(item: &Element, date1904: bool) -> Option<f64> {
     }
 }
 
-fn selected(cache: &Value, item: &Element, date1904: bool) -> bool {
+fn bool_member(item: &Element) -> Option<bool> {
+    if item.name != "b" { return None; }
+    match item.attrs.get("v")?.as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn selected(cache: &Value, item: &Element, date1904: bool) -> bool {
     let selection = &cache["recordSelection"];
     let mode = selection["mode"].as_str().unwrap_or("all");
     if mode == "all" {
@@ -70,19 +79,15 @@ fn selected(cache: &Value, item: &Element, date1904: bool) -> bool {
     let found = selection["values"].as_array().is_some_and(|values| {
         values.iter().any(|value| match value["type"].as_str() {
             Some("blank") => item.name == "m",
-            Some("date") => serial(item, date1904) == value["value"].as_f64(),
+            Some("date") => item.name == "d" && value["value"].as_f64().is_some_and(|date| {
+                serial(item, date1904) == Some(date)
+            }),
             Some("number") => {
                 item.name == "n"
                     && item.attrs.get("v").and_then(|v| v.parse::<f64>().ok())
                         == value["value"].as_f64()
             }
-            Some("boolean") => {
-                item.name == "b"
-                    && item
-                        .attrs
-                        .get("v")
-                        .is_some_and(|v| (v == "1") == value["value"].as_bool().unwrap_or(false))
-            }
+            Some("boolean") => value["value"].as_bool().is_some_and(|flag| bool_member(item) == Some(flag)),
             Some(kind) => {
                 item.name == if kind == "error" { "e" } else { "s" }
                     && item.attrs.get("v").map(String::as_str) == value["value"].as_str()
@@ -94,9 +99,7 @@ fn selected(cache: &Value, item: &Element, date1904: bool) -> bool {
                     item.name == "n"
                         && item.attrs.get("v").and_then(|v| v.parse::<f64>().ok()) == value.as_f64()
                 }
-                Value::Bool(value) => {
-                    item.name == "b" && item.attrs.get("v").is_some_and(|v| (v == "1") == *value)
-                }
+                Value::Bool(value) => bool_member(item) == Some(*value),
                 _ => false,
             },
         })
@@ -112,6 +115,15 @@ fn options(value: &Value, node: &mut Element) {
     }
     if let Some(value) = value["options"]["customListSort"].as_bool() {
         node.set_attr("customListSort", u8::from(value).to_string());
+    }
+}
+
+// A flat cache has zero OLAP levels. The x15 extension itself carries
+// the flag. Omit it for false and for unauthored options.
+fn write_flat_filter(cache: &Value, root: &mut Element) {
+    if cache["options"]["hideItemsWithNoData"] == true {
+        extension(root, "{470722E0-AACD-4C17-9CDC-17EF765DBC7E}",
+            node(X15, "slicerCacheHideItemsWithNoData", &[("count", "0")]));
     }
 }
 
@@ -158,6 +170,7 @@ pub(super) fn write(
         );
         options(cache, &mut native);
         extension(root, "{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}", native);
+        write_flat_filter(cache, root);
         return Ok(());
     }
     let canonical = workbook
@@ -252,7 +265,7 @@ pub(super) fn write(
         .ok_or_else(|| invalid("native cache members are missing"))?;
     let timeline = cache["type"] == "timeline";
     if timeline {
-        timeline_state(cache, items, &native_id, workbook.date1904, root)?;
+        timeline_state(cache, items, &native_id, field_index, workbook.date1904, root)?;
     } else {
         let mut data = Element::new(X14, "data");
         let mut tabular = node(X14, "tabular", &[("pivotCacheId", &native_id)]);
@@ -282,6 +295,7 @@ pub(super) fn write(
         tabular.push(states);
         data.push(tabular);
         root.push(data);
+        write_flat_filter(cache, root);
     }
     update(package, &path, |root| {
         root.set_attr("refreshOnLoad", "0");
@@ -407,6 +421,9 @@ fn take_author_configuration(
 }
 
 fn date_filter(cache: &Value) -> Result<Option<(&str, f64, f64, bool, bool)>, ExportError> {
+    if cache.get("timelineDateRange").is_some() && cache.get("timelineDateCondition").is_some() {
+        return Err(invalid("timeline has both a range and a condition"));
+    }
     if let Some(range) = cache.get("timelineDateRange") {
         let start = range["startDate"]
             .as_f64()
@@ -417,11 +434,11 @@ fn date_filter(cache: &Value) -> Result<Option<(&str, f64, f64, bool, bool)>, Ex
             .ok_or_else(|| invalid("timeline end is invalid"))?;
         let whole = range["useWholeDay"]
             .as_bool()
-            .unwrap_or(start.fract() == 0.0 && end.fract() == 0.0);
+            .unwrap_or(false);
         return Ok(Some((
             "dateBetween",
-            start,
-            if whole { end - 1.0 } else { end },
+            if whole { start.floor() } else { start },
+            if whole { end.ceil() - 1.0 } else { end },
             whole,
             !whole,
         )));
@@ -444,13 +461,15 @@ fn date_filter(cache: &Value) -> Result<Option<(&str, f64, f64, bool, bool)>, Ex
             Some("olderThanOrEqual") => "dateOlderThanOrEqual",
             _ => return Err(invalid("unknown timeline date operator")),
         };
-        return Ok(Some((
-            kind,
-            first,
-            second,
-            condition["useWholeDay"].as_bool().unwrap_or(true),
-            false,
-        )));
+        let pair = matches!(kind, "dateBetween" | "dateNotBetween");
+        if pair && (!values.as_array().is_some_and(|items| items.len() == 2)
+            || values[1].as_f64().is_none() || second < first)
+            || !pair && !values.is_number()
+        {
+            return Err(invalid("invalid timeline condition operands"));
+        }
+        let whole = condition["useWholeDay"].as_bool().unwrap_or(false);
+        return Ok(Some((kind, first, second, whole, false)));
     }
     Ok(None)
 }
@@ -459,6 +478,7 @@ fn timeline_state(
     cache: &Value,
     items: &Element,
     cache_id: &str,
+    field: usize,
     date1904: bool,
     root: &mut Element,
 ) -> Result<(), ExportError> {
@@ -502,6 +522,15 @@ fn timeline_state(
         ));
     }
     root.push(state);
+    if let Some((kind, start, end, whole, exclusive)) = rule {
+        // Retain the exact comparison alongside calendar selection. In particular
+        // dateBetween alone does not distinguish '< end' from '<= end'.
+        let mut filter = node(X15, "pivotFilter", &[
+            ("fld", &field.to_string()), ("useWholeDay", if whole { "1" } else { "0" }),
+        ]);
+        filter.push(date_auto_filter(kind, start, end, exclusive));
+        root.push(filter);
+    }
     Ok(())
 }
 
@@ -528,6 +557,22 @@ fn append_date_filter(
             ("name", name),
         ],
     );
+    filter.push(date_auto_filter(kind, start, end, exclusive));
+    extension(
+        &mut filter,
+        "{0605FD5F-26C8-4aeb-8148-2DB25E43C511}",
+        node(
+            X15,
+            "pivotFilter",
+            &[("useWholeDay", if whole { "1" } else { "0" })],
+        ),
+    );
+    filters.push(filter);
+    filters.set_attr("count", filters.children.len().to_string());
+    Ok(())
+}
+
+fn date_auto_filter(kind: &str, start: f64, end: f64, exclusive: bool) -> Element {
     let mut auto = node(MAIN, "autoFilter", &[("ref", "A1")]);
     let mut column = node(MAIN, "filterColumn", &[("colId", "0")]);
     let between = kind == "dateBetween" || kind == "dateNotBetween";
@@ -570,17 +615,5 @@ fn append_date_filter(
     }
     column.push(custom);
     auto.push(column);
-    filter.push(auto);
-    extension(
-        &mut filter,
-        "{0605FD5F-26C8-4aeb-8148-2DB25E43C511}",
-        node(
-            X15,
-            "pivotFilter",
-            &[("useWholeDay", if whole { "1" } else { "0" })],
-        ),
-    );
-    filters.push(filter);
-    filters.set_attr("count", filters.children.len().to_string());
-    Ok(())
+    auto
 }

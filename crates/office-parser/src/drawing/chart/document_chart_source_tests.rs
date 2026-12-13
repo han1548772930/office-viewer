@@ -145,7 +145,7 @@ fn missing_group_mapping_cannot_borrow_the_only_other_graphic() {
     let empty_zip = [0x50_u8, 0x4b, 5, 6].into_iter().chain([0; 18]).collect::<Vec<_>>();
     let mut archive = ZipArchive::new(Cursor::new(empty_zip.as_slice())).unwrap();
     let mut author = json!({"id":"missing","metadata":{"officeDocumentChartSource":{
-        "embeddedWorkbookPartName":"old.xlsx","version":1
+        "embeddedWorkbookPartName":"old.xlsx","embeddedWorkbookRelationshipId":"oldId","version":1
     }}});
     let mut warnings = Vec::new();
     restore_saved_source(
@@ -155,6 +155,7 @@ fn missing_group_mapping_cannot_borrow_the_only_other_graphic() {
     assert!(warnings[0].contains("group chart mapping"));
     let source = &author["metadata"]["officeDocumentChartSource"];
     assert!(source.get("embeddedWorkbookPartName").is_none());
+    assert!(source.get("embeddedWorkbookRelationshipId").is_none());
     assert_eq!(source["version"], 1);
 }
 
@@ -276,4 +277,30 @@ fn competing_strict_and_transitional_ids_are_ambiguous_even_with_a_valid_first_i
         r#"<c:chartSpace xmlns:c="{}" xmlns:r="{}" xmlns:s="{}"><c:externalData r:id="actual" s:id="other"/></c:chartSpace>"#,
         chart_xml::CHART_NS, shapes::REL_NS, native_package::STRICT_REL_NS)).unwrap();
     assert!(embedded_workbook(&packet, &packet.parts[1], &chart).is_err());
+}
+
+#[test]
+fn unavailable_group_binding_keeps_a_replayable_package_until_the_next_native_reopen() {
+    let mut chart = save_reopen_chart(json!({
+        "id":"word-chart", "type":"bar", "title":"Saved", "revision":0,
+        "data":{"fields":["Region","Amount"],"records":[["East",127],["West",230]]},
+        "categoryField":0, "valueFields":[1], "options":{}, "legend":{"visible":true,"position":"bottom"},
+        "geometry":{"width":300,"height":180,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},
+        "placement":{"anchor":{"paragraphId":"body","runId":"chart-run"},"wrappingStyle":"inline"}
+    }));
+    let before = selected_sheet(&chart);
+    let empty = [0x50_u8, 0x4b, 5, 6].into_iter().chain([0; 18]).collect::<Vec<_>>();
+    let mut archive = ZipArchive::new(Cursor::new(empty.as_slice())).unwrap();
+    let mut warnings = Vec::new();
+    restore_saved_source(&mut archive, "word/document.xml", &xml::parse("<drawing/>").unwrap(),
+        SavedChartOwner::GroupMember(None), &mut chart, None, &mut warnings);
+    assert_eq!(warnings.len(), 1);
+    let source = &chart["metadata"]["officeDocumentChartSource"];
+    assert!(source.get("embeddedWorkbookPartName").is_none());
+    assert!(source.get("embeddedWorkbookRelationshipId").is_none());
+    chart["title"] = json!("After mapping loss");
+    let restored = save_reopen_chart(chart);
+    assert_eq!(restored["title"], "After mapping loss");
+    assert_eq!(selected_sheet(&restored), before);
+    assert!(restored["metadata"]["officeDocumentChartSource"]["embeddedWorkbookRelationshipId"].is_string());
 }

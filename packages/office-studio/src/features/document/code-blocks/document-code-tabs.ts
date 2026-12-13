@@ -25,6 +25,8 @@ export interface DocumentCodeTabGrid {
   /** Native stops are measured from this logical leading edge. */
   direction?: 'ltr' | 'rtl'
   nativeStops?: readonly DocumentCodeNativeTabStop[]
+  /** Public paragraph stops indexed by tab ordinal on each physical line. */
+  fixedTabStops?: true
   barsPx?: readonly number[]
   decimal?: DocumentCodeDecimalFormat
   /** Each physical cell line can align to one decimal stop without a source tab character. */

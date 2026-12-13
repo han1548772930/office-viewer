@@ -463,6 +463,7 @@ fn marker_only(paragraph: &Element) -> bool {
         "instrText",
         "br",
         "tab",
+        "ptab",
         "drawing",
         "pict",
         "object",

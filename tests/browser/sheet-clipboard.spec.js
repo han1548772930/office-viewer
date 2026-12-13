@@ -561,3 +561,12 @@ test('a handled paste shortcut stays handled and shadow focus is not stolen duri
   await expect(popup).toBeHidden(); await expect(page.locator('#paste-external-shadow')).toBeFocused()
   assert.equal((await history()).undo, 1)
 })
+
+test('native Excel HTML inserts an implicit column group for direct col children', async () => {
+  const widths = await page.evaluate(async () => {
+    const { parseSheetClipboardHtml } = await import('/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-content.ts')
+    return parseSheetClipboardHtml('<style>.wide{width:90pt}</style><table><col span="2" style="width:30pt"><col class="wide">'
+      + '<tr><td>A</td><td>B</td><td>C</td></tr></table>').columnWidths
+  })
+  assert.deepEqual(widths, [40, 40, 120])
+})

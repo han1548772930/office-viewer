@@ -1,13 +1,35 @@
 <script setup lang="ts">
-import { Alert, Descriptions, DescriptionsItem, Empty, Modal, Spin, Tag } from 'antdv-next'
+import { Alert, Button, Descriptions, DescriptionsItem, Empty, Modal, Spin, Tag } from 'antdv-next'
 import { ref, shallowRef, watch } from 'vue'
+import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfNativeSignatureReport } from '../../features/pdf/pdf-native-client.ts'
 
-const props = defineProps<{ request?: Readonly<{ pdf: FPdf; revision: number }> }>()
-const emit = defineEmits<{ close: []; closed: [] }>()
+type CertificateRequest = Readonly<{ pdf: FPdf; revision: number; studio: OfficeStudio; userId: string; canSign: boolean }>
+const props = defineProps<{ request?: CertificateRequest }>()
+const emit = defineEmits<{ close: []; closed: []; signed: [file: File, request: CertificateRequest] }>()
 const reports = shallowRef<readonly PdfNativeSignatureReport[]>([])
+const inspected = ref(false)
 const busy = ref(false)
+const signing = ref(false)
+let pending: AbortController | undefined
+async function signCopy(): Promise<void> {
+  const request = props.request
+  if (!request?.canSign || !inspected.value || busy.value || signing.value || reports.value.length || !request.pdf.canSignCopy()
+    || request.pdf.getRevision() !== request.revision || request.studio.currentUserId !== request.userId) return
+  const controller = new AbortController()
+  pending = controller
+  signing.value = true
+  error.value = ''
+  try {
+    const file = await request.pdf.signCopy({ signal: controller.signal })
+    if (props.request === request && !controller.signal.aborted) emit('signed', file, request)
+  } catch (reason) {
+    if (!controller.signal.aborted) error.value = reason instanceof Error ? reason.message : 'PDF 签署失败。'
+  } finally {
+    if (pending === controller) { pending = undefined; signing.value = false }
+  }
+}
 const error = ref('')
 const statuses = {
   valid: { title: '签名字节与公钥校验通过', color: 'green' },
@@ -18,14 +40,20 @@ const statuses = {
 const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查吊销与可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
 
 watch(() => props.request, (request, _previous, cleanup) => {
+  inspected.value = false
   reports.value = []
   error.value = ''
   busy.value = !!request
   if (!request) return
   const controller = new AbortController()
-  cleanup(() => controller.abort())
+  cleanup(() => {
+    controller.abort()
+    pending?.abort()
+    pending = undefined
+    signing.value = false
+  })
   void request.pdf.getDigitalSignaturesAsync({ signal: controller.signal }).then(values => {
-    if (!controller.signal.aborted && request.pdf.getRevision() === request.revision) reports.value = values
+    if (!controller.signal.aborted && request.pdf.getRevision() === request.revision) { reports.value = values; inspected.value = true }
   }).catch(reason => {
     if (!controller.signal.aborted) error.value = reason instanceof Error ? reason.message : 'PDF 签名检查失败。'
   }).finally(() => { if (!controller.signal.aborted) busy.value = false })
@@ -39,6 +67,10 @@ watch(() => props.request, (request, _previous, cleanup) => {
       <Spin v-if="busy" tip="正在检查原始文件中的签名" />
       <Alert v-else-if="error" :title="error" type="error" show-icon />
       <Empty v-else-if="!reports.length" description="原始文件没有证书签名" />
+      <template v-if="request?.canSign && inspected && !busy && !reports.length">
+        <Alert type="info" show-icon title="签署服务将收到副本的待签署内容。签署后下载新文件，当前文档保持不变。" />
+        <Button type="primary" :loading="signing" @click="signCopy">用证书签署并下载副本</Button>
+      </template>
       <Descriptions v-for="item in reports" :key="item.id" :title="item.fieldName || 'PDF 签名'" :column="1" size="small" bordered>
         <DescriptionsItem label="校验结果"><Tag :color="statuses[item.status].color">{{ statuses[item.status].title }}</Tag></DescriptionsItem>
         <DescriptionsItem label="信任状态">{{ trust[item.trust] }}</DescriptionsItem>

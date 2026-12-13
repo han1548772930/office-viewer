@@ -43,7 +43,8 @@ export interface DocumentTocTabExportOptions extends DocumentTextWorkerFactories
   hostDocument?: Document
 }
 export class DocumentTocTabExportError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentTocTabExportError' }
+  readonly code: string
+  constructor(code: string, message: string) { super(message); this.code = code; this.name = 'DocumentTocTabExportError' }
 }
 
 function check(options: DocumentTocTabExportOptions): void {

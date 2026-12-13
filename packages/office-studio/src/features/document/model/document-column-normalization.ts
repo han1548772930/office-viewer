@@ -149,7 +149,8 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
   }
   // Keep ties stable for equal-range nesting and run precedence.
   body.textRuns?.sort((left, right) => left.st - right.st)
-  body.sectionBreaks?.sort((left, right) => left.startIndex - right.startIndex)
+  body.sectionBreaks?.sort((left, right) => typeof left.startIndex === 'number' && typeof right.startIndex === 'number'
+    ? left.startIndex - right.startIndex : 0)
   for (const name of ['customDecorations', 'docxRawBlocks', 'docxExportExcludedRanges'] as const) {
     const entries = body[name]
     if (!Array.isArray(entries)) continue

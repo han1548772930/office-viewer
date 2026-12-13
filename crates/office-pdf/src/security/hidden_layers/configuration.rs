@@ -95,6 +95,10 @@ impl Projection<'_> {
         let document = self.document;
         self.reserve(rules.len())?;
         let mut output = Vec::new();
+        // §8.11.4.4: repeated applications for one event are conjunctive. An
+        // unconditional OFF dominates a variable recommendation in that event,
+        // but never a recommendation for another event (e.g. Print vs View).
+        let mut recommendations = BTreeMap::new();
         for rule in rules {
             let rule = document.dereference(rule)?.1.as_dict()?;
             let event = rule.get_deref(b"Event", document)?.as_name()?;
@@ -124,20 +128,31 @@ impl Projection<'_> {
             let kept = self.members(groups, &mut BTreeSet::new())?;
             // Language matching is relative to all OCGs in this application.
             // Removing even an OFF entry may change exact/partial matches.
-            if groups.len() != kept.len() && keys.iter().any(|(name, _)| *name == b"Language") {
+            if !kept.is_empty() && groups.len() != kept.len()
+                && keys.iter().any(|(name, _)| *name == b"Language")
+            {
                 return Err(PdfError::Invalid("Cannot change PDF language matching population"));
             }
             for group in groups {
                 let id = group.as_reference()?;
-                if !self.visible(id)? && keys.iter().any(|(_, state)| state.is_empty()) {
-                    return Err(PdfError::Invalid("Dynamic PDF usage references a hidden layer"));
-                }
+                let hidden = !self.visible(id)?;
+                let dynamic = keys.iter().any(|(_, state)| state.is_empty());
                 let layer = document.get_dictionary(id)?;
-                if !layer.has(b"Usage") { continue; }
+                if !layer.has(b"Usage") {
+                    if hidden && dynamic {
+                        return Err(PdfError::Invalid("Missing dynamic PDF layer usage"));
+                    }
+                    continue;
+                }
                 let usage = layer.get_deref(b"Usage", document)?.as_dict()?;
                 let mut recommendation = None;
                 for &(name, state_key) in &keys {
-                    if !usage.has(name) { continue; }
+                    if !usage.has(name) {
+                        if hidden && state_key.is_empty() {
+                            return Err(PdfError::Invalid("Missing contextual PDF usage category"));
+                        }
+                        continue;
+                    }
                     let entry = usage.get_deref(name, document)?.as_dict()?;
                     if state_key.is_empty() {
                         self.validate_context(name, entry)?;
@@ -155,9 +170,10 @@ impl Projection<'_> {
                     };
                     recommendation = Some(recommendation.unwrap_or(true) && on);
                 }
-                if recommendation == Some(true) {
-                    if !self.visible(id)? { return Err(PdfError::Invalid("PDF usage requires a hidden layer")); }
-                    potentially_on.insert(id);
+                if let Some(on) = recommendation {
+                    self.reserve(1)?;
+                    let possible = recommendations.entry((id, event)).or_insert(true);
+                    *possible &= on;
                 }
             }
             if !kept.is_empty() {
@@ -167,6 +183,13 @@ impl Projection<'_> {
                 projected.set("OCGs", kept);
                 output.push(Object::Dictionary(projected));
             }
+        }
+        for ((id, _), on) in recommendations {
+            if !on { continue; }
+            if !self.visible(id)? {
+                return Err(PdfError::Invalid("PDF usage requires a hidden layer"));
+            }
+            potentially_on.insert(id);
         }
         Ok(output)
     }

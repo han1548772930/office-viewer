@@ -1,6 +1,7 @@
 //! Prepare an unsigned copy for a detached CMS signer (ISO 32000-1, 12.8).
 //! Only the hex string between the two signed byte ranges may change afterwards.
 
+use lopdf::xref::XrefEntry;
 use lopdf::{Dictionary, Document, Object, StringFormat, dictionary};
 
 use crate::document::page_tree::{self, PdfError};
@@ -68,11 +69,35 @@ fn find(bytes: &[u8], pattern: &[u8]) -> Result<usize, PdfError> {
     bytes.windows(pattern.len()).position(|w| w == pattern).ok_or(BAD_LAYOUT)
 }
 
-fn patch(bytes: &mut [u8], id: u32) -> Result<usize, PdfError> {
-    // New objects have the highest numbers. Locate the last complete definition,
-    // never a marker embedded in an earlier input stream or text string.
-    let header = format!("\n{id} 0 obj");
-    let pos = bytes.windows(header.len()).rposition(|w| w == header.as_bytes()).ok_or(BAD_LAYOUT)?;
+/// The signature location is an xref offset, never an occurrence of an object
+/// header in a stream or trailer. Check the actual serialized field binding.
+fn reservation_offset(bytes: &[u8], id: u32, working: usize) -> Result<usize, PdfError> {
+    let doc = page_tree::load_pdf(bytes, working)?;
+    if doc.xref_recovery.is_some() {
+        return Err(BAD_LAYOUT);
+    }
+    let Some(XrefEntry::Normal { offset, generation: 0 }) = doc.reference_table.entries.get(&id)
+    else {
+        return Err(BAD_LAYOUT);
+    };
+    let form = doc.catalog()?.get_deref(b"AcroForm", &doc)?.as_dict()?;
+    let widget = form.get_deref(b"Fields", &doc)?.as_array()?.last().ok_or(BAD_LAYOUT)?;
+    let field = doc.dereference(widget)?.1.as_dict()?;
+    if field.get(b"V")?.as_reference()? != (id, 0)
+        || field.get(b"FT")?.as_name()? != b"Sig"
+        || lopdf::decode_text_string(field.get(b"T")?)? != FIELD
+    {
+        return Err(BAD_LAYOUT);
+    }
+    let position = *offset as usize;
+    let header = format!("{id} 0 obj\n");
+    if !bytes.get(position..).is_some_and(|body| body.starts_with(header.as_bytes())) {
+        return Err(BAD_LAYOUT);
+    }
+    Ok(position)
+}
+
+fn patch(bytes: &mut [u8], pos: usize) -> Result<usize, PdfError> {
     let prefix = &bytes[pos..bytes.len().min(pos + 512)];
     let start = find(prefix, b"/ByteRange")?;
     let marker = b"9999999999 9999999999 9999999999";
@@ -100,10 +125,14 @@ pub(crate) fn prepare(
     if CAPACITY * 3 > working || CAPACITY * 2 >= limit {
         return Err(PdfError::Limit);
     }
-    let mut document = page_tree::load_pdf(input, working - CAPACITY * 3)?;
+    let available = working.checked_sub(input.len()).ok_or(PdfError::Limit)?;
+    let parse_budget = available.checked_sub(CAPACITY * 3).ok_or(PdfError::Limit)?;
+    let mut document = page_tree::load_pdf(input, parse_budget)?;
     let id = install(&mut document)?;
-    let mut bytes = page_tree::serialize(&mut document, limit)?;
-    let start = patch(&mut bytes, id)?;
+    let mut bytes = page_tree::serialize(&mut document, limit.min(available / 7))?;
+    drop(document);
+    let offset = reservation_offset(&bytes, id, available - bytes.len())?;
+    let start = patch(&mut bytes, offset)?;
     Ok((bytes, start))
 }
 
@@ -116,6 +145,21 @@ mod tests {
         "../../../../tests/fixtures/pdf-native-import-editing/native-import.pdf"
     );
     const MEMORY: usize = 64 * 1024 * 1024;
+
+    #[test]
+    fn signature_offset_follows_xref_even_with_a_later_matching_header() {
+        let mut doc = page_tree::load_pdf(SOURCE, MEMORY).unwrap();
+        let id = super::install(&mut doc).unwrap();
+        let marker = format!("\n{id} 0 obj\n<< /ByteRange [0 9999999999 9999999999 9999999999] >>");
+        let decoy = lopdf::Stream::new(lopdf::Dictionary::new(), marker.as_bytes().to_vec());
+        doc.add_object(decoy);
+        let mut bytes = page_tree::serialize(&mut doc, MEMORY).unwrap();
+        let offset = super::reservation_offset(&bytes, id, MEMORY).unwrap();
+        let start = super::patch(&mut bytes, offset).unwrap();
+        let suffix = &bytes[start + CAPACITY * 2 + 2..];
+        assert!(suffix.windows(marker.len()).any(|value| value == marker.as_bytes()));
+        assert!(super::reservation_offset(&bytes, id + 1, MEMORY).is_err());
+    }
 
     #[test]
     fn reservation_is_bound_to_the_field_and_excludes_only_the_hex_token() {

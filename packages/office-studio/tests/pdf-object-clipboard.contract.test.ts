@@ -23,7 +23,8 @@ test('both pending object clipboard representations reject when the source is no
   let current = true
   let accepted: Record<string, Promise<Blob>> | undefined
   vi.stubGlobal('ClipboardItem', class {
-    constructor(readonly bodies: Record<string, Promise<Blob>>) { accepted = bodies }
+    readonly bodies: Record<string, Promise<Blob>>
+    constructor(bodies: Record<string, Promise<Blob>>) { this.bodies = bodies; accepted = bodies }
   })
   try {
     const clipboard = { write: async () => { await Promise.all(Object.values(accepted!)) } } as unknown as Clipboard

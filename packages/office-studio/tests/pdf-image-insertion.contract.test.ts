@@ -140,11 +140,11 @@ test('the stable image command supports the configured default frame', async con
   expect(f.pdf.getContentObjects(f.pageId)[0]!.bounds).toEqual(pdfDefaultImageInsertionBounds(geometry, { width: 800, height: 400 }, .3))
 })
 
-test.each([
+test.for([
   ['avif', new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0, 97, 118, 105, 102, 109, 105, 102, 49])],
   ['bmp', new Uint8Array([66, 77])], ['gif', new Uint8Array([71, 73, 70, 56, 57, 97])],
   ['webp', new Uint8Array([82, 73, 70, 70, 20, 0, 0, 0, 87, 69, 66, 80])],
-] as const)('the Facade retains original %s media and delegates decoding to the same Worker', async (format, bytes, context) => {
+] as const)('the Facade retains original %s media and delegates decoding to the same Worker', async ([format, bytes], context) => {
   const f = fixture(context.onTestFinished), file = new Blob([bytes], { type: 'application/octet-stream' })
   const operation = f.pdf.addImage(f.pageId, file), entry = await f.next()
   expect(entry.request).toMatchObject({ type: 'inspectImage', format })
@@ -169,7 +169,7 @@ test('a cancelled Before leaves the image and resource history empty and can be 
   expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
 })
 
-test.each(['page', 'file', 'bounds', 'options'] as const)('Before cannot rewrite the original image %s', async (change, context) => {
+test.for(['page', 'file', 'bounds', 'options'] as const)('Before cannot rewrite the original image %s', async (change, context) => {
   const f = fixture(context.onTestFinished), bounds = [.1, .2, .5, .6], options: PdfImageInsertOptions = { maxPageRatio: .5 }
   const before = f.studio.events.addEvent('BeforeCommandExecute', event => {
     if (event.id !== PDF_COMMANDS.addImage) return
@@ -186,7 +186,7 @@ test.each(['page', 'file', 'bounds', 'options'] as const)('Before cannot rewrite
   expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
 })
 
-test.each(['cancel', 'revision', 'close', 'permission', 'user', 'lock', 'options'] as const)('a pending image rechecks %s before publishing', async (change, context) => {
+test.for(['cancel', 'revision', 'close', 'permission', 'user', 'lock', 'options'] as const)('a pending image rechecks %s before publishing', async (change, context) => {
   const f = fixture(context.onTestFinished), initial = f.pdf.getRevision(), controller = new AbortController()
   const options: PdfImageInsertOptions = { signal: controller.signal, maxPageRatio: .5 }
   const operation = f.pdf.addImage(f.pageId, png(), undefined, options), rejected = expect(operation).rejects.toThrow()

@@ -140,7 +140,7 @@ test('ordinary native inspection exposes text and real-image targets without aut
   expect(h.workers[0]!.onmessage).toBeNull()
 })
 
-test.each([0, 1])('native text edit uses the shared stable command and exactly one history: page %i', async (index, context) => {
+test.for([0, 1])('native text edit uses the shared stable command and exactly one history: page %i', async (index, context) => {
   const { studio, pdf, file } = await setup(context.onTestFinished), page = pdf.getPageByIndex(index)!
   const before = page.getContentObjects(), revision = pdf.getRevision(), target = before.find(object => object.text === `Native Tj page ${index + 1}`)!
   const commands: string[] = []
@@ -160,7 +160,7 @@ test.each([0, 1])('native text edit uses the shared stable command and exactly o
   expect(page.getContentObjects().find(object => object.id === target.id)?.text).toBe('Edited native text')
 })
 
-test.each([0, 1])('a no-op patch on an imported target does not materialize content or history: page %i', async (index, context) => {
+test.for([0, 1])('a no-op patch on an imported target does not materialize content or history: page %i', async (index, context) => {
   const { pdf, h, file } = await setup(context.onTestFinished), page = pdf.getPageByIndex(index)!
   const before = pdf.getPages(), objects = page.getContentObjects(), target = objects.find(object => object.text === `Native TJ page ${index + 1}`)!
   expect(page.updateContentObject(target.id, { text: target.text })).toBe(false)
@@ -171,7 +171,7 @@ test.each([0, 1])('a no-op patch on an imported target does not materialize cont
   expect(h.workers).toHaveLength(1)
 })
 
-test.each([0, 1])('repeated Form targets remain distinct through model edit, undo and redo: page %i', async (index, context) => {
+test.for([0, 1])('repeated Form targets remain distinct through model edit, undo and redo: page %i', async (index, context) => {
   const { pdf } = await setup(context.onTestFinished), page = pdf.getPageByIndex(index)!, before = page.getContentObjects()
   const forms = before.filter(object => object.text === 'Shared form text')
   expect(forms).toHaveLength(2)
@@ -189,7 +189,7 @@ test.each([0, 1])('repeated Form targets remain distinct through model edit, und
   expect(page.getContentObjects().filter(object => object.text === 'Shared form text')).toHaveLength(1)
 })
 
-test.each(['provider', 'file', 'signature'] as const)('%s denial preserves imported native objects, source and history', async (reason, context) => {
+test.for(['provider', 'file', 'signature'] as const)('%s denial preserves imported native objects, source and history', async (reason, context) => {
   const information: Partial<PdfInspection['information']> = reason === 'signature' ? { signed: true } : reason === 'file' ? {
     permissions: { owner: false, modify: false, assemble: true, annotate: true, fill: true, copy: true, print: true, highQualityPrint: true },
   } : {}
@@ -222,7 +222,7 @@ test('Before veto of a native-target edit does not author a layer or history', a
   expect([pdf.getRevision(), pdf.canUndo(), pdf.canRedo()]).toEqual([0, false, false])
 })
 
-test.each(['duplicate-target', 'wrong-page', 'invalid-rotation'] as const)('malformed %s inspection rejects the unit without publishing partial native targets', async (reason, context) => {
+test.for(['duplicate-target', 'wrong-page', 'invalid-rotation'] as const)('malformed %s inspection rejects the unit without publishing partial native targets', async (reason, context) => {
   const studio = new OfficeStudio({ currentUserId: 'native-import-author' }), units = pdfUnitsFor(studio), h = workerHarness()
   const spy = vi.spyOn(studio, 'createAuxiliaryWorker').mockImplementation(h.create)
   context.onTestFinished(() => { studio.dispose(); spy.mockRestore() })

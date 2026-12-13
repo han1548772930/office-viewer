@@ -897,9 +897,7 @@ impl PageReader<'_, '_> {
         let content = decode(stream, &mut self.remaining)?;
         let identities = operation_ids(stream, content.operations.len())?;
         for (operation, identity) in content.operations.iter().zip(identities) {
-            if depth == 0 {
-                self.paint.observe(operation, state.transform, self.box_);
-            }
+            self.paint.observe(operation, state.transform, self.box_);
             let current = identity.map(|identity| path.child(identity));
             let args = &operation.operands;
             let first = args.first().and_then(numeric);
@@ -1094,15 +1092,29 @@ impl PageReader<'_, '_> {
                                 child_dictionary(self.document, &child.dict, b"Resources")
                                     .unwrap_or(resources);
                             let mut child_state = state.clone();
-                            if let Some(transform) = child
+                            let form_matrix = child
                                 .dict
                                 .get_deref(b"Matrix", self.document)
                                 .ok()
                                 .and_then(|value| value.as_array().ok())
-                                .and_then(|values| matrix(values))
-                            {
+                                .and_then(|values| matrix(values));
+                            if let Some(transform) = form_matrix {
                                 child_state.transform = multiply(child_state.transform, transform);
                             }
+                            let bbox = if child.dict.has(b"OC") || child.dict.has(b"Group")
+                                || (child.dict.has(b"Matrix") && form_matrix.is_none())
+                            {
+                                None
+                            } else {
+                                child.dict.get_deref(b"BBox", self.document).ok()
+                                    .and_then(|object| object.as_array().ok())
+                                    .and_then(|values| {
+                                        let [l, b, r, t] = values.as_slice() else { return None };
+                                        Some([numeric(l)?, numeric(b)?, numeric(r)?, numeric(t)?])
+                                    })
+                            };
+                            let form = self.paint.form(child_state.transform, self.box_, bbox);
+                            let caller = std::mem::replace(&mut self.paint, form);
                             self.walk(
                                 child,
                                 &current,
@@ -1112,10 +1124,12 @@ impl PageReader<'_, '_> {
                                 &mut Vec::new(),
                                 depth + 1,
                             )?;
+                            let child_paint = std::mem::replace(&mut self.paint, caller);
+                            self.paint.merge_form(child_paint);
                             self.active_forms.remove(&id);
                         }
                         Some(b"Image") if state.editable => {
-                            if depth == 0 && !child.dict.has(b"Mask") && !child.dict.has(b"SMask")
+                            if !child.dict.has(b"Mask") && !child.dict.has(b"SMask")
                                 && !child.dict.has(b"ImageMask") && !child.dict.has(b"SMaskInData") && !child.dict.has(b"OC")
                             {
                                 self.paint.image(state.transform, self.box_);

@@ -10,7 +10,7 @@ import { officeServerPluginForUnit } from '../collaboration/office-server-plugin
 import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
 import { requestSheetPrintScreenshot } from '../../api/sheet-print-editors'
 import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
-import { officeOleEditablePart, officeOlePresentationTypes, type OfficeOlePresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
+import { officeOleEditablePart, officeOlePresentationTypes, type BrowserPresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
 import { assertOfficeOleAccess, commitOfficeOleEditable, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
 import type { OfficeOleTarget } from './office-ole-carriers'
@@ -41,7 +41,7 @@ const key = (target: OfficeOleTarget): string => JSON.stringify([target.unitId, 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
 const MAX_EMBEDDED_OFFICE_BYTES = 16 * 1024 * 1024 // Rust native drawing part and embedded child budgets.
 
-async function workbookPresentation(child: OfficeStudio, model: WorkbookModel, mimeType: OfficeOlePresentationType): Promise<OfficeOleFile | undefined> {
+async function workbookPresentation(child: OfficeStudio, model: WorkbookModel, mimeType: BrowserPresentationType): Promise<OfficeOleFile | undefined> {
   const sheet = model.sheets.find(item => item.id === model.activeSheetId)
   if (!model.id || !sheet) return
   const url = requestSheetPrintScreenshot(child, model.id, { sheetId: sheet.id, presentationType: mimeType, includeHeaders: false, range: {
@@ -51,7 +51,7 @@ async function workbookPresentation(child: OfficeStudio, model: WorkbookModel, m
   const prefix = `data:${mimeType};base64,`
   if (!url || !url.startsWith(prefix) || url.length > 4 * 1024 * 1024) return
   const dataBase64 = url.slice(prefix.length), bytes = Uint8Array.from(atob(dataBase64), value => value.charCodeAt(0))
-  return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'workbook-preview.jpg' : 'workbook-preview.png', mimeType, size: bytes.byteLength,
+  return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'workbook-preview.jpg' : mimeType === 'image/webp' ? 'workbook-preview.webp' : 'workbook-preview.png', mimeType, size: bytes.byteLength,
     sha256: await officeOleDigest(bytes), dataBase64 })
 }
 export function officeOleFor(studio: OfficeStudio): OfficeOleRuntime {
@@ -147,7 +147,6 @@ export class OfficeOleRuntime implements Disposable {
     finally { this.parsers.delete(parser); parser.dispose() }
   }
 
-  // ONLYOFFICE web-apps f79972a, DocumentHolderExt.js / Main.js.
   // The frame owns an editable Office model until it sends the saved data back to the host.
   editWorkbook(target: OfficeOleTarget): Promise<boolean> { return this.editEmbedded(target, 'workbook') }
   editDocument(target: OfficeOleTarget): Promise<boolean> { return this.editEmbedded(target, 'document') }
@@ -175,9 +174,9 @@ export class OfficeOleRuntime implements Disposable {
       })
       if (imported.kind !== kind || imported.model.id !== unitId)
         throw new OfficeOleError('OLE_PREVIEW_TYPE_MISMATCH', '附件解析结果的文档类型不一致。')
-      const { OfficeStudio: TemporaryStudio } = await import('../../api/office-studio')
+      const { createEmbeddedOfficeStudio } = await import('../../api/office-studio')
       owner.assertCurrent()
-      const temporary = new TemporaryStudio({ currentUserId: this.studio.currentUserId,
+      const temporary = createEmbeddedOfficeStudio(this.studio, {
         ...(imported.kind === 'workbook' ? { workbook: imported.model } : { document: imported.model }),
         region: this.studio.regionalSettings.region.value })
       try {
@@ -220,36 +219,55 @@ export class OfficeOleRuntime implements Disposable {
     try {
       if (kind === 'workbook') await child.waitForWorkbookFormulas(unitId, { signal })
       owner.assertCurrent()
+      const saved = child.editor.history.captureSavepoint(unitId)
+      const check = () => {
+        owner.assertCurrent()
+        const latest = child.editor.history.captureSavepoint(unitId)
+        if (latest.revision !== saved.revision || latest.generation !== saved.generation)
+          throw new OfficeOleError('OLE_SOURCE_CHANGED', '附件内容已变化，请重新保存。')
+      }
+      const isCurrent = () => { try { check(); return true } catch { return false } }
       const model = kind === 'workbook' ? child.getWorkbookModel(unitId) : child.getDocumentModel(unitId)
       if (!model) throw new OfficeOleError('OLE_PREVIEW_HOST_MISSING', '附件编辑器已关闭。')
       const current = this.source(target, 'edit')
       const previews: OfficeOleFile[] = []
+      const render = async (type: BrowserPresentationType) => {
+        if (model.kind === 'workbook') return workbookPresentation(child, model, type)
+        const { documentOlePngPresentation } = await import('./office-ole-document-preview')
+        check()
+        return documentOlePngPresentation(child, model, signal, isCurrent, type)
+      }
+      let png: Promise<OfficeOleFile | undefined> | undefined
       for (const mimeType of officeOlePresentationTypes(current.carrier)) {
-        owner.assertCurrent()
+        check()
         try {
-          let preview: OfficeOleFile | undefined
-          if (model.kind === 'workbook') preview = await workbookPresentation(child, model, mimeType)
-          else {
-            const { documentOlePngPresentation } = await import('./office-ole-document-preview')
-            preview = await documentOlePngPresentation(child, model, signal, () => this.isCurrent(owner), mimeType)
+          const convert = mimeType === 'image/bmp' || mimeType === 'image/gif'
+          let preview = await (convert || mimeType === 'image/png' ? png ??= render('image/png') : render(mimeType))
+          check()
+          if (preview && convert) {
+            const { convertOlePresentation } = await import('./office-ole-preview')
+            check()
+            preview = await convertOlePresentation(this.studio, target.unitId, saved.revision, preview, mimeType, signal)
+            check()
           }
           if (preview) previews.push(preview)
-        } catch { owner.assertCurrent() }
+        } catch { check() } // Optional encoding failures retain the original media part.
       }
-      owner.assertCurrent()
+      check()
       const snapshot = captureOfficeEmbedSnapshot(child, model).model
       const { file: original } = current, writer = this.studio.createWriterClient()
       let bytes: Uint8Array<ArrayBuffer>
       try {
         const result = await writer.exportModel(kind, snapshot, { format: kind === 'workbook' ? 'xlsx' : 'docx', signal, attachmentIo: this.io(target),
-          budget: { maxOutputBytes: MAX_EMBEDDED_OFFICE_BYTES }, isCurrent: () => this.isCurrent(owner) })
+          budget: { maxOutputBytes: MAX_EMBEDDED_OFFICE_BYTES }, isCurrent })
         bytes = result.bytes.buffer instanceof ArrayBuffer
           ? new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength) : new Uint8Array(result.bytes)
       } finally { writer.dispose() }
+      check()
       if (bytes.length > MAX_EMBEDDED_OFFICE_BYTES || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4)
         throw new OfficeOleError('OLE_INVALID_BYTES', '写出的附件格式或大小无效。')
       const sha256 = await officeOleDigest(bytes)
-      owner.assertCurrent()
+      check()
       if (sha256 === owner.attachmentId) { this.closePreview(); return false }
       const replacement = normalizeOfficeOleFile({ name: original.name, mimeType: original.mimeType, size: bytes.length,
         sha256, dataBase64: officeOleBase64(bytes) })
@@ -277,9 +295,9 @@ export class OfficeOleRuntime implements Disposable {
         owner.assertCurrent()
         if (imported.kind !== (officeOleOfficeType(source.file.mimeType) === 1 ? 'document' : 'workbook'))
           throw new OfficeOleError('OLE_PREVIEW_TYPE_MISMATCH', '附件解析结果的文档类型不一致。')
-        const { OfficeStudio: TemporaryStudio } = await import('../../api/office-studio')
+        const { createEmbeddedOfficeStudio } = await import('../../api/office-studio')
         owner.assertCurrent()
-        const temporary = new TemporaryStudio({ currentUserId: this.studio.currentUserId,
+        const temporary = createEmbeddedOfficeStudio(this.studio, {
           ...(imported.kind === 'workbook' ? { workbook: imported.model } : { document: imported.model }) })
         let context: OfficeStudio
         try { context = temporary.createWorkbenchContext(imported.model.id!, { readOnly: true }) }

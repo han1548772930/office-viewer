@@ -858,7 +858,7 @@ impl Walker<'_> {
         if word(node, "t") {
             return self.text(&node.text);
         }
-        if word(node, "tab") {
+        if word(node, "tab") || word(node, "ptab") {
             return self.text("\t");
         }
         if word(node, "cr")

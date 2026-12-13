@@ -302,6 +302,16 @@ impl Scan<'_> {
             {
                 self.complete = false;
             }
+            // Duke emits tokens for regular tabs only. The projection used by
+            // block extraction also owns one UTF-16 unit per valid Word ptab.
+            for tab in node.children.iter().filter(|child| word(child, "ptab")) {
+                if crate::parser::positioned_tab::declaration(tab).is_err() {
+                    self.complete = false;
+                    continue;
+                }
+                self.position.offset = self.position.offset.checked_add(1)
+                    .ok_or("DOCX_REVISION_BOUNDARY: positioned tab offset overflow")?;
+            }
             for token in tokens {
                 self.position.offset = self
                     .position

@@ -12,7 +12,7 @@ describe('PDF paragraph and list split records', () => {
     const exit = enterPdfTextRecord(outdent.records, 'listed', 0, 0)
     expect(exit.records[0]).toMatchObject({ id: 'listed', text: '', list: null })
     expect(exit.records[1]).toBe(records[1])
-    expect(records[0]!.list.level).toBe(1)
+    expect(records[0]!.list?.level).toBe(1)
   })
 
   test('Backspace outdents explicit lists before joining source text and retains null overrides', () => {

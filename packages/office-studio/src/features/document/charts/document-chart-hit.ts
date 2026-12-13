@@ -20,7 +20,8 @@ export class DocumentChartHitIndex {
   private readonly spanning: number[] = []
   private links = 0
   private targetBytes = 0
-  constructor(private readonly frame: RenderRect) {}
+  private readonly frame: RenderRect
+  constructor(frame: RenderRect) { this.frame = frame }
   add(shape: DocumentChartHitShape, content: Target['content']): void {
     if (!validFrame(this.frame) || !visible(shape)) return
     let inverse: DrawingAffineMatrix | undefined

@@ -41,7 +41,8 @@ import { bindSheetCellNoteEditor, changeSheetCellNote, executeSheetCellNoteEdit,
   type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
 import SheetThreadPanel from './spreadsheet/SheetThreadPanel.vue'
 import { sheetThreadPanelMark } from '../features/sheet-workbench/sheet-thread-panel.ts'
-import { bindSheetCellThreadEditor, SHEET_CELL_THREAD_COMMANDS } from '../api/sheet-cell-thread-commands'
+import { equivalentModelData } from '../platform/commands/model-equivalence'
+import { bindSheetCellThreadEditor, executeSheetCellThreadEdit, readSheetCellThreadForEditor, SHEET_CELL_THREAD_COMMANDS } from '../api/sheet-cell-thread-commands'
 import type { SheetCellNote } from '../domain/sheet-cell-notes'
 import { sheetCellCommentAt, sheetCellCommentsInRange, sheetThreadMessages, type SheetCellThread, type SheetCellThreadPerson } from '../domain/sheet-cell-threads'
 import { applySheetCellThreadChange, type SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
@@ -252,7 +253,8 @@ import { sheetClipboardCapabilities as evaluateSheetClipboardCapabilities } from
 import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
 import { SHEET_WATERMARK_COMMAND_IDS } from '../features/sheet-watermark/sheet-watermark-commands.ts'
 import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-instance.ts'
-import { SHEET_IMAGE_COMMAND_IDS } from '../features/sheet-images/sheet-image-commands.ts'
+import { isVisibleSheetGrid } from '../features/sheet-workbench/sheet-worksheet-visibility.ts'
+import { SHEET_IMAGE_COMMANDS, SHEET_IMAGE_COMMAND_IDS } from '../features/sheet-images/sheet-image-commands.ts'
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import type { SheetNumberFormatPreview } from '../rendering/spreadsheet/scene.ts'
 import { buildSheetFunctionFormula, SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../features/sheet-workbench/sheet-function-catalog'
@@ -330,7 +332,7 @@ import { absoluteSheetNameReference, applySheetDefinedName, listSheetDefinedName
   type SheetDefinedName, type SheetNameAction, type SheetNameAccess } from '../features/sheet-workbench/sheet-defined-names.ts'
 import { sheetNameDestinations, type SheetNameDestination } from '../features/sheet-workbench/sheet-name-destinations.ts'
 import { sheetLinkDestination, type SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
-import { SHEET_HYPERLINK_OPERATIONS, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
+import { SHEET_HYPERLINK_OPERATIONS, sheetPictureLinkAt, type SheetPictureLinkSelection, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 
@@ -624,6 +626,7 @@ const hyperlinkError = ref('')
 const hyperlinkLabels = computed(() => sheetHyperlinkLocales[officeLocale.value] ?? sheetHyperlinkLocales['en-US']!)
 const hyperlinkCell = shallowRef<(SheetHyperlinkRequest & { unitId: string; studio: OfficeStudio }) | null>(null)
 const hyperlinkSpan = ref<SheetHyperlinkSpan>()
+const hyperlinkPicture = shallowRef<SheetPictureLinkSelection>()
 const hyperlinkLinks = shallowRef<SheetRichTextHyperlink[]>([])
 const editingHyperlink = ref<string>()
 const workbenchRef = ref<HTMLElement | null>(null)
@@ -802,10 +805,11 @@ const cellNoteLocks = computed(() => {
     toggleVisibility: !!studio.getCommandDisabledReasons(SHEET_CELL_NOTE_COMMANDS.toggleVisibility, unitId).length,
   }
 })
-const cellThreadSession = shallowRef<{ studio?: OfficeStudio; target: SheetCellNoteTarget; thread?: SheetCellThread; key: string; anchors: string[] }>()
+type CellThreadSession = { id: number; studio?: OfficeStudio; book?: object; target: SheetCellNoteTarget; thread?: SheetCellThread; key: string; anchors: string[] }
+const cellThreadSession = shallowRef<CellThreadSession>()
 const cellThreadError = ref('')
 const cellThreadAccess = computed(() => selectedThreadAccess(selectedKey.value))
-let publishingCellThread = false
+let cellThreadEpoch = 0, publishingCellThread: CellThreadSession | undefined
 const cellThreadPeople = computed(() => {
   const session = cellThreadSession.value, sheet = activeSheet.value
   if (!session || !sheet || !selectedThreadAccess(session.key)?.editable) return []
@@ -1362,8 +1366,8 @@ function linkPickerModel() {
   return model
 }
 function singleRangeReadable(model: WorkbookModel | undefined, id: string, range?: GridRange): boolean {
-  const studio = props.studio, sheet = model?.sheets.find(sheet => sheet.id === id && sheet.visible !== false && !sheet.chartSheet)
-  if (!model || !studio || !sheet || !canViewWorksheetProtection(sheet, userId.value)) return false
+  const studio = props.studio, sheet = model?.sheets.find(sheet => sheet.id === id && isVisibleSheetGrid(sheet))
+  if (!model?.id || !studio || !sheet || !canViewWorksheetProtection(sheet, userId.value)) return false
   try {
     studio.assertCanViewWorksheet(model.id, id)
     if (range) studio.assertCanViewRange(model.id, id, expandSheetMergedCommandRange(sheet, range))
@@ -3207,7 +3211,7 @@ const ribbonTranslator = computed(() => createRibbonTranslator(officeLocale.valu
 const freezeBoundary = computed(() => {
   const primary = parseAddress(selectedKey.value), last = selectedRanges.value.at(-1)
   return { row: Math.max(1, primary?.row ?? last?.startRow ?? 0),
-    column: columnName(Math.max(0, (primary?.column ?? last?.startCol ?? 0) - 1)) }
+    column: columnName(Math.max(0, (primary?.column ?? last?.startColumn ?? 0) - 1)) }
 })
 const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => selecting.value && previous ? previous : createSheetRibbon({
   workbookReviewAvailable: hasWorkbookReview(workbook.value),
@@ -3658,6 +3662,7 @@ function openHyperlinkDialog(): void {
   hyperlinkShowLabel.value = !text
   const links = sheetRichTextHyperlinks(cell?.richText, text)
   hyperlinkLinks.value = links
+  hyperlinkPicture.value = undefined
   hyperlinkSpan.value = undefined
   editingHyperlink.value = cell?.hyperlink ?? undefined
   hyperlinkTarget.value = editingHyperlink.value ?? ''
@@ -3712,15 +3717,16 @@ function deleteSelectedHyperlink(): void {
 function openSelectedHyperlink(): void {
   const target = hyperlinkCell.value
   if (!target || !hyperlinkDialogCurrent(target)) return
-  void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.open, target, hyperlinkSpan.value?.start).then(opened => {
+  void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.open, target, hyperlinkSpan.value?.start, undefined, hyperlinkPicture.value?.pictureId).then(opened => {
     if (opened && hyperlinkCell.value === target) dismissHyperlinkEditor(true)
   })
 }
 
-function linkAtAddress(key: string, offset?: number): SheetHyperlinkHit | undefined {
+function linkAtAddress(key: string, offset?: number, pictureId?: string): SheetHyperlinkHit | undefined {
   const sheet = activeSheet.value
   if (!sheet || !hyperlinkAccess(key)) return
   const cell = sheet.cells[key], text = String(cell?.rawValue ?? cell?.value ?? '')
+  if (pictureId !== undefined) return sheetPictureLinkAt(cell, key, pictureId)
   const target = effectiveFormulaHyperlink(cell)
   if (offset === undefined && target) return { key, target, display: text }
   const links = sheetRichTextHyperlinks(cell?.richText, text)
@@ -3731,12 +3737,12 @@ function linkAtAddress(key: string, offset?: number): SheetHyperlinkHit | undefi
 function runHyperlinkUiCommand(command: SheetHyperlinkUiCommand, request: SheetHyperlinkRequest & SheetHyperlinkUiInput): boolean | Promise<boolean> {
   if (!hyperlinkRequestCurrent(request)) return false
   const { key, offset } = request
-  if (command === SHEET_HYPERLINK_OPERATIONS.insert && !request.preview && offset === undefined) {
+  if (command === SHEET_HYPERLINK_OPERATIONS.insert && !request.preview && offset === undefined && request.pictureId === undefined) {
     if (hyperlinkDialogOpen.value || hyperlinkSelectionKey() !== key || !canOpenHyperlinkDialog()) return false
     openHyperlinkDialog()
     return hyperlinkDialogOpen.value
   }
-  const hit = linkAtAddress(key, offset)
+  const hit = linkAtAddress(key, offset, request.pictureId)
   if (!hit || !hyperlinkRequestCurrent(request)) return false
   if (command === SHEET_HYPERLINK_OPERATIONS.copy) return writeHyperlinkClipboard(hit, request)
   if (command === SHEET_HYPERLINK_OPERATIONS.insert) {
@@ -3749,13 +3755,13 @@ function runHyperlinkUiCommand(command: SheetHyperlinkUiCommand, request: SheetH
   if (!hyperlinkRequestCurrent(request)) return false
   return navigateSheetHyperlink(hit.target)
 }
-async function dispatchHyperlinkUi(command: SheetHyperlinkUiCommand, request: SheetHyperlinkRequest, offset?: number, hit?: SheetHyperlinkHit): Promise<boolean> {
+async function dispatchHyperlinkUi(command: SheetHyperlinkUiCommand, request: SheetHyperlinkRequest, offset?: number, hit?: SheetHyperlinkHit, pictureId = hit?.pictureId): Promise<boolean> {
   try {
     if (!hyperlinkRequestCurrent(request)) return false
     const studio = props.studio
     const { key, unitId, sheetId, expectedUserId, expectedRevision, expectedHistoryGeneration } = request
     const input = Object.freeze({ key, unitId, sheetId, expectedUserId, expectedRevision, expectedHistoryGeneration,
-      hostId: ribbonEditorOwner, offset, preview: !!hit })
+      hostId: ribbonEditorOwner, offset, ...(pictureId && { pictureId }), preview: !!hit })
     if (hit && (hit.key !== request.key || hit.offset !== offset || !currentHoverLink(hit, request))) return false
     if (!studio) return await runHyperlinkUiCommand(command, input)
     const target = captureSheetHyperlinkUiCommandTarget(studio, command, input)
@@ -3907,8 +3913,16 @@ function currentHoverLink(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest
   const cell = activeSheet.value?.cells[hit.key]
   if (!cell) return undefined
   const text = String(cell.rawValue ?? cell.value ?? '')
-  const span = sheetHyperlinkHitSpan(hit, text, cell.richText)
-  if (hit.offset === undefined ? effectiveFormulaHyperlink(cell) !== hit.target : !span) return undefined
+  let span: SheetHyperlinkSpan | SheetPictureLinkSelection | undefined
+  if (hit.pictureId !== undefined) {
+    const picture = sheetPictureLinkAt(cell, hit.key, hit.pictureId)
+    if (!picture || hit.offset !== undefined || picture.target !== hit.target || picture.linkId !== hit.linkId
+      || picture.tooltip !== hit.tooltip || picture.display !== hit.display) return undefined
+    span = { pictureId: hit.pictureId, expectedTarget: hit.target, linkId: hit.linkId }
+  } else {
+    span = sheetHyperlinkHitSpan(hit, text, cell.richText)
+    if (hit.offset === undefined ? effectiveFormulaHyperlink(cell) !== hit.target : !span) return undefined
+  }
   const access = hyperlinkAccess(hit.key, hit.target)
   if (!access || !hyperlinkRequestCurrent(request)) return undefined
   return { access, span }
@@ -3919,7 +3933,23 @@ function editLinkAtHit(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): 
   selectCell(key)
   if (!hyperlinkRequestCurrent(request) || hyperlinkSelectionKey() !== key) return
   openHyperlinkDialog()
-  if (!hyperlinkDialogOpen.value || offset === undefined) return
+  if (!hyperlinkDialogOpen.value) return
+  if (hit.pictureId !== undefined) {
+    const image = sheetPictureLinkAt(activeSheet.value?.cells[key], key, hit.pictureId)
+    if (!image || !hyperlinkRequestCurrent(request) || image.target !== hit.target || image.linkId !== hit.linkId) {
+      dismissHyperlinkEditor(false)
+      return
+    }
+    hyperlinkPicture.value = { pictureId: hit.pictureId, expectedTarget: image.target, linkId: image.linkId }
+    hyperlinkSpan.value = undefined
+    hyperlinkLinks.value = []
+    hyperlinkShowLabel.value = false
+    editingHyperlink.value = hyperlinkTarget.value = image.target
+    hyperlinkTooltip.value = image.tooltip ?? ''
+    hyperlinkDisplay.value = ''
+    return
+  }
+  if (offset === undefined) return
   const link = hyperlinkLinks.value.find(item => item.start === offset && item.id === hit.linkId && item.target === hit.target)
   if (!link) { hyperlinkDialogOpen.value = false; return }
   const cell = activeSheet.value?.cells[key]
@@ -3970,7 +4000,7 @@ type HyperlinkMutation = typeof SET_SHEET_HYPERLINK_COMMAND | typeof REMOVE_SHEE
 function hyperlinkDialogCurrent(target: HyperlinkEditorTarget): boolean {
   return target.studio === props.studio && hyperlinkRequestCurrent(target) && !editingKey.value
 }
-function publishHyperlink(target: HyperlinkEditorTarget, commandId: HyperlinkMutation, span?: SheetHyperlinkSpan): boolean {
+function publishHyperlink(target: HyperlinkEditorTarget, commandId: HyperlinkMutation, span?: SheetHyperlinkSpan | SheetPictureLinkSelection): boolean {
   const { studio, unitId, sheetId, key } = target, position = parseCellKey(key)
   if (!position || !hyperlinkDialogCurrent(target)) return false
   const access = hyperlinkAccess(key)
@@ -4002,7 +4032,7 @@ function runHyperlinkCommand(commandId: HyperlinkMutation): void {
   const target = hyperlinkCell.value
   if (!target) return
   try {
-    if (!publishHyperlink(target, commandId, hyperlinkSpan.value)) {
+    if (!publishHyperlink(target, commandId, hyperlinkPicture.value ?? hyperlinkSpan.value)) {
       hyperlinkError.value = '单元格或权限已更改，请重新打开超链接。'
       return
     }
@@ -6446,19 +6476,38 @@ function openCellNoteTarget(target: SheetCellNoteTarget): boolean {
   cellNoteSession.value = session
   return true
 }
-function openCellThreadTarget(target: SheetCellNoteTarget): boolean {
-  if (!cellNoteCurrent(target)) return false
+function readCellThreadSession(target: SheetCellNoteTarget): CellThreadSession | undefined {
+  if (!cellNoteCurrent(target)) return
+  const api = props.studio, epoch = cellThreadEpoch, noteEpoch = cellNoteEpoch, selection = inputNavigationState()
   const info = selectedThreadAccess(cellAddress(target.row, target.col))
-  if (!info?.open) return false
-  const context = noteTarget(info.row, info.col), api = props.studio
-  const thread = api?.getWorkbookModel(context.unitId) ? api.executeCommandSync<SheetCellNoteTarget, SheetCellThread | undefined>(SHEET_CELL_THREAD_COMMANDS.read, context) : info.thread
-  if (api !== props.studio || !cellNoteCurrent(context) || thread?.root.id !== info.thread?.root.id
-    || !selectedThreadAccess(cellAddress(info.row, info.col))?.open) return false
+  if (!info?.open) return
+  const context = Object.freeze(noteTarget(info.row, info.col)), key = cellAddress(info.row, info.col)
+  const book = api?.getWorkbookModel(context.unitId)
+  const thread = api && book ? readSheetCellThreadForEditor(api, context) : info.thread && cloneModel(info.thread)
+  if (thread === false || epoch !== cellThreadEpoch || noteEpoch !== cellNoteEpoch || api !== props.studio
+    || !cellNoteCurrent(context) || api?.getWorkbookModel(context.unitId) !== book || selection !== inputNavigationState()
+    || (api && api.currentUserId !== context.expectedUserId)) return
+  const latest = selectedThreadAccess(key)
+  if (!latest?.open || latest.row !== context.row || latest.col !== context.col || !equivalentModelData(thread, latest.thread)) return
+  return { id: epoch + 1, studio: api, book, target: context, thread, key,
+    anchors: sheetCellCommentsInRange(latest.sheet.cellThreads, latest.range).map(item => cellAddress(item.row, item.col)) }
+}
+function openCellThreadTarget(target: SheetCellNoteTarget): boolean {
+  const session = readCellThreadSession(target)
+  if (!session) return false
   closeCellNote()
+  cellThreadEpoch = session.id
   cellThreadError.value = ''
-  cellThreadSession.value = { studio: api, target: context, thread, key: cellAddress(info.row, info.col),
-    anchors: sheetCellCommentsInRange(info.sheet.cellThreads, info.range).map(item => cellAddress(item.row, item.col)) }
+  cellThreadSession.value = session
   return true
+}
+function cellThreadCurrent(session: CellThreadSession, write = false): boolean {
+  const { target, studio } = session
+  if (session !== cellThreadSession.value || studio !== props.studio || !cellNoteCurrent(target)
+    || studio?.getWorkbookModel(target.unitId) !== session.book || (studio && studio.currentUserId !== target.expectedUserId)) return false
+  const access = selectedThreadAccess(session.key)
+  return !!access?.open && (!write || access.editable) && access.row === target.row && access.col === target.col
+    && equivalentModelData(session.thread, access.thread)
 }
 function showCellComment(commandId: typeof SHEET_CELL_NOTE_COMMANDS.open | typeof SHEET_CELL_THREAD_COMMANDS.open | typeof SHEET_CELL_THREAD_COMMANDS.add, params?: unknown): void {
   const requested = params && typeof params === 'object' && 'key' in params && typeof params.key === 'string' ? params.key : selectedKey.value
@@ -6493,7 +6542,14 @@ function closeCellNote(id?: number, restoreFocus = false): void {
 }
 onDeactivated(() => closeCellNote())
 onUnmounted(() => closeCellNote())
-function closeCellThread(): void { cellThreadSession.value = undefined; cellThreadError.value = '' }
+function closeCellThread(id?: number): void {
+  if (id !== undefined && cellThreadSession.value?.id !== id) return
+  cellThreadEpoch++
+  cellThreadSession.value = undefined
+  cellThreadError.value = ''
+}
+onDeactivated(() => closeCellThread())
+onUnmounted(() => closeCellThread())
 type SheetCellNoteContextCommand = typeof SHEET_CELL_NOTE_COMMANDS['remove' | 'toggleVisibility']
 function publishCellNote(target: SheetCellNoteTarget, commandId: SheetCellNoteContextCommand | typeof SHEET_CELL_NOTE_COMMANDS.set,
   change?: SheetCellNoteChange, owner?: CellNoteSession): boolean {
@@ -6608,33 +6664,59 @@ watch(() => {
   const session = state[0]
   if (!cellNoteCurrent(session.target) || (previous?.[0] === session && (state[5] !== previous[5] || state[6] !== previous[6]))) closeCellNote(session.id)
 }, { flush: 'sync' })
-function applyCellThread(change: SheetCellThreadChange): void {
-  if (publishingCellThread) return
+function applyCellThread(change: SheetCellThreadChange, id?: number): void {
   const session = cellThreadSession.value
-  if (!session || !cellNoteCurrent(session.target) || session.studio !== props.studio || !selectedThreadAccess(session.key)?.editable) { closeCellThread(); return }
-  const api = session.studio, { target } = session
-  publishingCellThread = true
+  if (!session || session.id !== id || publishingCellThread) return
+  if (!cellThreadCurrent(session, true)) { closeCellThread(id); return }
+  const { studio: api, target } = session, selection = inputNavigationState(), navigation = api?.workbenchNavigationGeneration
+  const sameLocation = () => cellThreadSession.value === session && api === props.studio && !api?.isDisposed
+    && workbenchActive.value && userId.value === target.expectedUserId && (!api || api.currentUserId === target.expectedUserId)
+    && navigation === api?.workbenchNavigationGeneration && selection === inputNavigationState()
+  const current = () => sameLocation() && cellThreadCurrent(session, true)
+  const rejected = () => {
+    if (current()) cellThreadError.value = '评论未能保存，请重试。'
+    else closeCellThread(id)
+  }
+  publishingCellThread = session
   try {
-    if (api?.getWorkbookModel(target.unitId)) {
-      if (!api.executeCommandSync(SHEET_CELL_THREAD_COMMANDS.change, { ...target, change })) return
-      const result = api.getWorkbookModel(target.unitId)
-      if (result && workbenchActive.value && workbook.value.id === target.unitId && props.studio === api) {
-        applyExternalWorkbook(readStudioWorkbookView(result, api)); commitHistory({ prepared: true, syncSelection: false })
-      }
+    if (api && session.book) {
+      const outcome = executeSheetCellThreadEdit(api, target, session.thread, change, current)
+      if (outcome === 'rejected') { rejected(); return }
+      if (outcome !== 'saved' || !sameLocation()) { closeCellThread(id); return }
+      const result = api.getWorkbookModel(target.unitId), committed = noteTarget(target.row, target.col)
+      const published = () => sameLocation() && cellNoteCurrent(committed) && api.getWorkbookModel(target.unitId) === result
+      if (!result || !published()) { closeCellThread(id); return }
+      applyExternalWorkbook(readStudioWorkbookView(result, api))
+      commitHistory({ prepared: true, syncSelection: false, current: published })
+      if (!published()) { closeCellThread(id); return }
     } else {
       const candidate = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
-      const sheet = candidate.sheets.find(item => item.id === target.sheetId)!
-      if (!applySheetCellThreadChange(candidate, target.sheetId, target.row, target.col, userId.value, change)) return
+      const sheet = candidate.sheets.find(item => item.id === target.sheetId)
+      if (!sheet || !applySheetCellThreadChange(candidate, target.sheetId, target.row, target.col, userId.value, change)
+        || !current()) { rejected(); return }
+      const generation = standaloneInputGeneration
       applyCommandWorkbook({ ...workbook.value, sheets: workbook.value.sheets.map(item => item.id === target.sheetId
         ? { ...item, cellThreads: sheet.cellThreads, rowCount: sheet.rowCount ?? item.rowCount, columnCount: sheet.columnCount ?? item.columnCount } : item) })
-      commitHistory({ prepared: true, syncSelection: false })
+      const view = workbook.value
+      commitHistory({ prepared: true, syncSelection: false, current: () => sameLocation() && workbook.value === view })
+      if (!sameLocation() || workbook.value !== view || standaloneInputGeneration !== generation + 2) { closeCellThread(id); return }
     }
-    const current = noteTarget(target.row, target.col)
-    if (current.unitId !== target.unitId || current.sheetId !== target.sheetId || current.expectedUserId !== target.expectedUserId
-      || (change.kind === 'remove' && change.messageId === session.thread?.root.id && !selectedThreadAccess(session.key)?.present)
-      || !openCellThreadTarget(current)) closeCellThread()
-  } catch (error) { cellThreadError.value = error instanceof Error ? error.message : '评论未能保存。' }
-  finally { publishingCellThread = false }
+    if (change.kind === 'remove' && change.messageId === session.thread?.root.id) { closeCellThread(id); return }
+    const renewed = readCellThreadSession(noteTarget(target.row, target.col))
+    if (!renewed?.thread || !sameLocation() || renewed.key !== session.key
+      || (session.thread && renewed.thread.root.id !== session.thread.root.id)) { closeCellThread(id); return }
+    const fromPanel = panelThreadSession.value === session
+    cellThreadEpoch = renewed.id
+    cellThreadError.value = ''
+    cellThreadSession.value = renewed
+    if (fromPanel && threadPanelOpen.value && cellThreadSession.value === renewed) panelThreadSession.value = renewed
+  } catch (error) {
+    if (current()) cellThreadError.value = error instanceof Error ? error.message : '评论未能保存。'
+    else closeCellThread(id)
+  } finally {
+    publishingCellThread = undefined
+    if (cellThreadSession.value === session && !current()) closeCellThread(id)
+  }
 }
 watch(() => [props.studio, workbook.value.id, workbenchActive.value] as const, ([api, id, active], _, cleanup) => {
   if (api && !api.isDisposed && id && active) {
@@ -6648,7 +6730,9 @@ watch(() => [props.studio, workbook.value, activeSheetId.value, workbenchActive.
     || activeSheetId.value !== session.target.sheetId || !workbenchActive.value
     || (session !== publishingCellNote && (!cellNoteCurrent(session.target) || !selectedNoteAccess(session.key)?.open)))) closeCellNote(session.id)
   const thread = cellThreadSession.value
-  if (!publishingCellThread && thread && (thread.studio !== props.studio || !cellNoteCurrent(thread.target) || !selectedThreadAccess(thread.key)?.open)) closeCellThread()
+  if (thread && (thread.studio !== props.studio || userId.value !== thread.target.expectedUserId
+    || activeSheetId.value !== thread.target.sheetId || !workbenchActive.value
+    || (thread !== publishingCellThread && !cellThreadCurrent(thread)))) closeCellThread(thread.id)
 }, { flush: 'sync' })
 async function executeRibbon(commandId: string, params?: unknown) {
   if (isSheetPivotTableUiCommand(commandId)) {
@@ -7121,6 +7205,7 @@ watch(hyperlinkDialogOpen, open => {
   hyperlinkSelection.value = undefined
   hyperlinkCell.value = null
   hyperlinkLinks.value = []
+  hyperlinkPicture.value = undefined
   hyperlinkSpan.value = undefined
   editingHyperlink.value = undefined
   hyperlinkDisplay.value = hyperlinkTarget.value = hyperlinkTooltip.value = hyperlinkError.value = ''
@@ -7292,7 +7377,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
       :thread-panel-mark="threadMark" :default-note-size="studio?.defaultNoteSize" :cell-note-locks="cellNoteLocks" :cell-note-editor-key="cellNoteSession?.key"
-      :open-note-preview="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
+      :open-note-preview="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" picture-hyperlink-commands="edit" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -7494,11 +7579,11 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <SheetThreadPanel :open="threadPanelOpen && canOpenThreadPanel" :title="translate('sheet.comments.panel-title', '评论管理')"
       :rows="threadPanelRows" :active-thread="activePanelThread" :user-id="userId" :active-sheet-id="activeSheetId" :locale="officeLocale" :can-add="!!cellThreadAccess?.editable"
       @close="threadPanelOpen = false" @select="openThreadPanelRow" @hover="hoveredThread = $event" @add="executeRibbon(SHEET_CELL_THREAD_COMMANDS.add)" />
-    <SheetCellThreadDialog :open="!!cellThreadSession" :address="cellThreadSession?.key" :thread="cellThreadSession?.thread"
+    <SheetCellThreadDialog :owner-id="cellThreadSession?.id" :open="!!cellThreadSession" :address="cellThreadSession?.key" :thread="cellThreadSession?.thread"
       :anchors="cellThreadSession?.anchors ?? []" :people="cellThreadPeople" :user-id="userId"
       :editable="!!cellThreadSession && selectedThreadAccess(cellThreadSession.key)?.editable === true" :error="cellThreadError"
       @select="key => showCellComment(SHEET_CELL_THREAD_COMMANDS.open, { key })" @close="closeCellThread"
-      @closed="workbenchActive && !cellNoteSession && spreadsheetCanvas?.focus()" @change="applyCellThread" />
+      @closed="workbenchActive && !cellThreadSession && !cellNoteSession && !editingKey && spreadsheetCanvas?.focus()" @change="applyCellThread" />
     <SheetXmlImportDialog v-if="xmlImportRequest" :request="xmlImportRequest" :preview="xmlImportPreview"
       :busy="xmlImportBusy" :editable="xmlImportEditable" :progress="xmlImportProgress"
       @preview="xmlImportUi.load" @submit="xmlImportUi.submit" @change="xmlImportUi.invalidate" @cancel="xmlImportUi.close()" />

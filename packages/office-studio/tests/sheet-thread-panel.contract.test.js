@@ -17,6 +17,11 @@ test('comment filters intersect the already authorized list without matching dis
   assert.deepEqual(filter('current', 'unsolved'), ['second'])
   assert.deepEqual(filter('all', 'resolved'), ['third'])
   assert.deepEqual(filter('all', 'all'), ['root', 'second', 'third'])
+  assert.deepEqual(sheetThreadPanelRows(rows, 'current', 'concern_me', 'b', ''), rows.slice(1))
+  const mentioned = { ...rows[1], thread: { ...rows[1].thread, root: {
+    ...rows[1].thread.root, mentions: [{ person: message('mentioned', 'me').author, startIndex: 0, length: 2 }],
+  } } }
+  assert.deepEqual(sheetThreadPanelRows([mentioned], 'all', 'concern_me', 'b', 'me'), [])
 })
 test('a panel hover cannot mark a different sheet, a resolved thread or a revoked row', () => {
   const hover = { sheetId: 'a', rootId: 'root' }

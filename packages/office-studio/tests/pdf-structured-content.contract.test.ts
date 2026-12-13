@@ -49,7 +49,7 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     const { page } = fixture()
     page.getGeometry = () => ({ id: 'page', sourceIndex: null, width: 400, height: 600, rotation: 0 })
     const paragraph = insertPdfParagraph(page, { text: 'Paragraph' }), list = insertPdfList(page, { text: 'List', kind: 'ordered', preset: 'orderedDecimalDot' })
-    expect(paragraph.getData()).toMatchObject({ autoFit: 'resizeShape', autoFitMinHeight: 54 })
+    expect(paragraph.getData()).toMatchObject({ autoFit: 'resizeShape', autoFitMinHeight: expect.closeTo(54, 10) })
     expect(list.getData()).toMatchObject({ autoFit: 'none' })
     expect(insertPdfParagraph(page, { text: 'Explicit', autoFit: 'none', autoFitMinHeight: 0 }).getData())
       .toMatchObject({ autoFit: 'none', autoFitMinHeight: 0 })
@@ -255,7 +255,7 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
       { start: 3, end: 4, textStyle: { italic: false, underline: true, fontSize: 18 } },
       { start: 4, end: 6, textStyle: { italic: false, fontSize: 18 } },
     ] })
-    const list = insertPdfList(page, { text: 'XY', kind: 'ordered' }), itemId = list.getItems()[0]!.id
+    const list = insertPdfList(page, { text: 'XY', kind: 'ordered', preset: 'orderedDecimalDot' }), itemId = list.getItems()[0]!.id
     list.setItemTextRuns(itemId, [{ start: 0, end: 1, textStyle: { bold: false } }, { start: 1, end: 2 }])
     list.setItemTextRangeStyle(itemId, 1, 2, { italic: true }).setItemText(itemId, 'XYZ')
     expect(list.getItems()[0]).toMatchObject({ textRuns: [
@@ -281,9 +281,9 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(covered.getText()).toBe('B')
     table.setRowHeight(0, 70)
     expect(table.getTransform().height).toBeCloseTo(120)
-    expect(table.getData().body.rowSizes).toEqual([70, 50])
+    expect(table.getData().body.rowSizes).toEqual([70, expect.closeTo(50, 10)])
     table.insertRow(0)
-    expect(table.getData().body.rowSizes).toEqual([60, 70, 50])
+    expect(table.getData().body.rowSizes).toEqual([expect.closeTo(60, 10), 70, expect.closeTo(50, 10)])
     expect(table.getCell(1, 1).getText()).toBe('A')
     table.split(1, 1)
     expect(table.getCell(1, 1).getId()).toBe(covered.getId())

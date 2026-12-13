@@ -1,3 +1,4 @@
+import { isVisibleSheetGrid } from '../../sheet-workbench/sheet-worksheet-visibility.ts'
 import type { PivotTableModel, WorkbookModel } from '../../../domain/model.ts'
 import { assertPivotReportReadPermission } from './pivot-report-permissions.ts'
 import { parseSheetA1Range, splitSheetA1Reference } from '../../sheet-workbench/sheet-a1-reference.ts'
@@ -8,9 +9,9 @@ import type { PivotTableSourceInput } from './pivot-engine.ts'
 /** Fixed 1.6.3 opens the report panel from the primary cell, not the selected rectangle. */
 export function readSheetPivotTablePanelSelection(workbook: WorkbookModel, sheetId: string,
   primary: { row: number; column: number } | undefined, userId: string): PivotTableModel | undefined {
-  const sheet = workbook.sheets.find(item => item.id === sheetId && item.visible !== false && !item.chartSheet)
+  const sheet = workbook.sheets.find(item => item.id === sheetId && isVisibleSheetGrid(item))
   if (!sheet || !primary || !Number.isSafeInteger(primary.row) || !Number.isSafeInteger(primary.column)
-    || primary.row < 0 || primary.row >= sheet.rowCount || primary.column < 0 || primary.column >= sheet.columnCount) return
+    || primary.row < 0 || primary.row >= (sheet.rowCount ?? 1_048_576) || primary.column < 0 || primary.column >= (sheet.columnCount ?? 16_384)) return
   const report = workbook.pivotTables?.find(item => {
     const range = item.outputRange
     return !!range && item.anchor.unitId === workbook.id && item.anchor.subUnitId === sheetId
@@ -32,7 +33,7 @@ export function prepareSheetPivotTablePanelSource(workbook: WorkbookModel, repor
   if (!workbook.id) throw new Error('工作簿没有稳定标识。')
   const split = splitSheetA1Reference(value), sheet = workbook.sheets.find(item => split.sheetName === undefined
     ? item.id === report.source.subUnitId : item.name === split.sheetName)
-  if (!sheet || sheet.visible === false || sheet.chartSheet) throw new Error('指定数据源工作表不可用。')
+  if (!sheet || !isVisibleSheetGrid(sheet)) throw new Error('指定数据源工作表不可用。')
   const parsed = parseSheetA1Range(split.reference, sheet), range = { startRow: parsed.startRow, endRow: parsed.endRow,
     startCol: parsed.startColumn, endCol: parsed.endColumn }
   if (range.endRow <= range.startRow) throw new RangeError('数据源需要包含标题行和至少一行数据。')

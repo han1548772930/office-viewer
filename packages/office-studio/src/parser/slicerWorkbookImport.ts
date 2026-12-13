@@ -1,12 +1,15 @@
+import type { SheetDrawingRef, SheetDrawingState } from '../domain/sheet-drawings.ts'
 import { drawingAffineBounds, drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import type { PivotTableModel, SheetSlicerCacheOptions, SlicerCacheModel, SlicerModel, SlicerType, TimelineLevel, WorkbookModel } from '../domain/model.ts'
-import type { RecordValue } from '../domain/record-value.ts'
+import type { TimelineDateFilterOperator } from '../domain/timeline-filters.ts'
+import { getRecordValueKey, type RecordValue } from '../domain/record-value.ts'
 import { captureSlicerDrawing } from '../features/slicer/slicer-drawing.ts'
-import { ensurePivotCache, findSlicerReportField } from '../features/slicer/slicer-connections.ts'
+import { ensurePivotCache, findSlicerReportField, resolvePivotCacheId, SlicerConnectionError } from '../features/slicer/slicer-connections.ts'
 import { parseTimelineDate } from '../features/slicer/timeline-date.ts'
 import { sheetClipboardObjectAxes } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../rendering/spreadsheet/layout.ts'
 import { array, record, text } from './validation.ts'
+import { unboundSlicerFragments } from './slicerSourceRetention.ts'
 
 type Source = Record<string, unknown>
 type Drawing = NonNullable<SlicerModel['drawing']>
@@ -69,34 +72,40 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const sheet = workbook.sheets.find(sheet => sheet.id === view.hostSheetId)
   if (!sheet) return false
   const frame = record(native.frame), from = readMarker(native.from), to = readMarker(native.to)
-  const axes = sheetClipboardObjectAxes(workbook, sheet)
-  const markerX = from ? axes.columns.offset(from.column) + from.offsetX : undefined
-  const markerY = from ? axes.rows.offset(from.row) + from.offsetY : undefined
-  const nativeX = integer(frame.x, -Number.MAX_SAFE_INTEGER), nativeY = integer(frame.y, -Number.MAX_SAFE_INTEGER)
-  const frameX = nativeX === undefined ? undefined : nativeX / EMU_PER_CSS_PIXEL
-  const frameY = nativeY === undefined ? undefined : nativeY / EMU_PER_CSS_PIXEL
   const anchorType = native.anchorType === 'none' || native.anchorType === 'position' ? native.anchorType : 'both'
-  const useFrame = anchorType === 'none' || !!frame.rotation && integer(frame.width, 1) !== undefined && integer(frame.height, 1) !== undefined
-  const left = useFrame ? frameX ?? markerX : markerX ?? frameX
-  const top = useFrame ? frameY ?? markerY : markerY ?? frameY
-  if (left === undefined || top === undefined) return false
-  const endX = to ? axes.columns.offset(to.column) + to.offsetX : undefined
-  const endY = to ? axes.rows.offset(to.row) + to.offsetY : undefined
-  const width = (integer(frame.width, 1) ?? 0) / EMU_PER_CSS_PIXEL || (endX === undefined ? 0 : endX - left)
-  const height = (integer(frame.height, 1) ?? 0) / EMU_PER_CSS_PIXEL || (endY === undefined ? 0 : endY - top)
-  if (!(width > 0 && height > 0 && width <= 100_000 && height <= 100_000)) return false
-  const rotation = (integer(frame.rotation, -21_600_000, 21_600_000) ?? 0) / 60_000
+  let bounds: ReturnType<typeof drawingAffineBounds>
+  // A composed group transform already describes the child in sheet space.
+  // Outer anchor markers can be absent or describe an unrelated group extent.
   if (native.drawingGeometry !== undefined) {
     try { view.drawingGeometry = normalizeDrawingAffineGeometry(native.drawingGeometry) }
     catch { return false }
-  } else if (rotation || frame.flipH === true || frame.flipV === true) {
-    const geometry = drawingAffineFromFrame({ left, top, width, height }, rotation)
-    const basis = geometry.matrix
-    if (frame.flipH === true) { basis.e += basis.a * width; basis.f += basis.b * width; basis.a *= -1; basis.b *= -1 }
-    if (frame.flipV === true) { basis.e += basis.c * height; basis.f += basis.d * height; basis.c *= -1; basis.d *= -1 }
-    view.drawingGeometry = geometry
+    bounds = drawingAffineBounds(view.drawingGeometry)
+  } else {
+    const axes = sheetClipboardObjectAxes(workbook, sheet)
+    const markerX = from ? axes.columns.offset(from.column) + from.offsetX : undefined
+    const markerY = from ? axes.rows.offset(from.row) + from.offsetY : undefined
+    const nativeX = integer(frame.x, -Number.MAX_SAFE_INTEGER), nativeY = integer(frame.y, -Number.MAX_SAFE_INTEGER)
+    const frameX = nativeX === undefined ? undefined : nativeX / EMU_PER_CSS_PIXEL
+    const frameY = nativeY === undefined ? undefined : nativeY / EMU_PER_CSS_PIXEL
+    const useFrame = anchorType === 'none' || !!frame.rotation && integer(frame.width, 1) !== undefined && integer(frame.height, 1) !== undefined
+    const left = useFrame ? frameX ?? markerX : markerX ?? frameX
+    const top = useFrame ? frameY ?? markerY : markerY ?? frameY
+    if (left === undefined || top === undefined) return false
+    const endX = to ? axes.columns.offset(to.column) + to.offsetX : undefined
+    const endY = to ? axes.rows.offset(to.row) + to.offsetY : undefined
+    const width = (integer(frame.width, 1) ?? 0) / EMU_PER_CSS_PIXEL || (endX === undefined ? 0 : endX - left)
+    const height = (integer(frame.height, 1) ?? 0) / EMU_PER_CSS_PIXEL || (endY === undefined ? 0 : endY - top)
+    if (!(width > 0 && height > 0 && width <= 100_000 && height <= 100_000)) return false
+    const rotation = (integer(frame.rotation, -21_600_000, 21_600_000) ?? 0) / 60_000
+    if (rotation || frame.flipH === true || frame.flipV === true) {
+      const geometry = drawingAffineFromFrame({ left, top, width, height }, rotation)
+      const basis = geometry.matrix
+      if (frame.flipH === true) { basis.e += basis.a * width; basis.f += basis.b * width; basis.a *= -1; basis.b *= -1 }
+      if (frame.flipV === true) { basis.e += basis.c * height; basis.f += basis.d * height; basis.c *= -1; basis.d *= -1 }
+      view.drawingGeometry = geometry
+    }
+    bounds = view.drawingGeometry ? drawingAffineBounds(view.drawingGeometry) : { left, top, width, height }
   }
-  const bounds = view.drawingGeometry ? drawingAffineBounds(view.drawingGeometry) : { left, top, width, height }
   view.layout = { ...bounds, left: bounds.left + GRID_HEADER_WIDTH, top: bounds.top + GRID_HEADER_HEIGHT }
   const placement = captureSlicerDrawing(workbook, view, view.layout, anchorType)
   view.drawing = { ...placement, keepRatio: typeof native.keepRatio === 'boolean' ? native.keepRatio : placement.keepRatio,
@@ -135,19 +144,136 @@ function setViewProperties(view: SlicerModel, native: Source, date1904: boolean)
   }
 }
 
+function only<T>(values: T[] | undefined): T | undefined {
+  return values?.length === 1 ? values[0] : undefined
+}
+
 function boundPivotReports(workbook: WorkbookModel, raw: Source, sheetNames: Source): PivotTableModel[] {
-  const path = text(raw.pivotCachePath), references = array(raw.reports).map(record)
-  return references.flatMap(reference => {
+  const path = text(raw.pivotCachePath), reports: PivotTableModel[] = [], seen = new Set<string>()
+  for (const reference of array(raw.reports).map(record)) {
     const id = integer(reference.officeSheetId, 1)
-    const sheet = id === undefined ? undefined : workbook.sheets.find(sheet => sheet.name === sheetNames[id])
-    if (!sheet) return []
-    const pivot = workbook.pivotTables?.find(report => report.anchor.subUnitId === sheet.id && report.name === reference.name
-      && (!path || report.pivotCacheId === 'office-pivot-cache:' + path))
-    return pivot ? [pivot] : []
-  })
+    const sheet = id === undefined ? undefined : only(workbook.sheets.filter(sheet => sheet.name === sheetNames[id]))
+    if (!sheet || !text(reference.name)) return []
+    const pivot = only(workbook.pivotTables?.filter(report => report.anchor.subUnitId === sheet.id && report.name === reference.name
+      && (!path || report.pivotCacheId === 'office-pivot-cache:' + path)))
+    if (!pivot) return []
+    const key = JSON.stringify([sheet.id, pivot.id])
+    if (seen.has(key)) return []
+    seen.add(key); reports.push(pivot)
+  }
+  return reports
+}
+
+// Cache normalization assigns canonical field IDs. Stage just the mutable
+// field lists so a failed connection cannot edit a different report.
+function stageReports(workbook: WorkbookModel, reports: PivotTableModel[]) {
+  const copies = reports.map(report => ({ ...report, fields: report.fields.map(field => ({ ...field })) }))
+  const first = copies[0]
+  if (!first) return undefined
+  try {
+    const id = resolvePivotCacheId(workbook, first)
+    const existing = workbook.pivotCaches?.filter(cache => cache.id === id) ?? []
+    if (existing.length > 1) return undefined
+    const fields = existing[0]?.fields ?? []
+    if (new Set(fields.map(field => field.id)).size !== fields.length
+      || new Set(fields.map(field => field.sourceColumn)).size !== fields.length) return undefined
+    const shadow = { ...workbook, pivotCaches: existing.map(cache => ({ ...cache })) }
+    const cache = ensurePivotCache(shadow, first)
+    for (const report of copies.slice(1)) {
+      if (resolvePivotCacheId(workbook, report) !== id) return undefined
+      ensurePivotCache(shadow, report)
+    }
+    function commit() {
+      if (existing[0]) Object.assign(existing[0], cache)
+      else (workbook.pivotCaches ??= []).push(cache)
+      copies.forEach((copy, index) => {
+        const original = reports[index]!
+        original.pivotCacheId = copy.pivotCacheId
+        copy.fields.forEach((field, i) => {
+          const current = original.fields[i]
+          if (current) current.sourceFieldId = field.sourceFieldId
+          else original.fields.push(field)
+        })
+      })
+    }
+    return { cache, copies, commit }
+  } catch (error) {
+    if (error instanceof SlicerConnectionError || error instanceof TypeError) return undefined
+    throw error
+  }
+}
+
+const timelineOperators = new Map<string, readonly [TimelineDateFilterOperator, string, string?]>([
+  ['dateBetween', ['between', 'greaterThanOrEqual', 'lessThanOrEqual']],
+  ['dateNotBetween', ['notBetween', 'lessThan', 'greaterThan']],
+  ['dateEqual', ['equal', 'equal']], ['dateNotEqual', ['notEqual', 'notEqual']],
+  ['dateNewerThan', ['newerThan', 'greaterThan']], ['dateNewerThanOrEqual', ['newerThanOrEqual', 'greaterThanOrEqual']],
+  ['dateOlderThan', ['olderThan', 'lessThan']], ['dateOlderThanOrEqual', ['olderThanOrEqual', 'lessThanOrEqual']],
+] as const)
+
+/** The whole-day predicate compares integral day numbers. Only here can
+ * strict and inclusive endpoints be exchanged by shifting exactly one day. */
+function wholeDayComparison(model: SlicerCacheModel, outside: boolean, operators: unknown[], values: number[], date1904: boolean): boolean {
+  const left = outside ? 'lessThan' : 'greaterThan'
+  const right = outside ? 'greaterThan' : 'lessThan'
+  const isLeft = (value: unknown) => value === left || value === left + 'OrEqual'
+  const lo = isLeft(operators[0]) ? 0 : 1, hi = 1 - lo
+  if (!isLeft(operators[lo]) || operators[hi] !== right && operators[hi] !== right + 'OrEqual') return false
+  const first = Math.floor(values[lo]!) + (operators[lo] === left ? Number(!outside) : Number(outside))
+  const last = Math.floor(values[hi]!) - (operators[hi] === right ? Number(!outside) : Number(outside))
+  if (last < first || !parseTimelineDate(first, date1904) || !parseTimelineDate(last, date1904)) return false
+  if (outside) {
+    const original = operators[lo] === left && operators[hi] === right && values[lo]! <= values[hi]!
+    model.timelineDateCondition = { operator: 'notBetween', expected: original ? [values[lo]!, values[hi]!] : [first, last], useWholeDay: true }
+  } else {
+    model.timelineDateRange = { startDate: first, endDate: last + 1, useWholeDay: true }
+  }
+  return true
+}
+
+function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boolean, fieldIndex: number): boolean {
+  if (state.field !== undefined && state.field !== fieldIndex
+    || state.useWholeDay !== undefined && typeof state.useWholeDay !== 'boolean') return false
+  const type = text(state.filterType)
+  if (!type || type === 'unknown') return state.comparison === undefined
+  const rule = timelineOperators.get(type)
+  if (!rule) return false
+  const [operator, lower, upper] = rule
+  const selection = record(state.selection)
+  let start = typeof selection.start === 'string' ? parseTimelineDate(selection.start, date1904)?.serial : undefined
+  let end = typeof selection.end === 'string' ? parseTimelineDate(selection.end, date1904)?.serial : undefined
+  let exclusive = false
+  if (state.comparison !== undefined) {
+    const comparison = record(state.comparison), operators = array(comparison.operators), values = array(comparison.values)
+    if (values.some(value => typeof value !== 'number' || !parseTimelineDate(value, date1904))) return false
+    if (state.useWholeDay === true && upper && operators.length === 2 && values.length === 2) {
+      return comparison.and === (operator === 'between')
+        && wholeDayComparison(model, operator === 'notBetween', operators, values as number[], date1904)
+    }
+    // Both AND and OR commute. Keep each value attached to its operator.
+    const lo = upper && operators[1] === lower ? 1 : 0, hi = 1 - lo
+    exclusive = operator === 'between' && operators[hi] === 'lessThan'
+    if (operators.length !== (upper ? 2 : 1) || values.length !== operators.length || operators[lo] !== lower
+      || upper && (comparison.and !== (operator === 'between') || (!exclusive && operators[hi] !== upper))) return false
+    start = values[lo] as number
+    end = values[hi] as number | undefined
+  }
+  if (start === undefined || (upper && (end === undefined || end < start))) return false
+  const whole = state.useWholeDay === true
+  if (exclusive && end !== undefined) {
+    if (end <= start) return false
+    model.timelineDateRange = { startDate: whole ? Math.floor(start) : start, endDate: whole ? Math.ceil(end) : end, useWholeDay: whole }
+  } else if (operator === 'between' && end !== undefined && (whole || state.comparison === undefined && state.useWholeDay !== false)) {
+    // Whole-day selections specify the last included calendar day.
+    model.timelineDateRange = { startDate: Math.floor(start), endDate: Math.floor(end) + 1, useWholeDay: true }
+  } else {
+    model.timelineDateCondition = { operator, expected: upper ? [start, end!] : start, useWholeDay: whole }
+  }
+  return true
 }
 
 function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNames: Source): SlicerCacheModel | undefined {
+  if (raw.unsupportedFilter === true) return undefined
   const kind = raw.kind, part = text(raw.partPath), name = text(raw.name), sourceName = text(raw.sourceName)
   if ((kind !== 'timeline' && kind !== 'slicer') || !part || !name || !sourceName) return undefined
   const id = 'office-slicer-cache:' + part, options = cacheOptions(raw.settings)
@@ -155,22 +281,27 @@ function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNa
     ...(Object.keys(options).length ? { options } : {}) }
   if (raw.table !== undefined) {
     const source = record(raw.table)
-    const table = workbook.tables?.find(table => table.officeTableId === source.officeTableId)
-    const column = table?.columns.find(column => column.officeColumnId === source.column)
+    const tableId = integer(source.officeTableId, 1), columnId = integer(source.column, 1)
+    if (tableId === undefined || columnId === undefined) return undefined
+    const table = only(workbook.tables?.filter(table => table.officeTableId === tableId))
+    const column = only(table?.columns.filter(column => column.officeColumnId === columnId))
     if (!table || !column || column.name !== sourceName || kind !== 'slicer') return undefined
     return { ...properties, source: { kind: 'table', subUnitId: table.sheetId, tableId: table.id, columnId: column.id } }
   }
   const reports = boundPivotReports(workbook, raw, sheetNames), first = reports[0]
   if (!first || reports.length !== array(raw.reports).length) return undefined
-  const cache = ensurePivotCache(workbook, first)
+  const staged = stageReports(workbook, reports)
+  if (!staged) return undefined
+  const { cache } = staged
   const index = integer(raw.fieldIndex, 0, MAX_EXCEL_COLS - 1)
-  const field = cache.fields?.find(field => field.name === sourceName
-    && (index === undefined || field.sourceColumn === first.source.range.startCol + index))
-  if (!field || reports.some(report => report.pivotCacheId !== cache.id)) return undefined
+  if (raw.fieldIndex !== undefined && index === undefined) return undefined
+  const field = only(cache.fields?.filter(field => field.name === sourceName
+    && (index === undefined || field.sourceColumn === first.source.range.startCol + index)))
+  if (!field) return undefined
   // Native controls filter cache fields even when no row/column/page axis uses
   // them (ONLYOFFICE sdkjs cell/model/Slicer.js, applyPivotFilter). Keep a hidden
   // report instance so the existing filter/compute/history pipeline can own it.
-  for (const report of reports) {
+  for (const report of staged.copies) {
     if (findSlicerReportField(report, field.id)) continue
     const ids = new Set(report.fields.map(item => item.id))
     let id = field.id, suffix = 0
@@ -182,21 +313,67 @@ function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNa
     source: { kind: 'pivot', pivotCacheId: cache.id, sourceFieldId: field.id },
     connections: { pivotTables: reports.map(report => ({ subUnitId: report.anchor.subUnitId, pivotTableId: report.id })) } }
   if (kind === 'timeline') {
-    const state = record(raw.timelineState), selection = record(state.selection)
-    const start = typeof selection.start === 'string' ? parseTimelineDate(selection.start, workbook.date1904)?.serial : undefined
-    const end = typeof selection.end === 'string' ? parseTimelineDate(selection.end, workbook.date1904)?.serial : undefined
-    if (state.filterType === 'dateBetween' && start !== undefined && end !== undefined && end >= start) {
-      if (state.useWholeDay === false) model.timelineDateCondition = { operator: 'between', expected: [start, end], useWholeDay: false }
-      else model.timelineDateRange = { startDate: Math.floor(start), endDate: Math.floor(end) + 1, useWholeDay: true }
-    }
+    if (!bindTimelineState(model, record(raw.timelineState), workbook.date1904, field.sourceColumn - first.source.range.startCol)) return undefined
   } else {
     const members = array(raw.memberStates).map(record)
-    if (members.length && members.every(member => typeof member.selected === 'boolean') && members.some(member => member.selected === false)) {
-      const selected = members.filter(member => member.selected === true).map(member => memberValue(member.value, workbook.date1904))
-      if (selected.every(value => value !== undefined)) model.recordSelection = { mode: 'include', values: selected }
+    const indices = new Set<number>(), identities = new Map<string, boolean>()
+    const selected: RecordValue[] = []
+    const filtered = members.some(member => member.selected === false)
+    for (const member of members) {
+      const index = integer(member.index)
+      if (index === undefined || indices.has(index) || typeof member.selected !== 'boolean') return undefined
+      indices.add(index)
+      if (!filtered) continue
+      const value = memberValue(member.value, workbook.date1904)
+      if (!value) {
+        // An absent, deselected cache member does not contribute to an include list.
+        if (member.selected) return undefined
+        continue
+      }
+      const key = getRecordValueKey(value)
+      const previous = identities.get(key)
+      if (previous !== undefined && previous !== member.selected) return undefined
+      if (previous === undefined && member.selected) selected.push(value)
+      identities.set(key, member.selected)
     }
+    if (filtered) model.recordSelection = { mode: 'include', values: selected }
   }
+  staged.commit()
   return model
+}
+
+// Chart IDs are rebound later. Only detach the specific native views which
+// failed to materialize. Leave all unrelated structural validation to the host.
+function detachUnboundViews(workbook: WorkbookModel, failed: Map<string, Set<string>>): void {
+  const originals: Array<{ sheetId: string; state: SheetDrawingState }> = []
+  for (const sheet of workbook.sheets) {
+    const ids = failed.get(sheet.id), state = sheet.drawingState
+    if (!ids?.size || !state) continue
+    const empty = new Set<string>(), parents = new Map<string, string[]>(), counts = new Map<string, number>()
+    const bound = (ref: SheetDrawingRef) => (ref.kind !== 'slicer' && ref.kind !== 'timeline') || !ids.has(ref.kind + ':' + ref.id)
+    const groups = state.groups.map(group => {
+      const members = group.members.filter(bound)
+      counts.set(group.id, members.length)
+      if (!members.length && group.members.length) empty.add(group.id)
+      for (const ref of members) if (ref.kind === 'group') {
+        const list = parents.get(ref.id) ?? []
+        list.push(group.id); parents.set(ref.id, list)
+      }
+      return { ...group, members }
+    })
+    // Set iteration also visits ancestors added by an earlier child.
+    for (const id of empty) for (const parent of parents.get(id) ?? []) {
+      const count = counts.get(parent)! - 1
+      counts.set(parent, count)
+      if (!count) empty.add(parent)
+    }
+    const retained = (ref: SheetDrawingRef) => ref.kind !== 'group' || !empty.has(ref.id)
+    const rootOrder = state.rootOrder.filter(ref => bound(ref) && retained(ref))
+    if (rootOrder.length === state.rootOrder.length && groups.every((g, i) => g.members.length === state.groups[i]!.members.length)) continue
+    originals.push({ sheetId: sheet.id, state })
+    sheet.drawingState = { ...state, rootOrder, groups: groups.filter(g => !empty.has(g.id)).map(g => ({ ...g, members: g.members.filter(retained) })) }
+  }
+  if (originals.length) workbook.metadata!.nativeSlicerUnboundDrawingStates = originals
 }
 
 /** Bind native resource names and numeric IDs once to the canonical workbook model. */
@@ -212,37 +389,105 @@ export function importNativeSlicerControls(workbook: WorkbookModel, value: unkno
   const defaultTimelineStyle = styleName('timeline', native.defaultTimelineStyle)
   if (defaultSlicerStyle && !workbook.slicerStyles) workbook.slicerStyles = { defaultSlicerStyle, styles: [] }
   if (defaultTimelineStyle && !workbook.timelineStyles) workbook.timelineStyles = { defaultTimelineStyle, styles: [] }
+  const cacheUids = new Map<string, string>()
+  const sources = new Map<string, Source>(), conflicts = new Set<string>(), parts = new Set<string>()
   for (const item of array(native.caches).map(record)) {
-    const cache = bindCache(workbook, unitId, item, sheetNames)
-    const key = JSON.stringify([item.kind, item.name])
-    if (!cache || caches.has(key)) { diagnostics.push('未能绑定 Office 控件缓存 ' + text(item.partPath)); continue }
-    caches.set(key, cache)
+    const part = text(item.partPath)
+    const identity = JSON.stringify([item.kind, text(item.name).toLowerCase()])
+    const uid = text(item.uid).toLowerCase()
+    if (/^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/.test(uid)) {
+      const previous = cacheUids.get(uid)
+      if (previous !== undefined) { conflicts.add(previous); conflicts.add(identity) }
+      cacheUids.set(uid, identity)
+    }
+    if (parts.has(part)) conflicts.add(part)
+    if (sources.has(identity)) conflicts.add(identity)
+    parts.add(part); sources.set(identity, item)
   }
-  const drawings = new Map(array(native.drawings).map(record).map(value =>
-    [JSON.stringify([value.officeSheetId, value.kind, value.name]), value] as const))
+  const eligible = new Map<string, Source>()
+  for (const [identity, item] of sources) {
+    const part = text(item.partPath)
+    if (conflicts.has(identity) || conflicts.has(part)) {
+      diagnostics.push('Office 控件缓存标识重复 ' + part); continue
+    }
+    eligible.set(JSON.stringify([item.kind, item.name]), item)
+  }
+  // One anchor can contain several controls. The parser emits its children
+  // in paint order, while the view parts are grouped by relationship type.
+  const drawings = new Map<string, { drawing: Source; ordinal: number } | null>()
+  for (const [ordinal, drawing] of array(native.drawings).map(record).entries()) {
+    const key = JSON.stringify([drawing.officeSheetId, drawing.kind, drawing.name])
+    drawings.set(key, drawings.has(key) ? null : { drawing, ordinal })
+  }
+  const bound = new Set<Source>()
   const views: SlicerModel[] = []
-  for (const item of array(native.views).map(record)) {
-    const cache = caches.get(JSON.stringify([item.kind, item.cacheName]))
-    const drawing = drawings.get(JSON.stringify([item.officeSheetId, item.kind, item.name]))
-    const sheet = workbook.sheets.find(sheet => sheet.name === item.sheetName)
-    const name = text(item.name)
-    if (!cache || !drawing || !sheet || !name) { diagnostics.push('未能绑定 Office 控件 ' + name); continue }
-    const source = cache.source
-    const view: SlicerModel = { id: 'office-slicer:' + text(item.uid, JSON.stringify([item.officeSheetId, item.kind, name])),
-      unitId, hostSheetId: sheet.id, type: cache.type, name, cacheId: cache.id,
-      sourceFieldId: source.kind === 'table' ? source.columnId : source.sourceFieldId,
-      ...(source.kind === 'table' ? { tableId: source.tableId } : { pivotTableId: cache.connections?.pivotTables[0]?.pivotTableId }),
+  const layers = new Map<string, Array<{ slot: number; order: number; ordinal: number; view: SlicerModel }>>()
+  const failed = new Map<string, Set<string>>(), seen = new Set<string>(), duplicates = new Set<string>()
+  const candidates = array(native.views).map(record).map(item => {
+    const name = text(item.name), sheet = only(workbook.sheets.filter(sheet => sheet.name === item.sheetName))
+    const key = JSON.stringify([item.officeSheetId, item.kind, name])
+    const id = 'office-slicer:' + (text(item.uid) || key)
+    const uidKey = /^office-slicer:\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/i.test(id) ? id.toLowerCase() : id
+    for (const identity of [uidKey, key]) {
+      if (seen.has(identity)) duplicates.add(identity)
+      seen.add(identity)
+    }
+    return { item, name, sheet, key, id, uidKey }
+  })
+  for (const { item, name, sheet, key, id, uidKey } of candidates) {
+    if (sheet) {
+      const ids = failed.get(sheet.id) ?? new Set<string>()
+      ids.add(item.kind + ':' + id); failed.set(sheet.id, ids)
+    }
+    if (duplicates.has(uidKey) || duplicates.has(key) || id.length > 1024 || /[\u0000-\u001f]/.test(id)) {
+      diagnostics.push('Office 控件标识无效或重复 ' + name); continue
+    }
+    const cacheKey = JSON.stringify([item.kind, item.cacheName]), raw = eligible.get(cacheKey)
+    const match = drawings.get(JSON.stringify([item.officeSheetId, item.kind, item.name]))
+    if (match === null) { diagnostics.push('Office 控件存在多个同名绘图，无法确定锚点 ' + text(item.name)); continue }
+    const drawing = match?.drawing
+    const officeId = integer(item.officeSheetId, 1)
+    if (!raw || !drawing || !sheet || !name || officeId === undefined || sheetNames[officeId] !== sheet.name
+      || (item.kind !== 'slicer' && item.kind !== 'timeline')) {
+      diagnostics.push('未能绑定 Office 控件 ' + name); continue
+    }
+    const view: SlicerModel = { id, unitId, hostSheetId: sheet.id, type: item.kind, name, cacheId: '', sourceFieldId: '',
       position: { row: 0, column: 0 }, size: { rows: 1, columns: 1 }, revision: 0 }
     if (typeof drawing.description === 'string') view.description = drawing.description
     if (typeof drawing.visible === 'boolean') view.visible = drawing.visible
     if (typeof drawing.selectable === 'boolean') view.selectable = drawing.selectable
     if (!setViewGeometry(workbook, view, drawing)) { diagnostics.push('Office 控件绘图边界无效 ' + name); continue }
+    const cache = caches.get(cacheKey) ?? bindCache(workbook, unitId, raw, sheetNames)
+    if (!cache) { diagnostics.push('未能绑定 Office 控件缓存 ' + text(raw.partPath)); continue }
+    caches.set(cacheKey, cache)
+    view.cacheId = cache.id
+    const source = cache.source
+    view.sourceFieldId = source.kind === 'table' ? source.columnId : source.sourceFieldId
+    if (source.kind === 'table') view.tableId = source.tableId
+    else view.pivotTableId = cache.connections?.pivotTables[0]?.pivotTableId
     setViewProperties(view, item, workbook.date1904)
+    const order = integer(drawing.order)
+    if (match && order !== undefined && !sheet.drawingState) {
+      const list = layers.get(sheet.id) ?? []
+      list.push({ slot: views.length, order, ordinal: match.ordinal, view })
+      layers.set(sheet.id, list)
+    }
+    failed.get(sheet.id)!.delete(view.type + ':' + id)
+    bound.add(item); bound.add(raw); bound.add(drawing)
     views.push(view)
+  }
+  // Preserve unranked legacy views, sheet boundaries and explicit groups.
+  for (const list of layers.values()) {
+    const ranked = [...list].sort((a, b) => a.order - b.order || a.ordinal - b.ordinal)
+    list.forEach(({ slot }, index) => { views[slot] = ranked[index]!.view })
   }
   if (views.length) {
     workbook.slicers = views
-    workbook.slicerCaches = [...caches.values()]
+    workbook.slicerCaches = [...eligible.keys()].flatMap(key => caches.get(key) ?? [])
   }
+  detachUnboundViews(workbook, failed)
+  const unbound = unboundSlicerFragments(native, bound)
+  if (unbound) workbook.metadata.nativeSlicerUnbound = unbound
+  else delete workbook.metadata.nativeSlicerUnbound
   if (diagnostics.length) workbook.metadata.nativeSlicerDiagnostics = diagnostics
 }

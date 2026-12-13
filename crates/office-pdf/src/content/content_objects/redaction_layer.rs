@@ -200,6 +200,13 @@ impl RedactionLayer {
                 }
             }
             let bbox = page_tree::box_coordinates(document, form.dict.get(b"BBox")?)?;
+            let bbox = if form.dict.get(b"Resources")?.as_dict()?.has(b"Font")
+                && (bbox[0] < -placement.width || bbox[1] < -placement.height)
+            {
+                clipped_form_bounds(form, bbox, budget)?
+            } else {
+                bbox
+            };
             let bounds = transformed_bounds(matrix, bbox, &placement)?;
             let action = hit(bounds)?;
             if !matches!(action, AuthorHit::Keep) && spec.locked {
@@ -456,6 +463,44 @@ fn rectangle_paint(
         }
     }
     Ok(result)
+}
+
+// A rotated text form can have an oversized extraction box. Only narrow
+// its paint bounds when a single rectangular clip survives the entire form.
+fn clipped_form_bounds(
+    form: &Stream,
+    outer: [f64; 4],
+    budget: &mut usize,
+) -> Result<[f64; 4], PdfError> {
+    let bytes = form.get_plain_content_with_limit(*budget)?;
+    charge(budget, bytes.len())?;
+    let operations = Content::decode_strict(&bytes)?.operations;
+    let [save, rect, clip, finish, body @ .., restore] = operations.as_slice() else {
+        return Ok(outer);
+    };
+    if save.operator != "q" || rect.operator != "re" || clip.operator != "W"
+        || finish.operator != "n" || restore.operator != "Q"
+        || [save, clip, finish, restore].iter().any(|op| !op.operands.is_empty())
+    {
+        return Ok(outer);
+    }
+    let mut depth = 0usize;
+    for op in body {
+        match op.operator.as_str() {
+            "q" => depth += 1,
+            "Q" => depth = depth.checked_sub(1).ok_or(INVALID)?,
+            _ => (),
+        }
+    }
+    let [x, y, w, h] = rect.operands.as_slice() else { return Err(INVALID) };
+    let (x, y) = (x.as_float_f64()?, y.as_float_f64()?);
+    let bounds = [x, y, x + w.as_float_f64()?, y + h.as_float_f64()?];
+    if depth != 0 || !bounds.iter().all(|number| number.is_finite()) || x < outer[0]
+        || y < outer[1] || bounds[2] > outer[2] || bounds[3] > outer[3]
+    {
+        return Err(INVALID);
+    }
+    Ok(bounds)
 }
 
 fn transformed_bounds(

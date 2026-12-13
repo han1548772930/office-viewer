@@ -88,7 +88,7 @@ export function validateDocumentDeletedTableRevision(change: DocumentDeletedTabl
     || change.changes !== undefined && !Array.isArray(change.changes)
     || change.paragraphFormats !== undefined && !Array.isArray(change.paragraphFormats)) throw new TypeError('整表删除修订的身份或结构无效。')
   documentTableGrid(table)
-  assertDocumentArchivedTableContent([change.block])
+  assertDocumentArchivedTableContent([change.block], true)
   const paragraphs = documentDeletedTableParagraphs(change.block)
   const blocks = new Map(paragraphs.map(block => [block.id, block]))
   if (blocks.size !== paragraphs.length) throw new RangeError('整表归档缺少可独立恢复的段落。')

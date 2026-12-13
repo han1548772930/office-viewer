@@ -31,6 +31,7 @@ impl Projection {
                 return Ok(());
             }
             "t" => { self.append(&element.text.replace("\r\n", " ").replace(['\r', '\n'], " ")); return Ok(()); },
+            "ptab" => { self.has_sdt = true; self.append("\t"); return Ok(()); },
             "tab" => { self.append("\t"); return Ok(()); },
             "br" | "cr" => { self.append("\n"); return Ok(()); },
             "noBreakHyphen" => { self.append("\u{2011}"); return Ok(()); },
@@ -123,7 +124,7 @@ fn restore_targets(model: &DocModel, comments: &mut [DocumentComment], extracted
     let root = format!("docx:{}/{part}/body", model.metadata.document_id.as_deref().unwrap_or("unsaved"));
     let mut source = Vec::new();
     paragraphs(&model.nodes, &root, &mut source);
-    if !source.iter().any(|(paragraph, _)| paragraph.source_xml.as_ref().is_some_and(|xml| xml.contains(":sdt") || xml.contains("<sdt"))) { return Vec::new(); }
+    if !source.iter().any(|(paragraph, _)| paragraph.source_xml.as_ref().is_some_and(|xml| xml.contains(":sdt") || xml.contains("<sdt") || xml.contains(":ptab"))) { return Vec::new(); }
     let mut projections = Vec::new();
     for (paragraph, id) in &source {
         let Some(xml) = &paragraph.source_xml else { return vec![format!("DOCX SDT comment projection for {id} has no source XML; existing comment targets were retained.")]; };

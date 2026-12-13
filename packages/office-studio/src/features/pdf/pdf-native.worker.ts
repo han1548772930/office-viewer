@@ -118,7 +118,8 @@ scope.onmessage = ({ data }) => {
   void (async () => {
     if (!isWasmRecord(data) || typeof data.moduleUrl !== 'string') throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker request.')
     if (retainedSource && data.type !== 'render' && data.type !== 'text') clearRetainedSource()
-    const transform = data.type === 'sanitize' ? { type: 'sanitize', flags: data.flags }
+    const transform = data.type === 'prepareSignature' ? { type: 'prepareSignature' }
+      : data.type === 'sanitize' ? { type: 'sanitize', flags: data.flags }
       : data.type === 'frame' ? { type: 'frame', edit: data.edit }
         : data.type === 'metadata' ? { type: 'metadata', patch: data.patch }
           : data.type === 'formDesign' ? { type: 'formDesign', design: data.design }
@@ -326,7 +327,7 @@ scope.onmessage = ({ data }) => {
     scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
       annotations: reply.annotations, fields: reply.fields, formSubmission: reply.formSubmission, contentObjects: reply.contentObjects, search: reply.search,
       spans: reply.spans, records: reply.records, autoFit: reply.autoFit, replacements: reply.replacements, warnings: reply.warnings, bytes: signatures ? undefined : output, signatures: signatureReports,
-      paintedBounds: reply.paintedBounds, width: reply.width, height: reply.height, format: reply.format, metrics,
+      signatureStart: reply.signatureStart, paintedBounds: reply.paintedBounds, width: reply.width, height: reply.height, format: reply.format, metrics,
       reusable: memory.buffer.byteLength <= Math.min(request.budget.maxWorkingBytes, 256 * 1024 * 1024) }, buffer ? [buffer] : [])
   })().catch(error => {
     clearRetainedSource()

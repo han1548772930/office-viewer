@@ -34,7 +34,6 @@ import { DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS, DOCUMENT_CONTENT_CONTROL_UI_C
   type DocumentContentControlRibbonCommandId, type DocumentContentControlUiCommandId, type DocumentContentControlUiRequest } from '../api/document-content-control-ribbon-commands.ts'
 import { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, documentTableUiInput, isDocumentTableUiCommand, resolveDocumentTableUiProperties, type DocumentTableUiCommandId,
   type DocumentTableUiRequest } from '../api/document-table-ui-commands.ts'
-import { assertDocumentTableRequestData } from '../api/document-table-command-host.ts'
 import { DOCUMENT_WORKBENCH_UI_COMMANDS, documentWorkbenchUiInput, isDocumentWorkbenchUiCommand,
   type DocumentListSelectionSnapshot, type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiRequest } from '../api/document-workbench-ui-commands.ts'
 import { DOCUMENT_CHART_UI_COMMANDS, documentChartUiInput, documentChartUiCommandAliases, documentChartUiCommandKind,
@@ -44,7 +43,7 @@ import { documentChartResourceIds } from '../features/document/charts/document-c
 import { documentChartMenuState } from './document/document-chart-menu.ts'
 import { bindWorkbookCommandGuard, workbookCommandGuard, workbookCommandParamsSignature } from '../api/workbook-command-guards.ts'
 import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
-import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
+import type { DocumentBlock, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
 import type { FDocument } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
@@ -117,9 +116,9 @@ import DocumentTableOfContentsDialog from './document/DocumentTableOfContentsDia
 import DocumentTableInsertDialog from './document/DocumentTableInsertDialog.vue'
 import DocumentTablePropertiesDialog, { type DocumentTablePropertiesKind } from './document/DocumentTablePropertiesDialog.vue'
 import { createDocumentTableRibbon, documentTableExtraContextItems, type DocumentTableRibbonContext } from './document/document-table-ribbon'
-import { documentTableCommandState } from '../features/document/commands/table-commands'
-import { DOCUMENT_TABLE_COMMAND_IDS, isDocumentTableCommand, type DocumentTableCommand, type DocumentTableInsertOptions } from '../features/document/commands/table-command-types'
-import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../features/document/model/document-table-grid'
+import { applyDocumentNoteTableEdit, documentNoteTableCommandState, documentTableCommandState } from '../features/document/commands/table-commands'
+import { DOCUMENT_TABLE_COMMAND_IDS, isDocumentNoteTableCommand, type DocumentNoteTableCommand, isDocumentTableCommand, type DocumentTableCommand, type DocumentTableInsertOptions } from '../features/document/commands/table-command-types'
+import type { DocumentTableCellRange } from '../features/document/model/document-table-grid'
 import { documentBlockAncestry, findDocumentBlock, tableForBlock } from '../features/document/model/document-model'
 import WorkbenchRibbon from '../platform/ribbon/WorkbenchRibbon.vue'
 import type { RibbonGroup, RibbonItem, RibbonVariant } from '../platform/ribbon/ribbon-schema'
@@ -190,9 +189,9 @@ import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/documen
 import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
 import { headerFooterFieldLegacyRange, resolveHeaderFooterFieldPlan, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
-import { documentNoteObjectPosition, resolveDocumentNoteObjectFocus, adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
+import { documentNoteTablePosition, resolveDocumentNoteTableFocus, documentNoteObjectPosition, resolveDocumentNoteObjectFocus, adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
-import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
+import { documentNoteTablePropertiesMatch, documentNoteTableContextCurrent, documentNoteClearCurrent, documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
 import { documentCommentAnchorsForSelection, documentCommentTableSelection } from '../features/document/comments/thread-comments.ts'
 import { applyDocumentCommentEdit, type DocumentCommentEdit } from '../features/document/comments/document-comment-edit'
@@ -216,8 +215,8 @@ import { documentHyperlinkSelectionState, type DocumentHyperlink, type DocumentH
 import { documentBookmarkLocation, documentBookmarkMutationCapability, documentBookmarkSelectionCapability, isDocumentBookmarkCommand,
   visibleDocumentBookmarks, type DocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
 import { DOCUMENT_STORY_KEYS, clampDocumentTextRange, type DocumentStoryKey, type DocumentStoryRange } from '../features/document/model/document-story'
-import type { DocumentNoteObjectFocus, DocumentInputSession, DocumentStoryInputCommit } from '../features/document/model/document-input-session'
-import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
+import type { DocumentNoteTableFocus, DocumentNoteObjectFocus, DocumentInputSession, DocumentStoryInputCommit } from '../features/document/model/document-input-session'
+import { sameDocumentNoteTableFocus, sameDocumentNoteObjectFocus, sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import { cloneDocumentSelection, documentTableSelectedTextTargets, sameDocumentTableViewSelection } from '../features/document/model/document-table-selection'
 import { documentBlockHostForId, documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
@@ -249,6 +248,10 @@ const documentComputeClientFactory = computed(() => {
 const documentChartParserFactory = computed(() => {
   const api = liveDocumentApi.value, owner = props.studio
   return api ? () => api.createParserClient() : owner ? () => owner.createParserClient() : undefined
+})
+const documentChartWriterFactory = computed(() => {
+  const api = liveDocumentApi.value, owner = props.studio
+  return api ? () => api.createWriterClient() : owner ? () => owner.createWriterClient() : undefined
 })
 const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
 const workbenchThemeService = computed(() => props.studio?.workbenchTheme ?? liveDocumentApi.value?.workbenchTheme)
@@ -291,7 +294,22 @@ const selection = shallowRef<DocumentSelection>(collapsedSelection({ ...firstTar
 // Keep only an inert coordinate for the non-nullable local selection contract.
 // A new selection from Canvas or the API releases the guard by identity.
 const clearedTableInput = shallowRef<DocumentSelection>()
-const tableInputCleared = computed(() => !!clearedTableInput.value && clearedTableInput.value === selection.value)
+const noteTableFocus = shallowRef<DocumentNoteTableFocus>()
+function onUnresolvedNoteTable(source: DocumentModel, focus: DocumentNoteTableFocus, acknowledge: () => void) {
+  if (!inputStateActive.value || documentInputComposing.value || source !== model.value
+    || !sameDocumentNoteTableFocus(focus, noteTableFocus.value) || !sameDocumentBlockHost(focus.host, editingHost.value)) return
+  const api = liveDocumentApi.value
+  if (api) {
+    const before = captureInputSession(source)
+    if (!before?.noteTable || !sameDocumentNoteTableFocus(before.noteTable, focus) || !api.clearNoteFocus()) return
+    if (api !== liveDocumentApi.value || api.isDisposed || api.getModelRevision() !== before.modelRevision
+      || !documentNoteClearCurrent(before, api.getInputState())) return
+  }
+  if (source !== model.value || !inputStateActive.value || !sameDocumentNoteTableFocus(focus, noteTableFocus.value)) return
+  releaseNoteObjectView(true)
+  acknowledge()
+}
+const tableInputCleared = computed(() => !!noteTableFocus.value || !!clearedTableInput.value && clearedTableInput.value === selection.value)
 const layout = shallowRef<DocumentLayout>(emptyLayout())
 const tocLayoutPublication = shallowRef<DocumentTocLayoutPublication>()
 const tocLayoutSnapshot = shallowRef<DocumentTocLayoutSnapshot>()
@@ -415,7 +433,7 @@ watch([liveDocumentApi, () => model.value.id], () => {
 const searchHost = computed(() => searchInSelection.value ? searchSelectionHost.value : editingHost.value)
 const searchResult = shallowRef<{ matches: DocumentContentSearchMatch[]; error: string }>({ matches: [], error: '' })
 const searchMatches = computed(() => searchResult.value.matches)
-const searchDisabled = computed(() => !!noteObjectFocus.value || !canViewDocument.value || !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
+const searchDisabled = computed(() => !!noteTableFocus.value || !!noteObjectFocus.value || !canViewDocument.value || !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
 const canReplaceCurrentSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && !!searchMatches.value[currentSearchMatchIndex()]?.replaceable)
 const canReplaceAllSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && searchMatches.value.some(match => match.replaceable))
 const activePageIndex = ref(0)
@@ -472,7 +490,9 @@ const imageOverlayActive = ref(false)
 const tableInsertOpen = ref(false)
 const tableFloatingToolbarOpen = ref(false)
 const tableColors = shallowRef<{ background?: string; border?: string }>({})
-const tableProperties = shallowRef<{ open: boolean; tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind;
+interface NoteTableDialogTarget { focus: DocumentNoteTableFocus; current(): boolean }
+let noteTableClosingTarget: NoteTableDialogTarget | undefined
+const tableProperties = shallowRef<{ noteTarget?: NoteTableDialogTarget; open: boolean; tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind;
   host?: DocumentAuxiliaryBlockHost; type?: 'text' | 'number' | 'date' | 'checkbox' | 'dropdown'; target?: StructureDialogTarget }>()
 let tablePropertiesClosingTarget: StructureDialogTarget | undefined
 const notice = ref('')
@@ -486,6 +506,7 @@ interface DocumentContextTarget {
 }
 const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
 const documentContextPopup = ref<HTMLElement>()
+const noteTableContext = shallowRef<{ left: number; top: number; current: () => boolean }>()
 const featureSearchTarget = shallowRef<DocumentContextTarget>()
 const contentControlPanelOpen = ref(false)
 const contentControlPropertiesTarget = shallowRef<{ controlId: string; target: StructureDialogTarget }>()
@@ -904,27 +925,36 @@ const toolbarState = computed<DocumentToolbarState>(() => {
 })
 const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
   void storyActionVersion.value
-  const id = toolbarState.value.table?.blockId, source = id && findDocumentBlock(editingModel.value, id), table = source && tableForBlock(source)
+  const focus = noteTableFocus.value
+  const noteTable = focus && sameDocumentBlockHost(focus.host, editingHost.value)
+    && resolveDocumentNoteTableFocus(model.value, focus, permissionContext.value)?.tableSelection
+  const id = noteTable ? noteTable.tableId : toolbarState.value.table?.blockId, source = id && findDocumentBlock(editingModel.value, id), table = source && tableForBlock(source)
   const fragment = layoutSource.value === model.value ? editingLayout.value.tableFragments?.find(fragment => fragment.tableId === id && !fragment.repeatedHeader) : undefined
   const heights = fragment?.rows.map(row => row.contentHeight ?? row.height)
+  const blocked = !!focus && (!noteTable || !nativeDocumentProtectionAllows(model.value, 'edit')
+    || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit',
+      documentNotePermissionTargets(model.value, focus.host.noteKind, focus.host.noteId)).allowed)
   return { model: editingModel.value, selection: selection.value, permission: permissionContext.value, mode: pageMode.value,
-    composing: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !!editingHost.value && storyLinkedToPrevious.value, floatingToolbarOpen: tableFloatingToolbarOpen.value,
+    ...(noteTable ? { noteTable } : {}),
+    noteTableDisabled: blocked, composing: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !!editingHost.value && storyLinkedToPrevious.value, floatingToolbarOpen: tableFloatingToolbarOpen.value,
     lastBackgroundColor: tableColors.value.background, lastBorderColor: tableColors.value.border,
     disabledUiCommands: Object.values(DOCUMENT_TABLE_UI_COMMANDS).filter(id => documentCommandLocked(id)),
     disabledCommands: DOCUMENT_TABLE_COMMAND_IDS.filter(id => documentCommandLocked(id)),
     ...(table && heights?.length === table.rows.length ? { measuredRowHeights: heights } : {}) }
 })
 const tableContextActions = computed(() => {
-  const table = toolbarState.value.table
+  const context = tableRibbonContext.value, note = context.noteTable
+  const table = note ? { blockId: note.tableId, ...note.range } : toolbarState.value.table
   if (!table) return []
-  const context = tableRibbonContext.value
   const { blockId: tableId, startRow, endRow, startColumn, endColumn } = table
   const target = { tableId, range: { startRow, endRow, startColumn, endColumn } }
   const structure = documentTableContextMenuItems(createRibbonTranslator(officeLocale.value, 'doc')).map(menu => {
     const children = (menu.children ?? []).map(item => {
       const params = { ...target, ...(item.params as object) }
       const command = documentCommandFromRibbon(item.commandId ?? '', params)
-      const state = command && isDocumentTableCommand(command) ? documentTableCommandState(context.model, context.selection, command, context.permission)
+      const state = context.noteTableDisabled ? { available: false, reason: '当前注释表格不可编辑' }
+        : command && isDocumentTableCommand(command) ? note ? documentNoteTableCommandState(context.model, note, command, context.permission)
+          : documentTableCommandState(context.model, context.selection, command, context.permission)
         : { available: false, reason: '表格命令无效' }
       return { ...item, params, disabled: !!context.composing || !state.available || !!item.commandId && context.disabledCommands?.includes(item.commandId), disabledReason: state.reason }
     })
@@ -949,7 +979,7 @@ const selectedTocId = computed(() => !editingHost.value && !legacyStoryActive.va
   : undefined)
 const selectedTocOptions = computed(() => documentTocOptionsAtBlock(blockAtPoint(model.value, selection.value.focus)) ?? { ...DEFAULT_DOCUMENT_TOC_OPTIONS })
 const previousTabBeforeToc = ref<string>()
-const canEditContextSelection = computed(() => !noteObjectFocus.value && resolveDocumentPermission(
+const canEditContextSelection = computed(() => !noteTableFocus.value && !noteObjectFocus.value && resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
 const editingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
@@ -1191,6 +1221,9 @@ const baseContextMenuActions = computed(() => {
 const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
 const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
 const contextMenuActions = computed(() => documentContextItems(baseContextMenuActions.value, (id, commandId) => menuExtensions.value?.getMenuConfig(id, commandId)))
+const noteTableActions = computed(() => tableRibbonContext.value.noteTable
+  ? documentContextItems(tableContextActions.value, (id, commandId) => menuExtensions.value?.getMenuConfig(id, commandId)) : [])
+const noteTableMenuItems = computed<MenuItemType[]>(() => noteTableActions.value.map(documentContextMenuItem))
 const documentContextMenuItems = computed<MenuItemType[]>(() => {
   const actions = contextMenuActions.value
   const quickItems = actions.filter(item => item.group === 'quick')
@@ -1281,7 +1314,7 @@ function onFontsPanelClosed() {
   if (!owner || fontsPanelOpen.value) return
   scheduleInputFocus(() => {
     if (fontsPanelOwner === owner && !fontsPanelOpen.value && !documentInputComposing.value && owner.api === liveDocumentApi.value
-      && owner.unitId === model.value.id && owner.userId === permissionContext.value.userId && owner.workbench === workbenchRef.value) {
+      && owner.unitId === (model.value.id ?? '') && owner.userId === permissionContext.value.userId && owner.workbench === workbenchRef.value) {
       fontsPanelOwner = undefined; canvasRef.value?.focus()
     }
   })
@@ -1378,7 +1411,7 @@ const ribbonTabs = computed(() => {
     notes: { visible: documentSupportsNotes(model.value), insert: noteInsertState.value,
       settings: documentNoteSettingsState(model.value, { permission: permissionContext.value, disabled: !inputStateActive.value || documentInputComposing.value }),
       adjacent: noteAdjacent.value, disabled: !inputStateActive.value || documentInputComposing.value },
-    table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
+    table: !legacyStoryActive.value && !noteObjectFocus.value && (!noteTableFocus.value || tableRibbonContext.value.noteTable) ? tableRibbonContext.value : undefined,
     fontList: documentFontList.value,
     locale: officeLocale.value,
     direction: officeDirection.value,
@@ -1704,7 +1737,13 @@ watch(() => props.modelValue, (value) => {
   zoom.value = Math.round(documentEffectiveZoomRatio(model.value) * 100)
   documentTitle.value = next.name
   if (editingHost.value) {
-    try { resolveDocumentBlockHost(model.value, editingHost.value) }
+    try {
+      resolveDocumentBlockHost(model.value, editingHost.value)
+      // Undo may leave a real note host but remove its last editable cell.
+      // Retire the input bridge before sanitization can invent an empty point.
+      if (editingHost.value.kind === 'note' && !noteTableFocus.value && !noteObjectFocus.value
+        && !textTargets(editingModel.value).length) releaseNoteObjectView(true)
+    }
     catch (error) { if (error instanceof RangeError) closeStory(false); else throw error }
   }
   if (noteObjectFocus.value && (!sameDocument || !resolveDocumentNoteObjectFocus(next, noteObjectFocus.value, permissionContext.value)
@@ -1715,8 +1754,14 @@ watch(() => props.modelValue, (value) => {
     selection.value = returnBodySelection.value ?? selection.value
     returnBodySelection.value = undefined
   }
-  const normalizedSelection = noteObjectFocus.value ? selection.value : sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
+  if (noteTableFocus.value && (!sameDocument || !resolveDocumentNoteTableFocus(next, noteTableFocus.value, permissionContext.value)
+    || liveDocumentApi.value && !sameDocumentNoteTableFocus(liveDocumentApi.value.getInputState()?.noteTable, noteTableFocus.value))) {
+    releaseNoteObjectView(sameDocument && liveDocumentApi.value?.getInputState()?.noteFocusCleared === true)
+  }
+  const keepCleared = sameDocument && !!clearedTableInput.value && clearedTableInput.value === selection.value
+  const normalizedSelection = noteTableFocus.value || noteObjectFocus.value ? selection.value : sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
   selection.value = editingHost.value ? normalizedSelection : normalizeDocumentHeadingSelection(model.value, normalizedSelection, headingVisibility.value)
+  if (keepCleared) clearedTableInput.value = selection.value
   if (returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
   if (!sameDocument) { searchScopeSelection.value = undefined; searchInSelection.value = false }
   paperSize.value = documentPaperSize(next.page)
@@ -1745,7 +1790,7 @@ function refreshDocumentFieldsOnOpen() {
 function clearInputMarks() {
   standalonePendingMarks.value = {}
   const api = liveDocumentApi.value
-  if (api && !api.isDisposed && api.getInputState() && !noteObjectFocus.value) api.clearInputMarks()
+  if (api && !api.isDisposed && api.getInputState() && !noteObjectFocus.value && !noteTableFocus.value) api.clearInputMarks()
 }
 function inputFocusAvailable(): boolean {
   const workbench = workbenchRef.value
@@ -1756,13 +1801,15 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const epoch = ++inputStateEpoch
   if (api === liveDocumentApi.value) inputStateVersion.value++
   const state = event.state
-  if (api === liveDocumentApi.value && event.unitId === api.id && noteObjectFocus.value && !state?.valid && !state?.noteObject) {
+  if (api === liveDocumentApi.value && event.unitId === api.id && (noteObjectFocus.value || noteTableFocus.value) && !state?.valid && !state?.noteObject && !state?.noteTable) {
     // A successful edit may renew object focus synchronously after invalidation.
     // Never turn a displaced or deleted object into a text insertion request.
     void nextTick(() => {
-      if (!noteObjectFocus.value || api !== liveDocumentApi.value || api.isDisposed || epoch !== inputStateEpoch
-        || !inputStateActive.value || api.getInputState()?.noteObject || api.getInputState()?.valid) return
-      releaseNoteObjectView()
+      if (!noteObjectFocus.value && !noteTableFocus.value || api !== liveDocumentApi.value || api.isDisposed || epoch !== inputStateEpoch
+        || !inputStateActive.value || api.getInputState()?.noteObject || api.getInputState()?.noteTable || api.getInputState()?.valid) return
+      if (state?.noteFocusCleared && state.modelRevision === api.getModelRevision()
+        && api.getInputState()?.generation === state.generation) model.value = api.getModel()
+      releaseNoteObjectView(!!state?.noteFocusCleared)
     })
   }
   const activeElement = workbenchRef.value?.ownerDocument.activeElement
@@ -1775,6 +1822,17 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
     const latest = api.getInputState()
     return latest?.valid === true && latest.generation === state.generation && latest.modelRevision === state.modelRevision
       && state.modelRevision === api.getModelRevision() && epoch === inputStateEpoch
+  }
+  if (state?.noteTable && !state.valid) {
+    if (state.noteObject || !inputStateActive.value || api !== liveDocumentApi.value || api.isDisposed || api.id !== model.value.id
+      || event.unitId !== api.id || state.modelRevision !== api.getModelRevision() || documentInputComposing.value) return
+    const currentState = api.getInputState()
+    if (currentState?.generation !== state.generation || currentState.valid || !sameDocumentNoteTableFocus(currentState.noteTable, state.noteTable)) return
+    const next = api.getModel(), focus = resolveDocumentNoteTableFocus(next, state.noteTable, permissionContext.value)
+    if (!focus || epoch !== inputStateEpoch) return
+    if (model.value !== next) model.value = next
+    showNoteObject(focus, false, restoreFocus && controlFocusReleased())
+    return
   }
   if (state?.noteObject && !state.valid) {
     if (!inputStateActive.value || api !== liveDocumentApi.value || api.isDisposed || api.id !== model.value.id || event.unitId !== api.id
@@ -1789,6 +1847,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   }
   if (!current() || !state) return
   noteObjectFocus.value = undefined
+  noteTableFocus.value = undefined
   const next = api.getModel()
   applyingInputState = true
   try {
@@ -1928,8 +1987,8 @@ function syncCurrentInput(api: FDocument) {
   const next = api.getModel()
   model.value = next
   documentTitle.value = next.name
-  if (state?.valid || state?.noteObject) applyInputState(api, { unitId: api.id, state })
-  else if (!noteObjectFocus.value) selection.value = sanitizeDocumentInputSelection(editingModel.value, selection.value)
+  if (state?.valid || state?.noteObject || state?.noteTable) applyInputState(api, { unitId: api.id, state })
+  else if (!noteObjectFocus.value && !noteTableFocus.value) selection.value = sanitizeDocumentInputSelection(editingModel.value, selection.value)
 }
 function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number, feedback?: { selectionCurrent: boolean; modelRevision?: number }): boolean {
   const adapter = props.fieldCacheAdapter, source = model.value, epoch = inputStateEpoch
@@ -1968,6 +2027,12 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     if (!isDocumentImageCommand(command) || !('imageId' in command) || !sameDocumentBlockHost(command.host, noteObjectFocus.value.host)) return false
     const { host: _host, ...image } = command
     return executeNoteImage(image, feedback)
+  }
+  if (noteTableFocus.value) {
+    if (!isDocumentNoteTableCommand(command) || command.host && !sameDocumentBlockHost(command.host, noteTableFocus.value.host)) return false
+    const { host: _host, ...tableCommand } = command
+    if ('selection' in tableCommand) return false
+    return executeNoteTable(tableCommand, feedback)
   }
   if (tableInputCleared.value && !legacyStoryActive.value) return false
   const list = fieldTarget ? undefined : activeListSelection.value
@@ -2441,12 +2506,19 @@ function onNoteCanvasNavigation(request: DocumentNoteCanvasNavigationRequest) {
   if (!documentNoteCanvasRequestCurrent(request, { source: model.value, host: editingHost.value, session: captureInputSession(),
     requireSession: !!liveDocumentApi.value, disabled: !inputStateActive.value || documentInputComposing.value, permission: permissionContext.value })) return
   if (request.type === 'body') { activateNotePosition({ selection: collapsedSelection(request.point) }); return }
+  if (request.tableSelection) {
+    const focus = documentNoteTablePosition(model.value, { kind: 'note', noteKind: request.kind, noteId: request.noteId },
+      permissionContext.value, request.tableSelection)
+    if (focus) activateNoteTable(focus)
+    return
+  }
   if (!request.toReference && request.point) {
     activateNotePosition({ host: { kind: 'note', noteKind: request.kind, noteId: request.noteId }, selection: collapsedSelection(request.point) })
   } else navigateNote(request.kind, request.noteId, request.toReference, request.imageId)
 }
-function releaseNoteObjectView() {
-  if (!noteObjectFocus.value) return
+function releaseNoteObjectView(cleared = false) {
+  if (!noteObjectFocus.value && !noteTableFocus.value && !(cleared && editingHost.value?.kind === 'note')) return
+  noteTableFocus.value = undefined
   canvasRef.value?.cancelInput(false)
   noteObjectFocus.value = undefined
   editingHost.value = undefined
@@ -2454,10 +2526,19 @@ function releaseNoteObjectView() {
   inspectionLayoutSource.value = undefined
   if (returnBodySelection.value) selection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
   returnBodySelection.value = undefined
+  if (cleared) {
+    clearedTableInput.value = selection.value
+    standalonePendingMarks.value = {}
+    activeContentControlId.value = undefined
+    clipboardRequest++
+    clipboardMediaAbort?.abort()
+    selectedDrawingRefs.value = []
+    activeTab.value = 'references'
+  }
   selectedImageId.value = undefined
   imageEditor.close(true)
 }
-function showNoteObject(focus: DocumentNoteObjectFocus, inspect = false, restoreFocus = true) {
+function showNoteObject(focus: DocumentNoteObjectFocus | DocumentNoteTableFocus, inspect = false, restoreFocus = true) {
   const source = model.value, closingNotes = notesPanelOpen.value, api = liveDocumentApi.value
   const generation = api?.getInputState()?.generation
   if (!editingHost.value && !storyLocation.value) {
@@ -2466,22 +2547,30 @@ function showNoteObject(focus: DocumentNoteObjectFocus, inspect = false, restore
   }
   canvasRef.value?.cancelInput(false)
   if (api && generation !== api.getInputState()?.generation) return
-  const epoch = ++inputStateEpoch
   clipboardRequest++; clipboardMediaAbort?.abort(); abortPictureImageRead()
   standalonePendingMarks.value = {}; activeContentControlId.value = undefined
   painter.value = undefined; documentContextMenu.value = undefined; notesPanelOpen.value = false
   storyLocation.value = undefined; headerFooterRibbonVisible.value = false
   updateBlockHostInspection(source, focus.host, inspect)
-  noteObjectFocus.value = focus
+  noteObjectFocus.value = 'imageId' in focus ? focus : undefined
+  noteTableFocus.value = 'tableSelection' in focus ? focus : undefined
+  if (noteTableFocus.value) {
+    selectedImageId.value = undefined
+    selectedDrawingRefs.value = []
+    imageEditor.close(true)
+  }
   editingHost.value = { ...focus.host }
-  activeTab.value = 'references'
+  activeTab.value = 'tableSelection' in focus ? 'table' : 'references'
+  const epoch = ++inputStateEpoch
   if (closingNotes) notesClosingFocus = captureNoteOverlayFocus()
   void nextTick(() => {
     if (epoch !== inputStateEpoch || !inputStateActive.value || model.value !== source || liveDocumentApi.value !== api
-      || api && (api.isDisposed || generation !== api.getInputState()?.generation || !captureInputSession()?.noteObject)
-      || !sameDocumentNoteObjectFocus(focus, noteObjectFocus.value) || !sameDocumentBlockHost(editingHost.value, focus.host)
-      || !resolveDocumentNoteObjectFocus(source, focus, permissionContext.value)) return
-    imageEditor.selectImages([focus.imageId])
+      || api && (api.isDisposed || generation !== api.getInputState()?.generation || !captureInputSession())
+      || !sameDocumentBlockHost(editingHost.value, focus.host)) return
+    if ('imageId' in focus) {
+      if (!sameDocumentNoteObjectFocus(focus, noteObjectFocus.value) || !resolveDocumentNoteObjectFocus(source, focus, permissionContext.value)) return
+      imageEditor.selectImages([focus.imageId])
+    } else if (!sameDocumentNoteTableFocus(focus, noteTableFocus.value) || !resolveDocumentNoteTableFocus(source, focus, permissionContext.value)) return
     if (restoreFocus && inputFocusAvailable()) canvasRef.value?.focus()
   })
 }
@@ -2490,12 +2579,25 @@ function activateNoteObject(focus: DocumentNoteObjectFocus, inspect = false) {
   if (!api) { showNoteObject(focus, inspect); return }
   if (api.isDisposed || api.id !== model.value.id || !inputStateActive.value) return
   const previous = captureInputSession(model.value)
-  if (!previous?.valid && !previous?.noteObject) return
+  if (!previous?.valid && !previous?.noteObject && !previous?.noteTable && !previous?.noteFocusCleared) return
   if (!api.setNoteObjectFocus(focus)) return
   const current = api.getInputState()
   if (api !== liveDocumentApi.value || !current || current.valid || current.modelRevision !== previous.modelRevision
     || current.generation !== previous.generation + 1 || !sameDocumentNoteObjectFocus(current.noteObject, focus)) return
   if (!sameDocumentNoteObjectFocus(noteObjectFocus.value, focus)) showNoteObject(focus, inspect)
+  else if (inspect) updateBlockHostInspection(model.value, focus.host, true)
+}
+function activateNoteTable(focus: DocumentNoteTableFocus, inspect = false) {
+  const api = liveDocumentApi.value
+  if (!api) { showNoteObject(focus, inspect); return }
+  if (api.isDisposed || api.id !== model.value.id || !inputStateActive.value) return
+  const previous = captureInputSession(model.value)
+  if (!previous?.valid && !previous?.noteObject && !previous?.noteTable && !previous?.noteFocusCleared) return
+  if (!api.setNoteTableFocus(focus)) return
+  const current = api.getInputState()
+  if (api !== liveDocumentApi.value || !current || current.valid || current.modelRevision !== previous.modelRevision
+    || current.generation !== previous.generation + 1 || !sameDocumentNoteTableFocus(current.noteTable, focus)) return
+  if (!sameDocumentNoteTableFocus(noteTableFocus.value, focus)) showNoteObject(focus, inspect)
   else if (inspect) updateBlockHostInspection(model.value, focus.host, true)
 }
 function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean, imageId?: string) {
@@ -2505,8 +2607,10 @@ function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean, 
     if (!position && !toReference) {
       const focus = documentNoteObjectPosition(model.value, { kind: 'note', noteKind: kind, noteId: id }, permissionContext.value, imageId)
       if (focus) { activateNoteObject(focus); return }
+      const table = imageId === undefined && documentNoteTablePosition(model.value, { kind: 'note', noteKind: kind, noteId: id }, permissionContext.value)
+      if (table) { activateNoteTable(table); return }
     }
-    if (!position) throw new RangeError('注释没有可访问的引用、段落或图片。')
+    if (!position) throw new RangeError('注释没有可访问的引用、段落、图片或表格。')
     activateNotePosition(position, false, { kind: 'note', noteKind: kind, noteId: id })
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
@@ -2525,8 +2629,12 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
     const scoped = documentModelForBlockHost(source, host), target = textTargets(scoped)[0]
     if (!target) {
       const focus = documentNoteObjectPosition(source, host, permissionContext.value)
-      if (!focus) throw new RangeError('此内容区没有可访问的段落或图片。')
-      activateNoteObject(focus, true)
+      if (focus) activateNoteObject(focus, true)
+      else {
+        const table = documentNoteTablePosition(source, host, permissionContext.value)
+        if (!table) throw new RangeError('此内容区没有可访问的段落、图片或表格。')
+        activateNoteTable(table, true)
+      }
       if (noteSettings.value?.source === source && sameDocumentBlockHost(editingHost.value, host)) noteSettings.value = undefined
       return
     }
@@ -2537,7 +2645,7 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
 function activateNotePosition(position: DocumentNoteNavigationPosition, inspect = false, origin?: DocumentAuxiliaryBlockHost) {
   const source = model.value, api = liveDocumentApi.value
   const previousSession = api ? captureInputSession(source) : undefined, closingNotes = notesPanelOpen.value
-  if (api && (api.id !== source.id || !previousSession?.valid && !previousSession?.noteObject)) return
+  if (api && (api.id !== source.id || !previousSession?.valid && !previousSession?.noteObject && !previousSession?.noteTable && !previousSession?.noteFocusCleared)) return
   const revision = api?.getModelRevision()
   const body = !editingHost.value && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, selection.value) : returnBodySelection.value
   const scoped = position.host ? documentModelForBlockHost(source, position.host) : source
@@ -2549,7 +2657,7 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   }
   noteNavigationMemory.observe(source, { selection: selection.value, host: editingHost.value })
   canvasRef.value?.cancelInput(false)
-  if (!previousSession?.noteObject) clearInputMarks()
+  if (!previousSession?.noteObject && !previousSession?.noteTable && !previousSession?.noteFocusCleared) clearInputMarks()
   if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return
   const afterMarks = api?.getInputState()
   if (api && (!afterMarks || api.getModelRevision() !== revision || previousSession?.valid
@@ -2559,7 +2667,11 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   clipboardRequest++; abortPictureImageRead(); inputStateEpoch++
   if (previousSession?.noteObject && (afterMarks?.generation !== previousSession.generation
     || !sameDocumentNoteObjectFocus(previousSession.noteObject, afterMarks.noteObject))) return
+  if (previousSession?.noteFocusCleared && (!afterMarks?.noteFocusCleared || previousSession.generation !== afterMarks.generation)) return
+  if (previousSession?.noteTable && (afterMarks?.generation !== previousSession.generation
+    || !sameDocumentNoteTableFocus(previousSession.noteTable, afterMarks.noteTable))) return
   noteObjectFocus.value = undefined
+  noteTableFocus.value = undefined
   updateBlockHostInspection(source, position.host, inspect)
   editingHost.value = position.host ? { ...position.host } : undefined; storyLocation.value = undefined
   returnBodySelection.value = position.host ? body ?? sanitizeDocumentInputSelection(source, selection.value) : undefined
@@ -2621,7 +2733,7 @@ function onUnresolvedTableInput(source: DocumentModel, previous: DocumentSelecti
   clearInputMarks()
 }
 function onSelection(value: DocumentSelection) {
-  if (noteObjectFocus.value) return
+  if (noteObjectFocus.value || noteTableFocus.value) return
   if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
   if (!editingHost.value && !legacyStoryActive.value) value = normalizeDocumentHeadingSelection(model.value, value, headingVisibility.value)
   activeContentControlId.value = undefined
@@ -3069,7 +3181,7 @@ function resolveComment(commentId: string, resolved: boolean) {
 }
 function selectComment(commentId: string) {
   if (!commentId) { activeCommentId.value = ''; return }
-  let comment = visibleComments.value[commentId]
+  let comment: NonNullable<DocumentModel['comments']>[string] | undefined = visibleComments.value[commentId]
   if (!comment) return
   const host = comment.anchor[0] && documentBlockHostForId(model.value, comment.anchor[0].blockId)
   if (!sameDocumentBlockHost(host, editingHost.value)) {
@@ -3250,6 +3362,57 @@ function featureSearchContext(): RibbonGroup[] {
     items: contextMenuActions.value.filter(action => action.group === group).map(action => ({ type: 'button' as const, ...action })),
   }))
 }
+function openNoteTableContext(source: DocumentModel, requested: DocumentNoteTableFocus, point: { x: number; y: number }, before?: DocumentInputSession) {
+  const root = workbenchRef.value, api = liveDocumentApi.value, userId = permissionContext.value.userId
+  if (!root || source !== model.value || !inputStateActive.value || documentInputComposing.value || api?.isDisposed) return
+  const focus = resolveDocumentNoteTableFocus(source, requested, permissionContext.value)
+  if (!focus) return
+  if (api) {
+    const state = captureInputSession()
+    if (!before || !state || before.generation !== state.generation || before.modelRevision !== state.modelRevision
+      || state.modelRevision !== api.getModelRevision()) return
+  } else if (before) return
+  documentContextMenu.value = undefined
+  noteTableContext.value = undefined
+  if (!sameDocumentNoteTableFocus(noteTableFocus.value, focus)) activateNoteTable(focus)
+  const epoch = inputStateEpoch
+  const current = () => inputStateActive.value && !documentInputComposing.value && root === workbenchRef.value && api === liveDocumentApi.value
+    && !api?.isDisposed && source === model.value && userId === permissionContext.value.userId && epoch === inputStateEpoch
+    && sameDocumentBlockHost(editingHost.value, focus.host) && sameDocumentNoteTableFocus(noteTableFocus.value, focus)
+    && documentNoteTableContextCurrent(focus, before, captureInputSession())
+    && !!resolveDocumentNoteTableFocus(source, focus, permissionContext.value)
+  if (!current() || !noteTableActions.value.length) return
+  const local = officeEmbedClientPoint(root, point.x, point.y)
+  noteTableContext.value = { left: local.x, top: local.y, current }
+}
+function selectNoteTableMenuItem(info: { key: string | number }) {
+  const menu = noteTableContext.value
+  if (!menu?.current()) { noteTableContext.value = undefined; return }
+  const findAction = (items: readonly RibbonItem[]): RibbonItem | undefined => {
+    for (const item of items) {
+      if (item.disabled || item.hidden) continue
+      if (item.id === String(info.key)) return item
+      const child = item.children && findAction(item.children)
+      if (child) return child
+    }
+  }
+  const item = findAction(noteTableActions.value)
+  if (!item?.commandId) return
+  const config = menuExtensions.value?.getMenuConfig(item.id, item.commandId)
+  if (config?.hidden || config?.disabled) return
+  const params = typeof config?.params === 'function' ? config.params() : config?.params ?? item.params
+  const id = config?.commandId ?? item.commandId
+  if (noteTableContext.value !== menu || !menu.current()) return
+  noteTableContext.value = undefined
+  if (isDocumentTableUiCommand(id)) { executeTableUiCommand(id, params); return }
+  const command = documentCommandFromRibbon(id, params)
+  if (!menu.current()) return
+  if (command && isDocumentNoteTableCommand(command)) execute(command)
+}
+watch([model, noteTableFocus, inputStateActive, documentInputComposing, liveDocumentApi, inputStateVersion,
+  () => permissionContext.value.userId, documentContextMenu], () => {
+  if (documentContextMenu.value || !noteTableContext.value?.current()) noteTableContext.value = undefined
+})
 function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string; listMarker?: DocumentListMarkerMode }) {
   if (payload.source && payload.source !== model.value) return
   if (!sameDocumentBlockHost(payload.host, editingHost.value)) return
@@ -3417,12 +3580,61 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
 function tableContextTargetCurrent(context: DocumentContextTarget) {
   return context.tableId === toolbarState.value.table?.blockId && !!context.structuredTarget && structuredCanvasTargetCurrent(context.structuredTarget)
 }
+function captureNoteTableDialogTarget(): NoteTableDialogTarget | undefined {
+  const focus = noteTableFocus.value, api = liveDocumentApi.value, source = model.value, user = permissionContext.value.userId
+  if (!focus || api?.isDisposed) return
+  const before = captureInputSession(source), epoch = inputStateEpoch, history = api?.getHistoryGeneration()
+  if (api && !before?.noteTable) return
+  const standalone = !api && { unitId: source.id ?? '', source, standaloneEpoch: epoch,
+    standaloneSnapshot: JSON.stringify(source), standaloneParentSource: props.modelValue }
+  const current = () => {
+    void inputStateVersion.value
+    return source === model.value && liveDocumentApi.value === api && !api?.isDisposed && inputStateEpoch === epoch
+      && inputStateActive.value && !documentInputComposing.value && user === permissionContext.value.userId
+      && (api ? api.getHistoryGeneration() === history && api.getModel() === source && api.getCurrentUserId() === user
+        : !!standalone && documentStandaloneStructureTargetCurrent(standalone, { model: model.value, epoch: inputStateEpoch, parentSource: props.modelValue }))
+      && sameDocumentBlockHost(focus.host, editingHost.value) && sameDocumentNoteTableFocus(noteTableFocus.value, focus)
+      && documentNoteTableContextCurrent(focus, before, captureInputSession())
+      && !tableRibbonContext.value.noteTableDisabled && !!tableRibbonContext.value.noteTable
+      && !documentCommandLocked(DOCUMENT_TABLE_UI_COMMANDS.properties)
+  }
+  return current() ? { focus, current } : undefined
+}
+function openNoteTableProperties(values: ReturnType<typeof documentTableUiInput>): boolean {
+  const target = captureNoteTableDialogTarget(), api = liveDocumentApi.value
+  if (!target || !canViewDocument.value || !documentNoteTablePropertiesMatch(target.focus.tableSelection, values)
+    || values.unitId !== undefined && values.unitId !== model.value.id
+    || values.expectedRevision !== undefined && values.expectedRevision !== api?.getModelRevision()
+    || values.expectedHistoryGeneration !== undefined && values.expectedHistoryGeneration !== api?.getHistoryGeneration()
+    || values.inputGeneration !== undefined && values.inputGeneration !== captureInputSession()?.generation
+    || values.expectedUserId !== undefined && values.expectedUserId !== permissionContext.value.userId
+    || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, target.focus.host)
+    || !target.current()) return false
+  const { tableId, range } = target.focus.tableSelection
+  noteTableClosingTarget = undefined
+  tablePropertiesClosingTarget = undefined
+  tableProperties.value = { open: true, tableId, range: { ...range }, kind: values.kind ?? 'table', type: values.type,
+    host: { ...target.focus.host }, noteTarget: target }
+  return true
+}
+watch(() => tableProperties.value?.open && tableProperties.value.noteTarget && !tableProperties.value.noteTarget.current(), stale => {
+  if (stale) setTablePropertiesOpen(false, false)
+})
 function acceptTableUiRequest(api: FDocument, request: DocumentTableUiRequest): boolean {
   request.assertCurrent()
   if (api !== liveDocumentApi.value || !inputStateActive.value || request.unitId !== model.value.id || request.source !== model.value
     || request.userId !== permissionContext.value.userId || api.getCurrentUserId() !== request.userId
     || api.getModelRevision() !== request.revision || api.getHistoryGeneration() !== request.historyGeneration
     || !sameDocumentBlockHost(request.host, editingHost.value)) return false
+  if (request.inputSession?.noteTable || noteTableFocus.value) {
+    if (request.selection || !request.inputSession?.noteTable || request.inputSession.valid
+      || request.inputSession.generation !== captureInputSession()?.generation
+      || !sameDocumentNoteTableFocus(request.inputSession.noteTable, noteTableFocus.value)
+      || !documentNoteTablePropertiesMatch(request.inputSession.noteTable.tableSelection, request)) return false
+    if (request.kind === 'toggle-toolbar') return toggleNoteTableToolbar()
+    return openNoteTableProperties({ tableId: request.tableId, range: request.range, kind: request.propertiesKind,
+      type: request.columnType, host: request.host, inputGeneration: request.inputSession.generation })
+  }
   if (request.kind === 'toggle-toolbar') { tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value; return true }
   if (documentInputComposing.value || legacyStoryActive.value || !request.tableId || !request.range || !request.propertiesKind
     || !request.inputSession?.valid || !request.selection || JSON.stringify(request.selection) !== JSON.stringify(selection.value)) return false
@@ -3433,17 +3645,39 @@ function acceptTableUiRequest(api: FDocument, request: DocumentTableUiRequest): 
     host: request.host && { ...request.host }, type: request.columnType, target }
   return true
 }
+function toggleNoteTableToolbar(): boolean {
+  if (!tableRibbonContext.value.noteTable || tableRibbonContext.value.noteTableDisabled || tableRibbonContext.value.composing
+    || !canViewDocument.value || documentCommandLocked(DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar)
+    || documentCommandLocked(DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar)) return false
+  tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value
+  return true
+}
 function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): boolean {
   const api = liveDocumentApi.value
   if (!inputStateActive.value || api && api.id !== model.value.id) return false
   try {
     const values = documentTableUiInput(params)
+    const note = noteTableFocus.value
+    if (note) {
+      if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns
+        || !documentNoteTablePropertiesMatch(note.tableSelection, values) || !sameDocumentBlockHost(editingHost.value, note.host)
+        || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, note.host)) return false
+      if (api) {
+        const session = captureInputSession(model.value)
+        if (!session?.noteTable) return false
+        return api.executeTableUiCommand(id, { ...values, host: { ...note.host },
+          expectedRevision: values.expectedRevision ?? session.modelRevision, inputGeneration: values.inputGeneration ?? session.generation,
+          expectedHistoryGeneration: values.expectedHistoryGeneration ?? api.getHistoryGeneration(),
+          expectedUserId: values.expectedUserId ?? permissionContext.value.userId })
+      }
+    }
     if (!api) {
       if (!canViewDocument.value || documentCommandLocked(id)) return false
       if (values.unitId !== undefined && values.unitId !== model.value.id
         || values.expectedUserId !== undefined && values.expectedUserId !== permissionContext.value.userId
         || values.expectedRevision !== undefined || values.expectedHistoryGeneration !== undefined || values.inputGeneration !== undefined
         || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, editingHost.value)) return false
+      if (note) return id === DOCUMENT_TABLE_UI_COMMANDS.properties ? openNoteTableProperties(values) : toggleNoteTableToolbar()
       if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
         if (editingHost.value && editingHost.value.kind !== 'story' || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
           'view', permissionTargetsForBlock(editingModel.value, values.tableId)).allowed) return false
@@ -3473,6 +3707,16 @@ function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): 
 }
 function applyTableProperties(command: DocumentTableCommand) {
   const dialog = tableProperties.value, target = dialog?.target
+  if (dialog?.open && dialog.noteTarget) {
+    if (!dialog.noteTarget.current() || !isDocumentNoteTableCommand(command) || command.tableId !== dialog.tableId
+      || !documentNoteTablePropertiesMatch(dialog.noteTarget.focus.tableSelection, { tableId: command.tableId, range: command.range })) return
+    const feedback = { selectionCurrent: false }
+    if (executeNoteTable(command, feedback) && tableProperties.value === dialog) {
+      noteTableClosingTarget = feedback.selectionCurrent ? captureNoteTableDialogTarget() : undefined
+      tableProperties.value = { ...dialog, open: false }
+    }
+    return
+  }
   if (!dialog?.open || !target || !structureTargetCurrent(target) || command.tableId !== dialog.tableId
     || !sameDocumentBlockHost(dialog.host, editingHost.value)) return
   const feedback = { selectionCurrent: true }
@@ -3484,10 +3728,14 @@ function applyTableProperties(command: DocumentTableCommand) {
 function setTablePropertiesOpen(open: boolean, restoreFocus = true) {
   const dialog = tableProperties.value
   if (!dialog) return
+  noteTableClosingTarget = !open && restoreFocus && dialog.noteTarget?.current() ? dialog.noteTarget : undefined
   tablePropertiesClosingTarget = !open && restoreFocus && dialog.target && structureTargetCurrent(dialog.target) ? dialog.target : undefined
   tableProperties.value = { ...dialog, open }
 }
 function closeTableProperties() {
+  const note = noteTableClosingTarget; noteTableClosingTarget = undefined
+  if (note?.current()) scheduleInputFocus(() => { if (note.current() && inputFocusAvailable()) canvasRef.value?.focus() })
+  if (tableProperties.value?.noteTarget && !tableProperties.value.open) tableProperties.value = undefined
   const target = tablePropertiesClosingTarget; tablePropertiesClosingTarget = undefined
   if (target && structureTargetCurrent(target)) scheduleInputFocus(() => { if (structureTargetCurrent(target)) canvasRef.value?.focus() })
 }
@@ -3562,6 +3810,7 @@ function applyTocDialog(payload: { options: DocumentTocOptions; updateMode?: Doc
 }
 function dismissTableContextMenu(event?: Event) {
   if (event && documentContextPopup.value && event.composedPath().includes(documentContextPopup.value)) return
+  noteTableContext.value = undefined
   documentContextMenu.value = undefined
 }
 function documentContextPopupContainer(trigger: HTMLElement): HTMLElement {
@@ -3627,6 +3876,7 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
     event.preventDefault(); event.stopPropagation(); onRibbonExecute('doc.operation.show-hyper-link-edit-popup'); return
   }
   if (event.key === 'Escape' && painter.value && !event.isComposing) { event.preventDefault(); painter.value = undefined; canvasRef.value?.focus(); return }
+  if (event.key === 'Escape' && noteTableContext.value) { event.preventDefault(); noteTableContext.value = undefined; canvasRef.value?.focus(); return }
   if (event.key === 'Escape' && documentContextMenu.value) { event.preventDefault(); documentContextMenu.value = undefined; canvasRef.value?.focus(); return }
   if (event.key === 'Escape' && editingHost.value?.kind === 'note') { event.preventDefault(); closeStory() }
 }
@@ -3645,6 +3895,9 @@ const { selectedId: selectedImageId, selectedIds: selectedImageIds, open: imageP
   close: closeImageEditor, apply: applyImageEditor, choose: chooseImageEditor, closed: closedImageEditor } = imageEditor
 watch([model, () => permissionContext.value.userId, () => model.value.permissionRules, liveDocumentApi],
   ([source, user, , api], [oldSource, oldUser, , oldApi]) => {
+    const table = noteTableFocus.value
+    if (table && (user !== oldUser || api !== oldApi || source.id !== oldSource.id || !resolveDocumentNoteTableFocus(source, table, permissionContext.value)
+      || api && !captureInputSession()?.noteTable)) releaseNoteObjectView()
     const object = noteObjectFocus.value
     if (!object) return
     if (user !== oldUser || api !== oldApi || source.id !== oldSource.id || !resolveDocumentNoteObjectFocus(source, object, permissionContext.value)
@@ -3660,7 +3913,7 @@ const freehandStyle = computed(() => freehandTool.value === 'pen' || freehandToo
   ? freehandStyles.value[freehandTool.value] : undefined)
 watch([() => model.value.id, editingHost, freehandEditable], () => { freehandTool.value = 'select' })
 const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),beginSession:()=>captureInputSession(model.value),permission:()=>permissionContext.value,
-  owner:()=>liveDocumentApi.value??props.studio,root:()=>workbenchRef.value,historyGeneration:()=>liveDocumentApi.value?.getHistoryGeneration(),
+  owner:()=>liveDocumentApi.value??props.studio,root:()=>workbenchRef.value??undefined,historyGeneration:()=>liveDocumentApi.value?.getHistoryGeneration(),
   assertHostAccess: action => {
     const unitId = model.value.id, studio = props.studio, api = liveDocumentApi.value
     if (unitId) studio?.assertContentReadAllowed(unitId)
@@ -3720,6 +3973,63 @@ function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeC
 watch(selectedShapeId,id=>{if(id){selectedImageId.value=undefined;activeTab.value='docs-shape-ui.ribbon.shape-format'}})
 watch(selectedImageId,id=>{if(id)shapeEditor.select()})
 watch(imagePanelOpen, open => { imageOverlayActive.value = open; if (open) inputStateEpoch++ }, { flush: 'sync' })
+// The object transaction belongs to the shared Facade. Never publish a
+// standalone replacement when a studio owns the document and its history.
+function executeNoteTable(command: DocumentNoteTableCommand, feedback?: { selectionCurrent: boolean; error?: string }): boolean {
+  const focus = noteTableFocus.value, source = model.value, api = liveDocumentApi.value, context = permissionContext.value
+  if (!focus || !inputStateActive.value || documentInputComposing.value
+    || documentCommandLocked(command.id) || !nativeDocumentProtectionAllows(source, 'edit')
+    || !sameDocumentBlockHost(focus.host, editingHost.value) || !resolveDocumentNoteTableFocus(source, focus, context)
+    || !resolveDocumentPermission(source.permissionRules ?? [], context, 'edit',
+      documentNotePermissionTargets(source, focus.host.noteKind, focus.host.noteId)).allowed) return false
+  try {
+    if (api) {
+      const before = captureInputSession(source)
+      if (!before?.noteTable || !sameDocumentNoteTableFocus(before.noteTable, focus) || !api.executeNoteTableCommand(command)) return false
+      if (feedback) {
+        const current = api === liveDocumentApi.value && !api.isDisposed && inputStateActive.value ? api.getInputState() : undefined
+        feedback.selectionCurrent = current?.generation === before.generation + 1 && current.modelRevision === before.modelRevision + 1
+          && current.modelRevision === api.getModelRevision() && (current.valid
+            ? current.location.kind === 'body' && sameDocumentBlockHost(current.location.host, focus.host)
+              && current.location.selection.focus.blockId === focus.tableSelection.tableId
+            : current.noteFocusCleared === true || sameDocumentBlockHost(current.noteTable?.host ?? current.noteObject?.host, focus.host))
+      }
+    } else {
+      const next = cloneModel(source), scoped = documentModelForBlockHost(next, focus.host, true)
+      const result = applyDocumentNoteTableEdit(scoped, focus.tableSelection, command, context)
+      applyDocumentBlockHostModel(next, focus.host, scoped)
+      if (JSON.stringify(next) === JSON.stringify(source)) return false
+      const destination = result.kind === 'table' ? resolveDocumentNoteTableFocus(next, { host: focus.host, tableSelection: result.tableSelection }, context)
+        : result.kind === 'image' ? resolveDocumentNoteObjectFocus(next, { host: focus.host, imageId: result.imageId }, context) : undefined
+      if ((result.kind === 'table' || result.kind === 'image') && !destination) return false
+      if (result.kind === 'text' && !resolveDocumentPermission(next.permissionRules ?? [], context, 'view',
+        permissionTargetsForSelection(documentModelForBlockHost(next, focus.host), result.selection)).allowed) return false
+      const epoch = inputStateEpoch
+      publish(next, true)
+      if (feedback) feedback.selectionCurrent = false
+      // The standalone host can change document or pick a different object in an emit listener.
+      if (model.value !== next || epoch !== inputStateEpoch || liveDocumentApi.value || !inputStateActive.value
+        || noteTableFocus.value !== focus || !sameDocumentBlockHost(focus.host, editingHost.value)) return true
+      if (destination) showNoteObject(destination)
+      else if (result.kind === 'text') activateNotePosition({ host: focus.host, selection: result.selection })
+      else releaseNoteObjectView(true)
+      if (feedback) feedback.selectionCurrent = model.value === next && !liveDocumentApi.value && (result.kind === 'clear'
+        ? !noteTableFocus.value && !noteObjectFocus.value && tableInputCleared.value
+        : sameDocumentBlockHost(editingHost.value, focus.host) && (result.kind === 'text'
+          ? JSON.stringify(selection.value) === JSON.stringify(result.selection)
+          : result.kind === 'image' ? noteObjectFocus.value?.imageId === result.imageId
+            : sameDocumentTableViewSelection(noteTableFocus.value?.tableSelection, result.tableSelection)))
+    }
+    if (command.id === 'doc.command.table-set-background' && command.color) tableColors.value = { ...tableColors.value, background: command.color }
+    if (command.id === 'doc.command.table-set-border-color' && command.color) tableColors.value = { ...tableColors.value, border: command.color }
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (feedback) feedback.error = message
+    else notify(message)
+    return false
+  }
+}
 function executeNoteImage(command: DocumentImageObjectCommand, feedback?: { selectionCurrent: boolean; error?: string }): boolean {
   const object = noteObjectFocus.value, source = model.value, api = liveDocumentApi.value, context = permissionContext.value
   if (!object || !inputStateActive.value || documentInputComposing.value || object.imageId !== command.imageId
@@ -4576,7 +4886,7 @@ function syncFullscreen() { isFullscreen.value = workbenchRef.value?.ownerDocume
 function workbenchUiRequestCurrent(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): boolean {
   try { request.assertCurrent() } catch { return false }
   return api === liveDocumentApi.value && inputStateActive.value && !documentInputComposing.value
-    && request.unitId === model.value.id && request.source === model.value && request.userId === permissionContext.value.userId
+    && request.unitId === (model.value.id ?? '') && request.source === model.value && request.userId === permissionContext.value.userId
     && canViewDocument.value && !documentCommandLocked(request.commandId)
 }
 function acceptWorkbenchUiRequest(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): boolean {
@@ -4690,7 +5000,7 @@ function requestWorkbenchUiCommand(id: DocumentWorkbenchUiCommandId, params?: un
       || input.expectedUserId !== undefined && input.expectedUserId !== userId) return
     if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen && input.value !== undefined) return
     const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value)
-    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action,
+    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id ?? '', source, userId, value: input.value, action: input.action,
         ...(id === DOCUMENT_WORKBENCH_UI_COMMANDS.insertHeaderFooterField ? { headerFooterField: input as DocumentHeaderFooterFieldInput } : {}), markerBlockId: input.markerBlockId, mode: input.mode, revision: 0, historyGeneration: 0,
       assertCurrent() {
         assertParams()
@@ -4705,7 +5015,7 @@ function requestWorkbenchUiCommand(id: DocumentWorkbenchUiCommandId, params?: un
 function acceptChartUiRequest(api: FDocument | undefined, request: DocumentChartUiRequest): boolean {
   request.assertCurrent()
   if (api !== liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value
-    || request.source !== model.value || request.unitId !== model.value.id || request.userId !== permissionContext.value.userId
+    || request.source !== model.value || request.unitId !== (model.value.id ?? '') || request.userId !== permissionContext.value.userId
     || !canViewDocument.value || !sameDocumentBlockHost(request.host, editingHost.value)
     || documentCommandLocked(request.commandId)
     || documentChartUiCommandAliases(request.commandId, request.kind).some(documentCommandLocked)) return false
@@ -4757,7 +5067,7 @@ function requestChartUiCommand(id: DocumentChartUiCommandId, params?: unknown): 
     }
     const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value),
       root = workbenchRef.value
-    const request: DocumentChartUiRequest = { ...target, commandId: id, input, unitId: source.id, source, userId, revision: 0, historyGeneration: 0,
+    const request: DocumentChartUiRequest = { ...target, commandId: id, input, unitId: source.id ?? '', source, userId, revision: 0, historyGeneration: 0,
       assertCurrent() {
         assertParams()
         if (liveDocumentApi.value || source !== model.value || userId !== permissionContext.value.userId || epoch !== inputStateEpoch
@@ -4993,6 +5303,7 @@ watch(() => {
 }, { flush: 'sync' })
 watch(editingHost, (host, previous) => {
   if (sameDocumentBlockHost(host, previous)) return
+  if (noteTableFocus.value && !sameDocumentBlockHost(host, noteTableFocus.value.host)) noteTableFocus.value = undefined
   if (noteObjectFocus.value && !sameDocumentBlockHost(host, noteObjectFocus.value.host)) noteObjectFocus.value = undefined
   if (!applyingInputState) standalonePendingMarks.value = {}
   documentContextMenu.value = undefined
@@ -5011,6 +5322,12 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
   const api = liveDocumentApi.value
   if (!inputStateActive.value || !api || api.isDisposed || api.id !== model.value.id) return undefined
   let state = api.getInputState()
+  if (noteTableFocus.value || state?.noteTable) {
+    if (!state?.noteTable || state.valid || state.noteObject || !sameDocumentNoteTableFocus(state.noteTable, noteTableFocus.value)
+      || !sameDocumentBlockHost(state.noteTable.host, editingHost.value) || sourceModel && sourceModel !== model.value
+      || state.modelRevision !== api.getModelRevision()) return undefined
+    return state
+  }
   if (noteObjectFocus.value || state?.noteObject) {
     if (!state?.noteObject || state.valid || !sameDocumentNoteObjectFocus(state.noteObject, noteObjectFocus.value)
       || !sameDocumentBlockHost(state.noteObject.host, editingHost.value) || sourceModel && sourceModel !== model.value
@@ -5027,7 +5344,10 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
   }
   // Only the beginning of a real input may renew an absent or invalid session.
   // Observer reads stay passive, and an older Canvas model cannot authorize it.
-  if (tableInputCleared.value) return state ? { ...state, valid: false } : undefined
+  if (tableInputCleared.value) {
+    if (state?.noteFocusCleared && (state.modelRevision !== api.getModelRevision() || sourceModel && sourceModel !== model.value)) return undefined
+    return state ? { ...state, valid: false } : undefined
+  }
   if (sourceModel !== undefined) {
     if (sourceModel !== model.value) return state ? { ...state, valid: false } : undefined
     try {
@@ -5334,7 +5654,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     if (persistentHistoryState.value.disabled) return
     const api = liveDocumentApi.value, studio = props.studio, unitId = model.value.id
     try {
-      if (api?.id === unitId) api.openHistory()
+      if (api && api.id === unitId) api.openHistory()
       else if (studio && unitId) studio.executeCommandSync<{ unitId: string }, boolean>(id, { unitId })
     } catch (error) { notify(error instanceof Error ? error.message : '无法打开编辑历史。') }
     return
@@ -5642,14 +5962,14 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :list-text-ranges="activeListSelection?.ranges" :list-range-request="activeListSelection" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+          <DocumentCanvasViewport ref="canvasRef" :list-text-ranges="activeListSelection?.ranges" :list-range-request="activeListSelection" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" @unresolved-note-table="onUnresolvedNoteTable" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
             :chart-command-disabled="documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor)"
             :freehand-tool="freehandTool" :freehand-style="freehandStyle" @freehand-exit="freehandTool = 'select'"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
-            :note-object-focus="noteObjectFocus" :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
+            :note-table-focus="noteTableFocus" :note-object-focus="noteObjectFocus" :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
             @content-control-signature="onContentControlSignature"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
@@ -5660,7 +5980,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :paste-options-mode="visiblePasteOptions?.mode" :paste-options-busy="pasteOptionsBusy" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="dismissRecentPaste"
             @selection-committed="applyPainter"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
-            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
+            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @note-table-context="openNoteTableContext" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
         </SplitterPanel>
         <SplitterPanel :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
@@ -5712,6 +6032,16 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       :disabled="!bookmarkPanelCurrent" :error="bookmarkPanelError" :locale="officeLocale.replaceAll('_', '-')" :include-hidden="bookmarkIncludeHidden"
       @update:open="setBookmarkPanelOpen" @update:include-hidden="bookmarkIncludeHidden = $event" @action="onBookmarkAction" @composing="bookmarkPanelComposing = $event" @closed="onBookmarkPanelClosed" />
     <div v-if="notice" class="document-notice" role="status"><span>{{ notice }}</span><Tooltip title="关闭提示"><Button type="text" aria-label="关闭提示" @click="notice = ''"><X :size="14" /></Button></Tooltip></div>
+    <Dropdown v-if="noteTableContext" :key="`note:${noteTableContext.left}:${noteTableContext.top}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
+      @open-change="(value, info) => { if (!value && info.source !== 'menu') noteTableContext = undefined }">
+      <span class="document-context-anchor" :style="{ left: `${noteTableContext.left}px`, top: `${noteTableContext.top}px` }" aria-hidden="true" tabindex="-1" />
+      <template #popupRender>
+        <div ref="documentContextPopup" class="document-context-menu" aria-label="注释表格菜单" @pointerdown.stop @contextmenu.prevent
+          @keydown.esc.stop.prevent="noteTableContext = undefined; canvasRef?.focus()">
+          <Menu class="office-command-menu" mode="vertical" :get-popup-container="documentContextPopupContainer" :selectable="false" :items="noteTableMenuItems" @click="selectNoteTableMenuItem" />
+        </div>
+      </template>
+    </Dropdown>
     <Dropdown v-if="documentContextMenu" :key="`${documentContextMenu.left}:${documentContextMenu.top}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
       @open-change="(value, info) => { if (!value && info.source !== 'menu') documentContextMenu = undefined }">
       <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true"
@@ -5765,7 +6095,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
           :permission-context="{ documentId: mailMergePreview.id ?? permissionContext.documentId, userId: permissionContext.userId, readOnly: true }" />
       </div>
     </Modal>
-    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory"
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory" :writer-factory="documentChartWriterFactory"
       :route="chartEditor.route.value" :get-container="documentChartDialogContainer"
       :inserting="chartInserting" :disabled="chartEditorDisabled" :data-preparing="chartEditor.preparingData.value" :error="chartError" :user-id="permissionContext.userId"
       :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"
@@ -5785,9 +6115,10 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       :stale="canEditContextSelection && contentControlPropertiesStale" @update:open="open => { if (!open) closeContentControlProperties() }"
       @saved="afterSaveContentControlProperties" @error="notify" />
     <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="tableInsertionDisabled" @insert="insertTableFromDialog" />
-    <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel" :selection="selection" :permission="permissionContext"
+    <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel"
+      :note-table="tableProperties.noteTarget?.focus.tableSelection" :selection="tableProperties.noteTarget ? undefined : selection" :permission="permissionContext"
       :table-id="tableProperties.tableId" :range="tableProperties.range" :kind="tableProperties.kind" :type="tableProperties.type" :composing="tableRibbonContext.composing"
-      :stale="!!tableProperties.target && !structureTargetCurrent(tableProperties.target)" :disabled-commands="tableRibbonContext.disabledCommands"
+      :stale="tableProperties.noteTarget ? !tableProperties.noteTarget.current() : !!tableProperties.target && !structureTargetCurrent(tableProperties.target)" :disabled-commands="tableRibbonContext.disabledCommands"
       :layout="editingLayoutSource === model ? editingLayout : undefined"
       @update:open="open => setTablePropertiesOpen(open)" @submit="applyTableProperties" @closed="closeTableProperties" />
     <DocumentPageSettings :open="pageSettingsOpen" :page="model.page" :mode="pageMode" :disabled="pageSettingsDisabled" :error="pageSettingsError"

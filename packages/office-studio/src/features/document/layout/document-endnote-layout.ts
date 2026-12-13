@@ -76,10 +76,17 @@ export class DocumentEndnoteLayout {
       prefixHeight: page => prefix.get(page.index) ?? 0,
     }
     flow.beginAuxiliarySegment(segment)
-    const initial = measure(flow.page, 'separator'), firstDisplay = documentNoteBodyDisplay(this.model, references[0]!, this.display)
-    const minimum = documentNoteFirstHeight(this.model, references[0]!, flow.page.content.width,
-      Math.max(1, flow.fullPageContentHeight - (initial?.height ?? 0)), this.measurer, firstDisplay)
-    flow.ensureRoom((initial?.height ?? 0) + minimum)
+    const firstDisplay = documentNoteBodyDisplay(this.model, references[0]!, this.display)
+    const measureOpening = () => {
+      const frame = flow.currentParagraphFrame()
+      // An oversized decoration has its own source cursor and pagination.
+      if (requiresStory(frame.page)) return 1
+      const prefixHeight = measure(frame.page, 'separator')?.height ?? 0
+      const maximum = Math.max(1, frame.fullContentHeight - prefixHeight)
+      return prefixHeight + documentNoteFirstHeight(this.model, references[0]!, frame.column.width, maximum,
+        this.measurer, firstDisplay, { ...frame, fullContentHeight: maximum, cursor: frame.cursor + prefixHeight }, flow)
+    }
+    flow.ensureRoom(measureOpening(), measureOpening)
     firstPage = flow.page.index
     const appendSeparator = (target: DocumentSectionFlow) => {
       if (storyStartPage !== undefined) { pagination.onPageStart(target); return }

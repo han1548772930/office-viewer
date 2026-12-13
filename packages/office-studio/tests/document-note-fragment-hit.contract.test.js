@@ -100,12 +100,17 @@ test('inactive note controls retain cell and fragment identity and repeated head
   Object.assign(line, { tableCellId: 'cell', markerStyle: { x: 110, width: 16, picture: true } })
   const area = { x: 110, y: 30, width: 60, height: 18, page: 0, column: 1, sectionFragment: 2,
     depth: 0, host, tableId: 'table', repeatedHeader: false }
-  const cell = { ...area, cellId: 'cell', row: 0, columnIndex: 0 }
-  const table = { ...area, sourceStart: 0, sourceEnd: 18, columnWidths: [60], rows: [] }
+  const cell = { ...area, sectionId: line.sectionId, cellId: 'cell', row: 0, columnIndex: 0 }
+  const table = { ...area, sectionId: line.sectionId, sourceStart: 0, sourceEnd: 18, columnWidths: [60], rows: [] }
   content.cells = [cell]
   content.tableFragments = [table]
+  const duplicate = { ...line, sectionId: 'previous', target: { blockId: 'previous-text' } }
+  content.lines = [duplicate]
+  assert.equal(documentNoteControlAtPoint(layout, 120, 33).kind, 'table')
+  content.lines = [duplicate, line]
   const marker = documentNoteControlAtPoint(layout, 120, 33)
   assert.equal(marker.kind, 'marker')
+  assert.equal(marker.point.blockId, 'text')
   assert.equal(marker.point.pageAffinity, 0)
   assert.equal(documentNoteControlAtPoint(layout, 105, 33), undefined)
   table.repeatedHeader = cell.repeatedHeader = line.repeatedHeader = true
@@ -118,4 +123,36 @@ test('inactive note controls retain cell and fragment identity and repeated head
   table.repeatedHeader = cell.repeatedHeader = false
   content.lines = []
   assert.equal(documentNoteControlAtPoint(layout, 120, 33).kind, 'table')
+})
+
+
+test('first note table gesture keeps the physical strip, input generation and device-specific seam ownership', () => {
+  const { layout, host } = notes(), [content] = layout.auxiliaryContent
+  const area = { x: 110, y: 30, width: 60, height: 18, page: 0, column: 1, sectionFragment: 2,
+    depth: 0, host, tableId: 'table', repeatedHeader: false }
+  content.cells = ['a', 'b'].map((cellId, columnIndex) => ({ ...area, x: 110 + 30 * columnIndex,
+    width: 30, cellId, row: 0, columnIndex }))
+  const table = { ...area, sourceStart: 0, sourceEnd: 18, columnWidths: [30, 30],
+    rows: [{ row: 0, y: 30, height: 18 }] }
+  content.tableFragments = [table]
+  const line = content.lines[0]
+  Object.assign(line, { width: 30, tableCellId: 'a' })
+  // A separate section can repeat the same column and cell identities. Only
+  // geometry from the section carried by the actual line may supply a caret.
+  assert.equal(documentNoteControlAtPoint(layout, 120, 33, 'desktop').point, undefined)
+  assert.equal(line.sectionId, 'body')
+  for (const item of [table, ...content.cells]) item.sectionId = line.sectionId
+  const desktop = documentNoteControlAtPoint(layout, 120, 33, 'desktop')
+  assert.equal(desktop.point.blockId, 'text')
+  assert.equal(documentNoteControlAtPoint(layout, 140, 33, 'touch').cellHit.cell.cellId, 'a')
+  const second = documentNoteControlAtPoint(layout, 140, 33, 'desktop')
+  assert.equal(second.cellHit.cell.cellId, 'b')
+  assert.equal(second.point, undefined)
+  content.cells[0].x += 1
+  assert.notEqual(documentNoteControlAtPoint(layout, 120, 33, 'desktop').key, desktop.key)
+  table.repeatedHeader = line.repeatedHeader = content.cells[0].repeatedHeader = true
+  assert.equal(documentNoteControlAtPoint(layout, 120, 33, 'touch').point, undefined)
+  const before = { valid: true, generation: 4, modelRevision: 8, location: { kind: 'body' } }
+  const later = { ...before, generation: 6, location: { kind: 'body', host } }
+  assert.equal(documentNoteArrivalCurrent(host, before, later), false)
 })

@@ -38,7 +38,7 @@ impl Projection {
             return Ok(());
         }
         if word(node, "t") { return self.append(&node.text.replace("\r\n", " ").replace(['\r', '\n'], " ")); }
-        if word(node, "tab") { return self.append("\t"); }
+        if word(node, "tab") || word(node, "ptab") { return self.append("\t"); }
         if word(node, "br") || word(node, "cr") { return self.append("\n"); }
         if word(node, "noBreakHyphen") { return self.append("\u{2011}"); }
         if word(node, "softHyphen") { return self.append("\u{ad}"); }

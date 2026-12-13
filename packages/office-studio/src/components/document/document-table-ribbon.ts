@@ -5,11 +5,11 @@ import {
   Merge, PaintBucket, Palette, PanelTop, Pin, Rows3, SlidersHorizontal, Split, Square, Table2, Trash2,
 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
-import { findDocumentBlock, tableForBlock, type DocumentSelection } from '../../features/document/model/document-model'
+import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../../features/document/model/document-model'
 import { documentTableCellsInRange, documentTableGrid, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { documentTableCellBorder, documentTableCellFill, DOCUMENT_TABLE_BORDER_PRESETS, DOCUMENT_TABLE_DEFAULT_BORDER,
   type DocumentTableBorderPreset } from '../../features/document/model/document-table-style'
-import { documentTableCommandState, documentTableSelection } from '../../features/document/commands/table-commands'
+import { documentNoteTableCommandState, documentTableCommandState, documentTableSelection } from '../../features/document/commands/table-commands'
 import type { DocumentTableCommand } from '../../features/document/commands/table-command-types'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
@@ -18,6 +18,8 @@ import { DOCUMENT_TABLE_UI_COMMANDS } from '../../api/document-table-ui-commands
 
 export interface DocumentTableRibbonContext {
   model: DocumentModel; selection: DocumentSelection; permission: DocumentPermissionContext
+  noteTable?: DocumentTableViewSelection
+  noteTableDisabled?: boolean
   mode: 'traditional' | 'modern'; composing?: boolean; floatingToolbarOpen: boolean
   lastBackgroundColor?: string; lastBorderColor?: string; measuredRowHeights?: number[]
   disabledUiCommands?: readonly string[]
@@ -29,17 +31,24 @@ export const DOCUMENT_TABLE_BORDER_LABELS: Record<DocumentTableBorderPreset, str
 }
 const BORDER_WIDTHS_PT = [0, 0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, 6]
 
+function commandState(context: DocumentTableRibbonContext, command: DocumentTableCommand) {
+  if (context.noteTableDisabled) return { available: false, reason: '当前注释表格不可编辑' }
+  return context.noteTable ? documentNoteTableCommandState(context.model, context.noteTable, command, context.permission)
+    : documentTableCommandState(context.model, context.selection, command, context.permission)
+}
+
 function action(context: DocumentTableRibbonContext, id: string, title: string, icon: Component, command: DocumentTableCommand,
   row: number, column: number, order: number, showLabel = false): RibbonItem {
   const state = context.composing ? { available: false, reason: '请先完成当前输入法输入' }
-    : documentTableCommandState(context.model, context.selection, command, context.permission)
+    : commandState(context, command)
   const { id: commandId, ...params } = command
   return { id, type: 'button', title, icon, commandId, params, order, disabled: !state.available || context.disabledCommands?.includes(commandId), disabledReason: state.reason,
     gridLayout: { row, column, showLabel }, showLabel }
 }
 
 export function createDocumentTableRibbon(context: DocumentTableRibbonContext): RibbonTab | undefined {
-  const selected = documentTableSelection(context.model, context.selection)
+  const selected = context.noteTable ? { blockId: context.noteTable.tableId, ...context.noteTable.range }
+    : documentTableSelection(context.model, context.selection)
   if (!selected) return undefined
   const tableId = selected.blockId, block = findDocumentBlock(context.model, tableId)!, source = tableForBlock(block)!, grid = documentTableGrid(source)
   const range: DocumentTableCellRange = { startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn }
@@ -68,15 +77,15 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
   }
   const widths = button('doc-table-border-width', '边框宽度', Square, { id: 'doc.command.table-set-border-width', ...target, width: borderWidth ?? 1 }, 2, 2, 3)
   const styles = button('doc-table-border-style', '边框样式', Square, { id: 'doc.command.table-set-border-style', ...target, style: borderStyle ?? 'solid' }, 1, 3, 4)
-  return { id: 'table', title: '表格', contextual: true, order: 100, groups: [
+  const tab: RibbonTab = { id: 'table', title: '表格', contextual: true, order: 100, groups: [
     { id: 'doc-table-style', title: '样式', order: 0, items: [
       colors('background', 1, 1, 0),
       menu('doc-table-border', '边框', Grid2X2, 2, 3, 1, DOCUMENT_TABLE_BORDER_PRESETS.map((preset, index) => button(`doc-table-border-${preset}`, DOCUMENT_TABLE_BORDER_LABELS[preset], Grid2X2,
         { id: 'doc.command.table-set-border', ...target, preset, border: { width: borderWidth ?? 1, color: borderColor ?? DOCUMENT_TABLE_DEFAULT_BORDER.color, style: borderStyle ?? 'solid' } }, 1, 1, index))),
       colors('border', 1, 2, 2),
       { ...widths, type: 'select', width: 70, value: BORDER_WIDTHS_PT.find(value => pointWidth !== undefined && Math.abs(value - pointWidth) < 1e-6) ?? null,
-        placeholder: '混合', options: BORDER_WIDTHS_PT.map(value => ({ value, label: `${value} pt`, disabled: !documentTableCommandState(context.model, context.selection,
-          { id: 'doc.command.table-set-border-width', ...target, width: value * 4 / 3 }, context.permission).available })), valueParams: value => ({ ...target, width: Number(value) * 4 / 3 }) },
+        placeholder: '混合', options: BORDER_WIDTHS_PT.map(value => ({ value, label: `${value} pt`, disabled: !commandState(context,
+          { id: 'doc.command.table-set-border-width', ...target, width: value * 4 / 3 }).available })), valueParams: value => ({ ...target, width: Number(value) * 4 / 3 }) },
       { ...styles, type: 'select', width: 72, value: borderStyle ?? null, placeholder: '混合', options: [{ value: 'solid', label: '实线' }, { value: 'dot', label: '点线' }, { value: 'dash', label: '虚线' }], valueParams: value => ({ ...target, style: value }) },
     ] },
     { id: 'doc-table-layout', title: '布局', order: 1, items: [
@@ -118,22 +127,29 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
         button('doc-table-delete-table', '删除表格', Table2, { id: 'doc.command.table-delete', ...target }, 1, 1, 2),
       ], true),
       { id: 'doc-table-floating-toolbar', type: 'button', title: '浮动工具栏', icon: SlidersHorizontal, commandId: DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar,
-        disabled: context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar)
+        disabled: context.noteTableDisabled || !!context.noteTable && context.composing || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar)
           || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar),
         params: target, activated: context.floatingToolbarOpen, order: 3, showLabel: true, gridLayout: { row: 2, column: 2, showLabel: true } },
     ] },
   ] }
+  if (!context.noteTable) return tab
+  // Only actions backed by the object transaction belong in this context.
+  const excluded = new Set(['doc-table-sort', 'doc-table-title'])
+  return { ...tab, groups: tab.groups.map(group => ({ ...group,
+    items: group.items.filter(item => !excluded.has(item.id ?? '') && !item.hidden),
+  })).filter(group => group.items.length) }
 }
 
 /** Additional properties/move entry points are outside the 17 upstream Ribbon roots. */
 export function documentTableExtraContextItems(context: DocumentTableRibbonContext): RibbonItem[] {
-  const selected = documentTableSelection(context.model, context.selection)
+  const selected = context.noteTable ? { blockId: context.noteTable.tableId, ...context.noteTable.range }
+    : documentTableSelection(context.model, context.selection)
   if (!selected) return []
   const target = { tableId: selected.blockId, range: { startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn } }
   return ([['table', '表格属性'], ['row', '行高与跨页'], ['column', '列宽'], ['cell', '单元格边距'], ['type', '列类型选项'], ['move', '移动表格或行列'],
-    ['header', '表头行数']] as const).filter(([kind]) => kind !== 'header' || context.mode === 'traditional').map(([kind, title]) => ({
+    ['header', '表头行数']] as const).filter(([kind]) => (!context.noteTable || kind !== 'move') && (kind !== 'header' || context.mode === 'traditional')).map(([kind, title]) => ({
     id: `doc-table-properties-${kind}`, type: 'button', title, icon: SlidersHorizontal, commandId: 'doc.operation.open-table-properties', params: { ...target, kind },
-    disabled: context.composing || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
-    disabledReason: context.composing ? '请先完成当前输入法输入' : undefined,
+    disabled: context.composing || context.noteTableDisabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
+    disabledReason: context.composing ? '请先完成当前输入法输入' : context.noteTableDisabled ? '当前注释表格不可编辑' : undefined,
   }))
 }

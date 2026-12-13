@@ -88,7 +88,7 @@ export const MAX_PAGE_ANNOTATION_EDITS = 1024
 export const MAX_PDF_ANNOTATION_POINTS = 131_072
 export const MAX_PDF_ANNOTATION_TEXT = 2 * 1024 * 1024
 const MAX_POINTS = 16_384
-const MAX_TEXT_BYTES = 65_536
+export const MAX_PDF_NOTE_BYTES = 65_536
 const kinds: readonly PdfAnnotationKind[] = ['highlight', 'underline', 'strikeout', 'squiggly', 'ink', 'text', 'stamp']
 const encoder = new TextEncoder()
 
@@ -104,7 +104,7 @@ export function validAnnotationId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 256 && encoder.encode(value).length <= 256
 }
 
-function text(value: unknown, maxBytes = MAX_TEXT_BYTES): value is string {
+function text(value: unknown, maxBytes = MAX_PDF_NOTE_BYTES): value is string {
   return typeof value === 'string' && value.length <= maxBytes && encoder.encode(value).length <= maxBytes
 }
 

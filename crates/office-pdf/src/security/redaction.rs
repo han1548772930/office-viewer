@@ -23,6 +23,8 @@ use crate::security::redaction_annotations;
 use crate::security::redaction_images::{self, ImageBudget};
 use crate::security::redaction_xobjects::{self, RewrittenXObject};
 
+pub(super) mod native_crops;
+
 const MAX_PAGES: usize = 4_000;
 const MAX_REGIONS: usize = 4_096;
 const MAX_PAGE_REGIONS: usize = 256;
@@ -336,6 +338,7 @@ fn rewrite_page(
         ));
     }
     let geometry = page_tree::visible_page_box(document, id)?;
+    let crop = page.regions.is_empty();
     let mut regions = RegionSet::new(page.source_index);
     let mut area_regions = RegionSet::new(page.source_index);
     let mut text_regions = Vec::new();
@@ -374,7 +377,7 @@ fn rewrite_page(
             if !bounds.iter().all(|&value| valid_coordinate(value)) {
                 return Err(PdfError::Invalid("PDF redaction cannot verify annotation bounds"));
             }
-            Ok(regions.any_intersects(&rect(bounds, 0.01), DEFAULT_EDGE_PADDING))
+            Ok(overlaps(&regions, &rect(bounds, 0.01), crop))
         },
     )?;
     if let Ok(thumbnail) = dictionary.get(b"Thumb") {
@@ -395,6 +398,7 @@ fn rewrite_page(
         .transpose()?;
     let mut rewrite = PageRewrite::new(
         &regions,
+        crop,
         area_regions,
         text_regions,
         input_limit * 8,
@@ -407,12 +411,12 @@ fn rewrite_page(
         if !bounds.iter().all(|&value| valid_coordinate(value)) {
             return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));
         }
-        if !regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) { return Ok(AuthorHit::Keep); }
+        if !overlaps(&regions, &rect(bounds, 0.0), crop) { return Ok(AuthorHit::Keep); }
         if rewrite.area_regions.regions.iter().any(|region| {
             let [l, b, r, t] = region.bbox.map(f64::from);
             bounds[0] >= l && bounds[1] >= b && bounds[2] <= r && bounds[3] <= t
         }) { return Ok(AuthorHit::Remove); }
-        if !rewrite.text_regions.is_empty() || !rewrite.area_regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) {
+        if !rewrite.text_regions.is_empty() || !overlaps(&rewrite.area_regions, &rect(bounds, 0.0), crop) {
             return Err(PdfError::Invalid("PDF text redaction intersects an authored object"));
         }
         Ok(AuthorHit::Partial)
@@ -708,6 +712,17 @@ fn valid_coordinate(value: f64) -> bool {
     (-MAX_COORDINATE..=MAX_COORDINATE).contains(&value)
 }
 
+// Ordinary redactions use proportional padding. A crop exterior extends to
+// the coordinate limit, so its height must never scale the visible margin.
+fn overlaps(regions: &RegionSet, mark: &Rect, crop: bool) -> bool {
+    if !crop { return regions.any_intersects(mark, DEFAULT_EDGE_PADDING); }
+    let e = DEFAULT_EDGE_PADDING;
+    regions.regions.iter().any(|region| {
+        let [l,b,r,t] = region.bbox;
+        Rect::from_points(l-e,b-e,r+e,t+e).intersects(mark)
+    })
+}
+
 fn rect([left, bottom, right, top]: [f64; 4], margin: f64) -> Rect {
     Rect::from_points(
         (left - margin) as f32,
@@ -935,6 +950,7 @@ impl Path {
         operator: &str,
         graphics: &Graphics,
         regions: &RegionSet,
+        crop: bool,
     ) -> Result<Vec<Operation>, PdfError> {
         let Some(bounds) = self.bounds else {
             return Ok(Vec::new());
@@ -949,7 +965,7 @@ impl Path {
             0.125
         };
         let candidate = rect(bounds, margin);
-        if !regions.any_intersects(&candidate, DEFAULT_EDGE_PADDING) {
+        if !overlaps(regions, &candidate, crop) {
             return Ok(self.operations);
         }
         if operator == "n" {
@@ -1105,6 +1121,7 @@ pub(crate) fn rectangle_fragments(
 
 struct PageRewrite<'regions> {
     regions: &'regions RegionSet,
+    crop: bool,
     area_regions: RegionSet,
     text_regions: Vec<(RedactionRegion, bool)>,
     graphics: Graphics,
@@ -1126,6 +1143,7 @@ struct PageRewrite<'regions> {
 impl<'regions> PageRewrite<'regions> {
     fn new(
         regions: &'regions RegionSet,
+        crop: bool,
         area_regions: RegionSet,
         text_regions: Vec<(RedactionRegion, bool)>,
         output_limit: usize,
@@ -1133,6 +1151,7 @@ impl<'regions> PageRewrite<'regions> {
     ) -> Self {
         Self {
             regions,
+            crop,
             area_regions,
             text_regions,
             graphics: Graphics::default(),
@@ -1186,7 +1205,7 @@ impl<'regions> PageRewrite<'regions> {
                     ));
                 }
                 let path = std::mem::take(&mut self.path);
-                let commands = path.finish(name, &self.graphics, self.regions)?;
+                let commands = path.finish(name, &self.graphics, self.regions, self.crop)?;
                 if !commands.is_empty() {
                     for command in commands {
                         self.emit(command)?;
@@ -1284,9 +1303,7 @@ impl<'regions> PageRewrite<'regions> {
         }
         let bounds = bounds.ok_or(UNSUPPORTED)?;
         let candidate = rect(bounds, 0.0);
-        if !self
-            .regions
-            .any_intersects(&candidate, DEFAULT_EDGE_PADDING)
+        if !overlaps(self.regions, &candidate, self.crop)
         {
             self.retained_objects.insert(name.to_vec());
             return Ok(false);
@@ -1377,9 +1394,7 @@ impl<'regions> PageRewrite<'regions> {
             include(&mut bounds, ctm.point(x, y))?;
         }
         let candidate = rect(bounds.ok_or(UNSUPPORTED)?, 0.0);
-        if !self
-            .regions
-            .any_intersects(&candidate, DEFAULT_EDGE_PADDING)
+        if !overlaps(self.regions, &candidate, self.crop)
         {
             self.retained_objects.insert(name.to_vec());
             return Ok(());
@@ -1409,6 +1424,7 @@ impl<'regions> PageRewrite<'regions> {
         let operations = Content::decode_strict(&body)?.operations;
         let mut child = Self::new(
             self.regions,
+            self.crop,
             self.area_regions.clone(),
             self.text_regions.clone(),
             self.output_limit,
@@ -1688,9 +1704,7 @@ impl<'regions> PageRewrite<'regions> {
                     include(&mut bounds, transform.point(x, y))?;
                 }
                 let bounds = bounds.ok_or(PdfError::Invalid("Missing PDF glyph bounds"))?;
-                remove = self
-                    .area_regions
-                    .any_intersects(&rect(bounds, 0.125), DEFAULT_EDGE_PADDING);
+                remove = overlaps(&self.area_regions, &rect(bounds, 0.125), self.crop);
             }
             if !self.text_regions.is_empty() {
                 // RedactOutputDev::drawChar tests the midpoint of the glyph's advance.
@@ -1900,6 +1914,84 @@ mod tests {
     }
 
     #[test]
+    fn native_crop_rotates_and_inverts_raw_mask_without_retaining_shared_alpha() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        // Image x decreases along page y, image y increases along page x.
+        // Clip the upper source row to its middle two samples.
+        let mut input = fixture(b"q 101 101 1 2 re W n 0 -4 2 0 100 104 cm /Im Do Q");
+        let gray = |data| Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceGray",
+            "Width" => 4, "Height" => 2, "BitsPerComponent" => 8,
+        }, data);
+        let doc = &mut input.document;
+        let alpha = doc.add_object(gray(vec![13, 25, 37, 49, 51, 63, 75, 87]));
+        let mut source = gray(vec![91, 82, 73, 64, 55, 46, 37, 28]);
+        source.dict.set("SMask", alpha);
+        let image = doc.add_object(source);
+        doc.get_dictionary_mut(input.first).unwrap().set("Resources",
+            dictionary! {"XObject" => dictionary! {"Im" => image}});
+        let clean = |doc: &mut Document, limit| sanitize::sanitize_pdf(&serialize(doc), PdfSanitizeOptions {
+            native_cropped_image_pixels: true, ..Default::default()
+        }, WORKING_BYTES, limit);
+        assert!(clean(doc, 8).is_err());
+        let result = Document::load_mem(&clean(doc, OUTPUT_BYTES).unwrap()).unwrap();
+        assert!(!result.objects.contains_key(&image) && !result.objects.contains_key(&alpha));
+        let samples = result.get_dictionary(input.first).unwrap().get(b"Resources").unwrap().as_dict().unwrap()
+            .get(b"XObject").unwrap().as_dict().unwrap().get_deref(b"Im", &result).unwrap().as_stream().unwrap();
+        let mask = samples.dict.get_deref(b"SMask", &result).unwrap().as_stream().unwrap();
+        assert_eq!(samples.get_plain_content_with_limit(16).unwrap(), [0, 82, 73, 0, 0, 0, 0, 0]);
+        assert_eq!(mask.get_plain_content_with_limit(16).unwrap(), [0, 25, 37, 0, 0, 0, 0, 0]);
+        let mut shared = doc.clone();
+        shared.get_dictionary_mut(input.second).unwrap().set("Other", alpha);
+        assert!(clean(&mut shared, OUTPUT_BYTES).is_err());
+        // Set /Length too, otherwise the newline before endstream is an eighth sample.
+        doc.get_object_mut(alpha).unwrap().as_stream_mut().unwrap()
+            .set_content(vec![13, 25, 37, 49, 51, 63, 75]);
+        assert!(clean(doc, OUTPUT_BYTES).is_err());
+    }
+
+    #[test]
+    fn native_crop_preserves_fractional_samples_and_refuses_other_uses() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        let body = b"q 101 101 2 1 re W* n 101 101 1.25 1 re W n 4 0 0 2 100 100 cm /Im Do Q";
+        let mut input = fixture(body);
+        let image = input.document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceGray",
+            "Width" => 4, "Height" => 2, "BitsPerComponent" => 8,
+        }, vec![1,2,3,4,5,6,7,8]));
+        input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+            dictionary! {"XObject" => dictionary! {"Im" => image}});
+        let clean = |doc: &mut Document| sanitize::sanitize_pdf(&serialize(doc), PdfSanitizeOptions {
+            native_cropped_image_pixels: true, ..Default::default()
+        }, WORKING_BYTES, OUTPUT_BYTES);
+        let result = Document::load_mem(&clean(&mut input.document).unwrap()).unwrap();
+        assert!(!result.objects.contains_key(&image));
+        let samples = result.get_dictionary(input.first).unwrap().get(b"Resources").unwrap().as_dict().unwrap()
+            .get(b"XObject").unwrap().as_dict().unwrap().get_deref(b"Im", &result).unwrap().as_stream().unwrap();
+        assert_eq!(samples.get_plain_content_with_limit(16).unwrap(), [0,2,3,0,0,0,0,0]);
+        assert!(!samples.dict.has(b"OfficeViewerImage"));
+        assert_eq!(result.get_object(input.first_content).unwrap().as_stream().unwrap().get_plain_content_with_limit(1024).unwrap(), body);
+        let mut aliased = input.document.clone();
+        aliased.get_dictionary_mut(input.second).unwrap().set("Other",image);
+        assert!(clean(&mut aliased).is_err());
+        // Different clip windows may round to the same samples. Check the
+        // source identity and the original bounds, not just replacement bytes.
+        let mut conflicting = input.document.clone();
+        conflicting.get_dictionary_mut(input.first).unwrap().set("Resources",
+            dictionary! {"XObject" => dictionary! {"Im" => image, "Alias" => image}});
+        let mut draws = body.to_vec();
+        draws.extend_from_slice(b" q 101 101 1.5 1 re W n 4 0 0 2 100 100 cm /Alias Do Q");
+        conflicting.get_object_mut(input.first_content).unwrap().as_stream_mut().unwrap().set_plain_content(draws);
+        assert!(clean(&mut conflicting).is_err());
+        for bad in [b"q 0 0 1 1 re W n 2 0 0 2 0 0 cm /Im Do Q /Im Do".as_slice(),
+                    b"q 0 0 m 1 1 l W n /Im Do Q", b"q 0 0 1 1 re W n 2 1 0 2 0 0 cm /Im Do Q",
+                    b"BT 7 Tr (A) Tj ET /Im Do"] {
+            input.document.get_object_mut(input.first_content).unwrap().as_stream_mut().unwrap().set_plain_content(bad.to_vec());
+            assert!(clean(&mut input.document).is_err());
+        }
+    }
+
+    #[test]
     fn crop_cleanup_erases_exterior_text_without_adding_a_redaction_overlay() {
         use crate::security::sanitize::{self, PdfSanitizeOptions};
         let mut input = fixture(
@@ -1911,7 +2003,7 @@ mod tests {
         let document = Document::load_mem(&output).unwrap();
         assert!(!document.objects.contains_key(&input.first_content));
         assert!(document.objects.contains_key(&input.second_content));
-        let data = document.get_page_content(input.first).unwrap();
+        let data = document.get_page_content_with_limit(input.first, 16 * 1024 * 1024).unwrap();
         let content = Content::decode_strict(&data).unwrap();
         let mut text = Vec::new();
         for op in content.operations {
@@ -1952,7 +2044,7 @@ mod tests {
         assert!(!cleaned.objects.contains_key(&hidden));
         assert!(cleaned.objects.contains_key(&shown));
         assert!(!cleaned.objects.contains_key(&input.first_content));
-        let data = cleaned.get_page_content(input.first).unwrap();
+        let data = cleaned.get_page_content_with_limit(input.first, 16 * 1024 * 1024).unwrap();
         assert!(data.windows(7).any(|bytes| bytes == b"VISIBLE"));
         assert!(!data.windows(6).any(|bytes| bytes == b"SECRET"));
         assert!(!output.windows(12).any(|bytes| bytes == b"CONFIDENTIAL"));
@@ -2101,6 +2193,24 @@ mod tests {
         settings.set("AS", vec![dynamic(hidden)]);
         doc.get_dictionary_mut(hidden).unwrap().set("Usage", context(4));
         assert!(cleanup(doc, &settings).is_err());
+        let mut usage = context(4);
+        usage.set("View", dictionary! { "ViewState" => "OFF" });
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", usage);
+        let off = |event: &str| Object::Dictionary(dictionary! {
+            "Event" => event, "Category" => vec![Object::Name(b"View".to_vec())],
+            "OCGs" => vec![reference(hidden)],
+        });
+        // A different event cannot suppress an otherwise possible View.
+        settings.set("AS", vec![dynamic(hidden), off("Print")]);
+        assert!(cleanup(doc, &settings).is_err());
+        for rules in [vec![dynamic(hidden), off("View")], vec![off("View"), dynamic(hidden)]] {
+            settings.set("AS", rules);
+            let cleaned = Document::load_mem(&cleanup(doc, &settings).unwrap()).unwrap();
+            let props = cleaned.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+            let config = props.get(b"D").unwrap().as_dict().unwrap();
+            assert!(config.get(b"AS").unwrap().as_array().unwrap().is_empty());
+            assert!(cleaned.get_dictionary(hidden).is_err());
+        }
     }
 
     fn rotated_region() -> PdfRedactionPage {
@@ -2716,7 +2826,7 @@ mod tests {
                     .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap();
                 let bound = resources.get_deref(b"XObject", &saved).unwrap().as_dict().unwrap();
                 assert_eq!(bound.get(b"Im0").unwrap(), bound.get(name.as_bytes()).unwrap());
-                let data = saved.get_page_content(input.first).unwrap();
+                let data = saved.get_page_content_with_limit(input.first, 16 * 1024 * 1024).unwrap();
                 let content = Content::decode_strict(&data).unwrap();
                 assert_eq!(content.operations.iter().filter(|op| op.operator == "Do").count(), 2);
             }
@@ -2726,13 +2836,17 @@ mod tests {
     #[test]
     fn calibrated_rgb_survives_palette_scrubbing_and_icc_alternate_reopen() {
         const SRGB: &[u8] = include_bytes!("../../../../third_party/icc/sRGB2014.icc");
-        for icc in [false, true] {
+        for (icc, lab) in [(false, false), (true, false), (false, true)] {
             let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
             let calibrated = Object::Array(vec![Object::Name(b"CalRGB".to_vec()), Object::Dictionary(dictionary! {
                 "WhitePoint" => vec![1.into(), 1.into(), 1.into()],
                 "Gamma" => vec![2.into(), 2.into(), 2.into()],
             })]);
-            let base = if icc {
+            let base = if lab {
+                Object::Array(vec![Object::Name(b"Lab".to_vec()), Object::Dictionary(dictionary! {
+                    "WhitePoint" => vec![1.into(), 1.into(), 1.into()],
+                })])
+            } else if icc {
                 let id = input.document.add_object(Stream::new(dictionary! {
                     "N" => 3, "Alternate" => calibrated.clone(),
                 }, SRGB.to_vec()));
@@ -2759,7 +2873,8 @@ mod tests {
                 .get_deref(b"Im0", &saved).unwrap().as_stream().unwrap();
             let palette = image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
             assert_eq!(palette[1], base);
-            assert_eq!(palette[3].as_str().unwrap(), &[0, 0, 0, 1, 2, 3]);
+            let neutral = if lab { 128 } else { 0 };
+            assert_eq!(palette[3].as_str().unwrap(), &[0, neutral, neutral, 1, 2, 3]);
             if icc {
                 let profile = saved.get_object(base.as_array().unwrap()[1].as_reference().unwrap()).unwrap().as_stream().unwrap();
                 assert_eq!(profile.dict.get(b"Alternate").unwrap(), &calibrated);

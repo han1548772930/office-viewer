@@ -33,7 +33,9 @@ test('missing sheets and chart sheets have no grid menu source', () => {
   const workbook = pivotChartUIWorkbook({ existing: false })
   assert.equal(readPivotChartMenuSource(workbook, ids.source, { ranges: [] }), undefined)
   assert.equal(readPivotChartMenuSource(workbook, 'missing', { ranges: [range] }), undefined)
-  workbook.sheets[0].chartSheet = { chartId: 'drawing-only' }
+  workbook.sheets[0].metadata = { hiddenState: 'veryHidden' }
+  assert.equal(readPivotChartMenuSource(workbook, ids.source, { ranges: [range] }), undefined)
+  workbook.sheets[0].metadata = { officeChartSheet: { version: 1, primaryChartId: 'drawing-only' } }
   assert.equal(readPivotChartMenuSource(workbook, ids.source, { ranges: [range] }), undefined)
 })
 
@@ -92,8 +94,8 @@ test('structure protection blocks new sheets while permitted existing destinatio
 
 test('source read permission and actual destination edit permission are independently enforced', () => {
   const workbook = pivotChartUIWorkbook({ existing: false }), source = workbook.sheets[0], target = workbook.sheets[1]
-  source.rangeProtectionRules = [createSheetRangeProtectionRule({ ranges: [copy(range)], editState: 'onlyMe',
-    viewState: 'noOneElseCanView', allowedUserIds: [] }, 'peer')]
+  source.rangeProtectionRules = [createSheetRangeProtectionRule({ editState: 'onlyMe',
+    viewState: 'noOneElseCanView', allowedUserIds: [] }, [copy(range)], 'peer')]
   assert.throws(() => prepareSheetPivotTableInsert(workbook, ids.source, draft(), 'owner'), /查看/)
   source.rangeProtectionRules = []
   target.worksheetProtection = createWorksheetProtectionRule({ editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [] }, 'peer')

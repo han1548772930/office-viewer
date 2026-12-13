@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { insertSheetThreadMention, sheetThreadTextOffset, sheetThreadDomMentions, sheetThreadEditMentions, sheetThreadMentionParts } from '../src/features/sheet-workbench/sheet-thread-mention-insert.ts'
+import { sheetThreadAuthorReply, insertSheetThreadMention, sheetThreadTextOffset, sheetThreadDomMentions, sheetThreadEditMentions, sheetThreadMentionParts } from '../src/features/sheet-workbench/sheet-thread-mention-insert.ts'
 import { SHEET_CELL_THREAD_TEXT_LIMIT } from '../src/domain/sheet-cell-threads.ts'
 
 const person = { id: 'new', displayName: '甲' }
@@ -50,4 +50,18 @@ test('render overlapping and out-of-order native mentions exactly once without s
   const parts = sheetThreadMentionParts(raw, [tag('tail', 3), tag('first', 2), tag('broken', 1)])
   assert.equal(parts.map(part => part.text).join(''), raw)
   assert.equal(parts.filter(part => part.mention).map(part => part.text).join(''), '@甲乙')
+})
+
+test('reply targets the selected author GUID and ignores stale messages and changed identities', () => {
+  const a = { id: 'one', userId: 'owner', displayName: '甲😀', providerId: 'Local' }
+  const b = { ...a, id: 'two', userId: 'guest' }
+  const thread = { root: { id: 'root', author: a }, replies: [{ id: 'child', author: b }], resolved: false }
+  const draft = sheetThreadAuthorReply(thread, 'child', [a, b], () => 'mention')
+  assert.deepEqual(draft, { text: '@甲😀 ', caret: 5, mentions: [{ id: 'mention', person: b, start: 0, length: 4 }] })
+  assert.equal(sheetThreadAuthorReply(thread, 'root', [b, a], () => 'm').mentions[0].person, a)
+  for (const people of [[], [a], [{ ...b, userId: 'other' }], [{ ...b, providerId: 'remote' }]]) {
+    assert.equal(sheetThreadAuthorReply(thread, 'child', people, assert.fail), undefined)
+  }
+  assert.equal(sheetThreadAuthorReply(thread, 'gone', [a, b], assert.fail), undefined)
+  assert.equal(sheetThreadAuthorReply({ ...thread, resolved: true }, 'child', [b], assert.fail), undefined)
 })

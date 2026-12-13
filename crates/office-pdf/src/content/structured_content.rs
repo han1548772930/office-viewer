@@ -881,7 +881,7 @@ mod table_theme_tests {
         let theme = json!({"styleId":"author.palette", "options":{"firstRow":true,"bandRow":false},
             "snapshot":{"id":"author.palette","name":"Author palette",
                 "wholeTable":{"fill":[0.2,0.3,0.4],"fontFamily":"Courier","bold":false},
-                "firstRow":{"fontColor":[1,1,1],"borders":{"bottom":{"color":[1,0,0],"width":2}}}}});
+                "firstRow":{"fontColor":[1.0,1.0,1.0],"borders":{"bottom":{"color":[1.0,0.0,0.0],"width":2.0}}}}});
         let body = table(theme.clone());
         body.validate(&mut 2_097_152).expect("valid custom theme");
         assert_eq!(
@@ -927,7 +927,7 @@ mod paragraph_tests {
     #[test]
     fn durable_text_runs_validate_utf16_coverage_and_preserve_explicit_false() {
         let item = json!({"id":"mixed","text":"A😀B","level":0,"textStyle":{"bold":true},
-            "textRuns":[{"start":0,"end":3,"textStyle":{"bold":false,"fontFamily":"Courier","fontSize":24}},
+            "textRuns":[{"start":0,"end":3,"textStyle":{"bold":false,"fontFamily":"Courier","fontSize":24.0}},
                 {"start":3,"end":4}]});
         let body = list(json!([item.clone()]));
         body.validate(&mut 2_097_152)
@@ -1030,7 +1030,7 @@ mod paragraph_tests {
 
     #[test]
     fn local_cell_typography_keeps_false_overrides_and_rejects_invalid_fonts() {
-        let style = json!({ "fontFamily":"Courier", "fontSize":24, "bold":false,
+        let style = json!({ "fontFamily":"Courier", "fontSize":24.0, "bold":false,
             "italic":false, "underline":true, "strikeout":true,
             "fontColor":[0.2,0.3,0.4], "fill":[0.9,0.8,0.7]
         });

@@ -186,6 +186,9 @@ function assertPanelCurrent(expectedRevision?: number): void {
 const { marker: filterAnchorMarker, anchored: tableAnchored, hidden: tableAnchorHidden, style: tablePopupStyle } = useSheetTableFilterAnchor(() => ({
   enabled: props.open && mode.value === 'filter', unitId: props.workbookId, sheetId: props.sheetId, tableId: props.tableId, column: props.initialColumn,
 }), close, () => composing.value || busy.value || !!columnConfirmation.value)
+function setFilterAnchorMarker(element: unknown) {
+  filterAnchorMarker.value = element instanceof HTMLElement ? element : undefined
+}
 watch(tableAnchorHidden, (hidden, wasHidden) => {
   if (hidden) {
     ime.reset()
@@ -632,7 +635,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
   <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing && !sortDrag" @cancel="close">
     <Form v-if="!tableAnchorHidden" layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
       :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="ime.start" @compositionend="ime.end" @keydown.capture="onPanelKey">
-      <span v-if="tableAnchored" ref="filterAnchorMarker" hidden />
+      <span v-if="tableAnchored" :ref="setFilterAnchorMarker" hidden />
       <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" :class="{ 'table-filter-status': tableAnchored }" role="status">{{ status }}</p>
       <template v-if="choosingRange">
         <p>请选择保留当前选区，或扩展到相邻的连续数据区域。</p>
@@ -648,7 +651,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
       <template v-if="!tableAnchored || !fields.length">
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
       <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
-      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
       <Button class="data-reload" :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
       <div v-if="table" class="table-settings-block">
       <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"
@@ -774,7 +777,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
         <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
       <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
-      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
       <Button class="data-reload" :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
       <div v-if="table" class="table-settings-block">
       <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"

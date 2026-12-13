@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as api from '../src/index.ts'
 import * as panel from '../src/features/slicer/slicer-panel-state.ts'
+import { parseTimelineDate } from '../src/features/slicer/timeline-date.ts'
 import * as renderer from '../src/features/slicer/slicer-renderer.ts'
 import * as layoutApi from '../src/rendering/spreadsheet/layout.ts'
 import * as tableApi from '../src/features/sheet-tables/sheet-tables.ts'
@@ -396,4 +397,30 @@ test('slicer canvas uses Pro pixel defaults, continuous timeline periods, and ma
     assert.deepEqual(conditioned[0].periods.filter(period => period.selected).map(period => period.period.startDate), [periods[1].startDate])
     assert.equal(timeline.getModel().timelineDateCondition, undefined)
   } finally { studio.dispose() }
+})
+
+test('timeline date precision survives fractional seconds and offset crossings of the Excel discontinuity', () => {
+  for (const date1904 of [true, false]) {
+    const base = parseTimelineDate('1904-01-01', date1904).serial
+    assert.equal(parseTimelineDate('1904-01-01T00:00:00.000125Z', date1904).serial, base + 0.000125 / 86400)
+    assert.equal(parseTimelineDate('1904-01-01T00:00:00.000125+00:00', date1904).serial, base + 0.000125 / 86400)
+    assert.equal(parseTimelineDate('1904-01-01T24:00:00', date1904), undefined)
+    assert.equal(parseTimelineDate('1904-02-30T12:00:00', date1904), undefined)
+  }
+  assert.equal(parseTimelineDate('1900-02-29T00:00:00.000125', false).serial, 60 + 0.000125 / 86400)
+  assert.equal(parseTimelineDate('1900-03-01T00:30:00+01:00', false).serial, 59 + 23.5 / 24)
+  assert.equal(parseTimelineDate('1900-02-28T23:30:00-01:00', false).serial, 61 + .5 / 24)
+  assert.equal(parseTimelineDate(59.9999999999, false).day, 28)
+})
+
+test('timeline scroll past the final year clamps to the last source instant for every grain', () => {
+  for (const date1904 of [true, false]) {
+    const items = ['9998-12-31T12:00:00', '9999-12-31T12:00:00']
+    const last = parseTimelineDate(items[1], date1904).serial
+    for (const grain of ['day','month','quarter','year']) {
+      assert.equal(renderer.timelineSerialAtOffset(items, grain, date1904, 99999), last)
+      assert.equal(renderer.timelineSerialAtOffset(items, grain, date1904, Infinity), last)
+      assert.equal(renderer.timelineSerialAtOffset(items, grain, date1904, NaN), undefined)
+    }
+  }
 })

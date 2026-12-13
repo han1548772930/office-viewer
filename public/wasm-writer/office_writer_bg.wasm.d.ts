@@ -77,6 +77,7 @@ export const webgpuvertexbuffer_staging_len: (a: number) => number;
 export const webgpuvertexbuffer_staging_ptr: (a: number) => number;
 export const webgpuvertexbuffer_upload: (a: number, b: any, c: any) => [number, number];
 export const write_office_utf8: (a: number, b: number, c: any, d: any, e: any) => any;
+export const write_ole_preview: (a: any, b: number, c: number, d: any) => any;
 export const writer_formats: () => [number, number, number];
 export const writer_protocol_version: () => number;
 export const wasm_bindgen_b1843d16e3a03dbd___convert__closures_____invoke___js_sys_66adf8fc7cd727f7___Function_fn_wasm_bindgen_b1843d16e3a03dbd___JsValue_____wasm_bindgen_b1843d16e3a03dbd___sys__Undefined___js_sys_66adf8fc7cd727f7___Function_fn_wasm_bindgen_b1843d16e3a03dbd___JsValue_____wasm_bindgen_b1843d16e3a03dbd___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;

@@ -341,7 +341,7 @@ const shellOptions = computed(() => {
   } : {
     width: 400, footer: null, scrollLock: false, onCancel: cancel, modalRender: renderDialog,
     closable: { disabled: composing.value, afterClose: after },
-    styles: { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } },
+    styles: { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } } as const,
   }
 })
 </script>

@@ -32,6 +32,7 @@ struct Palette {
     channels: usize,
     high: usize,
     colours: Vec<u8>,
+    black: [u8; 4],
 }
 
 impl Palette {
@@ -39,7 +40,7 @@ impl Palette {
         let space = dict.get_deref(b"ColorSpace", document)?.as_array()?;
         let [kind, base, high, table] = space.as_slice() else { return Err(UNSUPPORTED) };
         if kind.as_name()? != b"Indexed" { return Err(UNSUPPORTED); }
-        let (base, channels) = super::colour_space::resolve(document, base, budget)?;
+        let (base, channels, ranges) = super::colour_space::resolve(document, base, budget)?;
         let high = document.dereference(high)?.1.as_i64()?;
         if !(0..=255).contains(&high) { return Err(UNSUPPORTED); }
         let high = high as usize;
@@ -49,17 +50,17 @@ impl Palette {
             Object::String(bytes, _) if bytes.len() == size => bytes.clone(),
             Object::Stream(stream) if stream.dict.iter().all(|(key, _)| {
                 matches!(key.as_slice(), b"Length" | b"Filter" | b"DecodeParms")
-            }) => super::predictor::decode(stream, high + 1, 1, channels, 8, budget)?,
+            }) => super::predictor::decode(document, stream, high + 1, 1, channels, 8, budget)?,
             _ => return Err(UNSUPPORTED),
         };
-        Ok(Self { base, channels, high, colours })
+        let black = ranges.black(channels, [false; 4], 255).map(|value| value as u8);
+        Ok(Self { base, channels, high, colours, black })
     }
 
     fn scrub(mut self, retained: &[bool; 256]) -> Object {
         for (index, entry) in self.colours.chunks_exact_mut(self.channels).enumerate() {
             if !retained[index] {
-                entry.fill(0);
-                if self.channels == 4 { entry[3] = 255; }
+                entry.copy_from_slice(&self.black[..self.channels]);
             }
         }
         Object::Array(vec![
@@ -148,7 +149,7 @@ pub(super) fn rewrite(
             _ => return Err(UNSUPPORTED),
         }
     }
-    let mut bytes = super::predictor::decode(stream, width, height, 1, bits, budget)?;
+    let mut bytes = super::predictor::decode(document, stream, width, height, 1, bits, budget)?;
     let mut covered = vec![0u8; coverage_size];
     super::erase_pixels(width, height, ctm, regions, budget, |x, y| {
         let offset = y * width + x;

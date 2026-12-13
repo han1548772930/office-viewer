@@ -23,6 +23,7 @@ export interface NativePdfFormAction {
   readonly baseUrl: string | null
   readonly flags: number
   readonly selectors: readonly PdfFormSubmissionSelector[] | null
+  readonly resetSteps?: readonly Readonly<{ flags: 0 | 1; selectors: readonly PdfFormSubmissionSelector[] | null }>[]
   readonly diagnostic: PdfFormActionProblem | null
 }
 
@@ -36,6 +37,9 @@ export interface NativePdfSubmissionField {
   readonly required: boolean
   readonly noExport: boolean
   readonly fileSelect?: boolean
+  /** Only fully hidden, writable native widgets with a validated reset value. */
+  readonly hiddenResetValue?: PdfFormValue
+  readonly hiddenResetButtonPages?: readonly number[]
   readonly value: PdfFormValue
   readonly buttonExports: readonly Readonly<{ state: string; value: string; fdfName: string | null }>[]
   readonly selectedExportValue: string | null
@@ -143,6 +147,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
   if (!isWasmRecord(input) || !Array.isArray(input.actions) || input.actions.length > MAX_ACTIONS
     || !Array.isArray(input.fields) || input.fields.length > MAX_FIELDS) throw invalid()
   let total = 0
+  let remainingSteps = MAX_ACTIONS
   const actionIds = new Set<string>()
   const actions = input.actions.map((action): NativePdfFormAction => {
     if (!isWasmRecord(action) || !validPdfFieldId(action.id) || actionIds.has(action.id) || !isSourceIndex(action.sourceIndex, pageCount)
@@ -156,15 +161,37 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
         'invalidAction', 'invalidFields', 'invalidTarget', 'actionChain', 'unsupportedAction', 'passiveTrigger', 'readOnly',
       ].some(value => value === action.diagnostic)) throw invalid()
     actionIds.add(action.id)
-    if (action.selectors !== null && (!Array.isArray(action.selectors) || action.selectors.length > MAX_SELECTORS
-      || action.selectors.some(selector => !isWasmRecord(selector) || selector.kind !== 'field' && selector.kind !== 'name' || !validPdfFieldId(selector.value)))) throw invalid()
+    let remainingSelectors = MAX_SELECTORS
+    const readSelectors = (values: unknown): readonly PdfFormSubmissionSelector[] | null => {
+      if (values === null) return null
+      if (!Array.isArray(values) || values.length > remainingSelectors) throw invalid()
+      remainingSelectors -= values.length
+      return Object.freeze(values.map((selector): PdfFormSubmissionSelector => {
+        if (!isWasmRecord(selector) || selector.kind !== 'field' && selector.kind !== 'name' || !validPdfFieldId(selector.value)) throw invalid()
+        total += 24 + encoder.encode(selector.value).length
+        if (total > MAX_DATA_BYTES) throw invalid()
+        return Object.freeze({ kind: selector.kind, value: selector.value })
+      }))
+    }
+    const selectors = readSelectors(action.selectors)
     const entry = action as unknown as NativePdfFormAction
     total += 128 + encoder.encode(entry.id + entry.label + (entry.coordinateName ?? '') + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
-      + (entry.selectors?.reduce((count, selector) => count + 24 + encoder.encode(selector.value).length, 0) ?? 0)
+    let resetSteps: NativePdfFormAction['resetSteps']
+    if (action.resetSteps !== undefined) {
+      if (action.actionType !== 'ResetForm' || !Array.isArray(action.resetSteps) || !action.resetSteps.length
+        || action.resetSteps.length > Math.min(64, remainingSteps)) throw invalid()
+      remainingSteps -= action.resetSteps.length
+      total += 32 * action.resetSteps.length
+      resetSteps = Object.freeze(action.resetSteps.map((step): NonNullable<NativePdfFormAction['resetSteps']>[number] => {
+        if (!isWasmRecord(step) || step.flags !== 0 && step.flags !== 1) throw invalid()
+        return Object.freeze({ flags: step.flags, selectors: readSelectors(step.selectors) })
+      }))
+    }
     if (total > MAX_DATA_BYTES) throw invalid()
     return Object.freeze({ ...entry, bounds: Object.freeze([...entry.bounds]) as PdfAnnotationBounds,
-      selectors: entry.selectors && Object.freeze(entry.selectors.map(selector => Object.freeze({ ...selector }))) })
+      selectors, ...(resetSteps && { resetSteps }) })
   })
+  const canReset = actions.some(action => action.actionType === 'ResetForm' && !action.diagnostic)
   const fieldIds = new Set<string>()
   let widgets = 0
   const fields = input.fields.map((field): NativePdfSubmissionField => {
@@ -182,13 +209,28 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     widgets += field.buttonExports.length
     const entry = field as unknown as NativePdfSubmissionField
     const value = normalizePdfFormValue(entry.value)
+    const hiddenResetValue = entry.hiddenResetValue === undefined ? undefined : normalizePdfFormValue(entry.hiddenResetValue)
+    const buttonPages = entry.hiddenResetButtonPages
+    if (buttonPages !== undefined) {
+      const owners = new Set(entry.sourceIndices)
+      if (hiddenResetValue?.kind !== 'button' || hiddenResetValue.name === null || !Array.isArray(buttonPages)
+        || !buttonPages.length || buttonPages.length > owners.size || new Set(buttonPages).size !== buttonPages.length
+        || buttonPages.some(index => !owners.has(index))) throw invalid()
+      total += buttonPages.length * 8
+    }
+    if (hiddenResetValue) {
+      if (!canReset || entry.fileSelect || !entry.sourceIndices.length || hiddenResetValue.kind !== value.kind
+        || new Set(entry.sourceIndices).size !== entry.sourceIndices.length) throw invalid()
+      total += 32 + encoder.encode(JSON.stringify(hiddenResetValue)).length
+    }
     const valueBytes = value.kind === 'text' ? encoder.encode(value.text).length
       : value.kind === 'choice' ? value.values.reduce((count, text) => count + encoder.encode(text).length, 0) : encoder.encode(value.name ?? '').length
     total += 128 + encoder.encode(entry.name + (entry.mappingName ?? '') + entry.label + (entry.selectedExportValue ?? '')).length
       + valueBytes + entry.sourceIndices.length * 8 + entry.ancestorIds.reduce((count, id) => count + encoder.encode(id).length, 0)
       + entry.buttonExports.reduce((count, item) => count + 24 + encoder.encode(item.state + item.value).length + (item.fdfName?.length ?? 0), 0)
     if (total > MAX_DATA_BYTES || widgets > MAX_WIDGETS) throw invalid()
-    return Object.freeze({ ...entry, value, ancestorIds: Object.freeze([...entry.ancestorIds]), sourceIndices: Object.freeze([...entry.sourceIndices]),
+    return Object.freeze({ ...entry, value, ...(hiddenResetValue && { hiddenResetValue }),
+      ...(buttonPages && { hiddenResetButtonPages: Object.freeze([...buttonPages]) }), ancestorIds: Object.freeze([...entry.ancestorIds]), sourceIndices: Object.freeze([...entry.sourceIndices]),
       buttonExports: Object.freeze(entry.buttonExports.map(item => Object.freeze({ ...item }))) })
   })
   return Object.freeze({ actions: Object.freeze(actions), fields: Object.freeze(fields) })
@@ -273,7 +315,25 @@ export function nativePdfResetTargets(submission: NativePdfFormSubmission | unde
   const page = action && pages.find(candidate => candidate.sourceIndex === action.sourceIndex)
   if (!submission || !page || !action || presentation(action, page).diagnostic) return null
   const live = new Set(pages.map(candidate => candidate.sourceIndex))
-  return selectedFields(action, submission.fields, live).map(field => field.fieldId)
+  // Every step restores the same native default. Resolve selectors independently
+  // so an exclusion in one step cannot cancel an earlier inclusion.
+  const targets = new Set(selectedFields(action, submission.fields, live).map(field => field.fieldId))
+  for (const step of action.resetSteps ?? []) {
+    for (const field of selectedFields({ ...action, ...step }, submission.fields, live)) targets.add(field.fieldId)
+  }
+  return [...targets]
+}
+
+/** Hidden fields have no canvas widget. Preserve ownership without creating an input. */
+export function hiddenPdfResetFields(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[]) {
+  const live = new Set(pages.map(page => page.sourceIndex))
+  const result = new Map<string, NativePdfSubmissionField & { readonly hiddenResetValue: PdfFormValue }>()
+  for (const field of submission?.fields ?? []) {
+    if (field.hiddenResetValue && (field.hiddenResetButtonPages ?? field.sourceIndices).some(index => live.has(index))) {
+      result.set(field.fieldId, { ...field, hiddenResetValue: field.hiddenResetValue })
+    }
+  }
+  return result
 }
 
 function exportValue(field: NativePdfSubmissionField, value: PdfFormValue): { values: readonly string[]; fdfName?: string } {

@@ -1,3 +1,4 @@
+import { documentDrawingEditInstance } from '../layout/document-drawing-affinity'
 import { documentImageInstanceKey } from '../layout/document-image-layout'
 import type {DocumentModel} from '../../../domain/model'
 import type {DocumentDrawingRef,DocumentShapePlacement} from '../../../domain/document-shapes'
@@ -111,21 +112,45 @@ export function captureDocumentDrawingInstances(objects: readonly DocumentCanvas
   return result
 }
 
-/** Only reorder the selection lookup, never the paint/hit-test stack. Keep the children
- * of a repeated group attached to the same physical primary as its selection handles. */
+/** Filter the editing projection only. Resolve the physical root first so
+ * orphan group children cannot vote for another occurrence or supply bounds. */
 export function documentDrawingSelectionInstances(objects: readonly DocumentCanvasDrawing[],
   affinity: ReadonlyMap<string, DocumentDrawingAffinity>): readonly DocumentCanvasDrawing[] {
   if (!affinity.size) return objects
-  const exact: DocumentCanvasDrawing[] = [], samePage: DocumentCanvasDrawing[] = [], rest: DocumentCanvasDrawing[] = []
+  const roots = new Map<string, DocumentCanvasDrawing[]>()
   for (const item of objects) {
-    const preferred = affinity.get(item.groupId ? 'group:' + item.groupId : drawingRefKey(item.ref))
-    if (!preferred || item.page !== preferred.page) rest.push(item)
-    else if (preferred.key && (item.groupId ? item.groupInstanceKey : item.key) === preferred.key) exact.push(item)
-    else samePage.push(item)
+    if (item.groupId) continue
+    const id = drawingRefKey(item.ref)
+    if (!affinity.has(id)) continue
+    const list = roots.get(id)
+    if (list) list.push(item)
+    else roots.set(id, [item])
   }
-  return [...exact, ...samePage, ...rest]
+  const resolved = new Map<string, DocumentCanvasDrawing>()
+  for (const [id, items] of roots) {
+    const match = documentDrawingEditInstance(items, affinity.get(id)!)
+    if (match) resolved.set(id, match)
+  }
+  const selected: DocumentCanvasDrawing[] = [], rest: DocumentCanvasDrawing[] = []
+  for (const item of objects) {
+    const id = item.groupId ? 'group:' + item.groupId : drawingRefKey(item.ref)
+    if (!affinity.has(id)) { rest.push(item); continue }
+    const owner = resolved.get(id)
+    if (owner && (item === owner || item.groupId && item.page === owner.page && !!owner.key && item.groupInstanceKey === owner.key)) {
+      selected.push(item)
+    }
+  }
+  return [...selected, ...rest]
 }
-export function documentDrawingSelectedObjects(objects:readonly DocumentCanvasDrawing[],selection:readonly DocumentDrawingRef[]):DocumentCanvasDrawing[]{return selection.map(ref=>objects.find(item=>drawingRefKey(ref)===drawingRefKey(item.ref))).filter((item):item is DocumentCanvasDrawing=>!!item)}
+export function documentDrawingSelectedObjects(objects: readonly DocumentCanvasDrawing[], selection: readonly DocumentDrawingRef[]): DocumentCanvasDrawing[] {
+  const selected: DocumentCanvasDrawing[] = []
+  for (const ref of selection) {
+    const object = objects.find(item => !item.groupId && drawingRefKey(ref) === drawingRefKey(item.ref))
+    if (!object) return []
+    selected.push(object)
+  }
+  return selected
+}
 function documentDrawingMemberGeometry(model:DocumentModel,objects:readonly DocumentCanvasDrawing[],ref:DocumentDrawingRef):DrawingAffineGeometry{
   const physical=objects.find(object=>drawingRefKey(object.ref)===drawingRefKey(ref));if(physical)return physical.geometry
   const state=model.drawingState&&readDrawingState(model.drawingState),graph=state&&indexDrawingState(state),

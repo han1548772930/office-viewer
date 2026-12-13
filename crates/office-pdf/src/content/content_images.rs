@@ -166,7 +166,7 @@ pub(super) fn pixel_count(width: u32, height: u32, max: usize) -> Result<usize, 
     Ok(pixels)
 }
 
-pub(super) fn asset_pixels(working_bytes: usize) -> usize {
+pub(crate) fn asset_pixels(working_bytes: usize) -> usize {
     MAX_PIXELS.min(working_bytes / 48)
 }
 

@@ -226,15 +226,21 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                     legacy.as_ref().and_then(|(root, _)| legacy_dimension(root, "height")).filter(|value| *value > 0.0).unwrap_or(128.0) };
                 let x = if has_anchor { start.0 } else { legacy.as_ref().and_then(|(root, _)| legacy_dimension(root, "margin-left")).unwrap_or(start.0) };
                 let y = if has_anchor { start.1 } else { legacy.as_ref().and_then(|(root, _)| legacy_dimension(root, "margin-top")).unwrap_or(start.1) };
-                let mut shape = json!({"id":id,"name":program,"source":{"kind":"preset","preset":"rect"},
+                let mut shape = json!({"id":id,"sheetId":format!("office-sheet-{}",part.office_sheet_id),"name":program,"source":{"kind":"preset","preset":"rect"},
                     "geometry":{"width":width,"height":height,"matrix":{"a":1,"b":0,"c":0,"d":1,
                         "e":x,"f":y}},
-                    "shapeData":{"fill":{"kind":"solid","color":"#f5f5f5"},"stroke":{"fill":{"kind":"solid","color":"#d9d9d9"},"width":1.0}},"metadata":{}});
-                if has_anchor && kind != "none" { shape["placement"] = json!({"kind":kind,"from":from,"to":to}); }
+                    "shapeData":{"version":1,"fill":{"kind":"solid","color":"#f5f5f5"},"stroke":{"fill":{"kind":"solid","color":"#d9d9d9"},"width":1.0}},"metadata":{}});
+                if has_anchor {
+                    match kind {
+                        "position" => shape["placement"] = json!({"kind":kind,"from":from,"width":width,"height":height}),
+                        "both" => shape["placement"] = json!({"kind":kind,"from":from,"to":to}),
+                        _ => {}
+                    }
+                }
                 shape
             });
             if !shape.get("metadata").is_some_and(Value::is_object) { shape["metadata"] = json!({}); }
-            if !shape.get("shapeData").is_some_and(Value::is_object) { shape["shapeData"] = json!({}); }
+            if !shape.get("shapeData").is_some_and(Value::is_object) { shape["shapeData"] = json!({"version":1}); }
             if let Some(picture) = picture {
                 let image = workbook.sheets[index].images.remove(picture);
                 shape["geometry"] = serde_json::to_value(sheet_image::geometry(&image)?).map_err(|error| error.to_string())?;
@@ -243,7 +249,8 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                 let image_marker = |value: &Value| json!({"column":value["column"],"row":value["row"],
                     "columnOffset":value["offsetX"],"rowOffset":value["offsetY"]});
                 match image["anchorType"].as_str() {
-                    Some("0") => shape["placement"] = json!({"kind":"position","from":image_marker(&image["anchor"])}),
+                    Some("0") => shape["placement"] = json!({"kind":"position","from":image_marker(&image["anchor"]),
+                        "width":shape["geometry"]["width"],"height":shape["geometry"]["height"]}),
                     Some("1") => shape["placement"] = json!({"kind":"both","from":image_marker(&image["anchor"]),"to":image_marker(&image["endAnchor"])}),
                     _ => { if let Some(shape) = shape.as_object_mut() { shape.remove("placement"); } }
                 }
@@ -313,4 +320,24 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
         }
     }
     Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generated_ole_carrier_has_a_bound_sheet_and_single_anchor_dimensions() {
+        let bytes = include_bytes!("../../../../tests/fixtures/office-ole-content.xlsx");
+        let model = crate::parser::parse_office_bytes(bytes, "ole.xlsx").unwrap();
+        let dto = serde_json::to_value(model).unwrap();
+        let shape = &dto["payload"]["data"]["sheets"][0]["shapes"][0];
+        assert_eq!(shape["sheetId"], "office-sheet-1");
+        assert_eq!(shape["shapeData"]["version"], 1);
+        assert_eq!(shape["shapeData"]["fill"]["picture"]["resource"]["mimeType"], "image/gif");
+        assert_eq!(shape["placement"]["kind"], "position");
+        assert!(shape["placement"].get("to").is_none());
+        for axis in ["width", "height"] {
+            assert!(shape["geometry"][axis].as_f64().unwrap() > 0.0);
+            assert_eq!(shape["placement"][axis], shape["geometry"][axis]);
+        }
+    }
 }

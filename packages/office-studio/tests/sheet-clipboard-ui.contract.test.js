@@ -1049,7 +1049,7 @@ test('hidePasteOptions only changes presentation and toggling it retains recent 
     const before = copy(h.current()), selected = copy(h.selected.value), depth = h.history(), published = h.calls.changed.length
     assert.equal(h.ui.pasteOptions.value, undefined); assert.ok(h.ui.pasteOptionsCapabilities.value)
     h.hidePasteOptions.value = false
-    assert.deepEqual(h.ui.pasteOptions.value, { range: range(4, 4, 4, 5), mode: 'all' })
+    assert.deepEqual(h.ui.pasteOptions.value, { range: range(4, 4, 4, 5), mode: 'all', clipboardId: copied.clipboard.id })
     h.hidePasteOptions.value = true; assert.equal(h.ui.pasteOptions.value, undefined)
     snapshotEqual(h.current(), before); assert.deepEqual(h.selected.value, selected); assert.deepEqual(h.history(), depth)
     assert.equal(h.calls.changed.length, published); assert.equal(h.calls.reads, 0)
@@ -1330,7 +1330,7 @@ test('optional paste is bound to the displayed clipboard and the original target
   }
 })
 
-test('a consumed values shortcut cannot change the next ordinary paste', t => {
+test('a consumed values shortcut cannot change the next ordinary paste', async t => {
   for (const cancel of [
     () => clipboardWindow.dispatchEvent(new clipboardWindow.KeyboardEvent('keyup', { key: 'v' })),
     () => clipboardWindow.dispatchEvent(new clipboardWindow.Event('blur')),
@@ -1343,6 +1343,7 @@ test('a consumed values shortcut cannot change the next ordinary paste', t => {
     h.ui.handleClipboardKeydown(keyEvent('v', { shiftKey: true, view: clipboardWindow }))
     cancel(h)
     h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data)))
+    await nextTick()
     assert.equal(h.cell(4, 4).style.fill, '#ffeeaa')
     assert.equal(h.cell(4, 5).formula, '=E6+$A$2')
     assert.deepEqual(h.history(), { undo: 1, redo: 0 })
@@ -1398,7 +1399,7 @@ test('external HTML links retain exact run coverage through Facade paste and HTM
 
 test('external Excel class borders survive inline overrides and zero rowspans end with the row group', () => {
   const data = clipboardContent.parseSheetClipboardHtml('<style>.xl1 {border:.5pt solid windowtext;background:yellow}</style>'
-    + '<table><col span="2" style="width:30pt"><thead><tr><td class="xl1" rowspan="0" '
+    + '<table><colgroup><col span="2" style="width:30pt"></colgroup><thead><tr><td class="xl1" rowspan="0" '
     + 'style="border-right:rgb(20, 30, 40) dashed 2px;border-left:none">A</td><td>B</td></tr>'
     + '<tr><td>C</td></tr></thead><tbody><tr><td>D</td></tr></tbody></table>')
   const style = data.cells['0:0'].style
@@ -1409,6 +1410,7 @@ test('external Excel class borders survive inline overrides and zero rowspans en
   assert.equal(style.border.left, null)
   assert.deepEqual(data.columnWidths, [40, 40])
   assert.deepEqual(data.merges, [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }])
+  assert.equal(data.cells['1:1'].value, 'C')
   assert.equal(data.cells['2:0'].value, 'D')
   assert.match(clipboardContent.sheetClipboardContent(data).html, /border-right:2px dashed rgb\(20, 30, 40\)/)
 })
@@ -1546,7 +1548,7 @@ test('Excel HTML resolves ID, class, tag and inline styles for cells, text runs 
     .later {mso-number-format:"0"}
     #inner {font-style:italic} span {font-weight:bold}
     .wide { width:90pt }
-  --></style><table><col class="wide"><tr><td id="cell" class="red later">A<span id="inner">B</span></td>
+  --></style><table><colgroup><col class="wide"></colgroup><tr><td id="cell" class="red later">A<span id="inner">B</span></td>
     <td class="blue" style="color:#789abc">2</td><th>3</th></tr></table>`
   const { cells, columnWidths } = clipboardContent.parseSheetClipboardHtml(html)
   assert.equal(cells['0:0'].style.font.color, '#aabbcc')
@@ -1756,4 +1758,81 @@ test('Excel text number format protects padded values and leading zeros without 
   assert.equal(cells['0:0'].value, '\u00a01,234.50')
   assert.equal(cells['0:1'].value, '00123')
   assert.equal(cells['0:2'].value, 123)
+})
+
+test('whole-cell links retain one identity across styled runs and image slots including legacy pictures', () => {
+  for (const legacy of [true, false]) {
+    const source = clipboardContent.parseSheetClipboardHtml(`<table><tr><td><strong>left</strong><img src="${sheetImagePng}" title="picture"><em>right</em></td></tr></table>`)
+    const cell = source.cells['0:0']
+    if (legacy) cell.metadata.publicBody = undefined
+    cell.hyperlink = 'https://example.org/'
+    cell.metadata.hyperlinkTooltip = 'link title'
+    const html = clipboardContent.sheetClipboardContent(source).html
+    const restored = clipboardContent.parseSheetClipboardHtml(html).cells['0:0']
+    assert.equal(restored.hyperlink, cell.hyperlink)
+    assert.equal(restored.metadata.hyperlinkTooltip, 'link title')
+    assert.equal(sheetPictureLinkAt(restored, 'A1', 'missing-picture'), undefined)
+    const hit = sheetPictureLinkAt(restored, 'A1', restored.image.id)
+    assert.equal(hit.target, cell.hyperlink)
+    assert.equal(hit.tooltip, 'link title')
+  }
+})
+
+
+test('splitting a picture link keeps a later badge above the suffix even in reverse source order', () => {
+  const img = `<img src="${sheetImagePng}">`
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td>${img}${img}</td></tr></table>`)
+  const body = sheet.cells['0:0'].metadata.publicBody.body
+  const [a, b] = body.customBlocks.map(block => block.blockId)
+  body.customRanges = [
+    { rangeType: 0, rangeId: 'badge', startIndex: 1, endIndex: 1, properties: { url: '#B1' } },
+    { rangeType: 0, rangeId: 'base', startIndex: 0, endIndex: 1, properties: { url: '#A1' } },
+  ]
+  removeSheetCellHyperlink(sheet, 0, 0, { pictureId: a, expectedTarget: '#A1', linkId: 'base' })
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', a), undefined)
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', b).linkId, 'badge')
+  removeSheetCellHyperlink(sheet, 0, 0, { pictureId: b, expectedTarget: '#B1', linkId: 'badge' })
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', b).linkId, 'base')
+})
+
+test('legacy single images and plain captions keep independent targets after partial removal', () => {
+  for (const part of ['image', 'text', 'hidden']) {
+    const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td><img src="${sheetImagePng}">ABC</td></tr></table>`)
+    const cell = sheet.cells['0:0'], pictureId = cell.image.id
+    cell.metadata = { hyperlinkTooltip: 'shared' }
+    cell.richText = undefined
+    cell.hyperlink = 'https://example.org/'
+    const span = { pictureId, expectedTarget: cell.hyperlink }
+    if (part === 'hidden') {
+      cell.image.metadata = { ...cell.image.metadata, publicDrawing: { visible: false } }
+      assert.equal(sheetPictureLinkAt(cell, 'A1', pictureId), undefined)
+      assert.throws(() => removeSheetCellHyperlink(sheet, 0, 0, span), /已更改/)
+      assert.equal(sheet.cells['0:0'], cell)
+      continue
+    }
+    removeSheetCellHyperlink(sheet, 0, 0, part === 'image' ? span : { start: 1, end: 2, expectedText: 'ABC' })
+    const result = sheet.cells['0:0']
+    assert.equal(result.value, 'ABC')
+    assert.equal(result.metadata.publicBody.body.dataStream, '\u0008ABC\r\n')
+    assert.equal(result.hyperlink, null)
+    const link = sheetPictureLinkAt(result, 'A1', pictureId)
+    if (part === 'image') {
+      assert.equal(link, undefined)
+      assert.equal(result.richText[0].hyperlinkTooltip, 'shared')
+    } else {
+      assert.equal(link.target, cell.hyperlink)
+      assert.equal(link.tooltip, 'shared')
+      assert.equal(result.richText.filter(run => !run.hyperlink).map(run => run.text).join(''), 'B')
+    }
+  }
+})
+
+
+test('zero span is bounded by its own tbody and absent or empty spans stay one row', () => {
+  const snapshot = clipboardContent.parseSheetClipboardHtml('<table><tbody><tr><td>A</td><td rowspan="">B</td></tr>'
+    + '<tr><td>C</td><td rowspan="00">D</td></tr><tr><td>E</td><td>F</td></tr></tbody>'
+    + '<tbody><tr><td>G</td><td>H</td></tr></tbody></table>')
+  assert.deepEqual(snapshot.merges, [{ startRow: 1, endRow: 2, startCol: 1, endCol: 1 }])
+  assert.equal(snapshot.cells['2:2'].value, 'F')
+  assert.equal(snapshot.cells['3:1'].value, 'H')
 })

@@ -281,3 +281,233 @@ fn grouped_control_resolves_local_replacement_without_reading_extension_frames()
     assert_eq!((geometry.width, geometry.height), (4.0, 3.0));
     assert_eq!((geometry.matrix.e, geometry.matrix.f), (12.0, 24.0));
 }
+
+
+#[test]
+fn alternate_position_and_size_require_one_complete_anchored_object() {
+    use super::{XDR, MC, anchor_extent, anchor_position, replacement_anchor, xml};
+    let element = |body: &str| xml::parse(&format!(r#"<mc:Fallback xmlns:mc="{MC}" xmlns:x="{XDR}">{body}</mc:Fallback>"#)).unwrap();
+    let picture = r#"<x:absoluteAnchor><x:pos x="0" y="-50"/><x:ext cx="100" cy="200"/><x:pic/></x:absoluteAnchor>"#;
+    let branch = element(picture);
+    let anchor = replacement_anchor(&branch).unwrap();
+    assert!(anchor_position(&anchor.children[0]));
+    assert!(anchor_extent(&anchor.children[1]));
+    let invalid = element(&picture.replace("cy=\"200\"", "cy=\"0\"").replace(" y=\"-50\"", ""));
+    let incomplete = replacement_anchor(&invalid).unwrap();
+    assert!(!anchor_position(&incomplete.children[0]));
+    assert!(!anchor_extent(&incomplete.children[1]));
+    assert!(replacement_anchor(&element(&picture.repeat(2))).is_none());
+}
+
+#[test]
+fn multiple_replacements_follow_unique_nonvisual_ids_and_never_branch_order() {
+    use super::{XDR, MC, DRAWING, DRAWING_SLICER, xml};
+    let frame = |id| format!(r#"<x:graphicFrame><x:nvGraphicFramePr><x:cNvPr id="{id}"/></x:nvGraphicFramePr>
+        <a:graphic><a:graphicData><s:slicer name="Sales{id}"/></a:graphicData></a:graphic></x:graphicFrame>"#);
+    let picture = |id| format!(r#"<x:pic><x:nvPicPr><x:cNvPr id="{id}"/></x:nvPicPr>
+        <x:spPr><a:xfrm><a:ext cx="{id}" cy="100"/></a:xfrm></x:spPr></x:pic>"#);
+    for (extra, expected) in [(String::new(), Some(21)), (picture(21), None)] {
+        let root = xml::parse(&format!(r#"<x:twoCellAnchor xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}" xmlns:s="{DRAWING_SLICER}">
+            <mc:AlternateContent><mc:Choice Requires="s">{}{}</mc:Choice>
+            <mc:Fallback>{}{}{extra}</mc:Fallback></mc:AlternateContent></x:twoCellAnchor>"#,
+            frame(21), frame(22), picture(22), picture(21))).unwrap();
+        let mut frames = Vec::new();
+        super::collect_controls(&root, None, None, &mut frames).unwrap();
+        let widths: Vec<_> = frames.iter().map(|frame| frame.fallback.and_then(super::fallback_transform)
+            .and_then(|node| super::number::<u32>(&node.children[0], "cx"))).collect();
+        assert_eq!(widths, vec![expected, Some(22)]);
+    }
+}
+
+
+#[test]
+fn nested_replacement_keeps_distinct_group_spaces_separate() {
+    use super::{XDR, MC, DRAWING, DRAWING_TIMELINE, xml};
+    let group = |id, x, contents: &str| format!(r#"<x:grpSp>
+        <x:nvGrpSpPr><x:cNvPr id="{id}"/></x:nvGrpSpPr>
+        <x:grpSpPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="95250" cy="95250"/>
+        <a:chOff x="0" y="0"/><a:chExt cx="95250" cy="95250"/></a:xfrm></x:grpSpPr>
+        {contents}</x:grpSp>"#);
+    let frame = r#"<x:graphicFrame><x:nvGraphicFramePr><x:cNvPr id="12"/></x:nvGraphicFramePr>
+        <a:graphic><a:graphicData><t:timeslicer name="Dates"/></a:graphicData></a:graphic></x:graphicFrame>"#;
+    let picture = r#"<x:pic><x:nvPicPr><x:cNvPr id="12"/></x:nvPicPr>
+        <x:spPr><a:xfrm><a:off x="9525" y="9525"/><a:ext cx="19050" cy="28575"/></a:xfrm></x:spPr></x:pic>"#;
+    let choice = group(10, 9525, &group(11, 19050, frame));
+    for (id, x, valid) in [(11, 19050, true), (14, 19050, false), (11, 0, false)] {
+        let other = group(10, 9525, &group(id, x, picture));
+        let root = xml::parse(&format!(r#"<x:twoCellAnchor xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}" xmlns:t="{DRAWING_TIMELINE}">
+            <mc:AlternateContent><mc:Choice Requires="t">{choice}</mc:Choice><mc:Fallback>{other}</mc:Fallback></mc:AlternateContent></x:twoCellAnchor>"#)).unwrap();
+        let mut frames = Vec::new();
+        super::collect_controls(&root, None, None, &mut frames).unwrap();
+        let item = &frames[0];
+        let local = item.fallback.and_then(super::fallback_transform);
+        assert_eq!(local.is_some(), valid);
+        if id == 11 && x == 0 {
+            let (branch, geometry) = item.alternate_geometry.as_ref().unwrap();
+            let world = super::outer_geometry(item.anchor, branch, geometry.clone()).unwrap();
+            assert_eq!((world.matrix.e, world.matrix.f), (2.0, 1.0));
+            assert_eq!((world.width, world.height), (2.0, 3.0));
+        } else {
+            assert!(item.alternate_geometry.is_none());
+        }
+        if valid {
+            let world = super::grouped_control(item.anchor, item.frame, local, false).unwrap().unwrap();
+            assert_eq!((world.matrix.e, world.matrix.f), (4.0, 1.0));
+            assert_eq!((world.width, world.height), (2.0, 3.0));
+        }
+    }
+}
+
+#[test]
+fn author_group_members_rebind_by_host_kind_and_unique_native_name() {
+    let DocumentModel::Spreadsheet(book) = parser::parse_excel_bytes(EXCEL_SAMPLE, "controls.xlsx").unwrap().payload else {
+        panic!("expected workbook");
+    };
+    let mut source = book.native_slicers.unwrap();
+    let item = &source.drawings[0];
+    let path = item.owner.clone();
+    let sheet = item.office_sheet_id;
+    let kind = item.kind.record_name();
+    let mut state = serde_json::json!({"rootOrder":[{"kind":"group","id":"g"}],
+        "groups":[{"members":[{"kind":kind,"id":"old"}]}],"controlBindings":{}});
+    state["controlBindings"][format!("{kind}:old")] = serde_json::json!(item.name);
+    let mut stale = state.clone();
+    stale["controlBindings"][format!("{kind}:old")] = serde_json::json!("removed");
+    assert!(source.bind_group_controls(&path, sheet, &mut stale).is_none());
+    source.bind_group_controls(&path, sheet, &mut state).unwrap();
+    assert!(state.get("controlBindings").is_none());
+    assert!(state["groups"][0]["members"][0]["id"].as_str().unwrap().starts_with("office-slicer:"));
+}
+
+#[test]
+fn unprojected_control_groups_merge_active_members_without_moving_the_siblings() {
+    use super::{ControlOrder, DRAWING, DRAWING_SLICER, MC, XDR, xml};
+    use serde_json::json;
+    let DocumentModel::Spreadsheet(book) = parser::parse_excel_bytes(EXCEL_SAMPLE, "controls.xlsx").unwrap().payload else {
+        panic!("expected workbook");
+    };
+    let mut source = book.native_slicers.unwrap();
+    let item = source.drawings.iter().find(|item| item.kind == Kind::Slicer).unwrap();
+    let path = item.owner.clone();
+    let sheet = item.office_sheet_id;
+    let name = xml::escape(&item.name);
+    let group = |id, content: &str| format!(r#"<x:grpSp><x:nvGrpSpPr><x:cNvPr id="{id}" hidden="1"/></x:nvGrpSpPr>
+        <x:grpSpPr><a:xfrm><a:off x="9525" y="0"/><a:ext cx="95250" cy="95250"/>
+        <a:chOff x="0" y="0"/><a:chExt cx="95250" cy="95250"/></a:xfrm></x:grpSpPr>{content}</x:grpSp>"#);
+    let control = group(12, &format!(r#"<mc:AlternateContent><mc:Choice Requires="s"><x:graphicFrame>
+        <a:graphic><a:graphicData><s:slicer name="{name}"/></a:graphicData></a:graphic>
+        </x:graphicFrame></mc:Choice><mc:Fallback><x:pic/></mc:Fallback></mc:AlternateContent>"#));
+    let outer = group(9, &format!("<x:sp/>{control}<x:pic/>"));
+    let root = xml::parse(&format!(r#"<x:wsDr xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}" xmlns:s="{DRAWING_SLICER}">
+        <x:absoluteAnchor>{outer}</x:absoluteAnchor></x:wsDr>"#)).unwrap();
+    let key = format!("office-sheet-{sheet}-group-9");
+    let mut roots = vec![json!({"kind":"group","id":key})];
+    let mut groups = vec![json!({"id":key,"members":[{"kind":"shape","id":"a"},{"kind":"image","id":"b"}]})];
+    ControlOrder::read(&root, sheet).unwrap().restore(&mut source, &path, &mut roots, &mut groups).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["members"][0]["id"], "a");
+    assert_eq!(groups[0]["members"][1]["id"], groups[1]["id"]);
+    assert_eq!(groups[0]["members"][2]["id"], "b");
+    assert_eq!(groups[1]["members"][0]["kind"], "slicer");
+    assert_eq!(groups[1]["members"].as_array().unwrap().len(), 1);
+    assert_eq!(groups[1]["visible"], false);
+    assert_eq!(groups[1]["frame"]["matrix"]["e"].as_f64(), Some(2.0));
+}
+
+
+#[test]
+fn flat_hide_setting_requires_the_slicer_extension_and_no_olap_levels() {
+    let source = format!(r#"<slicerCacheDefinition xmlns="{}" xmlns:x="{}" xmlns:x15="{}">
+        <extLst><x:ext uri="{{470722E0-AACD-4C17-9CDC-17EF765DBC7E}}">
+        <x15:slicerCacheHideItemsWithNoData count="0"/></x:ext></extLst>
+        </slicerCacheDefinition>"#, super::xml::X14_NAMESPACE, super::xml::MAIN_NAMESPACE, super::X15);
+    let read = |text: &str| super::hides_empty_items(&super::xml::parse(text).unwrap());
+    assert!(read(&source));
+    assert!(!read(&source.replace("470722E0", "00000000")));
+    assert!(!read(&source.replace("count=\"0\"", "count=\"1\"")));
+    assert!(!read(&source.replace(super::X15, "urn:unrelated")));
+}
+
+
+#[test]
+fn timeline_cache_decodes_typed_comparisons_without_calendar_rounding() {
+    let source = format!(r#"<pivotFilter xmlns="{}" fld="1" useWholeDay="0">
+        <autoFilter xmlns="{}" ref="A1"><filterColumn colId="0"><customFilters and="1">
+        <customFilter operator="greaterThanOrEqual" val="60.5"/>
+        <customFilter operator="lessThan" val="61.25"/>
+        </customFilters></filterColumn></autoFilter></pivotFilter>"#, super::X15, super::xml::MAIN_NAMESPACE);
+    let read = |text: &str| super::timeline_comparison(&super::xml::parse(text).unwrap());
+    let rule = read(&source).unwrap();
+    assert!(rule.and);
+    assert_eq!(rule.operators, ["greaterThanOrEqual", "lessThan"]);
+    assert_eq!(rule.values, [60.5, 61.25]);
+    assert!(read(&source.replace("60.5", "NaN")).is_none());
+    assert!(read(&source.replace("colId=\"0\"", "colId=\"7\"")).is_none());
+}
+
+#[test]
+fn invalid_timeline_predicates_are_distinct_from_absent_predicates() {
+    let filter = |body: &str| super::xml::parse(&format!(r#"<pivotFilter xmlns="{}" fld="1">{body}</pivotFilter>"#, super::X15)).unwrap();
+    assert!(super::valid_timeline_filter(&filter(""), None));
+    for body in ["<autoFilter/>", "<autoFilter/><autoFilter/>", r#"<autoFilter xmlns="urn:other"/>"#] {
+        let node = filter(body);
+        assert!(!super::valid_timeline_filter(&node, super::timeline_comparison(&node).as_ref()));
+    }
+}
+
+#[test]
+fn native_cache_identity_comes_from_the_revision_namespace_of_its_own_part() {
+    let envelope = parser::parse_excel_bytes(EXCEL_SAMPLE, "cache-identity.xlsx").unwrap();
+    let DocumentModel::Spreadsheet(book) = envelope.payload else { panic!("expected workbook"); };
+    let source = book.native_slicers.unwrap();
+    for cache in &source.caches {
+        let part = source.parts.iter().find(|part| part.path == cache.part_path).unwrap();
+        let root = super::xml::parse(&part.xml).unwrap();
+        assert_eq!(cache.uid.as_deref(), root.attribute_ns("http://schemas.microsoft.com/office/spreadsheetml/2016/revision10", "uid"));
+    }
+}
+
+
+#[test]
+fn unbound_control_parts_preserve_excel_xml_twice_without_activating_a_control() {
+    use serde_json::json;
+    let source = serde_json::to_value(super::read(EXCEL_SAMPLE).unwrap().0.unwrap()).unwrap();
+    let mut model = json!({"kind":"workbook","sheets":[{"id":"only","name":"Reports","cells":{}}],
+        "metadata":{"nativeSlicers":source, "nativeSlicerUnbound":{
+            "parts":[0,1],"drawings":[0],"extensions":[0],"styles":[0]}}});
+    let mut previous = None;
+    for _ in 0..2 {
+        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+        assert!(warnings.iter().any(|w| w.code == "XLSX_SLICER_SOURCE_RETAINED"));
+        let envelope = parser::parse_excel_bytes(&bytes, "isolated.xlsx").unwrap();
+        let DocumentModel::Spreadsheet(book) = envelope.payload else { panic!("expected workbook") };
+        assert!(book.native_slicers.is_none());
+        let sources = serde_json::to_value(book.unbound_slicer_sources).unwrap();
+        assert_eq!(sources.as_array().unwrap().len(), 1);
+        for group in ["parts", "drawings", "extensions", "styles"] {
+            assert_eq!(sources[0]["fragments"][group][0]["xml"], source[group][0]["xml"]);
+        }
+        if let Some(prior) = previous { assert_eq!(sources, prior); }
+        model["metadata"] = json!({"unboundSlicerSources":sources});
+        previous = Some(sources);
+    }
+}
+
+#[test]
+fn strict_timeline_comparisons_require_consistent_spreadsheet_namespaces() {
+    let strict = super::xml::STRICT_MAIN_NAMESPACE;
+    let read = |auto: &str, column: &str, extra: &str| {
+        let source = format!(r#"<pivotFilter xmlns="{}" fld="0">
+          <autoFilter xmlns="{auto}"><filterColumn xmlns="{column}" colId="0">
+            <customFilters><customFilter operator="greaterThan" val="60.25"/></customFilters>
+          </filterColumn>{extra}</autoFilter></pivotFilter>"#, super::X15);
+        super::timeline_comparison(&super::xml::parse(&source).unwrap())
+    };
+    for auto in [strict, super::X15] {
+        let result = read(auto, strict, "").unwrap();
+        assert_eq!(result.values, [60.25]);
+        assert_eq!(result.operators, ["greaterThan"]);
+    }
+    assert!(read(strict, super::xml::MAIN_NAMESPACE, "").is_none());
+    assert!(read(strict, strict, r#"<filterColumn xmlns="urn:other"/>"#).is_none());
+}

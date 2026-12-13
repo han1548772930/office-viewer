@@ -97,13 +97,13 @@ fn collect<'a>(
             ));
         }
         let kind = get(block, "type").as_str();
-        let note_break = matches!(scope, ParagraphScope::NoteMarkers)
-            && matches!(kind, Some("pageBreak" | "columnBreak"));
+        let note_structure = matches!(scope, ParagraphScope::NoteMarkers)
+            && matches!(kind, Some("image" | "divider" | "pageBreak" | "columnBreak"));
         if kind == Some("table") {
             for group in super::table_writer::content_groups(get(metadata, "table"))? {
                 collect(group.blocks, output, absolute, scope)?;
             }
-        } else if note_break
+        } else if note_structure
             || !matches!(
                 kind,
                 Some("image" | "divider" | "pageBreak" | "columnBreak" | "sectionBreak")

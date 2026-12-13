@@ -71,7 +71,7 @@ test('palette placement consumes only an armed drag and uses the last release po
   expect(f.send('click', { detail: 1 }).defaultPrevented).toBe(false)
 })
 
-test.each(['small-move', 'touch', 'split-arrow', 'other-owner'] as const)('ordinary %s keeps its click or scrolling path', (change, context) => {
+test.for(['small-move', 'touch', 'split-arrow', 'other-owner'] as const)('ordinary %s keeps its click or scrolling path', (change, context) => {
   const f = fixture(context.onTestFinished)
   if (change === 'split-arrow') f.classes.add('ribbon-split-arrow')
   if (change === 'other-owner') f.item.dataset.ribbonEditorOwner = 'other-owner'
@@ -109,7 +109,7 @@ test('leaving the window clears the preview and release computes a fresh page po
   expect(f.place).toHaveBeenCalledExactlyOnceWith({ x: .5, y: .4 }, 7)
 })
 
-test.each(['hidden', 'pagehide', 'blur', 'disconnected', 'button-disconnected', 'button-disabled', 'revision', 'permission', 'invalid-point', 'zero-size', 'overlay', 'dispose'] as const)
+test.for(['hidden', 'pagehide', 'blur', 'disconnected', 'button-disconnected', 'button-disabled', 'revision', 'permission', 'invalid-point', 'zero-size', 'overlay', 'dispose'] as const)
 ('an armed %s gesture cancels without publishing a stale point', (change, context) => {
   const f = fixture(context.onTestFinished)
   f.arm()

@@ -1,7 +1,7 @@
 //! Native callable spellings checked against ONLYOFFICE core's
 //! MsBinaryFile/XlsFile/Format/Logic/Biff_structures/FutureFunctionParser.cpp
-//! at 17bd0351dd86be42e98382086938e18969a4e7ab. Only authored cell formulas
-//! are projected here; the calculation model and retained caches are unchanged.
+//! at 17bd0351dd86be42e98382086938e18969a4e7ab. Project authored formulas for Excel output.
+//! The calculation model is unchanged.
 
 use std::collections::BTreeMap;
 
@@ -286,7 +286,7 @@ fn project_spill_expressions(source: &str) -> Result<Option<String>, ExportError
     Ok(Some(output))
 }
 
-fn native_formula(expression: &str) -> Result<Option<String>, ExportError> {
+pub(in crate::xlsx) fn native_formula(expression: &str) -> Result<Option<String>, ExportError> {
     if (!expression.contains('(') && !expression.contains('#')) || expression.len() > MAX_FORMULA {
         return Ok(None);
     }
@@ -306,6 +306,19 @@ fn native_formula(expression: &str) -> Result<Option<String>, ExportError> {
 
 /// Apply only to the export candidate, before metadata fingerprints are taken.
 pub(in crate::xlsx) fn prepare(book: &mut WorkbookInput) -> Result<(), ExportError> {
+    // The OOXML cache owns separate, sheet-scoped formulas. Keep its slots,
+    // qualifiers and optional leading equals signs exactly as supplied.
+    if let Some(catalog) = &mut book.external_links {
+        for link in &mut catalog.links {
+            for name in &mut link.defined_names {
+                if let Some(original) = &name.refers_to
+                    && let Some(projected) = native_formula(original)?
+                {
+                    name.refers_to = Some(projected);
+                }
+            }
+        }
+    }
     for sheet in &mut book.sheets {
         for record in sheet.cells.values_mut() {
             let Some(original) = record.get("formula").and_then(serde_json::Value::as_str) else {

@@ -19,7 +19,7 @@ pub(crate) use indexed::retire_palette;
 use std::io::Cursor;
 
 use jpeg_decoder::{Decoder as JpegDecoder, PixelFormat};
-use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use pdf_oxide::redaction::{DEFAULT_EDGE_PADDING, RegionSet};
 
 use crate::document::page_tree::PdfError;
@@ -90,6 +90,7 @@ struct Samples {
     stride: usize,
     erased: [u16; 4],
     inverted: [bool; 4],
+    ranges: colour_space::SampleRanges,
     dictionary: Dictionary,
     bytes: Vec<u8>,
 }
@@ -168,12 +169,10 @@ fn samples(
     if pixels > MAX_PIXELS {
         return Err(PdfError::Limit);
     }
-    let (color, channels) = colour_space::resolve(
+    let (color, channels, ranges) = colour_space::resolve(
         document, stream.dict.get(b"ColorSpace")?, budget,
     )?;
     let mut inverted = [false; 4];
-    let mut erased = [0; 4];
-    if channels == 4 { erased[3] = maximum; }
     // ISO 32000-1 8.9.3. Each row starts at a byte boundary. Keep both
     // bytes of 16-bit components, including the unselected low-order byte.
     let stride = (width * channels * bits).div_ceil(8);
@@ -208,12 +207,12 @@ fn samples(
             return Err(UNSUPPORTED);
         }
         for (channel, pair) in values.chunks_exact(2).enumerate() {
-            let start = pair[0].as_float()?;
-            let end = pair[1].as_float()?;
-            if start == 1.0 && end == 0.0 {
+            let [low, high] = ranges.0[channel];
+            let start = document.dereference(&pair[0])?.1.as_float_f64()?;
+            let end = document.dereference(&pair[1])?.1.as_float_f64()?;
+            if start == high && end == low {
                 inverted[channel] = true;
-                erased[channel] = maximum - erased[channel];
-            } else if start != 0.0 || end != 1.0 {
+            } else if start != low || end != high {
                 return Err(UNSUPPORTED);
             }
         }
@@ -229,17 +228,11 @@ fn samples(
     }
     // PDF image samples are already in native row order; JPEG EXIF orientation
     // is intentionally ignored because the page CTM determines placement.
-    let terminal = filters::terminal(stream, budget)?;
-    let stream = terminal.as_ref().unwrap_or(stream);
-    let filters = if stream.dict.has(b"Filter") {
-        stream.filters()?
-    } else {
-        Vec::new()
-    };
-    let bytes = if matches!(filters.as_slice(), [name] if matches!(*name, b"DCTDecode" | b"DCT")) {
-        predictor::validate_jpeg(stream)?;
-        if channels == 4 || bits != 8 { return Err(UNSUPPORTED); }
-        let mut decoder = JpegDecoder::new(Cursor::new(&stream.content));
+    let terminal = filters::terminal(document, stream, budget)?;
+    let bytes = if matches!(terminal.name, b"DCTDecode" | b"DCT") {
+        if terminal.params.is_some() { return Err(UNSUPPORTED); }
+        if ranges.lab() || channels == 4 || bits != 8 { return Err(UNSUPPORTED); }
+        let mut decoder = JpegDecoder::new(Cursor::new(terminal.bytes.as_ref()));
         decoder.set_max_decoding_buffer_size(size.saturating_mul(4));
         decoder.read_info().map_err(|_| UNSUPPORTED)?;
         let info = decoder.info().ok_or(UNSUPPORTED)?;
@@ -254,7 +247,7 @@ fn samples(
         }
         decoder.decode().map_err(|_| UNSUPPORTED)?
     } else {
-        predictor::decode_terminal(stream, width, height, channels, bits, budget)?
+        predictor::decode_terminal(&terminal, width, height, channels, bits, budget)?
     };
     if bytes.len() != size {
         return Err(PdfError::Invalid(
@@ -267,7 +260,8 @@ fn samples(
         channels,
         stride,
         bits,
-        erased,
+        erased: ranges.black(channels, inverted, maximum),
+        ranges,
         inverted,
         dictionary,
         bytes,
@@ -442,19 +436,6 @@ fn erase_samples(mut image: Samples, ctm: [f64; 6], regions: &RegionSet, budget:
     Ok(output)
 }
 
-fn lossless_bytes(stream: &Stream, size: usize) -> Result<Vec<u8>, PdfError> {
-    if stream.dict.has(b"Filter") && stream.filters()?.iter().any(|filter| !matches!(*filter,
-        b"FlateDecode" | b"Fl" | b"ASCII85Decode" | b"A85" | b"ASCIIHexDecode" | b"AHx" | b"RunLengthDecode" | b"RL")) {
-        return Err(UNSUPPORTED);
-    }
-    let bytes = stream.get_plain_content_with_limit(size.checked_add(1).ok_or(PdfError::Limit)?).map_err(|error| match error {
-        lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. }) => PdfError::Limit,
-        _ => error.into(),
-    })?;
-    if bytes.len() != size { return Err(UNSUPPORTED); }
-    Ok(bytes)
-}
-
 /// ISO 32000-1, 8.9.6.2–3. Each row starts at a byte boundary, most
 /// significant bit first. A decoded one leaves the underlying page untouched.
 fn redact_stencil(
@@ -494,7 +475,7 @@ fn redact_stencil(
         } else if start == 0.0 && end == 1.0 { false } else { return Err(UNSUPPORTED); }
     } else { false };
     if dict.has(b"Interpolate") { output.set("Interpolate", dict.get_deref(b"Interpolate", document)?.as_bool()?); }
-    let mut bytes = predictor::decode(stream, width, height, 1, 1, budget)?;
+    let mut bytes = predictor::decode(document, stream, width, height, 1, 1, budget)?;
     if width % 8 != 0 {
         for row in bytes.chunks_exact_mut(stride) { row[stride - 1] &= u8::MAX << (8 - width % 8); }
     }
@@ -544,14 +525,19 @@ pub(crate) fn rewrite_image(
             }
             let mut components = Vec::with_capacity(colour.channels);
             for (index, component) in matte.iter().enumerate() {
-                let value = component.as_float()?;
-                if !(0.0..=1.0).contains(&value) { return Err(UNSUPPORTED); }
-                let inverted = colour.inverted[index];
-                // Alpha zero represents the matte colour in the preblended
-                // parent. Store the inverse Decode sample when required.
-                let raw = if inverted { 1.0 - value } else { value };
-                colour.erased[index] = (f64::from(raw) * f64::from((1u32 << colour.bits) - 1)).round() as u16;
-                components.push(Object::Real(value));
+                let component = document.dereference(component)?.1;
+                let value = component.as_float_f64()?;
+                let [low, high] = colour.ranges.0[index];
+                if !(low..=high).contains(&value) {
+                    return Err(UNSUPPORTED);
+                }
+                colour.erased[index] = colour.ranges.sample(
+                    index,
+                    value,
+                    colour.inverted[index],
+                    ((1u32 << colour.bits) - 1) as u16,
+                );
+                components.push(component.clone());
             }
             alpha.dictionary.set("Matte", components);
             let mask = erase_samples(alpha, ctm, regions, budget)?;
@@ -605,6 +591,49 @@ mod tests {
             bounds[0], bounds[1], bounds[2], bounds[3], None,
         ));
         regions
+    }
+
+    #[test]
+    fn lab_samples_keep_native_ranges_and_preblended_matte() {
+        let mut document = Document::with_version("1.7");
+        let range = document.add_object(Object::Array([-20, 60, -90, 10].map(Object::Integer).to_vec()));
+        let mut mask = image(1);
+        let matte = [60, 20, -70].map(Object::Integer).to_vec();
+        mask.dict.set("Matte", matte.clone());
+        let alpha = document.add_object(mask);
+        let mut source = image(3);
+        let space = Object::Array(vec![
+            Object::Name(b"Lab".to_vec()),
+            Object::Dictionary(dictionary! {
+                "WhitePoint" => vec![1.into(), 1.into(), 1.into()], "Range" => range,
+            }),
+        ]);
+        source.dict.set("ColorSpace", space.clone());
+        let rewrite = |source: &Stream| rewrite_image(
+            &document, source, [40.0, 0.0, 0.0, 40.0, 0.0, 0.0],
+            &region([12.0, 22.0, 18.0, 28.0]), &mut ImageBudget::new(1_048_576),
+        );
+        let mut expected = source.content.clone();
+        for (phase, pixel) in [[0, 64, 230], [255, 191, 26], [102, 128, 204]].into_iter().enumerate() {
+            if phase == 1 {
+                source.dict.set("Decode", [100, 0, 60, -20, 10, -90].map(Object::Integer).to_vec());
+            }
+            if phase == 2 {
+                source.dict.set("SMask", alpha);
+            }
+            let output = rewrite(&source).unwrap();
+            expected[15..18].copy_from_slice(&pixel);
+            assert_eq!(output.image.get_plain_content_with_limit(64).unwrap(), expected);
+            assert_eq!(output.image.dict.get(b"ColorSpace").unwrap(), &space);
+            if phase == 2 {
+                let (id, mask) = output.mask.unwrap();
+                assert_eq!(id, alpha);
+                assert_eq!(mask.dict.get(b"Matte").unwrap().as_array().unwrap(), &matte);
+                assert_eq!(mask.get_plain_content_with_limit(64).unwrap()[5], 0);
+            }
+        }
+        source.dict.set("Decode", [0, 1, 0, 1, 0, 1].map(Object::Integer).to_vec());
+        assert!(rewrite(&source).is_err());
     }
 
     #[test]

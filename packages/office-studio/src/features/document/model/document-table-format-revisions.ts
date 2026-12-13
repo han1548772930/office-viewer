@@ -90,7 +90,7 @@ export function validateDocumentTableFormatRevision(change: DocumentTableFormatR
       || (preferred.type === 'dxa' || preferred.type === 'pct') && (!Number.isFinite(preferred.value) || preferred.value < 0))) throw new TypeError('表格首选宽度修订无效。')
   }
   if ('cellSpacing' in change.before && change.before.cellSpacing !== undefined
-    && (!Number.isFinite(change.before.cellSpacing) || change.before.cellSpacing < 0)) throw new TypeError('表格间距修订无效。')
+    && (typeof change.before.cellSpacing !== 'number' || !Number.isFinite(change.before.cellSpacing) || change.before.cellSpacing < 0)) throw new TypeError('表格间距修订无效。')
   if (Object.keys(change.before).some(key => !fields.includes(key))) throw new TypeError('表格属性修订包含未知字段。')
 }
 

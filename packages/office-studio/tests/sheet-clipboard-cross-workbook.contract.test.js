@@ -127,3 +127,34 @@ test('target permission rejection preserves both models and the pending cut', t 
   assert.equal(studio.getWorkbookModel('target').sheets[0].cells['3:2'], undefined)
   assert.equal(studio.sheetClipboard.clipboard.copyType, 'cut')
 })
+
+
+test('a joint cut preserves discussion identities and author references, including replies on blank cells', () => {
+  const f = fixture()
+  const author = { id: '{10000000-0000-4000-8000-000000000001}', displayName: 'Li' }
+  const other = { id: '{10000000-0000-4000-8000-000000000002}', displayName: 'Li' }
+  const thread = { row: 0, col: 1, resolved: true,
+    root: { id: '{10000000-0000-4000-8000-000000000003}', author, text: 'root' },
+    replies: [{ id: '{10000000-0000-4000-8000-000000000004}', author: other, text: '@Li ok',
+      mentions: [{ id: '{10000000-0000-4000-8000-000000000005}', start: 0, length: 3, person: author }] }] }
+  delete f.sheet.cells['0:1']
+  f.sheet.cellThreads = [thread]
+  const snapshot = captureSheetClipboard(f.source, f.location, { copyType: 'cut', historyGeneration: 1 })
+  const run = () => drainSheetRangePlan(iterateCrossWorkbookCutPlan(f.source, f.target, f.destinationLocation,
+    snapshot, { userId: 'local-user', sourceHistoryGeneration: 1 }))
+  const result = run()
+  assert.equal(result.result.accepted, true)
+  assert.deepEqual(result.source.sheets[0].cellThreads, [])
+  assert.deepEqual(result.target.sheets[0].cellThreads, [{ ...thread, row: 3, col: 3 }])
+  result.target.sheets[0].cellThreads[0].replies[0].mentions[0].person.displayName = 'edited'
+  assert.equal(author.displayName, 'Li')
+  assert.equal(f.sheet.cellThreads[0], thread)
+  f.destination.cellThreads = [cloneModel(thread)]
+  const before = JSON.stringify([f.source, f.target])
+  assert.throws(run, /GUID/)
+  assert.equal(JSON.stringify([f.source, f.target]), before)
+  f.destination.cellThreads = [{ ...thread, replies: [], root: { ...thread.root,
+    id: '{10000000-0000-4000-8000-000000000006}', author: { ...author, displayName: 'different' } } }]
+  assert.throws(run, /GUID/)
+  assert.equal(f.sheet.cellThreads[0], thread)
+})
