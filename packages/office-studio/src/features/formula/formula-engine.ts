@@ -1,6 +1,6 @@
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { bindCachedIndirect, cachedSheetDirectory, externalLambdaCatalog, resolveCapturedSheet, resolveFormulaExternalName, resolveFormulaExternalSheet } from './formula-external-sources.ts'
-import { mapExternalFormulaSlots, staticIndirectText } from './formula-external-slots.ts'
+import { visitIndirectSlots } from './formula-external-slots.ts'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { createCell } from '../../domain/model.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
@@ -4006,13 +4006,15 @@ function exportCustomArgument(value: RuntimeValue, resolve: FormulaValueResolver
   }
   const sources = lexicalSources.get(lambda.scope)
   if (sources) for (const slots of sources.values()) for (const slot of slots) bind(slot)
-  if (!scope && workbook.externalLinks?.links.length) visitBoundFormula(lambda.body, node => {
-    bind(externalOperandSlot(node))
-    if (node.kind === 'function' && node.name === 'INDIRECT') {
-      const text = staticIndirectText(node.arguments[0])
-      if (text) mapExternalFormulaSlots(text, slot => { bind(slot); return undefined })
-    }
-  })
+  if (!scope && workbook.externalLinks?.links.length) {
+    // Only use already captured scalar strings. Never evaluate a call or
+    // dereference a range to discover an address during packet generation.
+    visitBoundFormula(lambda.body, node => bind(externalOperandSlot(node)))
+    visitIndirectSlots(lambda.body, lambda.parameters, name => {
+      const value = lambda.scope.get(name)
+      return typeof value === 'string' ? value : undefined
+    }, bind, () => { throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '自定义函数间接引用超过闭包分析预算') })
+  }
   return { kind: 'customLambda', ...(scope && version ? { externalCatalog: { scope, version } } : {}),
     ...(bindings.size ? { externalBindings: Array.from(bindings, ([slot, version]) => ({ slot, version })) } : {}),
     ...(lambda.sheet ? { sheetId: lambda.sheet.id } : {}),

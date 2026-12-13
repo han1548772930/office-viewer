@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { pdfMentionRuns } from '../../features/pdf/pdf-annotation-mentions.ts'
+import { pdfMentionKey, pdfMentionRuns } from '../../features/pdf/pdf-annotation-mentions.ts'
 import type { PdfElementSlot } from '../../features/pdf/pdf-element-stack.ts'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Dropdown, Empty, Form, FormItem, Pagination, Select, Tooltip, theme } from 'antdv-next'
@@ -9,7 +9,7 @@ import { annotationHex, PDF_ANNOTATION_LABELS } from './pdf-annotation-tools.ts'
 import { pdfStampLabel } from './pdf-stamp-tools.ts'
 import { revealPdfPanelItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 
-const props = defineProps<{ annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
+const props = defineProps<{ userId?: string; unread?: ReadonlySet<string>; annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
   interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
   elementOrder?: (pageId: string) => readonly PdfElementSlot[]; crossLayers?: boolean
   transformDisabled?: boolean; orderDisabled?: boolean; stateDisabled?: boolean; updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; navigationDisabled?: boolean; scopeDisabled?: boolean }>()
@@ -80,9 +80,11 @@ const selectionReveal = usePdfPanelReveal(() => list.value)
 const filterId = useId()
 const scopeId = useId()
 const filter = ref('all')
-const filterOptions = [{ value: 'all', label: '全部' }, { value: 'open', label: '未解决' }, { value: 'resolved', label: '已解决' }]
+const filterOptions = computed(() => [...(props.userId ? [{ value: 'mine', label: '提及我' }] : []), { value: 'all', label: '全部' }, { value: 'open', label: '未解决' }, { value: 'resolved', label: '已解决' }])
 const filtered = computed(() => {
   const threads = pdfCommentThreads(props.annotations)
+  if (filter.value === 'mine') return threads.filter(thread => [thread.root, ...thread.replies]
+    .some(note => note.mentions?.some(m => !!m.userId && m.userId === props.userId)))
   return filter.value === 'all' ? threads : threads.filter(thread => !!thread.root.resolved === (filter.value === 'resolved'))
 })
 const visible = computed(() => filtered.value.slice((page.value - 1) * SIZE, page.value * SIZE))
@@ -131,6 +133,7 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
         <Button type="text" block class="pdf-annotation-select" :disabled="selectDisabled || cannotReach(annotation)" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
           <span class="pdf-annotation-swatch" :style="{ background: annotationHex(annotation.color) }" aria-hidden="true" />
           <span>{{ annotation.kind === 'stamp' ? pdfStampLabel(annotation) : PDF_ANNOTATION_LABELS[annotation.kind] }}{{ annotation.parentId ? ' · 回复' : '' }}</span>
+          <span v-if="unread?.has(pdfMentionKey(annotation.pageId, annotation.id))" class="pdf-annotation-mention">未读</span>
           <span v-if="annotation.resolved" class="pdf-annotation-resolved">已解决</span>
           <span v-if="scope === 'all' && annotation === thread.root">第 {{ annotation.pageNumber }} 页</span>
           <span v-if="annotation.author" class="pdf-annotation-author" :title="annotation.author">{{ annotation.author }}</span>

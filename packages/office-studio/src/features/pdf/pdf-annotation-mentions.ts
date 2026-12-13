@@ -1,3 +1,5 @@
+import type { PdfPage } from './pdf-page-plan.ts'
+
 /** Start is a UTF-16 offset in Contents. A PDF author display name has no intrinsic account ID. */
 export interface PdfAnnotationMention {
   readonly start: number
@@ -61,4 +63,42 @@ export function pdfMentionRuns(content: string, mentions?: readonly PdfAnnotatio
   }
   if (offset < content.length) runs.push({ text: content.slice(offset), mention: false })
   return runs
+}
+
+export interface PdfMentionNotice { readonly pageId: string; readonly annotationId: string }
+
+export function pdfMentionKey(pageId: string, annotationId: string): string {
+  return JSON.stringify([pageId, annotationId])
+}
+
+/** Only explicit user IDs count. A repeated mention in a single comment has one destination. */
+export function pdfMentionTargets(pages: readonly PdfPage[], userId: string): Map<string, PdfMentionNotice> {
+  const result = new Map<string, PdfMentionNotice>()
+  for (const page of pages) for (const note of page.annotations ?? []) {
+    if (note.kind !== 'text' || note.reviewState || !note.mentions?.some(mention => mention.userId === userId)) continue
+    result.set(pdfMentionKey(page.id, note.id), Object.freeze({ pageId: page.id, annotationId: note.id }))
+  }
+  return result
+}
+
+export function pdfMentionQuery(content: string, caret: number, mentions: readonly PdfAnnotationMention[]) {
+  const match = /@([^@\s]{0,128})$/u.exec(content.slice(Math.max(0, caret - 129), caret))
+  if (!match) return
+  const start = caret - match[0].length
+  if (mentions.some(x => start < x.start + x.label.length && x.start < caret)) return
+  return { start, search: match[1]! }
+}
+
+export function insertPdfMention(content: string, mentions: readonly PdfAnnotationMention[], start: number, end: number,
+  member: { userId: string; displayName: string }) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > content.length
+    || [start, end].some(i => /[\ud800-\udbff]/.test(content.charAt(i - 1)) && /[\udc00-\udfff]/.test(content.charAt(i)))) {
+    throw new RangeError('无效的批注选区。')
+  }
+  const label = `@${member.displayName.trim() || member.userId}`
+  const text = label + ' ', next = content.slice(0, start) + text + content.slice(end)
+  if (next.length > Math.max(16000, content.length)) throw new RangeError('批注内容过长。')
+  const ranges = [...mentions.filter(x => x.start + x.label.length <= start), { start, label, userId: member.userId },
+    ...mentions.filter(x => x.start >= end).map(x => ({ ...x, start: x.start + text.length - (end - start) }))]
+  return { content: next, caret: start + text.length, mentions: normalizePdfMentions(next, ranges)! }
 }

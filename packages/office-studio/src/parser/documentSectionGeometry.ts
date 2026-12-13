@@ -46,3 +46,22 @@ export function normalizeParsedDocumentSectionGeometry(value: unknown): Document
   validateDocumentSectionSetupPatch(geometry)
   return geometry
 }
+
+
+/** Word stores an addition to the nominal character advance. The public
+ * character spacing is the increment used by shaping, not a full em. */
+export function normalizeParsedDocumentGrid(value: unknown) {
+  const { version, gridType, gridCharSpace4096, gridLinePitchTwips } = record(value)
+  if (version !== 1 || gridType === undefined && gridCharSpace4096 === undefined && gridLinePitchTwips === undefined) return
+  if (gridType !== undefined && gridType !== 0 && gridType !== 1 && gridType !== 2 && gridType !== 3)
+    throw new TypeError('原生文档节网格类型无效。')
+  const dimension = (raw: unknown, unit: number) => {
+    if (raw === undefined) return
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < -2147483648 || raw > 2147483647)
+      throw new TypeError('原生文档节网格数值无效。')
+    return raw / unit
+  }
+  const charSpace = dimension(gridCharSpace4096, 3072), linePitch = dimension(gridLinePitchTwips, 15)
+  return { ...(gridType === undefined ? {} : { gridType, officeStudio: { nativeGridType: gridType } }),
+    ...(charSpace === undefined ? {} : { charSpace }), ...(linePitch === undefined ? {} : { linePitch }) }
+}

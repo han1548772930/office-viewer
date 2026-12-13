@@ -22,6 +22,21 @@ pub(crate) fn read(xml:Option<&str>,inherited:&BTreeMap<String,String>)->Result<
     let raw=parse_xml(xml)?;let xml=complete_fragment(xml,&raw,&scope(&raw,inherited))?;
     let root=chart_xml::parse(&xml)?;
     if !word(&root,"sectPr"){return Err(error("invalid section root"));}
+    // Keep signed increments and line pitch in their native integer units.
+    let grid = child(&root, "docGrid")?;
+    let measure = |key: &str| grid.and_then(|node| word_attribute(node, key))
+        .map(|raw| raw.parse::<i32>().map_err(|_| error("invalid signed document grid measurement")))
+        .transpose();
+    let grid_char_space_4096 = measure("charSpace")?;
+    let grid_line_pitch_twips = measure("linePitch")?;
+    let grid_type = match grid.and_then(|node| word_attribute(node, "type")) {
+        None => None,
+        Some("default") => Some(0),
+        Some("lines") => Some(1),
+        Some("linesAndChars") => Some(2),
+        Some("snapToChars") => Some(3),
+        Some(_) => return Err(error("invalid document grid type")),
+    };
     let size=child(&root,"pgSz")?;let margins=child(&root,"pgMar")?;let columns=child(&root,"cols")?;
     let children=columns.map(|columns|columns.children.iter().filter(|node|word(node,"col")).collect::<Vec<_>>()).unwrap_or_default();
     let unequal=match columns.and_then(|columns|word_attribute(columns,"equalWidth")){None|Some("1"|"true"|"on")=>false,Some("0"|"false"|"off")=>true,_=>return Err(error("invalid equal-width switch"))};
@@ -69,7 +84,7 @@ pub(crate) fn read(xml:Option<&str>,inherited:&BTreeMap<String,String>)->Result<
     let section_start=child(&root,"type")?.and_then(|node|word_attribute(node,"val")).map(str::to_owned);
     if section_start.as_deref().is_some_and(|kind|!matches!(kind,"nextPage"|"continuous"|"nextColumn"|"evenPage"|"oddPage")){return Err(error("invalid native section start"));}
     let separator=columns.and_then(|node|word_attribute(node,"sep")).map(|value|match value{"0"|"false"|"off"=>Ok("none".into()),"1"|"true"|"on"=>Ok("line".into()),_=>Err(error("invalid native column separator"))}).transpose()?;
-    Ok(Some(DocumentSectionGeometryPayload{version:1,width:pixels(size,"w")?,height:pixels(size,"h")?,margin_top:pixels(margins,"top")?,margin_right:pixels(margins,"right")?,
+    Ok(Some(DocumentSectionGeometryPayload{version:1,grid_type,grid_char_space_4096,grid_line_pitch_twips,width:pixels(size,"w")?,height:pixels(size,"h")?,margin_top:pixels(margins,"top")?,margin_right:pixels(margins,"right")?,
         margin_bottom:pixels(margins,"bottom")?,margin_left:pixels(margins,"left")?,orientation,column_count:count,column_gap:Some(pixels(columns,"space")?.unwrap_or(48.0)),column_separator:separator,column_properties,column_source,
         page_number_start:value(child(&root,"pgNumType")?,"start")?,section_start,unsupported_features:unsupported}))
 }
@@ -78,6 +93,23 @@ pub(crate) fn read(xml:Option<&str>,inherited:&BTreeMap<String,String>)->Result<
 mod tests{
     use super::*;
     const WORD:&str="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    #[test]
+    fn current_grid_uses_the_inherited_word_prefix_and_preserves_explicit_zero() {
+        let scope = BTreeMap::from([("d".into(), WORD.into()), ("f".into(), "urn:other".into())]);
+        for (index, kind) in ["default", "lines", "linesAndChars", "snapToChars"].iter().enumerate() {
+            let xml = format!(r#"<d:sectPr><f:docGrid d:type="invalid"/><d:docGrid d:type="{kind}" d:charSpace="-4096"/>
+                <d:sectPrChange><d:sectPr><d:docGrid d:type="invalid"/></d:sectPr></d:sectPrChange></d:sectPr>"#);
+            let geometry = read(Some(&xml), &scope).unwrap().unwrap();
+            assert_eq!(geometry.grid_type, Some(index as u8));
+            assert_eq!(geometry.grid_char_space_4096, Some(-4096));
+            assert_eq!(geometry.grid_line_pitch_twips, None);
+        }
+        let omitted = read(Some(r#"<d:sectPr><d:docGrid f:type="lines"/></d:sectPr>"#), &scope).unwrap().unwrap();
+        assert!(serde_json::to_value(omitted).unwrap().get("gridType").is_none());
+        for leaf in [r#"<d:docGrid d:charSpace="2147483648"/>"#, r#"<d:docGrid d:linePitch="12px"/>"#, "<d:docGrid/><d:docGrid/>", r#"<d:docGrid d:type="3"/>"#] {
+            assert!(read(Some(&format!("<d:sectPr>{leaf}</d:sectPr>")), &scope).is_err());
+        }
+    }
     #[test]
     fn strict_aliases_and_zero_margins_map_current_geometry_without_foreign_name_collisions(){
         let xml="<q:sectPr xmlns:q=\"http://purl.oclc.org/ooxml/wordprocessingml/main\" xmlns:f=\"urn:foreign\"><f:pgSz q:w=\"1\"/><q:pgSz q:w=\"9000\" q:h=\"12000\" q:orient=\"landscape\"/><q:pgMar q:left=\"0\" q:right=\"450\"/><q:cols q:num=\"2\" q:space=\"300\" q:sep=\"1\"/><q:pgNumType q:start=\"3\"/></q:sectPr>";
@@ -168,6 +200,9 @@ fn doc_grid_stays_in_native_section_properties_across_two_edited_exports() {
         let mut dto = serde_json::to_value(dto).unwrap();
         let layout = dto["payload"]["data"]["sectionLayout"].take();
         let section = &layout[0];
+        assert_eq!(section["geometry"]["gridType"], 3);
+        assert_eq!(section["geometry"]["gridCharSpace4096"], -4096);
+        assert_eq!(section["geometry"]["gridLinePitchTwips"], 360);
         assert_eq!(section["geometry"]["columnCount"], 2);
         assert_eq!(section["geometry"]["width"].as_f64(), Some(f64::from(width)));
         let xml = section["sectionPropertiesXml"].as_str().unwrap();

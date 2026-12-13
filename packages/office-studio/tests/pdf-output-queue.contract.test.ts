@@ -64,3 +64,25 @@ test('output rechecks copy permission and per-unit locks before Worker dispatch'
   })
   await expect(pdf.exportPdf()).rejects.toThrow()
 })
+
+test('split preflights every group and snapshots page order before the first pull', async t => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
+  t.onTestFinished(() => studio.dispose())
+  const first = pdf.getPages()[0]!.id, second = pdf.insertPage()!.getId()
+  const seen: unknown[] = []
+  studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === PDF_COMMANDS.export) { seen.push(event.params); event.cancel = true }
+  })
+  expect(() => pdf.splitPdf([[first], ['missing']])).toThrow()
+  expect(() => pdf.splitPdf([[first], [first]])).toThrow()
+  expect(() => pdf.splitPdf([[first], []])).toThrow()
+  const groups = [[second], [first]], files = pdf.splitPdf(groups, { fileName: 'Parts.PDF' })
+  groups.reverse()
+  expect(seen).toHaveLength(0)
+  await expect(files.next()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(seen).toEqual([{ unitId: pdf.getId(), options: { pageIds: [second], fileName: 'Parts-1.pdf' } }])
+  const pending = pdf.splitPdf(groups)
+  pdf.insertPage()
+  await expect(pending.next()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(seen).toHaveLength(1)
+})

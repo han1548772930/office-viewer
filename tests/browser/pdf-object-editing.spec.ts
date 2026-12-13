@@ -643,3 +643,18 @@ test('pointerup transfers the visible native preview Canvas until the committed 
     await expect.poll(async () => (await objects(page))[0]).toEqual(before.object)
   } finally { await page.evaluate(() => window.pdfTransformHandoff?.restore()) }
 })
+
+test('canvas add text inserts a default text box immediately and respects a command lock', async ({ page }) => {
+  const { canvas } = await open(page)
+  const initial = (await objects(page)).length
+  await canvas.click({ button: 'right', position: { x: 40, y: 40 } })
+  await page.getByRole('menuitem', { name: '添加文字', exact: true }).click()
+  await expect.poll(async () => (await objects(page)).length).toBe(initial + 1)
+  expect((await objects(page)).at(-1)).toMatchObject({ kind: 'text', text: '' })
+  await page.keyboard.press('Escape')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.acquireCommandLock(['pdf.command.insert.text-box'], { id: 'lock', message: 'Locked' }, { unitId: officeAPI.getActivePdf()!.getId() })
+  })
+  await canvas.click({ button: 'right', position: { x: 40, y: 40 } })
+  await expect(page.getByRole('menuitem', { name: '添加文字', exact: true })).toBeDisabled()
+})

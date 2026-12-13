@@ -1,3 +1,4 @@
+import { MAX_PAGE_CONTENT_OBJECTS } from '../features/pdf/pdf-content-object-model.ts'
 import { assertPdfControlData } from '../features/pdf/pdf-control-data.ts'
 import { workbookCommandParamsSignature } from './workbook-command-guards.ts'
 
@@ -43,22 +44,37 @@ export function snapshotPdfOutputOptions<T extends object>(options: T): T {
   return { ...(copy(data) as Record<string, unknown>), ...local } as T
 }
 
-function readRequest(params: unknown) {
+function readRequest(params: unknown, clipboard = false) {
   const data = fields(params)
+  const images: unknown[] = []
+  if (clipboard && data.data !== undefined) {
+    // Blob contents are immutable. Keep their identities out of the DTO signature.
+    const payload = (value: unknown) => {
+      const item = fields(value)
+      images.push(item.image)
+      delete item.image
+      return item
+    }
+    if (Array.isArray(data.data)) {
+      if (data.data.length > MAX_PAGE_CONTENT_OBJECTS) throw new RangeError('Invalid PDF clipboard batch.')
+      data.data = Array.from(data.data, payload)
+    } else data.data = payload(data.data)
+  }
   const controls = splitOptions(data.options === undefined ? {} : data.options)
   if (secrets.some(name => Object.hasOwn(data, name) || Object.hasOwn(controls.data, name))) {
     throw new TypeError('Use the PDF facade for password-protected files.')
   }
   if (data.options !== undefined) data.options = controls.data
   assertPdfControlData(data, true)
-  return { signature: workbookCommandParamsSignature(data), local: controls.local, format: data.format }
+  return { signature: workbookCommandParamsSignature(data), images, local: controls.local, format: data.format }
 }
 
-export function capturePdfOutputRequest(params: unknown) {
-  const original = readRequest(params)
+export function capturePdfOutputRequest(params: unknown, clipboard = false) {
+  const original = readRequest(params, clipboard)
   return { format: original.format, assertCurrent() {
-    const current = readRequest(params)
-    if (current.signature !== original.signature || localFields.some(key => current.local[key] !== original.local[key]
+    const current = readRequest(params, clipboard)
+    if (current.signature !== original.signature || current.images.length !== original.images.length
+      || current.images.some((image, index) => image !== original.images[index]) || localFields.some(key => current.local[key] !== original.local[key]
       || Object.hasOwn(current.local, key) !== Object.hasOwn(original.local, key))) {
       throw new DOMException('PDF output request changed.', 'AbortError')
     }

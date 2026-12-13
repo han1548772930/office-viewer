@@ -548,3 +548,29 @@ test('unreadable timeline clock operands stay unbound even when the calendar sel
     assert.deepEqual(book.metadata.nativeSlicers, input)
   }
 })
+
+
+test('whole-day native bounds recover an explicit report author mode without widening the filter', () => {
+  for (const mode of ['range', 'condition', 'ordinary', 'conflict', 'different']) {
+    const { book, input, pivot } = fixture()
+    const field = pivot.fields.find(item => item.sourceColumn === 1 && item.area !== 'value')
+    const expected = [46023.25, 46054.75]
+    const condition = { operator: 'between', useWholeDay: true, expected: [...expected] }
+    const range = { startDate: 46023.25, endDate: 46054.75, useWholeDay: true }
+    if (mode === 'range') field.timelineDateRange = range
+    else if (mode !== 'ordinary') field.timelineDateCondition = condition
+    if (mode === 'ordinary' || mode === 'conflict') field.dateFilter = { operator: 'dateBetween', expected: [...expected], useWholeDay: mode !== 'conflict' }
+    if (mode === 'different') condition.expected[1]++
+    input.caches[2].timelineState.comparison = { and: true, operators: ['lessThanOrEqual', 'greaterThanOrEqual'], values: [46054, 46023] }
+    importNativeSlicerControls(book, input)
+    const cache = book.slicerCaches.find(item => item.type === 'timeline')
+    if (mode === 'condition') {
+      assert.deepEqual(cache.timelineDateCondition, condition); assert.equal(cache.timelineDateRange, undefined)
+      condition.expected[0]++
+      assert.deepEqual(cache.timelineDateCondition.expected, expected)
+    } else {
+      assert.equal(cache.timelineDateCondition, undefined)
+      assert.deepEqual(cache.timelineDateRange, mode === 'range' ? range : { startDate: 46023, endDate: 46055, useWholeDay: true })
+    }
+  }
+})

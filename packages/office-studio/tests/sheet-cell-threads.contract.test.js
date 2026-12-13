@@ -259,3 +259,37 @@ for (const phase of ['settled', 'executed']) test(`thread editor will not adopt 
   assert.equal(history(), before + 2)
   assert.equal(read().replies[0].text, 'next owner')
 })
+
+
+test('unused native identities survive parser, Facade and block snapshots without becoming editor identities', async t => {
+  const { normalizeWorkbook } = await vite.ssrLoadModule('/packages/office-studio/src/parser/workbookNormalizer.ts')
+  const { workbookFromInput } = await vite.ssrLoadModule('/packages/office-studio/src/api/model-utils.ts')
+  const { workbookDataToSnapshotJson, snapshotJsonToWorkbookData } = await vite.ssrLoadModule('/packages/office-studio/src/api/office-snapshot-json.ts')
+  const raw = { id: 'abcdefab-1234-4000-8000-000000000001', displayName: 'editor', userId: 'editor', providerId: 'OfficeViewer' }
+  const person = { ...raw, id: `{${raw.id.toUpperCase()}}` }
+  const model = normalizeWorkbook({ format: 'xlsx', parserVersion: 'fixture', fileName: 'people.xlsx',
+    payload: { data: { nativeThreadPeople: [raw], sheets: [{ name: 'Data', cells: [] }] } } }, 'directory')
+  assert.deepEqual(model.metadata.nativeThreadPeople, [person])
+  const studio = new sdk.OfficeStudio({ workbook: model, currentUserId: 'editor' })
+  t.onTestFinished(() => studio.dispose())
+  const book = sdk.FOffice.newAPI(studio).getActiveWorkbook(), snapshot = book.getSnapshot()
+  const restored = workbookFromInput(snapshotJsonToWorkbookData(workbookDataToSnapshotJson(snapshot)))
+  snapshot.metadata.nativeThreadPeople[0].userId = 'changed'
+  assert.deepEqual(book.save().metadata.nativeThreadPeople, [person])
+  assert.deepEqual(restored.metadata.nativeThreadPeople, [person])
+  const sheet = restored.sheets[0]
+  assert.equal(sheet.cellThreads?.length ?? 0, 0)
+  assert.equal(applySheetCellThreadChange(restored, sheet.id, 0, 0, 'editor', { kind: 'create', text: 'Hello' }), true)
+  assert.notEqual(sheet.cellThreads[0].root.author.id, person.id)
+  assert.throws(() => applySheetCellThreadChange(restored, sheet.id, 1, 0, 'editor', { kind: 'create', text: '@x', mentions: [
+    { id: crypto.randomUUID(), person: { ...person, displayName: 'different' }, start: 0, length: 2 },
+  ] }), /GUID/)
+  assert.equal(sheet.cellThreads.length, 1)
+  const withReference = measureWorkbookCellThreads(restored.sheets)
+  assert.deepEqual(measureWorkbookCellThreads(restored.sheets, [sheet.cellThreads[0].root.author]), withReference)
+  assert.equal(measureWorkbookCellThreads(restored.sheets, [person]).people, 2)
+  for (const invalid of [[person, raw], [null], [{ ...person, providerId: '汉'.repeat(1366) }], [{ ...person, canEdit: true }], null]) {
+    assert.throws(() => workbookFromInput({ ...model, metadata: { nativeThreadPeople: invalid } }))
+  }
+  assert.equal(Object.hasOwn(workbookFromInput({ ...model, metadata: { nativeThreadPeople: [] } }).metadata, 'nativeThreadPeople'), false)
+})

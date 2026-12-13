@@ -1,3 +1,7 @@
+import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
+import { readTimelineReportFilterState } from '../features/slicer/timeline-state.ts'
+import { effectiveTimelineDateRange } from '../features/slicer/timeline-date-filter.ts'
+import type { TimelineDateFilterState } from '../domain/timeline-filters.ts'
 import type { SheetDrawingRef, SheetDrawingState } from '../domain/sheet-drawings.ts'
 import { drawingAffineBounds, drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import type { PivotTableModel, SheetSlicerCacheOptions, SlicerCacheModel, SlicerModel, SlicerType, TimelineLevel, WorkbookModel } from '../domain/model.ts'
@@ -287,6 +291,37 @@ function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boo
   return true
 }
 
+/** Native whole-day dateBetween also encodes a half-open selection. Only an
+ * explicit author marker on the same report field can disambiguate them.
+ * Never infer the editor from the ordinary Pivot dateFilter alone. */
+function recoverTimelineAuthorState(model: SlicerCacheModel, reports: readonly PivotTableModel[], sourceId: string) {
+  const range = model.timelineDateRange
+  if (!range?.useWholeDay) return
+  let authored: TimelineDateFilterState | undefined
+  for (const report of reports) {
+    const field = findSlicerReportField(report, sourceId)
+    if (!field || !report.fields.some(item => item.area !== 'value' && item.sourceFieldId === sourceId
+      && (item.timelineDateRange !== undefined || item.timelineDateCondition !== undefined))) return
+    let state: TimelineDateFilterState
+    try { state = readTimelineReportFilterState(report, field.id) }
+    catch (error) {
+      if (error instanceof RangeError || error instanceof TypeError) return
+      throw error
+    }
+    if (authored && !equivalentModelData(state, authored)) return
+    authored = state
+  }
+  if (authored?.range?.useWholeDay) {
+    const bounds = effectiveTimelineDateRange(authored.range)
+    if (bounds.startDate === range.startDate && bounds.endDate === range.endDate) model.timelineDateRange = authored.range
+  } else if (authored?.condition?.useWholeDay && authored.condition.operator === 'between') {
+    const operands = authored.condition.expected
+    if (!Array.isArray(operands) || Math.floor(operands[0]) !== range.startDate || Math.floor(operands[1]) + 1 !== range.endDate) return
+    delete model.timelineDateRange
+    model.timelineDateCondition = authored.condition
+  }
+}
+
 function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNames: Source): SlicerCacheModel | undefined {
   if (raw.unsupportedFilter === true) return undefined
   const kind = raw.kind, part = text(raw.partPath), name = text(raw.name), sourceName = text(raw.sourceName)
@@ -329,6 +364,7 @@ function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNa
     connections: { pivotTables: reports.map(report => ({ subUnitId: report.anchor.subUnitId, pivotTableId: report.id })) } }
   if (kind === 'timeline') {
     if (!bindTimelineState(model, record(raw.timelineState), workbook.date1904, field.sourceColumn - first.source.range.startCol)) return undefined
+    recoverTimelineAuthorState(model, staged.copies, field.id)
   } else {
     const members = array(raw.memberStates).map(record)
     const indices = new Set<number>(), identities = new Map<string, boolean>()

@@ -1247,6 +1247,7 @@ export function assertContentControlBlockRemovable(model: DocumentModel, blockId
 export function validateDocumentContentControlRanges(model: DocumentModel): void {
   const controls = model.contentControls
   if (!controls?.length) return
+  const read = documentControlNoteReader(model)
   const owners = documentControlBlockOwners(model, controls)
   const ids = new Map<string, DocumentContentControl>()
   for (const control of controls) {
@@ -1271,12 +1272,12 @@ export function validateDocumentContentControlRanges(model: DocumentModel): void
       scopes.set(host, scope)
     }
     const { scoped, paragraphs } = scope
-    validateControl(scoped, cloneControl(control))
+    validateControl(scoped, cloneControl(control), read)
     const paragraph = paragraphs.get(control.blockId)
     if (paragraph && (!isDocumentTextBoundary(paragraph.text, control.startOffset) || !isDocumentTextBoundary(paragraph.text, control.endOffset))) {
       throw new RangeError(`Content control UTF-16 range splits a character: ${control.id}`)
     }
-    assertNoPartialOverlap(scoped, scoped.contentControls ?? [], control)
+    assertNoPartialOverlap(scoped, scoped.contentControls ?? [], control, undefined, read)
   }
 }
 
@@ -1563,7 +1564,7 @@ function blockContainerContaining(model: DocumentModel, blockId: string): Docume
   return findDocumentBlockContainer(model, blockId)
 }
 
-function validateControl(model: DocumentModel, control: DocumentContentControl): void {
+function validateControl(model: DocumentModel, control: DocumentContentControl, read = documentControlNoteReader(model)): void {
   validateContentControlPropertyPatch({ form: control.form, textForm: control.textForm }, control)
   const block = findBlock(model, control.blockId)
   if (!block || ['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type)) throw new Error(`Content control target is not a text paragraph: ${control.blockId}`)
@@ -1573,7 +1574,7 @@ function validateControl(model: DocumentModel, control: DocumentContentControl):
   const text = runText(runsForTarget(model, target)), length = text.length
   if (control.endOffset > length) throw new RangeError(`Content control range exceeds paragraph length: ${length}`)
   if (!isDocumentTextBoundary(text, control.startOffset) || !isDocumentTextBoundary(text, control.endOffset)) throw new RangeError(`Content control UTF-16 range splits a character: ${control.id}`)
-  documentContentControlNoteBoundaryRanks(control, documentNoteReferenceOffsets(runsForTarget(model, target)))
+  documentContentControlNoteBoundaryRanks(control, read(runsForTarget(model, target)))
   if (!['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(control.type)) throw new TypeError('Unsupported content control type')
   if (control.lock === undefined) control.lock = 'unlocked'
   if (control.type === 'date' && control.dateValue !== undefined && control.dateValue !== '' && !validContentControlIsoDate(control.dateValue)) throw new RangeError('Date content control value must be YYYY-MM-DD')
@@ -1595,17 +1596,17 @@ function validateControl(model: DocumentModel, control: DocumentContentControl):
     if (control.parentId === control.id || hasAncestor(model.contentControls ?? [], control, control.id)) throw new RangeError('Content control parent relationships must not contain a cycle')
     const parent = model.contentControls?.find((candidate) => candidate.id === control.parentId)
     if (!parent || !['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(parent.type)) throw new Error(`Invalid content control parent: ${control.parentId}`)
-    if (!documentContentControlContains(model, parent, control)) throw new RangeError(`Child content control must be within its parent: ${control.parentId}`)
+    if (!documentContentControlContains(model, parent, control, read)) throw new RangeError(`Child content control must be within its parent: ${control.parentId}`)
   }
 }
 
 function assertNoPartialOverlap(model: DocumentModel, controls: DocumentContentControl[], next: DocumentContentControl,
-  geometry?: ReadonlyMap<string, readonly DocumentNoteReferenceOffset[]>): void {
+  geometry?: ReadonlyMap<string, readonly DocumentNoteReferenceOffset[]>, read = documentControlNoteReader(model)): void {
   const sourceOrders = documentContentControlSourceOrders(controls.filter(control => findBlock(model,
     control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId) || geometry?.has(control.blockId)))
-  const references = (blockId: string) => geometry?.get(blockId) ?? documentNoteReferenceOffsets(findBlock(model, blockId)?.runs ?? [])
+  const references = (blockId: string) => geometry?.get(blockId) ?? read(findBlock(model, blockId)?.runs ?? [])
   const contains = (parent: DocumentContentControl, child: DocumentContentControl) => parent.blockRange || child.blockRange || parent.tableRowRange || child.tableRowRange
-    ? documentContentControlContains(model, parent, child) : documentContentControlNoteRangeContains(parent, child, references(parent.blockId))
+    ? documentContentControlContains(model, parent, child, read) : documentContentControlNoteRangeContains(parent, child, references(parent.blockId))
   for (const current of controls) {
     if (current.id === next.id || current.metadata?.officeStoryLockSource || next.metadata?.officeStoryLockSource) continue
     if (!findBlock(model, current.blockRange?.blockIds[0] ?? current.tableRowRange?.tableId ?? current.blockId) && !geometry?.has(current.blockId)) continue

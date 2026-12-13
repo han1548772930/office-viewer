@@ -85,6 +85,8 @@ mod office_embed_source;
 #[cfg(test)]
 #[path = "embedding/office_embed_tests.rs"]
 mod office_embed_tests;
+#[path = "embedding/ole_metafile.rs"]
+pub mod ole_metafile;
 #[path = "embedding/office_ole.rs"]
 pub mod office_ole;
 #[path = "signature/office_signature_pkcs12.rs"]

@@ -2,7 +2,7 @@ import { documentInsetFrame } from '../model/document-structural-geometry'
 import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
-import { documentNoteLabelBand, documentInlineNotePictureBand, documentDividerMetrics, documentNotePictureMetrics, documentFloatingNoteLabel, measureDocumentNoteImageLabel } from './document-note-image-label'
+import { placeBeforeNoteFloats, documentNoteLabelOverflows, documentNoteLabelBand, documentInlineNotePictureBand, documentDividerMetrics, documentNotePictureMetrics, documentFloatingNoteLabel, measureDocumentNoteImageLabel } from './document-note-image-label'
 import { documentTableOuterGap } from './document-table-spacing'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -11,7 +11,7 @@ import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/documen
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
 import { appendListMarker, documentParagraphTextTabs, measureDocumentImageTextRowSteps, measureDocumentParagraphSteps, paragraphGeometry } from './document-paragraph-layout'
-import { paragraphLineHeight, positionLine } from './document-text-layout'
+import { documentPhysicalLineHeight, paragraphLineHeight, positionLine } from './document-text-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { appendDocumentInlineImages, documentImageGroupBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { documentImageAtom } from '../images/document-image-atom'
@@ -97,10 +97,22 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
     for (const [index, paragraph] of blocks.entries()) {
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
-      const structuralLabel = paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak'
-        || paragraph.type === 'divider'
-        ? measureDocumentNoteImageLabel(display?.leadingLabels?.get(paragraph.id), measurer, display?.positionedNoteLabels?.get(paragraph.id), contentWidth)
-        : undefined
+      const markerFor = (x: number, width: number) => {
+        const count = options.continuation?.noteLabelCounts?.get(paragraph.id) ?? 0
+        const source = display?.positionedNoteLabels?.get(paragraph.id)
+        const label = measureDocumentNoteImageLabel(display?.leadingLabels?.get(paragraph.id), measurer,
+          count ? source?.slice(count) : source, width)
+        if (!label || !options.tableCellId || !count && !documentNoteLabelOverflows(paragraph, label, maximumImageHeight)) return label
+        for (let index = 0; index + 1 < label.rows; index++) {
+          const row = label.row(index), band = documentNoteLabelBand(x, cursor, width, row, obstacles)
+          output.dividers.push({ blockId: paragraph.id, ...(paragraph.type === 'image' ? { noteLabelImageId: paragraph.id } : {}),
+            x: band.x, y: band.y, width: 0, height: row.height, page: 0, noteBodyLabel: row.place(0, 0, row.height) })
+          output.indivisible.push({ start: band.y, end: band.y + row.height, kind: 'line' })
+          cursor += band.height
+        }
+        return label.row(label.rows - 1)
+      }
+      const structuralLabel = paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak' ? markerFor(left, contentWidth) : undefined
       // Cell breaks retain their authored marker on the incoming side. A
       // zero-width carrier keeps the glyph out of the editable line index.
       if (structuralLabel && (paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak')) {
@@ -215,26 +227,29 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         if (image) {
           const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), contentWidth, measurer)
           const span = geometry ? geometry.width(0) : contentWidth, indent = geometry?.firstIndent ?? 0
-          const label = measureDocumentNoteImageLabel(display?.leadingLabels?.get(paragraph.id), measurer, display?.positionedNoteLabels?.get(paragraph.id), span)
+          const label = markerFor(left + indent, span)
           const metrics = documentNotePictureMetrics(image, span, Math.max(1, maximumImageHeight), label)
           const { box, floated, stacked, labelWidth } = metrics, { width, height } = box
-          const band = documentInlineNotePictureBand(left + indent, cursor, span, metrics, label, obstacles)
-          const available = band.width - labelWidth
-          const shift = (style.align === 'center' ? (available - width) / 2 : style.align === 'right' ? available - width : 0)
-          let occupied = band.height
-          // Relative hosts have no final page height yet. Keep their reference frame
-          // finite; the outer pagination pass supplies the actual page/margin frame.
           const area = { x: left, y: 0, width: contentWidth,
             height: Math.max(height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + height) }
-          const position = floated ? positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box) : { x: band.x + shift + labelWidth, y: band.y + metrics.occupied - height }
+          const frame = { page: { ...area, content: area, pageNumber: 1 }, column: area, cursor, obstacles }
+          const place = (wrap: readonly DocumentImageObstacle[]) => {
+            const band = documentInlineNotePictureBand(left + indent, cursor, span, metrics, label, wrap)
+            const available = band.width - labelWidth
+            const shift = style.align === 'center' ? (available - width) / 2 : style.align === 'right' ? available - width : 0
+            const position = floated ? positionDocumentImage(image, frame.page, area, cursor, box)
+              : { x: band.x + shift + labelWidth, y: band.y + metrics.occupied - height }
+            const marker = floated && label ? documentFloatingNoteLabel(image, { ...position, ...box }, left + indent, cursor, span, label, wrap) : undefined
+            return { band, position, marker, occupied: marker?.height ?? band.height }
+          }
+          const { band, position, marker, occupied } = label ? placeBeforeNoteFloats(blocks, index, display, frame,
+            style.spaceAfter, maximumObjectHeight, place, true, options.continuation?.complete) : place(obstacles)
           const positioned: LayoutImage = { blockId: paragraph.id, src: image.src, alt: image.alt, ...position, ...box, page: 0,
             objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0,
             ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}) }
           if (label) {
-            if (floated) {
-              const marker = documentFloatingNoteLabel(image, positioned, left + indent, cursor, span, label, obstacles)
-              occupied = marker.height
-              output.dividers.push({ blockId: paragraph.id, x: marker.x, y: marker.y,
+            if (marker) {
+              output.dividers.push({ blockId: paragraph.id, noteLabelImageId: paragraph.id, x: marker.x, y: marker.y,
                 width: 0, height: label.height, page: 0, noteBodyLabel: label.place(0, 0, label.height) })
             } else positioned.noteBodyLabel = label.place(stacked ? band.x - position.x : -labelWidth, band.y - position.y, metrics.labelHeight)
             output.indivisible.push({ start: floated ? cursor + occupied - label.height : band.y, end: cursor + occupied, kind: 'line' })
@@ -246,7 +261,14 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           cursor += occupied
         }
       } else if (paragraph.type === 'divider') {
-        const marker = structuralLabel && documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, obstacles)
+        const structuralLabel = markerFor(left, contentWidth)
+        const area = { x: left, y: 0, width: contentWidth, height: Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor }
+        const marker = structuralLabel && placeBeforeNoteFloats(blocks, index, display,
+          { page: { ...area, content: area, pageNumber: 1 }, column: area, cursor, obstacles }, style.spaceAfter,
+          maximumObjectHeight, wrap => {
+            const band = documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, wrap)
+            return { ...band, occupied: documentDividerMetrics(paragraph, band.height).height }
+          }, true, options.continuation?.complete)
         const labelHeight = marker?.height ?? 0
         const { border, bands, height } = documentDividerMetrics(paragraph, labelHeight)
         if (structuralLabel && marker) {
@@ -315,7 +337,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           line.tableCellId = options.tableCellId
           line.baseline = cursor
           line.hiddenCellEndMark = true
-          line.cellEndCaretExtent = measured.heights[0] ?? paragraphLineHeight(end.fontHeight, paragraph.style)
+          line.cellEndCaretExtent = measured.heights[0] ?? paragraphLineHeight(end.fontHeight, paragraph.style, display, nativeTable)
           output.lines.push(line)
           continue
         }
@@ -342,7 +364,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           const raw = rawLines[rawIndex]!
           const wholeGeometry = paragraphGeometry(paragraph, list, contentWidth, measurer), wholeIndent = lineIndex === 0 ? wholeGeometry.firstIndent : wholeGeometry.indent
           const minimumHeight = paragraphLineHeight(Math.max(paragraph.runs[0]?.fontSize ? paragraph.runs[0].fontSize * 4 / 3 : 14.67,
-            lineIndex === 0 ? wholeGeometry.markerHeight : 0), paragraph.style)
+            lineIndex === 0 ? wholeGeometry.markerHeight : 0), paragraph.style, display, nativeTable)
           const bands = documentImageWrapBands({ x: left + wholeIndent, y: 0,
             width: Math.max(1, contentWidth - wholeIndent - wholeGeometry.rightIndent), height: 0 }, cursor, Math.max(minimumHeight, heightFloor), obstacles)
           cursor = bands[0]!.y
@@ -374,7 +396,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             geometry = measured.geometry; rawLines = row.complete ? [] : measured.lines
             continue
           }
-          const height = paragraphLineHeight(Math.max(raw.fontHeight, lineIndex === 0 ? geometry.markerHeight : 0), paragraph.style)
+          const height = documentPhysicalLineHeight(rawLines, rawIndex, lineIndex, geometry.markerHeight, paragraph.style, display, nativeTable)
           heightFloor = Math.max(heightFloor, height)
           const actualBands = documentImageWrapBands({ x: left + wholeIndent, y: 0,
             width: Math.max(1, contentWidth - wholeIndent - wholeGeometry.rightIndent), height: 0 }, cursor, heightFloor, obstacles), band = actualBands[0]!

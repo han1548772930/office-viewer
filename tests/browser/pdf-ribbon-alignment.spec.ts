@@ -1100,6 +1100,12 @@ test('recorded local image, crop and stamp replay after undo without refetching 
     pdf.cropImage(pageId, id!, image.assetId, [.2, .2, .8, .8])
     const stamp = await pdf.addImageStamp(pageId, file, [.1, .1, .25, .25])
     const steps = pdf.stopRecording()
+    const target = officeAPI.createPdf({ makeCurrent: false }), dest = target.getPages()[0]!.id
+    const cross = await target.replayRecordingFrom(target.getRecordingSources()[0]!, { pages: { [pageId]: dest } })
+    const imported = target.getContentObjects(dest)[0]?.image
+    const importedStamp = target.getAnnotations(dest)[0]?.stampImageAssetId
+    const originalStamp = pdf.getAnnotations(pageId).find(item => item.id === stamp)?.stampImageAssetId
+    const distinct = !!imported && imported.assetId !== image.assetId && !!importedStamp && importedStamp !== originalStamp
     const undone = [pdf.undo(), pdf.undo(), pdf.undo()]
     const rejected = [{ width: 64 }, { visualSignature: 'image' }].map(patch => {
       const altered = structuredClone(steps)
@@ -1110,11 +1116,11 @@ test('recorded local image, crop and stamp replay after undo without refetching 
     })
     const replay = await pdf.runSequenceAsync(structuredClone(steps))
     const copy = pdf.getContentObjects(pageId).find(item => item.image?.assetId === image.assetId)
-    return { count: steps.length, rejected, undone, replay, crop: copy?.image?.crop, fresh: copy?.id !== id,
+    return { cross: cross.result, distinct, importedCrop: imported?.crop, count: steps.length, rejected, undone, replay, crop: copy?.image?.crop, fresh: copy?.id !== id,
       stamp: pdf.getAnnotations(pageId).some(item => item.stampImageAssetId && item.id !== stamp),
       embedded: JSON.stringify(steps).includes('data:image') }
   })
-  expect(result).toEqual({ count: 3, rejected: [false, false], undone: [true, true, true], replay: { result: true, index: -1 },
+  expect(result).toEqual({ cross: true, distinct: true, importedCrop: [.2, .2, .8, .8], count: 3, rejected: [false, false], undone: [true, true, true], replay: { result: true, index: -1 },
     crop: [.2, .2, .8, .8], fresh: true, stamp: true, embedded: false })
 })
 

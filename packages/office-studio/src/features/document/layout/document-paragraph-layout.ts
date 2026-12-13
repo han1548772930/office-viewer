@@ -5,7 +5,7 @@ import { codeBlockData } from '../code-blocks/code-blocks'
 import { documentCodeTabFont, documentCodeTabGrid, documentCodeTabRun } from '../code-blocks/document-code-tabs'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutImage, type LayoutLine, type LayoutMeasurer, type LayoutRect } from './document-layout-types'
 import type { DocumentParagraphDestinationFrame, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
-import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
+import { documentPhysicalLineHeight, paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
 import { documentTocEntryTab, documentTocPageTab } from '../toc/document-toc-layout'
 import { documentTocTitleTabs } from '../toc/document-toc-title-tabs'
 import { documentParagraphTabs, type DocumentParagraphTabs } from './document-paragraph-tabs'
@@ -122,7 +122,9 @@ export function* measureDocumentImageTextRowSteps(block: DocumentBlock, list: Pa
   }
   const ascent = Math.max(0, ...fragments.map(fragment => fragment.raw.ascent ?? fragment.raw.fontHeight * 0.82))
   const descent = Math.max(0, ...fragments.map(fragment => fragment.raw.fontHeight - (fragment.raw.ascent ?? fragment.raw.fontHeight * 0.82)))
-  const fontHeight = ascent + descent, height = paragraphLineHeight(Math.max(fontHeight, lineIndex === 0 ? geometry.markerHeight : 0), block.style)
+  const fontHeight = ascent + descent
+  const row = { ...fragments[0]!.raw, fontHeight, glyphs: fragments.flatMap(fragment => fragment.raw.glyphs) }
+  const height = documentPhysicalLineHeight([row], 0, lineIndex, geometry.markerHeight, block.style, display, nativeTable)
   for (const fragment of fragments) fragment.raw = { ...fragment.raw, fontHeight, ascent }
   return { fragments, geometry, height, nextOffset, complete }
 }
@@ -161,6 +163,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
     positionedTabFrame: { width: tabFrame?.widthPx ?? available, indentStart: geometry.indent, indentEnd: geometry.rightIndent },
     paragraphTabOffsets: new Set([...paragraphTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),
     ...(code || paragraphTabs ? { tabOriginPx: tabOrigin } : {}), maximumImageHeight,
+    gridMetrics: block.style.snapToGrid === false ? undefined : display?.gridMetrics,
     direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset,
     combControls: display?.combControls?.get(block.id) }
   const pageTab = documentTocPageTab(block)
@@ -188,7 +191,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
       ascent: Math.max(...lines.map(line => line.ascent ?? line.fontHeight * 0.82)) }]
   }
   const heights = lines.map((line, index) => (embeddedHeight
-    ?? paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
+    ?? documentPhysicalLineHeight(lines, index, index + lineIndex, geometry.markerHeight, block.style, display, nativeTable))
     + (index + lineIndex === 0 ? leadingHeight : 0))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
 }
@@ -364,7 +367,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       wrappedPlanFrame = currentKey; wrappedPlanEnd = lineIndex + take; fragmentEnd = -1
     }
     const minimumHeight = paragraphLineHeight(Math.max(block.runs[0]?.fontSize ? block.runs[0].fontSize * 4 / 3 : 14.67,
-      lineIndex === 0 ? wholeGeometry.markerHeight : 0), block.style) + leading
+      lineIndex === 0 ? wholeGeometry.markerHeight : 0), block.style, display, parentCode !== undefined) + leading
     ensureRoom(Math.max(minimumHeight, imageBandHeightFloor))
     if (currentKey !== flowKey()) { fragmentEnd = -1; continue }
     const beforeWrapCursor = flow.cursor
@@ -420,7 +423,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       geometry = measured.geometry; lines = row.complete ? [] : measured.lines
       continue
     }
-    const textHeight = paragraphLineHeight(Math.max(raw.fontHeight, lineIndex === 0 ? geometry.markerHeight : 0), block.style), height = textHeight + leading
+    const textHeight = documentPhysicalLineHeight(lines, rawIndex, lineIndex, geometry.markerHeight, block.style, display, parentCode !== undefined), height = textHeight + leading
     const beforeFrame = flowKey()
     flow.advanceToPage(flow.referencePageFloor(raw.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)))
     ensureRoom(height)

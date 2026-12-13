@@ -455,8 +455,9 @@ test('workbook editing rejects shared bindings, abort, warnings and loss of edit
   assert.equal(book.dataBase64, 'AQIDBA==')
 })
 
-function embeddedEditSession({ shared = false, beforeExport, pointsFormula } = {}) {
+function embeddedEditSession({ shared = false, beforeExport, pointsFormula, legacyId = false } = {}) {
   const { model, chart, workbook, root } = editableEmbeddedBook()
+  if (legacyId) delete chart.metadata.officeDocumentChartSource.embeddedWorkbookRelationshipId
   if (pointsFormula) chart.metadata.officeDocumentChartSource.dataReferences[1].formula = pointsFormula
   if (shared) root.relationships.push({ ...root.relationships[0], id: 'other' })
   const calls = { reads: [], writes: [], disposed: [] }
@@ -739,4 +740,40 @@ test('stale, redirected, conflicting or oversized caption evidence is rejected b
     source.embeddedWorkbookEdit = { version: 1, partName: source.embeddedWorkbookPartName, formulaRenames }
     await assert.rejects(applyDocumentChartEmbeddedWorkbook(chart, workbook, unexpected, unexpected, 'en-US'), /公式/)
   }
+})
+
+test('FDocumentChart promotes only an exclusive legacy workbook edge and undo restores absent identity', async () => {
+  const session = embeddedEditSession({ legacyId: true })
+  const source = () => session.current().metadata.officeDocumentChartSource
+  try {
+    assert.equal(session.native.canEditEmbeddedWorkbook(), true)
+    assert.equal(source().embeddedWorkbookRelationshipId, undefined)
+    assert.equal(await session.native.editEmbeddedWorkbook(() => false), false)
+    assert.equal(source().embeddedWorkbookRelationshipId, undefined)
+    assert.equal(await session.native.editEmbeddedWorkbook(workbook => {
+      workbook.sheets[0].cells['1:1'] = createCell(1, 1, 0.875)
+    }), true)
+    assert.equal(session.history(), 1)
+    assert.equal(source().embeddedWorkbookRelationshipId, 'book')
+    await session.document.undo()
+    assert.equal(source().embeddedWorkbookRelationshipId, undefined)
+    assert.equal(session.bytes(), 'AQIDBA==')
+    await session.document.redo()
+    assert.equal(source().embeddedWorkbookRelationshipId, 'book')
+  } finally { session.dispose() }
+})
+
+test('retired or linked package edges prevent guessing a legacy active workbook', async () => {
+  const { chart, root, source } = editableEmbeddedBook()
+  delete source.embeddedWorkbookRelationshipId
+  const original = root.relationships[0]
+  for (const extra of [{ target: '../embeddings/other.xlsx' }, { external: true, target: 'https://example.invalid/book.xlsx' },
+    { target: '/word/embeddings/%4Detrics.xlsx' }]) {
+    root.relationships = [original, { ...original, id: 'other', ...extra }]
+    assert.equal(canEditDocumentChartEmbeddedWorkbook(chart), false)
+    await assert.rejects(openDocumentChartEmbeddedWorkbook(chart, () => assert.fail('unexpected open')), RangeError)
+  }
+  root.relationships = [original]
+  source.embeddedWorkbookRelationshipId = 'retired'
+  assert.equal(canEditDocumentChartEmbeddedWorkbook(chart), false)
 })

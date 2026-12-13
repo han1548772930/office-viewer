@@ -28,7 +28,7 @@ mod paragraph_borders;
 #[path = "document_paragraph_spacing_source.rs"]
 mod paragraph_spacing;
 #[path = "document_tab_source.rs"]
-mod tab_source;
+pub(crate) mod tab_source;
 
 pub(crate) fn default_direction(xml: &str) -> Result<Option<String>, String> {
     Ok(tab_source::Styles::from_xml(xml)?

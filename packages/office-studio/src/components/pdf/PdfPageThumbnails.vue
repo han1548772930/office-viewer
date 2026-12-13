@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
 import { Ellipsis, Plus, X } from 'lucide-vue-next'
-import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import { ribbonInvocation, visibleRibbonItems, type RibbonGroup, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import { PDF_MENU_KEYS } from '../../features/pdf/pdf-menu-keys.ts'
-import { pdfContextExtensions } from './pdf-context-menu.ts'
+import './pdf-context-menu.css'
+import { pdfContextInvocation, pdfContextGroups, pdfQuickTiles } from './pdf-context-menu.ts'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import { PDF_THUMBNAIL_ROW_HEIGHT as ROW_HEIGHT, pdfThumbnailReveal, pdfThumbnailWindow, pdfThumbnailSelection, reconcilePdfThumbnailSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
@@ -35,7 +36,7 @@ const props = defineProps<{
   frameEditable?: boolean
   includeAnnotations?: boolean
   viewportRegions?: ReadonlyMap<string, PdfVisiblePageRegion>
-  contextItems?: readonly RibbonItem[]
+  contextItems?: readonly RibbonGroup[]
   decorateItems?: (items: RibbonItem[]) => RibbonItem[]
   isActionDisabled?: (action: string, pageId: string) => boolean
   beginZoom?: (pageId: string) => PdfThumbnailZoomSession | undefined
@@ -191,6 +192,7 @@ function measureViewport(): void {
 }
 
 type ThumbnailMenuItem = {
+  invocation?: ReturnType<typeof ribbonInvocation>
   key: string
   label: string
   disabled?: boolean
@@ -225,7 +227,7 @@ function menuItems(index: number, pageId: string, group: ReadonlySet<string>): T
   const controls: RibbonItem[] = pageActions.map(item => ({ id: item.key, title: item.label, type: 'button',
     commandId: item.key, menuId: PDF_MENU_KEYS.thumbnails[item.key], disabled: item.disabled || props.isActionDisabled?.(item.key, pageId) }))
   return visibleRibbonItems(props.decorateItems?.(controls) ?? controls).map(item => ({ key: item.id, label: item.title,
-    disabled: item.disabled, danger: item.id === actions.remove }))
+    disabled: item.disabled, danger: item.id === actions.remove, invocation: ribbonInvocation(item) }))
 }
 
 type MenuSource = 'context' | 'single' | 'group'
@@ -269,14 +271,20 @@ function changeMenu(open: boolean, pageId: string, source: MenuSource = 'context
   const context = menuContext.value
   if (context?.pageId === pageId && context.source === source && currentMenu(context)) menuOpen.value = pageId
 }
-const contextExtensions = computed(() => pdfContextExtensions(props.contextItems ?? []))
+const contextExtensions = computed(() => pdfContextGroups(props.contextItems ?? []))
 watch(contextExtensions, closeMenu, { flush: 'sync' })
 function menuProps(pageId: string, source: MenuSource = 'context') {
   const context = menuContext.value
   const group = source === 'single' || !selection.value.has(pageId) ? new Set([pageId]) : selection.value
   const index = props.pages.findIndex(page => page.id === pageId)
-  const builtins = menuItems(index, pageId, group)
-  const items = source === 'context' ? [...builtins, ...contextExtensions.value.items] : builtins
+  const builtins = menuItems(index, pageId, group).map(({ key, label, danger, disabled }) => ({ key, label, danger, disabled }))
+  const slots = contextExtensions.value
+  const quick = ({ key }: ThumbnailMenuItem) => key === actions.copyPage || key === actions.rotateLeft || key === actions.rotateRight
+  const layout = ({ key }: ThumbnailMenuItem) => key === actions.moveEarlier || key === actions.moveLater || key === actions.pageSize || key === actions.cropPage
+  const items = source === 'context' ? [
+    ...pdfQuickTiles([...builtins.filter(quick), ...slots.quick]), ...slots.format, ...builtins.filter(layout), ...slots.layout,
+    ...builtins.filter(item => !quick(item) && !layout(item)), ...slots.others,
+  ] : builtins
   return { items, onClick: ({ key }: { key: string | number }) => {
     if (context?.source === source && context.pageId === pageId) executeAction(String(key), context)
   } }
@@ -295,13 +303,18 @@ function executeAction(action: string, context: ThumbnailMenuContext): void {
   if (index < 0) return
   const extension = source === 'context' && contextExtensions.value.actions.get(action)
   if (extension) {
-    const invocation = ribbonInvocation(extension)
+    const invocation = pdfContextInvocation(extension)
     closeMenu()
     if (invocation) emit('contextCommand', invocation.commandId, invocation.params)
     return
   }
   const item = menuItems(index, pageId, ids).find(item => item.key === action)
-  if (!item || item.disabled) return
+  if (!item?.invocation || item.disabled || !currentMenu(context)) return
+  if (item.invocation.commandId !== action || item.invocation.params !== undefined) {
+    closeMenu()
+    emit('contextCommand', item.invocation.commandId, item.invocation.params ?? { pageId, pageIds: Array.from(ids) })
+    return
+  }
   const batch = action === actions.rotateLeft || action === actions.rotateRight || action === actions.remove
     || action === actions.moveEarlier || action === actions.moveLater
   closeMenu()
@@ -353,7 +366,7 @@ onBeforeUnmount(() => observer?.disconnect())
             :menu="menuProps(item.page.id, 'single')" @open-change="open => changeMenu(open, item.page.id, 'single')">
             <Button class="pdf-thumbnail-more" :aria-label="`${item.caption.title}，更多`"><template #icon><Ellipsis :size="16" /></template></Button>
           </Dropdown>
-          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable && !downloadable && !printable && !contextExtensions.items.length"
+          <Dropdown auto-focus destroy-on-hidden :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable && !downloadable && !printable && !contextExtensions.available"
             :open="menuOpen === item.page.id && menuContext?.source === 'context'" @open-change="open => changeMenu(open, item.page.id)" :menu="menuProps(item.page.id)">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
                :data-pdf-page-thumbnail-active="item.page.id === currentId" :data-pdf-page-thumbnail-selected="selection.has(item.page.id)"

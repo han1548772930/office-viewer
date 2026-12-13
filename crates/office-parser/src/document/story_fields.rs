@@ -58,6 +58,8 @@ pub struct StoryParagraph {
     pub style: Option<ParagraphStyle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub word_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub office_paragraph_tabs: Option<serde_json::Value>,
     pub source_format: StorySourceFormat,
 }
 
@@ -278,7 +280,9 @@ impl StoryReader<'_> {
                     self.append("", self.run_style(&run, run_properties, style_id), None, Some(source_format));
                 }
                 let source_format = self.source_format(properties, style_id, &scope);
-                self.story.paragraphs.push(StoryParagraph { start_offset, end_offset: self.literal_offset, style, word_wrap, source_format });
+                let office_paragraph_tabs = properties.and_then(|properties|
+                    crate::document_paragraph_source::tab_source::story_settings(self.xml, properties, &scope));
+                self.story.paragraphs.push(StoryParagraph { start_offset, end_offset: self.literal_offset, style, word_wrap, office_paragraph_tabs, source_format });
             }
             "sdt" => {
                 let lock = self.lock_properties(node)?;
@@ -396,7 +400,7 @@ fn parse_story_with_styles(xml: &str, sheet: &ParsedStyleSheet, relationships: H
     if reader.story.paragraphs.is_empty() {
         reader.append("", sheet.default_run_style.clone(), None, Some(reader.source_format(None, None, &scope)));
         let source_format = reader.source_format(None, None, &scope);
-        reader.story.paragraphs.push(StoryParagraph { start_offset: 0, end_offset: 0, style: sheet.default_paragraph_style.clone(), word_wrap: None, source_format });
+        reader.story.paragraphs.push(StoryParagraph { start_offset: 0, end_offset: 0, style: sheet.default_paragraph_style.clone(), word_wrap: None, office_paragraph_tabs: None, source_format });
     }
     Ok(reader.story)
 }

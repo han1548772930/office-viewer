@@ -5,6 +5,15 @@ import { compareDocumentNoteBoundaries } from './document-note-boundary-edit'
 import { documentRunHasNoteReference, materializeDocumentNoteReferenceMarker, type DocumentNoteReferenceKind } from './document-note-reference'
 import { isDocumentTextBoundary } from './document-story'
 
+// A block-host projection deliberately omits note dictionaries. Keep their
+// lookup outside the serializable model, so callers with only a live scope
+// can resolve legacy referenceRunId aliases without introducing extra targets.
+const scopedNotes = new WeakMap<DocumentModel, Pick<DocumentModel, 'footnotes' | 'endnotes'>>()
+export function bindDocumentControlNoteIndex(scope: DocumentModel, source: DocumentModel): void {
+  const { footnotes, endnotes } = source
+  if (footnotes || endnotes) scopedNotes.set(scope, { footnotes, endnotes })
+}
+
 /** Read-only projection for a single lookup, never retained across commands.
  * Scoped stories discard the root note dictionaries; use those dictionaries
  * only as an identity index, never as additional text targets. */
@@ -16,8 +25,9 @@ export function documentControlNoteReader(resources: DocumentModel) {
     const known = cache.get(runs)
     if (known) return known
     if (!indexed) {
+      const index = scopedNotes.get(resources) ?? resources
       for (const kind of ['footnote', 'endnote'] as const) {
-        const notes = kind === 'footnote' ? resources.footnotes : resources.endnotes
+        const notes = kind === 'footnote' ? index.footnotes : index.endnotes
         for (const note of Object.values(notes ?? {})) {
           if (!note.referenceRunId) continue
           const entries = legacy.get(note.referenceRunId) ?? []

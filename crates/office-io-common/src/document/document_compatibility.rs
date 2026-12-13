@@ -26,6 +26,8 @@ pub struct DocumentCompatibility {
         deserialize_with = "optional_flag"
     )]
     pub no_tab_hang_ind: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_flag")]
+    pub adjust_line_height_in_table: Option<bool>,
 }
 
 fn optional_flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
@@ -82,21 +84,21 @@ fn mode(root: &Element) -> Result<Option<u32>, String> {
         .ok_or_else(|| "DOCX_COMPATIBILITY_INVALID: mode must be an unsigned integer".into())
 }
 
-fn no_tab_hang_indent(root: &Element) -> Result<Option<bool>, String> {
+fn grid_flag(root: &Element, name: &str) -> Result<Option<bool>, String> {
     let mut matches = root
         .children
         .iter()
-        .filter(|node| node.is(WORD, "noTabHangInd"));
+        .filter(|node| node.is(WORD, name));
     let Some(node) = matches.next() else {
         return Ok(None);
     };
     if matches.next().is_some() {
-        return Err("DOCX_COMPATIBILITY_INVALID: duplicate noTabHangInd setting".into());
+        return Err(format!("DOCX_COMPATIBILITY_INVALID: duplicate {name} setting"));
     }
     match node.attribute_ns(WORD, "val") {
         None | Some("1" | "true" | "on") => Ok(Some(true)),
         Some("0" | "false" | "off") => Ok(Some(false)),
-        _ => Err("DOCX_COMPATIBILITY_INVALID: noTabHangInd must be an on/off value".into()),
+        _ => Err(format!("DOCX_COMPATIBILITY_INVALID: {name} must be an on/off value")),
     }
 }
 
@@ -121,6 +123,7 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
         mode: None,
         source_xml: None,
         no_tab_hang_ind: None,
+        adjust_line_height_in_table: None,
     };
     let Some(xml) = xml else {
         return Ok(result);
@@ -134,7 +137,8 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
         return Err("DOCX_COMPATIBILITY_INVALID: duplicate compatibility container".into());
     }
     result.mode = mode(compat)?;
-    result.no_tab_hang_ind = no_tab_hang_indent(compat)?;
+    result.no_tab_hang_ind = grid_flag(compat, "noTabHangInd")?;
+    result.adjust_line_height_in_table = grid_flag(compat, "adjustLineHeightInTable")?;
     let detached = root.detached_child(compat);
     detached.validate_fragment()?;
     result.source_xml = Some(detached.render());
@@ -153,18 +157,20 @@ pub fn to_xml(value: &DocumentCompatibility) -> Result<String, String> {
         None => Element::prefixed(WORD, "w", "compat"),
     };
     mode(&root)?;
-    no_tab_hang_indent(&root)?;
-    if let Some(value) = value.no_tab_hang_ind {
+    for (name, flag) in [("noTabHangInd", value.no_tab_hang_ind),
+        ("adjustLineHeightInTable", value.adjust_line_height_in_table)] {
+        grid_flag(&root, name)?;
+        let Some(value) = flag else { continue };
         let original = root
             .children
             .iter()
-            .find(|node| node.is(WORD, "noTabHangInd"));
+            .find(|node| node.is(WORD, name));
         let mut setting = original
             .cloned()
-            .unwrap_or_else(|| Element::prefixed(WORD, "w", "noTabHangInd"));
+            .unwrap_or_else(|| Element::prefixed(WORD, "w", name));
         set_word_attribute(&mut setting, "val", if value { "1" } else { "0" });
         if original.is_some() {
-            root.replace_children(|node| node.is(WORD, "noTabHangInd"), vec![setting]);
+            root.replace_children(|node| node.is(WORD, name), vec![setting]);
         } else {
             root.insert_before(|node| node.is(WORD, "compatSetting"), setting);
         }

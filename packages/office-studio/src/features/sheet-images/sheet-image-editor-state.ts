@@ -1,3 +1,4 @@
+import type { SheetImagePanelSelectionChanges } from './sheet-image-panel-selection.ts'
 import type { SheetCellImage, SheetDrawingAnchorType, SheetFloatingImage, SheetImageSourceRect } from '../../domain/sheet-images.ts'
 import type { SheetImageCommandInput } from './sheet-image-commands.ts'
 import { sheetImageIndex, sheetImageNumber, sheetImageText } from './sheet-image-model.ts'
@@ -53,26 +54,49 @@ export function resizeSheetImageEditorDraft(draft: SheetImageEditorDraft, axis: 
   }
   draft[axis] = size
 }
+export function sheetImageTransformFromDraft(draft: SheetImageEditorDraft) {
+  const patch: NonNullable<SheetImagePanelSelectionChanges['transform']> = { keepRatio: draft.keepRatio }
+  const anchor = { row: sheetImageIndex(draft.row - 1, 'row'), column: sheetImageIndex(draft.column - 1, 'column'),
+    offsetX: sheetImageNumber(draft.offsetX, '水平偏移', -Number.MAX_SAFE_INTEGER), offsetY: sheetImageNumber(draft.offsetY, '垂直偏移', -Number.MAX_SAFE_INTEGER) },
+    size = { width: sheetImageNumber(draft.width, '图片宽度', 1, 100_000), height: sheetImageNumber(draft.height, '图片高度', 1, 100_000) }, initial = draft.initial
+  if (!initial || (['row', 'column', 'offsetX', 'offsetY'] as const).some(key => draft[key] !== initial[key])) patch.anchor = anchor
+  if (!initial || size.width !== initial.width || size.height !== initial.height) patch.size = size
+  if (draft.anchorType === '2' && (!initial || initial.anchorType !== '2' || draft.left !== initial.left || draft.top !== initial.top))
+    patch.absolutePosition = { left: sheetImageNumber(draft.left, '图片水平位置', -Number.MAX_SAFE_INTEGER), top: sheetImageNumber(draft.top, '图片垂直位置', -Number.MAX_SAFE_INTEGER) }
+  if (!initial || draft.rotation !== initial.rotation) patch.rotation = sheetImageNumber(draft.rotation, '图片旋转角度', -Number.MAX_SAFE_INTEGER)
+  return patch
+}
+
+export function sheetImageHasPendingCrop(draft: SheetImageEditorDraft) {
+  const original = draft.initial?.crop
+  return !!original && (['top', 'left', 'bottom', 'right'] as const).some(key => draft.crop[key] !== original[key])
+}
+
+export function rebaseSheetImageTransform(draft: SheetImageEditorDraft, image: SheetFloatingImage) {
+  const next = createSheetImageEditorDraft(image, undefined, undefined, draft.axes)
+  const pendingCrop = sheetImageHasPendingCrop(draft)
+  for (const key of ['row', 'column', 'offsetX', 'offsetY', 'width', 'height', 'ratio', 'left', 'top', 'rotation'] as const) {
+    draft[key] = next[key]
+  }
+  draft.originalImage = image
+  draft.keepRatio = next.keepRatio
+  draft.initial = next.initial
+  if (!pendingCrop) draft.crop = next.crop
+}
+
 export function sheetImagePatchFromDraft(draft: SheetImageEditorDraft): NonNullable<SheetImageCommandInput['patch']> {
   const patch: NonNullable<SheetImageCommandInput['patch']> = { title: sheetImageText(draft.title, '图片标题'), altText: sheetImageText(draft.altText, '替代文本') }
   if (draft.floating) {
-    const anchor = { row: sheetImageIndex(draft.row - 1, 'row'), column: sheetImageIndex(draft.column - 1, 'column'),
-      offsetX: sheetImageNumber(draft.offsetX, '水平偏移', -Number.MAX_SAFE_INTEGER), offsetY: sheetImageNumber(draft.offsetY, '垂直偏移', -Number.MAX_SAFE_INTEGER) },
-      size = { width: sheetImageNumber(draft.width, '图片宽度', 1, 100_000), height: sheetImageNumber(draft.height, '图片高度', 1, 100_000) }, initial = draft.initial,
-      crop = { top: sheetImageNumber(draft.crop.top, '顶部裁剪', -100_000, 100_000), left: sheetImageNumber(draft.crop.left, '左侧裁剪', -100_000, 100_000),
+    const initial = draft.initial, size = { width: draft.width, height: draft.height }
+    Object.assign(patch, sheetImageTransformFromDraft(draft))
+    const crop = { top: sheetImageNumber(draft.crop.top, '顶部裁剪', -100_000, 100_000), left: sheetImageNumber(draft.crop.left, '左侧裁剪', -100_000, 100_000),
         bottom: sheetImageNumber(draft.crop.bottom, '底部裁剪', -100_000, 100_000), right: sheetImageNumber(draft.crop.right, '右侧裁剪', -100_000, 100_000) }
     if (size.width + crop.left + crop.right <= 0 || size.height + crop.top + crop.bottom <= 0) throw new RangeError('裁剪后的原图绘制尺寸必须大于零。')
-    if (!initial || (['row', 'column', 'offsetX', 'offsetY'] as const).some(key => draft[key] !== initial[key])) patch.anchor = anchor
     const cropChanged = !initial || (['top', 'left', 'bottom', 'right'] as const).some(key => crop[key] !== initial.crop[key])
-    if (!initial || size.width !== initial.width || size.height !== initial.height || cropChanged) patch.size = size
-    if (cropChanged) patch.crop = crop
+    if (cropChanged) { patch.size = size; patch.crop = crop }
     if (!initial || draft.anchorType !== initial.anchorType) patch.anchorType = draft.anchorType
-    if (draft.anchorType === '2' && (!initial || initial.anchorType !== '2' || draft.left !== initial.left || draft.top !== initial.top))
-      patch.absolutePosition = { left: sheetImageNumber(draft.left, '图片水平位置', -Number.MAX_SAFE_INTEGER), top: sheetImageNumber(draft.top, '图片垂直位置', -Number.MAX_SAFE_INTEGER) }
-    if (!initial || draft.rotation !== initial.rotation) patch.rotation = sheetImageNumber(draft.rotation, '图片旋转角度', -Number.MAX_SAFE_INTEGER)
     if (!initial || draft.flipX !== initial.flipX) patch.flipX = draft.flipX
     if (!initial || draft.flipY !== initial.flipY) patch.flipY = draft.flipY
-    patch.keepRatio = draft.keepRatio
     patch.opacity = draft.originalImage && draft.originalImage.opacity * 100 === draft.opacity
       ? draft.originalImage.opacity : sheetImageNumber(draft.opacity, '不透明度', 0, 100) / 100
   }

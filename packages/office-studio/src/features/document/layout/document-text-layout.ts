@@ -18,9 +18,26 @@ import { documentLineBreakForbidden, documentWordJoiningCharacter } from './docu
 import { documentPositionedTab, type DocumentPositionedTabFrame } from './document-positioned-tab'
 import { documentCombGlyphs } from './document-form-comb-layout'
 
-export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
+export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style'], display?: DocumentTextLayoutDisplay, inTable = false,
+  row?: { inline: boolean; list: boolean; continuation: boolean; followingText: boolean }): number {
   if (style.spacingRule === 'exact') return Math.max(1, style.lineHeight)
   if (style.spacingRule === 'atLeast') return Math.max(fontHeight, style.lineHeight)
+  const grid = display?.gridMetrics, pitch = grid?.pitch
+  if (pitch && (style.snapToGrid ?? (!inTable || grid?.adjustInTable))) {
+    const multiple = style.lineHeight > 0 ? style.lineHeight : 1
+    const requested = pitch * multiple
+    const gridHeight = (minimum: number) => Math.max(1, fontHeight > minimum + 1e-6 ? Math.ceil((fontHeight - 1e-6) / pitch) * pitch : minimum)
+    if (!row) return gridHeight(requested)
+    const traditional = display?.paragraphBorderTraditional !== false
+    const list = traditional && row.list
+    const multiline = traditional && !row.inline && requested + Math.max(0, style.spaceAfter) >= (Math.floor(multiple + 1e-6) + 1) * pitch - 1e-6
+    const fullPitch = Math.ceil(multiple - 1e-6) * pitch
+    if (list && Math.round(fontHeight * 15) >= Math.round(pitch * 15) || multiline && row.continuation) return gridHeight(fullPitch)
+    const height = list || row.inline ? Math.max(1, fontHeight, requested) : gridHeight(requested)
+    // A following text line can lift its predecessor beyond the 2px tolerance.
+    if (multiline && row.followingText && gridHeight(fullPitch) - height > 2) return gridHeight(fullPitch)
+    return height
+  }
   return Math.max(1, fontHeight * Math.max(0.01, style.lineHeight))
 }
 
@@ -53,7 +70,22 @@ export const documentGlyphJoinsWord = (token: RawGlyph) => !token.note && (docum
     || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
 
 export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; tabDirection?: 'ltr' | 'rtl'; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
+function hasInlineObject(line: RawLine): boolean {
+  return line.glyphs.some(glyph => glyph.width > 0 && (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom))
+}
+
+/** Use the same physical-line context during pagination, reflow and drawing. */
+export function documentPhysicalLineHeight(lines: readonly RawLine[], index: number, lineIndex: number, markerHeight: number,
+  style: DocumentBlock['style'], display?: DocumentTextLayoutDisplay, inTable = false): number {
+  const line = lines[index]!, next = lines[index + 1]
+  const marker = lineIndex === 0 && markerHeight > 0
+  return paragraphLineHeight(marker ? Math.max(line.fontHeight, markerHeight) : line.fontHeight, style, display, inTable,
+    display?.gridMetrics?.pitch ? { inline: hasInlineObject(line), list: marker, continuation: lineIndex > 0,
+      followingText: !!next && !hasInlineObject(next) && line.glyphs.some(glyph => glyph.width > 0) } : undefined)
+}
+
 export interface TextWrappingOptions {
+  gridMetrics?: DocumentTextLayoutDisplay['gridMetrics']
   softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
   /** The normal Docs path uses 1pt. CSS-pixel author adapters can retain
    * smaller fonts while sharing the same shaping and paragraph engine. */
@@ -248,6 +280,17 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && documentBidiInvisible(token.text)) token.width = 0
     else if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && token.text !== '\t' && token.text !== '\n' && token.text !== '\u2028') token.width = measurer.measure(token.text, token.font, token.direction)
   }
+  const grid = options.gridMetrics
+  // Apply once in each measurement pass. A final shaped cluster replaces
+  // the speculative grapheme advances and owns its own visual caret map.
+  const gridGlyph = (glyph: RawGlyph, natural: number, count = 1): RawGlyph => {
+    if (!grid?.spacing || !natural || glyph.text === '\u00ad') return glyph
+    const advance = Math.max(0, natural + grid.spacing * count * (hasEastAsianLetters(glyph.text) ? 1 : 0.5))
+    const shaped = glyph.shaped
+    return { ...glyph, width: advance, gridInkWidth: natural, gridInkOffset: grid.centered ? (advance - natural) / 2 : 0,
+      ...(shaped ? { shaped: { ...shaped, width: advance,
+        carets: shaped.carets.map(caret => ({ ...caret, x: caret.x * advance / natural })) } } : {}) }
+  }
   const prepareGlyphs = (input: readonly RawGlyph[], merge: boolean, physicalLine: boolean): RawGlyph[] => {
     const prepared: RawGlyph[] = [], plain = (token: RawGlyph) => !token.comb && !token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex
       && !['\t', '\n', '\u2028'].includes(token.text) && (token.text === '\u00ad' || !documentBidiInvisible(token.text))
@@ -265,20 +308,29 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
         contextText = physicalText ?? fullText, contextStart = physicalLine ? displayOffset : projected,
         shaped = (bidi ? measurer.shape?.(sample, first.font, first.direction!, documentShapingContext(contextText, contextStart, contextStart + sample.length)) : undefined)
           ?? measurer.nativeShape?.(sample, first.font, first.direction!)
-      if (!shaped) prepared.push(...group)
-      else if (merge) for (const cluster of shaped.clusters) {
+      if (!shaped) {
+        if (!grid?.spacing || merge) prepared.push(...group)
+        else for (const token of group) prepared.push(gridGlyph(token, token.width))
+      } else if (merge) {
+        let cursor = 0
+        for (const cluster of shaped.clusters) {
         const text = original.slice(cluster.start, cluster.end), displayText = sample === original ? text : sample.slice(cluster.start, cluster.end)
-        prepared.push({ ...first, text, displayText: displayText === text ? undefined : displayText, offset: first.offset + cluster.start,
-          end: first.offset + cluster.end, width: cluster.width, shaped: cluster })
-      }
-      else {
+        const start = cursor
+        while (cursor < group.length && group[cursor]!.offset - first.offset < cluster.end) cursor++
+        const glyph = { ...first, text, displayText: displayText === text ? undefined : displayText, offset: first.offset + cluster.start,
+          end: first.offset + cluster.end, width: cluster.width, shaped: cluster }
+          if (first.gridInkWidth !== undefined) { delete glyph.gridInkWidth; delete glyph.gridInkOffset }
+        prepared.push(gridGlyph(glyph, cluster.width, Math.max(1, cursor - start)))
+        }
+      } else {
         let clusterIndex = 0
         for (const token of group) {
           const from = token.offset - first.offset, to = token.end - first.offset
           while (clusterIndex + 1 < shaped.clusters.length && shaped.clusters[clusterIndex]!.end <= from) clusterIndex++
           const cluster = shaped.clusters[clusterIndex], caret = (offset: number) => cluster?.carets.find(caret => caret.offset === offset - cluster.start)?.x
           const leading = caret(from), trailing = caret(to)
-          prepared.push({ ...token, width: leading === undefined || trailing === undefined ? token.width : Math.abs(trailing - leading), shaped: undefined })
+          const width = leading === undefined || trailing === undefined ? token.width : Math.abs(trailing - leading)
+          prepared.push(gridGlyph({ ...token, width, shaped: undefined }, width))
         }
       }
       displayOffset += sample.length
@@ -501,7 +553,7 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   const positions = new Map<number, LayoutGlyph>()
   const visual = documentBidiVisualOrder(raw.glyphs.map((glyph, sourceIndex) => ({ ...glyph, sourceIndex })), raw.bidiBaseLevel ?? 0)
   for (const glyph of visual) {
-    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, naturalWidth: glyph.width, width: glyph.width + (glyph.text === ' ' && !glyph.comb ? gap : 0) }
+    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, naturalWidth: glyph.gridInkWidth ?? glyph.width, width: glyph.width + (glyph.text === ' ' && !glyph.comb ? gap : 0) }
     value.direction = glyph.bidiLevel! % 2 ? 'rtl' : 'ltr'
     if (glyph.latex) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0

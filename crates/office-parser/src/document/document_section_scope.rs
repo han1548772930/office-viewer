@@ -13,6 +13,8 @@ use crate::{document_format_sidecar::parse_xml, document_native_xml::complete_fr
 enum Entry {
     Document,
     Body,
+    BodyControl,
+    BodyContent,
     Paragraph,
     Properties,
     Section,
@@ -30,7 +32,12 @@ fn entry(parent: Option<Entry>, name: &str, scope: &BTreeMap<String, String>) ->
     match (parent, local) {
         (None, "document") => Entry::Document,
         (Some(Entry::Document), "body") => Entry::Body,
-        (Some(Entry::Body), "p") => Entry::Paragraph,
+        // Follow current block-level owners only. A control in a table,
+        // deletion or historical property branch cannot introduce a section.
+        (Some(Entry::Body | Entry::BodyContent), "sdt") => Entry::BodyControl,
+        (Some(Entry::BodyControl), "sdtContent") => Entry::BodyContent,
+        (Some(Entry::Body | Entry::BodyContent), "customXml" | "ins" | "moveTo") => Entry::BodyContent,
+        (Some(Entry::Body | Entry::BodyContent), "p") => Entry::Paragraph,
         (Some(Entry::Paragraph), "pPr") => Entry::Properties,
         (Some(Entry::Body | Entry::Properties), "sectPr") => Entry::Section,
         _ => Entry::Other,
@@ -43,20 +50,23 @@ struct Frame {
     previous: Vec<(String, Option<String>)>,
 }
 
-/// Match the entire sequence. Normalized sections (including generated
-/// watermark breaks) cannot safely be paired by ordinal alone.
+/// Exact sequences retain per-occurrence scope. When normalization inserts,
+/// moves or removes breaks, reuse only fragments with an unambiguous binding.
 pub(super) fn from_body<'a>(
     xml: &str,
     expected: impl Iterator<Item = &'a str>,
-) -> Result<Option<Vec<String>>, String> {
-    let mut expected = expected.filter(|xml| !xml.trim().is_empty()).peekable();
-    if expected.peek().is_none() {
-        return Ok(None);
-    }
+) -> Result<Option<Vec<Option<String>>>, String> {
+    let expected: Vec<_> = expected.map(str::trim).filter(|raw| !raw.is_empty()).collect();
+    if expected.is_empty() { return Ok(None); }
+    let mut wanted = BTreeMap::<&str, usize>::new();
+    for raw in &expected { *wanted.entry(*raw).or_default() += 1; }
+    let mut exact = true;
+    let mut count = 0;
+    let mut candidates = BTreeMap::<&str, Vec<String>>::new();
+    let mut excess = BTreeSet::new();
     let mut reader = Reader::from_str(xml);
     let mut stack = Vec::<Frame>::new();
     let mut bindings = BTreeMap::new();
-    let mut fragments = Vec::new();
     let mut remaining = MAX_XML_BYTES;
     loop {
         let start = reader.buffer_position() as usize;
@@ -110,20 +120,24 @@ pub(super) fn from_body<'a>(
                 .pop()
                 .ok_or("DOCX_SECTION_LAYOUT: unmatched closing element")?,
             Event::DocType(_) => return Err("DOCX_SECTION_LAYOUT: unexpected document type".into()),
-            Event::Eof if stack.is_empty() => {
-                return Ok(expected.next().is_none().then_some(fragments));
-            }
+            Event::Eof if stack.is_empty() => break,
             Event::Eof => return Err("DOCX_SECTION_LAYOUT: truncated document".into()),
             _ => continue,
         };
         if frame.kind == Entry::Section {
             let raw = &xml[frame.start..reader.buffer_position() as usize];
-            if expected.next().map(str::trim) != Some(raw) {
-                return Ok(None);
+            exact &= expected.get(count).copied() == Some(raw);
+            count += 1;
+            if let Some(limit) = wanted.get(raw) {
+                let group = candidates.entry(raw).or_default();
+                if group.len() < *limit {
+                    let retained = retain(raw, &bindings, remaining)?;
+                    remaining -= retained.len();
+                    group.push(retained);
+                } else {
+                    excess.insert(raw);
+                }
             }
-            let retained = retain(raw, &bindings, remaining)?;
-            remaining -= retained.len();
-            fragments.push(retained);
         }
         for (prefix, value) in frame.previous.into_iter().rev() {
             if let Some(uri) = value {
@@ -133,6 +147,19 @@ pub(super) fn from_body<'a>(
             }
         }
     }
+    exact &= count == expected.len();
+    for (raw, group) in &mut candidates {
+        if !exact && (excess.contains(*raw) || wanted.get(*raw) != Some(&group.len())
+            || group.windows(2).any(|pair| pair[0] != pair[1])) {
+            // A repeated byte sequence may inherit different namespace URIs.
+            // Do not transfer an arbitrary occurrence to another section.
+            group.clear();
+        } else {
+            group.reverse();
+        }
+    }
+    let scoped: Vec<_> = expected.into_iter().map(|raw| candidates.get_mut(raw).and_then(Vec::pop)).collect();
+    Ok(scoped.iter().any(Option::is_some).then_some(scoped))
 }
 
 /// Collect candidate prefixes in one pass, including those in QName values
@@ -187,19 +214,13 @@ fn section_aliases_follow_the_parent_and_restore_after_each_break() {
         </w:body></w:document>"#
     );
     let sections = from_body(&xml, [first, last].into_iter()).unwrap().unwrap();
-    assert!(super::section_title_page(Some(&sections[0])).unwrap());
-    assert!(!super::section_title_page(Some(&sections[1])).unwrap());
-    assert!(
-        from_body(&xml, [last, first].into_iter())
-            .unwrap()
-            .is_none()
-    );
-    assert!(from_body(&xml, [first].into_iter()).unwrap().is_none());
-    assert!(
-        from_body(&xml, [first, last, last].into_iter())
-            .unwrap()
-            .is_none()
-    );
+    assert!(super::section_title_page(sections[0].as_deref()).unwrap());
+    assert!(!super::section_title_page(sections[1].as_deref()).unwrap());
+    let moved = from_body(&xml, [last, first].into_iter()).unwrap().unwrap();
+    assert_eq!(moved, [sections[1].clone(), sections[0].clone()]);
+    assert_eq!(from_body(&xml, [first].into_iter()).unwrap().unwrap(), [sections[0].clone()]);
+    let inserted = from_body(&xml, [first, last, last].into_iter()).unwrap().unwrap();
+    assert_eq!(inserted, [sections[0].clone(), None, None]);
     assert!(
         retain(
             first,
@@ -208,4 +229,36 @@ fn section_aliases_follow_the_parent_and_restore_after_each_break() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn current_grid_inherits_rebound_control_scope_and_restores_the_body_prefix() {
+    let raw = r#"<w:sectPr><g:docGrid g:type="linesAndChars"/></w:sectPr>"#;
+    let xml = format!(r#"<w:document xmlns:w="{WORD_NAMESPACE}" xmlns:g="urn:foreign"><w:body>
+        <w:del><w:p><w:pPr>{raw}</w:pPr></w:p></w:del>
+        <w:sdt><w:sdtContent xmlns:g="{STRICT_WORD_NAMESPACE}"><w:customXml><w:ins>
+          <w:p><w:pPr>{raw}</w:pPr></w:p>
+        </w:ins></w:customXml></w:sdtContent></w:sdt>{raw}</w:body></w:document>"#);
+    let sections = from_body(&xml, [raw, raw].into_iter()).unwrap().unwrap();
+    let grid = |index: usize| super::section_geometry::read(sections[index].as_deref(), &BTreeMap::new())
+        .unwrap().unwrap().grid_type;
+    assert_eq!(grid(0), Some(2));
+    assert_eq!(grid(1), None);
+}
+
+#[test]
+fn generated_break_only_disables_ambiguous_repeated_bindings() {
+    let shared = r#"<w:sectPr><d:titlePg/></w:sectPr>"#;
+    let last = r#"<w:sectPr><a:docGrid a:type="lines"/></w:sectPr>"#;
+    let xml = format!(r#"<w:document xmlns:w="{WORD_NAMESPACE}"><w:body xmlns:a="{STRICT_WORD_NAMESPACE}">
+       <w:p xmlns:d="{WORD_NAMESPACE}"><w:pPr>{shared}</w:pPr></w:p>
+       <w:p xmlns:d="urn:foreign"><w:pPr>{shared}</w:pPr></w:p>{last}
+       </w:body></w:document>"#);
+    let mixed = from_body(&xml, [shared, "<w:sectPr/>", shared, last].into_iter()).unwrap().unwrap();
+    assert!(mixed[..3].iter().all(Option::is_none));
+    assert_eq!(super::section_geometry::read(mixed[3].as_deref(), &BTreeMap::new()).unwrap().unwrap().grid_type, Some(1));
+    assert!(from_body(&xml, [shared].into_iter()).unwrap().is_none());
+    let same = xml.replace("urn:foreign", WORD_NAMESPACE);
+    let stable = from_body(&same, [shared, shared].into_iter()).unwrap().unwrap();
+    assert!(stable.iter().all(|raw| super::section_title_page(raw.as_deref()).unwrap()));
 }

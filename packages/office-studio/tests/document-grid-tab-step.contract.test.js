@@ -1,5 +1,9 @@
+import { documentGridInkGlyph } from '../src/features/document/layout/document-grid-ink.ts'
+import { normalizeParsedDocumentGrid } from '../src/parser/documentSectionGeometry.ts'
+import { documentParagraphToBody } from '../src/api/document-body-paragraph.ts'
+import { documentParagraphFormat, applyDocumentParagraphFormat } from '../src/features/document/model/document-paragraph-format-revisions.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
-import { wrapRuns } from '../src/features/document/layout/document-text-layout.ts'
+import { documentPhysicalLineHeight, wrapRuns } from '../src/features/document/layout/document-text-layout.ts'
 import { layoutDocumentBlockHostInspection } from '../src/features/document/layout/document-block-host-inspection.ts'
 import { documentCodeTabAdvance } from '../src/features/document/code-blocks/document-code-tabs.ts'
 import assert from 'node:assert/strict'
@@ -63,7 +67,7 @@ test('section grids use the local break owner and reset at an unconfigured conti
   assert.equal(documentParagraphTextTabs(model.blocks[4], documentSectionTabDisplay(base, 'empty')).grid.stepPx, 4)
   const layout = layoutDocument(model, { measure: text => text.length * 2 })
   const advance = id => layout.lines.find(line => line.target.blockId === id).glyphs.find(glyph => glyph.text === '\t').width
-  assert.deepEqual(['a', 'b', 'c'].map(advance), [22, 34, 2])
+  assert.deepEqual(['a', 'b', 'c'].map(advance), [19, 29.5, 2])
   assert.deepEqual(model, before)
 })
 
@@ -98,9 +102,9 @@ test('linked legacy stories measure PAGE before a tab in the physical section an
   for (const [i, page] of pages.entries()) {
     const step = [24, 36][i], header = page.headerLayoutLines[0].glyphs
     const tab = header.find(glyph => glyph.text === '\t')
-    assert.deepEqual([tab.offset, tab.end, tab.width], [1, 2, step - 4])
+    assert.deepEqual([tab.offset, tab.end, tab.width], [1, 2, step - 4 - [6, 9][i]])
     assert.ok(header.filter(glyph => /\d/.test(glyph.text)).every(glyph => glyph.offset === 0 && glyph.end === 1))
-    assert.equal(page.footerLayoutLines[0].glyphs.find(glyph => glyph.text === '\t').width, step - 2)
+    assert.equal(page.footerLayoutLines[0].glyphs.find(glyph => glyph.text === '\t').width, step - 2 - [3, 4.5][i])
   }
   assert.deepEqual(model, before)
 })
@@ -119,7 +123,7 @@ test('inspection uses the grid of the stored story even when the visible header 
   const before = structuredClone(model)
   const inspected = layoutDocumentBlockHostInspection(model, host, { measure: text => text.length * 2 })
   const line = inspected.auxiliaryContent.flatMap(fragment => fragment.lines).find(line => line.target.blockId === block.id)
-  assert.equal(line.glyphs.find(glyph => glyph.text === '\t').width, 34)
+  assert.equal(line.glyphs.find(glyph => glyph.text === '\t').width, 29.5)
   assert.deepEqual(inspected.inspectionHost, host)
   assert.deepEqual(model, before)
 })
@@ -252,4 +256,97 @@ test('native grid DTO binds to current section identities without treating signe
     data.sectionLayout[2].geometry.gridType = invalid
     assert.throws(() => normalizeDocument(envelope), /网格类型/)
   }
+})
+
+test('native paragraph intervals enter the public style once and follow format rejection and clear', () => {
+  const native = { version: 1, defaultTabStop: 12.375, fixedTabStops: 1, stops: [{ positionTwips: 300, alignment: 'center' }] }
+  const data = { documentId: 'tab-edit', defaultTabStopTwips: 720, blocks: [
+    { id: 'custom', type: 'text', content: 'X\tY', details: { officeParagraphTabs: native } },
+    { id: 'normal', type: 'text', content: 'X\tY' },
+  ] }
+  const envelope = { schemaVersion: 1, parserVersion: 'contract', format: 'docx', fileName: 'tabs.docx', size: 1,
+    model: 'document', payload: { modelType: 'document', data }, diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } }
+  const model = normalizeDocument(envelope), [block, normal] = model.blocks
+  const grid = owner => documentParagraphTextTabs(owner, documentTocLayoutContext(model)).grid
+  assert.equal(grid(block).defaultStepPx, 12.375)
+  assert.equal(grid(block).fixedTabStops, true)
+  assert.equal(grid(block).nativeStops[0].positionPx, 20)
+  assert.equal(grid(normal).defaultStepPx, 48)
+  assert.equal(documentParagraphToBody(block, 3).paragraphStyle.defaultTabStop, 12.375)
+  const before = documentParagraphFormat(block)
+  delete block.metadata.univerBodyParagraphSource
+  assert.equal(grid(block).defaultStepPx, 48)
+  applyDocumentParagraphFormat(block, before)
+  assert.equal(grid(block).defaultStepPx, 12.375)
+  const style = block.metadata.univerBodyParagraphSource.paragraph.paragraphStyle
+  style.fixedTabStops = 0
+  style.defaultTabStop = 0
+  assert.equal(grid(block).defaultStepPx, 0)
+  assert.equal(grid(block).fixedTabStops, undefined)
+  delete style.defaultTabStop
+  assert.equal(grid(block).defaultStepPx, 48)
+  assert.equal(native.defaultTabStop, 12.375)
+  for (const invalid of [{ fixedTabStops: 2 }, { defaultTabStop: -1 }]) {
+    data.blocks[0].details.officeParagraphTabs = { ...native, ...invalid }
+    assert.throws(() => normalizeDocument(envelope), /制表/)
+  }
+})
+
+
+test('native signed grid dimensions affect active glyphs and tabs once and preserve UTF-16 coordinates', () => {
+  const grid = normalizeParsedDocumentGrid({ version: 1, gridType: 3, gridCharSpace4096: -4608, gridLinePitchTwips: 360 })
+  assert.equal(grid.charSpace, -1.5)
+  assert.equal(grid.linePitch, 24)
+  const block = createParagraph('中A\tB'), model = createBlankDocument()
+  model.metadata = { univerBodyFirstSectionSource: grid }
+  block.metadata.univerBodyParagraphSource = { version: 1, paragraph: { paragraphStyle: { tabStops: [{ alignment: 1, offset: 32 }] } } }
+  const measure = () => measureDocumentParagraphLines(block, undefined, 300, { measure: () => 8 }, documentTocLayoutContext(model)).lines[0]
+  const [han, latin, tab] = measure().glyphs
+  assert.deepEqual([han.width, latin.width, tab.width], [6.5, 7.25, 18.25])
+  assert.equal(documentGridInkGlyph({ ...han, x: 20 }).x, 19.25)
+  assert.deepEqual([han.offset, han.end, latin.end, tab.end], [0, 1, 2, 3])
+  block.style.snapToGrid = false
+  assert.deepEqual(measure().glyphs.map(g => g.width), [8, 8, 16, 8])
+  for (const invalid of ['12', 1.5, -2147483649, null]) assert.throws(() => normalizeParsedDocumentGrid({ version: 1, gridCharSpace4096: invalid }))
+})
+
+test('line grid follows current section, exact spacing and table compatibility through remeasurement', () => {
+  const model = createBlankDocument(), block = createParagraph('A')
+  model.metadata = { univerBodyFirstSectionSource: { gridType: 1, linePitch: 36 } }
+  Object.assign(block.style, { spacingRule: 'auto', lineHeight: 1.5 })
+  delete block.style.snapToGrid
+  const height = table => measureDocumentParagraphLines(block, undefined, 150, { measure: () => 6 }, documentTocLayoutContext(model),
+    undefined, 0, 0, 200, table).heights[0]
+  assert.equal(height(false), 54)
+  assert.ok(height(true) < 54)
+  model.metadata.documentCompatibility = { version: 1, adjustLineHeightInTable: true }
+  assert.equal(height(true), 54)
+  block.style.snapToGrid = false
+  assert.ok(height(false) < 54)
+  block.style.snapToGrid = true
+  Object.assign(block.style, { spacingRule: 'exact', lineHeight: 19 })
+  assert.equal(height(true), 19)
+})
+
+test('grid fallback, inline extents and multiline paragraph leading use distinct physical advances', () => {
+  const model = createBlankDocument(), block = createParagraph('A')
+  const section = { gridType: 1 }
+  model.metadata = { univerBodyFirstSectionSource: section }
+  assert.equal(documentTocLayoutContext(model).gridMetrics.pitch, 15.6)
+  section.linePitch = 0
+  assert.equal(documentTocLayoutContext(model).gridMetrics, undefined)
+  section.linePitch = 20
+  const display = documentTocLayoutContext(model)
+  Object.assign(block.style, { snapToGrid: true, lineHeight: 1.5, spacingRule: 'auto', spaceAfter: 10 })
+  const text = { fontHeight: 15, glyphs: [{ width: 7 }] }
+  const inline = { fontHeight: 33, glyphs: [{ width: 7, imageAtom: {} }] }
+  const height = (lines, index = 0, marker = 0) => documentPhysicalLineHeight(lines, index, index, marker, block.style, display)
+  assert.equal(height([text]), 30)
+  assert.equal(height([text], 0, 20), 40)
+  assert.equal(height([text, text]), 40)
+  assert.equal(height([text, text], 1), 40)
+  assert.equal(height([text, inline]), 30)
+  assert.equal(height([text, inline], 1), 33)
+  block.style.spaceAfter = 9
+  assert.equal(height([text, text]), 30)
 })

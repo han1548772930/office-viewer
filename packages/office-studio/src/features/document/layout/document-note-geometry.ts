@@ -1,5 +1,5 @@
 import { documentBlockHostId } from '../model/document-block-host'
-import { documentNoteBlockLabels } from './document-note-image-label'
+import { documentNoteBlockLabels, documentNoteLabelImageId } from './document-note-image-label'
 import { documentImageInstanceKey } from './document-image-layout'
 import type { DocumentLayout, LayoutAuxiliaryContent, LayoutNoteDecoration, LayoutRect } from './document-layout-types'
 
@@ -35,7 +35,7 @@ function sourceEdges(content: LayoutAuxiliaryContent | LayoutNoteDecoration): un
   const images = content.images.map(image => [documentImageInstanceKey(image), image.groupInstanceKey,
     image.listMarkerTarget, rect(image), rect(image.clip), labelsOf(image)])
   const labels = [...content.dividers, ...(content.sourceBreaks ?? [])].flatMap(item => item.noteBodyLabel
-    ? [[item.blockId, rect(item), rect(item.clip), labelsOf(item)]] : [])
+    ? [[item.blockId, documentNoteLabelImageId(item), rect(item), rect(item.clip), labelsOf(item)]] : [])
   return [edge(first), edge(last), content.lines.length, content.cells.length, images, labels,
     content.dividers.length, content.tableFragments?.length ?? 0, content.containers?.length ?? 0,
     content.sourceBreaks?.length ?? 0, content.structureFragments?.length ?? 0]

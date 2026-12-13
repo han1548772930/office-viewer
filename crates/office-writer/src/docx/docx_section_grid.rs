@@ -14,8 +14,7 @@ pub(super) struct RetainedSection {
 }
 
 impl RetainedSection {
-    /// Public gridType is an enum. The dimensions are still owned by the
-    /// native source, so editing the kind must not convert or reset either.
+    /// Unchanged units preserve source spelling, including signed zero and leading zeros.
     pub(super) fn into_grid_xml(mut self, section: &Value) -> Result<String, ExportError> {
         if let Some(value) = section.get("gridType") {
             let kind = match value.as_u64() {
@@ -27,6 +26,19 @@ impl RetainedSection {
             };
             self.grid.get_or_insert_with(|| source_xml::Element::word("docGrid"))
                 .set_word_attribute("type", kind);
+        }
+        // 4096 units per point at 96 dpi, and 15 twips per pixel.
+        for (name, scale) in [("charSpace", 3072.0), ("linePitch", 15.0)] {
+            let Some(value) = section.get(name) else { continue };
+            let units = value.as_f64().ok_or_else(|| invalid("expected numeric document grid size"))? * scale;
+            if !units.is_finite() || units < f64::from(i32::MIN) || units > f64::from(i32::MAX) {
+                return Err(invalid("document grid measurement out of range"));
+            }
+            let target = units.round() as i32;
+            let grid = self.grid.get_or_insert_with(|| source_xml::Element::word("docGrid"));
+            if grid.attribute(name).and_then(|raw| raw.parse::<i32>().ok()) != Some(target) {
+                grid.set_word_attribute(name, target.to_string());
+            }
         }
         Ok(self.grid.map(|grid| grid.opening(None, true)).unwrap_or_default())
     }
@@ -160,6 +172,18 @@ pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>
     let ids = owners["ids"].as_array().filter(|ids| {
         owners["version"].as_u64() == Some(1) && ids.len() == layout.len()
     });
+    // Explicit deletions from a public section splice leave a tombstone.
+    // A null import owner without a tombstone still fails closed for grids.
+    let mut removed = HashSet::new();
+    if let Some(entries) = owners.get("removed") {
+        for value in entries.as_array().ok_or_else(|| invalid("invalid removed section list"))? {
+            let index = value.as_u64().and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| invalid("invalid removed section index"))?;
+            if !ids.and_then(|ids| ids.get(index)).is_some_and(Value::is_null) || !removed.insert(index) {
+                return Err(invalid("ambiguous removed section identity"));
+            }
+        }
+    }
     let legacy = if owners.is_null() && layout.len() > 1 { legacy_owners(model) } else { HashMap::new() };
     let document_id = metadata["source"]["documentId"].as_str().filter(|id| !id.is_empty());
     let native_ids = document_id.is_some_and(|doc| {
@@ -175,6 +199,9 @@ pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>
     };
     let mut seen = HashSet::new();
     for (index, source) in layout.iter().enumerate() {
+        if removed.contains(&index) {
+            continue;
+        }
         let owner = match ids {
             Some(ids) => ids[index].as_str(),
             None if owners.is_null() && index == 0 => Some("first"),
@@ -187,7 +214,7 @@ pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>
             None => None,
         };
         if let Some(id) = owner {
-            if id.trim().is_empty() || (id == "first") != (index == 0) || !seen.insert(id) {
+            if id.trim().is_empty() || !seen.insert(id) {
                 return Err(invalid("invalid or duplicate retained section identity"));
             }
         }

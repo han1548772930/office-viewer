@@ -1,3 +1,5 @@
+import { pdfMentionKey, pdfMentionTargets, type PdfMentionNotice } from '../features/pdf/pdf-annotation-mentions.ts'
+import type { OfficeDirectoryPage, OfficeDirectoryQuery } from '../features/collaboration/office-external-access.ts'
 import { shallowReactive, watch } from 'vue'
 import type { OfficeStudio } from './office-studio.ts'
 import { pdfUnitsFor, type FPdf, type PdfExportOptions, type PdfOpenOptions, type PdfSnapshot } from './pdf-facade.ts'
@@ -46,6 +48,7 @@ interface PdfServerBinding {
   chat?: OfficeChatSession
   chatState?: OfficeChatState
   members?: readonly OfficePresenceMember[]
+  unreadMentions?: readonly PdfMentionNotice[]
 }
 
 function pdfServerEventType(value: SyncValue): SyncValue | undefined {
@@ -206,11 +209,20 @@ class PdfServerUnits {
     const binding = shallowReactive<PdfServerBinding>({ transport, current, signal, policy: initialPolicy, password: options.password })
     const presence = new OfficePresenceSession(transport.client, unitId, userId, members => { binding.members = members })
     const clearChat = () => { binding.chat?.dispose(); binding.chat = undefined; binding.chatState = undefined }
+    const pruneMentions = pdf.subscribe(() => {
+      if (!binding.unreadMentions?.length) return
+      if (!pdf.can('view')) { binding.unreadMentions = undefined; return }
+      const targets = pdfMentionTargets(captured.read().pages, userId)
+      const remaining = binding.unreadMentions.filter(({ pageId, annotationId }) => targets.has(pdfMentionKey(pageId, annotationId)))
+      if (remaining.length !== binding.unreadMentions.length) binding.unreadMentions = Object.freeze(remaining)
+    })
     let released = false
     const release = () => {
       if (released) return
       released = true
       controller.abort()
+      pruneMentions.dispose()
+      binding.unreadMentions = undefined
       clearChat()
       void presence.close().catch(() => {})
       stopUserWatch()
@@ -243,7 +255,17 @@ class PdfServerUnits {
     try {
       const session = await connectOfficeServerPdf(pdf, transport, { journal, userId, assertCurrent: current,
         readSnapshot: captured.read,
-        applySnapshot: (snapshot, revision, signal, sameSource) => captured.apply(snapshot, revision, { signal, password: options.password }, sameSource),
+        applySnapshot: async (snapshot, revision, signal, sameSource) => {
+          const before = binding.session && pdfMentionTargets(captured.read().pages, userId)
+          const applied = await captured.apply(snapshot, revision, { signal, password: options.password }, sameSource)
+          if (applied && before && !released && pdf.can('view')) {
+            const after = pdfMentionTargets(captured.read().pages, userId)
+            const added = Array.from(after, ([key, notice]) => before.has(key) ? undefined : notice)
+              .filter((x): x is PdfMentionNotice => !!x)
+            if (added.length) binding.unreadMentions = Object.freeze([...(binding.unreadMentions ?? []), ...added])
+          }
+          return applied
+        },
         onState: state => {
           binding.state = state
           presence.update(binding.policy.capabilities.view && (state.status === 'ready' || state.status === 'syncing')
@@ -282,6 +304,37 @@ class PdfServerUnits {
   }
 
   binding(unitId: string): Readonly<PdfServerBinding> | undefined { return this.bindings.get(unitId) }
+
+  async queryMembers(unitId: string, query: OfficeDirectoryQuery, signal?: AbortSignal): Promise<OfficeDirectoryPage> {
+    const binding = this.requireBinding(unitId), generation = binding.policy.generation
+    const pdf = pdfUnitsFor(this.studio).get(unitId), revision = pdf?.getRevision()
+    const scoped = signal ? AbortSignal.any([binding.signal, signal]) : binding.signal
+    const check = () => {
+      scoped.throwIfAborted()
+      binding.current()
+      if (binding.policy.generation !== generation || !pdf?.can('view') || pdf.getRevision() !== revision) {
+        throw new OfficeServerError('DIRECTORY_CHANGED', 'PDF 或成员目录已更新，请重新查询。')
+      }
+    }
+    check()
+    const result = await binding.transport.client.members(unitId, query, { signal: scoped })
+    check()
+    return result
+  }
+
+  unread(unitId: string): readonly PdfMentionNotice[] {
+    const binding = this.requireBinding(unitId)
+    if (!pdfUnitsFor(this.studio).get(unitId)?.can('view')) throw new OfficeServerError('PERMISSION_DENIED', '无权查看此 PDF。', 403)
+    return binding.unreadMentions ?? []
+  }
+
+  markRead(unitId: string, pageId: string, annotationId: string): boolean {
+    const notices = this.unread(unitId)
+    const remaining = notices.filter(item => item.pageId !== pageId || item.annotationId !== annotationId)
+    if (remaining.length === notices.length) return false
+    this.requireBinding(unitId).unreadMentions = Object.freeze(remaining)
+    return true
+  }
 
   flush(unitId: string): Promise<void> {
     const binding = this.requireBinding(unitId)

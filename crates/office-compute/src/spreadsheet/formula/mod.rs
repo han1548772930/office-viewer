@@ -11,6 +11,7 @@ pub enum FormulaNumericOperation {
     LeastSquares,
     Moments,
     PairedMoments,
+    Frequencies,
     Sort,
 }
 
@@ -87,6 +88,14 @@ impl FormulaNumericParams {
                         .ok_or_else(ComputeError::memory)?,
                     scratch,
                 )
+            }
+            Frequencies
+                if self.columns > 0
+                    && self.columns <= self.rows
+                    && self.right_columns == 0
+                    && !self.constant =>
+            {
+                (self.rows, 0, self.columns, 0)
             }
             PairedMoments => (self.rows, self.rows, 6, 0),
             Moments => (self.rows, 0, 8, 0),
@@ -225,6 +234,7 @@ impl Qr {
     }
 }
 enum State {
+    Frequencies { index: usize },
     Multiply { cell: usize, inner: usize, sum: f64 },
     Gauss(Gauss),
     Moments(MomentAccumulator),
@@ -313,6 +323,7 @@ impl FormulaNumeric {
                 }),
                 rows,
             ),
+            Frequencies => (State::Frequencies { index: 0 }, rows),
             PairedMoments => (State::Pair(Pair::default()), rows),
             Sort => (
                 State::Sort(MergeSort {
@@ -395,6 +406,15 @@ impl FormulaNumeric {
                         *sum = 0.0;
                         self.done = *cell == self.output.len();
                     }
+                }
+                State::Frequencies { index } => {
+                    let key = self.left[*index];
+                    if key < 0.0 || key >= self.output.len() as f64 || key.fract() != 0.0 {
+                        return Err(ComputeError::invalid("Invalid frequency dictionary index"));
+                    }
+                    self.output[key as usize] += 1.0;
+                    *index += 1;
+                    self.done = *index == n;
                 }
                 State::Moments(m) => {
                     let value = self.left[m.index];

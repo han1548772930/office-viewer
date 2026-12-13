@@ -7,7 +7,7 @@ import type { DocumentTextLayoutDisplay, LayoutMeasurer, LayoutPage, LayoutPageH
 import { documentSectionTabDisplay, documentTocLayoutContext } from '../toc/document-toc-layout-context'
 import { documentParagraphTextTabs } from './document-paragraph-layout'
 import { documentParagraphDirection } from './document-bidi-line'
-import { paragraphLineHeight, positionLine, wrapRuns } from './document-text-layout'
+import { documentPhysicalLineHeight, positionLine, wrapRuns } from './document-text-layout'
 import { layoutDocumentAuxiliaryBlocks } from './document-auxiliary-layout'
 import { documentPageStorySectionId, documentPageStorySectionPageIndex } from './document-page-story-owner'
 import { documentParagraphSpacingInput, resolveDocumentParagraphSpacing } from './document-paragraph-spacing'
@@ -48,12 +48,13 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
           runs, style, metadata: paragraph.metadata ?? {} }
         const tabs = documentParagraphTextTabs(block, localDisplay)
         const wrapped = wrapRuns(runs, available, measurer, style.wordWrap === true, 12, undefined, localDisplay, {
+          gridMetrics: style.snapToGrid === false ? undefined : localDisplay.gridMetrics,
           direction: documentParagraphDirection(block), paragraphTabGrid: tabs?.grid, paragraphTabOffsets: tabs?.offsets,
           positionedTabFrame: { width: page.content.width, indentStart: left, indentEnd: right },
           tabOriginPx: index => tabs?.grid.direction === 'rtl' ? right : left + (index === 0 ? first : 0),
         })
         wrapped.forEach((raw, index) => {
-          const height = paragraphLineHeight(raw.fontHeight, style)
+          const height = documentPhysicalLineHeight(wrapped, index, index, 0, style, localDisplay)
           const line = positionLine(raw, { blockId: '' }, page.content.x + left + (index === 0 ? first : 0), cursor,
             available(index), height, page.index, style.align, index < wrapped.length - 1)
           line.glyphs = line.glyphs.map(glyph => {

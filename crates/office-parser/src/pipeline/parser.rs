@@ -604,8 +604,10 @@ fn parse_document_impl(
         let Some(xml) = section.section_properties_xml.as_deref().filter(|xml| !xml.trim().is_empty()) else {
             return Ok(None);
         };
-        let retained = match &mut matched {
-            Some(fragments) => fragments.next().ok_or("DOCX_SECTION_LAYOUT: missing matched section")?,
+        let scoped = matched.as_mut().map(|fragments| fragments.next()
+            .ok_or("DOCX_SECTION_LAYOUT: missing matched section")).transpose()?.flatten();
+        let retained = match scoped {
+            Some(fragment) => fragment,
             None => section_scope::retain(xml, &note_scope, remaining)?,
         };
         remaining = remaining.checked_sub(retained.len()).ok_or("DOCX_SECTION_LAYOUT: section budget exceeded")?;
@@ -1487,15 +1489,16 @@ fn parse_workbook(
         .iter()
         .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let spreadsheet_ml_source = if format == "xlsx" {
+    let (spreadsheet_ml_source, native_thread_people) = if format == "xlsx" {
         let source = crate::sheet_xml_data_source::restore(bytes, &mut sheets)
             .map_err(ParseFailure::office_file)?;
         crate::sheet_native_protection::restore(bytes, &mut sheets)
             .map_err(ParseFailure::office_file)?;
-        crate::sheet_cell_notes::restore(bytes, &mut sheets).map_err(ParseFailure::office_file)?;
-        source
+        let people = crate::sheet_cell_notes::restore(bytes, &mut sheets)
+            .map_err(ParseFailure::office_file)?;
+        (source, people)
     } else {
-        None
+        (None, Vec::new())
     };
     for sheet in &mut sheets {
         validation_sidecar.restore(sheet);
@@ -1566,6 +1569,7 @@ fn parse_workbook(
     let mut payload = WorkbookPayload {
         native_slicers,
         unbound_slicer_sources,
+        native_thread_people,
         native_cell_metadata: formula_source.native_cell_metadata.take(),
         native_workbook_views: if format == "xlsx" {
             crate::sheet_native_protection::workbook_views(bytes, &sheets)

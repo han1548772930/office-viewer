@@ -240,7 +240,7 @@ export function* iterateSheetClipboardPastePlan(
   if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
   const sheets = workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet)
-  if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
+  if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets, metadata?.nativeThreadPeople)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
   const carriesData = snapshot.objectData && (snapshot.portable || snapshot.source?.unitId !== workbook.id) && !geometry.contentOnlyMerge

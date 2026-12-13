@@ -1,0 +1,25 @@
+/* The popup is portalled. Scope the grid to the menu with these direct children. */
+.ant-dropdown-menu:has(> .pdf-quick-tile) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(48px, 1fr));
+  column-gap: 6px;
+}
+.ant-dropdown-menu:has(> .pdf-quick-tile) > :not(.pdf-quick-tile) { grid-column: 1 / -1; }
+.ant-dropdown-menu > .ant-dropdown-menu-item.pdf-quick-tile {
+  box-sizing: border-box;
+  min-height: 48px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  margin-block: 3px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ant-dropdown-menu > .pdf-quick-tile > .ant-dropdown-menu-title-content { flex: none; }
+.ant-dropdown-menu > .pdf-quick-tile > .ant-dropdown-menu-item-icon { margin-inline: 0; }

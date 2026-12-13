@@ -1327,7 +1327,10 @@ export interface WorkbookModel {
   date1904: boolean
   modified: boolean
   id?: string
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown> & {
+    /** XLSX person records with no thread reference at import. Never an access list. */
+    nativeThreadPeople?: import('./sheet-cell-threads.ts').SheetCellThreadPerson[]
+  }
   pivotTables?: PivotTableModel[]
   pivotCaches?: PivotCacheModel[]
   tables?: SheetTableModel[]

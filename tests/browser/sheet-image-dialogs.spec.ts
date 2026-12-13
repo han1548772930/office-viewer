@@ -60,21 +60,25 @@ async function openFloatingImage(page: Page) {
   return { modal, read, open }
 }
 
-test('changing transparency stays local until Apply and one undo restores the model', async ({ page }) => {
+test('transparency commits on release, Cancel keeps committed values and Undo restores each step', async ({ page }) => {
   const { modal, read, open } = await openFloatingImage(page), initial = await read()
   const field = modal.getByLabel('图片透明度百分比'), slider = modal.getByRole('slider', { name: '图片透明度' })
+  await modal.getByLabel('图片标题').fill('uncommitted title')
   await field.fill('64.6 %'); await field.press('Enter'); await expect(field).toHaveValue('65%')
-  await slider.press('PageDown'); await expect(field).toHaveValue('55%')
-  await slider.press('End'); await expect(field).toHaveValue('100%')
-  await field.fill('not a number'); await field.press('Enter'); await expect(field).toHaveValue('100%')
-  expect(await read()).toEqual(initial)
-  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
-  expect(await read()).toEqual(initial)
-  await open(); await field.fill('65'); await field.press('Enter')
-  await modal.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(modal).toBeHidden()
   await expect.poll(read).toEqual({ opacity: 0.35, revision: initial.revision + 1 })
-  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
-  await expect.poll(async () => (await read()).opacity).toBe(initial.opacity)
+  await expect(modal.getByLabel('图片标题')).toHaveValue('uncommitted title')
+  await slider.press('PageDown'); await expect(field).toHaveValue('55%')
+  await expect.poll(read).toEqual({ opacity: 0.45, revision: initial.revision + 2 })
+  await slider.press('End'); await expect(field).toHaveValue('100%')
+  await expect.poll(read).toEqual({ opacity: 0, revision: initial.revision + 3 })
+  await field.fill('not a number'); await field.press('Enter'); await expect(field).toHaveValue('100%')
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
+  expect(await read()).toEqual({ opacity: 0, revision: initial.revision + 3 })
+  for (const opacity of [0.45, 0.35, initial.opacity]) {
+    await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+    await expect.poll(async () => (await read()).opacity).toBe(opacity)
+  }
+  await open(); await expect(modal.getByLabel('图片标题')).not.toHaveValue('uncommitted title')
 })
 
 test('an unrelated edit invalidates an open image draft', async ({ page }) => {
@@ -147,15 +151,23 @@ test('selected cell image previews via its real painted bounds, zooms and restor
 })
 
 test('floating picture pixel fields also edit cell anchored pictures, with constrained dimensions and rotation', async ({ page }) => {
-  const { modal, open } = await openFloatingImage(page)
+  const { modal, open, read } = await openFloatingImage(page)
+  const initial = await read()
+  await modal.getByLabel('图片标题').fill('draft only')
   const field = async (label: string, input: string) => {
     const editor = modal.getByRole('spinbutton', { name: label })
+    const before = await read()
     await editor.fill(input); await editor.press('Tab')
+    await expect.poll(async () => (await read()).revision).toBe(before.revision + 1)
   }
   await field('图片宽度', '80'); await field('图片水平位置', '150.5'); await field('图片垂直位置', '80.5')
   await field('图片旋转角度', '90')
-  await modal.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(modal).toBeHidden()
+  expect((await read()).revision).toBe(initial.revision + 4)
+  await expect(modal.getByLabel('图片标题')).toHaveValue('draft only')
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
   await open()
+  await expect(modal.getByLabel('图片标题')).not.toHaveValue('draft only')
+  await expect(modal.getByLabel('图片旋转角度')).toHaveValue(/^90(?:\.0)?$/)
   for (const [label, value] of [['图片水平位置', '150.5'], ['图片垂直位置', '80.5']] as const) {
     await expect(modal.getByRole('spinbutton', { name: label })).toHaveValue(value)
   }
@@ -241,10 +253,11 @@ async function openImagePair(page: Page) {
   await expect(modal).toBeVisible()
   const opacity = modal.getByLabel('图片透明度百分比')
   await opacity.fill('65%'); await opacity.press('Tab')
+  await expect.poll(async () => (await read()).revision).toBe(initial.revision + 1)
   return { initial, read, modal, opacity }
 }
 
-test('one apply aligns from selection frames, anchors both and changes only the leading selected picture opacity', async ({ page }) => {
+test('live properties align, anchor both and change only the leading selected picture opacity', async ({ page }) => {
   const { initial, read, modal } = await openImagePair(page)
   await expect(modal.getByLabel('图片宽度')).toHaveCount(0)
   await modal.getByText('选择对齐方式', { exact: true }).click()
@@ -252,26 +265,26 @@ test('one apply aligns from selection frames, anchors both and changes only the 
   await modal.getByRole('radio', { name: '与单元格一起移动和调整大小' }).check()
   await modal.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(modal).toBeHidden()
   const result = await read()
-  expect(result.revision).toBe(initial.revision + 1)
+  expect(result.revision).toBe(initial.revision + 3)
   expect(result.images[1]!.opacity).toBeCloseTo(0.35); expect(result.images[0]!.opacity).toEqual(initial.images[0]!.opacity)
   expect(result.images[1]!.anchor.column).toBe(initial.images[0]!.anchor.column)
   expect(result.images[1]!.anchor.row).toBe(initial.images[1]!.anchor.row)
   expect(result.images.slice(0, 2).every(image => image.anchorType === '1')).toBe(true)
   expect(result.images[2]).toEqual(initial.images[2])
-  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  for (let i = 0; i < 3; i++) await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
   await expect.poll(async () => (await read()).images).toEqual(initial.images)
 })
 
-test('arranging commits immediately, retains the open transparency draft and survives Cancel', async ({ page }) => {
+test('arranging after a transparency commit keeps both changes after Cancel', async ({ page }) => {
   const { initial, read, modal, opacity } = await openImagePair(page)
   await modal.getByRole('button', { name: '置于顶层' }).click()
-  await expect.poll(async () => (await read()).revision).toBe(initial.revision + 1)
+  await expect.poll(async () => (await read()).revision).toBe(initial.revision + 2)
   await expect(modal).toBeVisible(); await expect(opacity).toHaveValue('65%')
   await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
   const final = await read()
-  expect(final.revision).toEqual(initial.revision + 1)
-  for (const image of initial.images) expect(final.images.find(item => item.id === image.id)?.opacity).toBe(image.opacity)
-  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  expect(final.revision).toEqual(initial.revision + 2)
+  for (const image of initial.images) expect(final.images.find(item => item.id === image.id)?.opacity).toBe(image.id === initial.images[1]!.id ? 0.35 : image.opacity)
+  for (let i = 0; i < 2; i++) await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
   await expect.poll(async () => (await read()).images).toEqual(initial.images)
 })
 

@@ -20,13 +20,23 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
   if (!row || table.rows[row.row]?.id !== row.id) return undefined
   const complete = new Set(previous?.content?.complete), started = new Set(previous?.content?.started)
   const paragraphs = new Map(previous?.content?.paragraphs), tables = new Map(previous?.content?.tables)
+  const noteLabelCounts = new Map(previous?.content?.noteLabelCounts)
   const before = (item: { y: number; height: number }) => item.y + item.height <= offset + EPSILON
   const visit = (blocks: readonly DocumentBlock[]): void => {
     for (const child of blocks) {
       if (complete.has(child.id)) continue
+      const markerRows = ['pageBreak', 'columnBreak', 'image', 'divider'].includes(child.type)
+        ? measurement.dividers.filter(item => item.blockId === child.id && item.noteBodyLabel) : []
+      if (markerRows.length) {
+        const consumed = markerRows.filter(before).reduce((count, item) => count + 1 + (item.noteBodyLabel?.following?.length ?? 0), 0)
+        if (consumed) {
+          noteLabelCounts.set(child.id, (noteLabelCounts.get(child.id) ?? 0) + consumed)
+          started.add(child.id)
+        }
+      }
       if (child.type === 'pageBreak') {
         if (measurement.pageBreaks?.some(boundary => boundary.blockId === child.id && boundary.at <= offset + EPSILON)
-          || measurement.dividers.some(item => item.blockId === child.id && item.noteBodyLabel && before(item))) complete.add(child.id)
+          || markerRows.length && markerRows.every(before)) complete.add(child.id)
         continue
       }
       if (child.type === 'table') {
@@ -75,7 +85,7 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
     for (const children of documentTableCellContentContainers(owner.cell)) visit(children)
   }
   const consumedHeight = Math.max(0, offset - row.y) + (previous?.row === row.row ? previous.consumedHeight ?? 0 : 0)
-  return { row: row.row, rowId: row.id, consumedHeight, content: { complete, paragraphs, started, tables } }
+  return { row: row.row, rowId: row.id, consumedHeight, content: { complete, paragraphs, started, tables, ...(noteLabelCounts.size ? { noteLabelCounts } : {}) } }
 }
 
 /** A row boundary can restart from source only after all spanning owners end. */

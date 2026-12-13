@@ -40,9 +40,25 @@ export function documentSectionTypeFromBody(value: unknown): DocumentSectionBrea
   return DOCUMENT_BODY_SECTION_TYPES[type]!
 }
 
+export type DocumentSectionGridType = 0 | 1 | 2 | 3
+
+export function assertDocumentSectionGridType(value: unknown): asserts value is DocumentSectionGridType {
+  if (value !== 0 && value !== 1 && value !== 2 && value !== 3) throw new RangeError('节网格类型必须为 0、1、2 或 3。')
+}
+
 /** Public page/column geometry is already expressed in 96-DPI pixels. */
 export function documentSectionSetupFromBody(value: unknown): DocumentSectionSetup {
   const raw = bodyRecord(value), result: DocumentSectionSetup = {}, size = bodyRecord(raw.pageSize)
+  if (raw.gridType !== undefined) assertDocumentSectionGridType(raw.gridType)
+  for (const key of ['charSpace', 'linePitch'] as const) {
+    const size = raw[key]
+    if (size === undefined) continue
+    const units = key === 'charSpace' ? 3072 : 15
+    if (typeof size !== 'number' || !Number.isFinite(size) || size * units < -2147483648 || size * units > 2147483647)
+      throw new RangeError('节网格尺寸超出原生整数范围。')
+  }
+  const native = bodyRecord(raw.officeStudio).nativeGridType
+  if (native !== undefined) assertDocumentSectionGridType(native)
   for (const key of ['width', 'height'] as const) {
     const current = bodyNumber(size[key]); if (current !== undefined) result[key] = current
   }

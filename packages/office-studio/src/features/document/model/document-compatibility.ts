@@ -6,19 +6,22 @@ export interface DocumentCompatibility {
   mode?: number
   sourceXml?: string
   noTabHangInd?: boolean
+  adjustLineHeightInTable?: boolean
 }
 
 export function normalizeDocumentCompatibility(value: unknown): DocumentCompatibility | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('文档兼容设置必须为对象。')
   const version = Reflect.get(value, 'version'), mode = Reflect.get(value, 'mode'), sourceXml = Reflect.get(value, 'sourceXml'), noTabHangInd = Reflect.get(value, 'noTabHangInd')
-  if (version !== 1 || Object.keys(value).some(key => !['version', 'mode', 'sourceXml', 'noTabHangInd'].includes(key))) throw new RangeError('文档兼容设置版本或字段无效。')
+  const adjustLineHeightInTable = Reflect.get(value, 'adjustLineHeightInTable')
+  if (version !== 1 || Object.keys(value).some(key => !['version', 'mode', 'sourceXml', 'noTabHangInd', 'adjustLineHeightInTable'].includes(key))) throw new RangeError('文档兼容设置版本或字段无效。')
   if (mode !== undefined && (typeof mode !== 'number' || !Number.isSafeInteger(mode) || mode < 0 || mode > 0xffff_ffff)) throw new RangeError('文档兼容模式必须为无符号整数。')
   // This bounds the JS source string. The shared Rust XML reader also validates
   // UTF-8 bytes, namespaces, depth, element count and duplicate mode entries.
   if (sourceXml !== undefined && (typeof sourceXml !== 'string' || !sourceXml.length || sourceXml.length > 16 * 1024 * 1024)) throw new RangeError('文档兼容设置来源无效或超过预算。')
   if (noTabHangInd !== undefined && typeof noTabHangInd !== 'boolean') throw new TypeError('文档悬挂缩进制表位兼容设置必须为布尔值。')
-  return { version: 1, ...(mode === undefined ? {} : { mode }), ...(sourceXml === undefined ? {} : { sourceXml }), ...(noTabHangInd === undefined ? {} : { noTabHangInd }) }
+  if (adjustLineHeightInTable !== undefined && typeof adjustLineHeightInTable !== 'boolean') throw new TypeError('表格行网格兼容设置必须为布尔值。')
+  return { version: 1, ...(adjustLineHeightInTable === undefined ? {} : { adjustLineHeightInTable }), ...(mode === undefined ? {} : { mode }), ...(sourceXml === undefined ? {} : { sourceXml }), ...(noTabHangInd === undefined ? {} : { noTabHangInd }) }
 }
 
 /** ONLYOFFICE's absent compatibility setting uses mode 12. */

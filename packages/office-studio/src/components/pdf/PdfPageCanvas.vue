@@ -12,8 +12,9 @@ import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structur
 import type { DrawCommand, RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
-import { pdfContextExtensions } from './pdf-context-menu.ts'
-import { ribbonInvocation, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import './pdf-context-menu.css'
+import { pdfContextInvocation, pdfContextGroups, pdfQuickTiles } from './pdf-context-menu.ts'
+import { ribbonInvocation, type RibbonGroup, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { appendPdfInkPreview, appendPdfMarkerPreview, createPdfPreviewLayer, type PdfPreviewPath } from './pdf-annotation-preview.ts'
@@ -98,9 +99,10 @@ const props = defineProps<{
   pickObject?: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean
   applyObjectTransform?: (id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown) => boolean
   objectContextItems?: (object: PdfContentObject) => RibbonItem[]
+  addTextMenu?: RibbonItem
   pasteMenu?: RibbonItem
   pasteObject?: boolean
-  contextItems?: readonly RibbonItem[]
+  contextItems?: readonly RibbonGroup[]
 }>()
 const emit = defineEmits<{
   followLink: [linkId: string, event: MouseEvent]
@@ -167,27 +169,38 @@ const menuPosition = computed(() => {
   const point = pageMenu.value?.point
   return point && { left: `${point.x * 100}%`, top: `${point.y * 100}%` }
 })
-const contextMenu = computed(() => pdfContextExtensions(props.contextItems ?? []))
+const contextMenu = computed(() => pdfContextGroups(props.contextItems ?? []))
 const menuItems = computed<MenuItemType[]>(() => {
   const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
-  if (pageMenu.value?.copy && props.replaceTextSelection) items.push({ key: 'replace-text-selection', label: '查找或替换选中文字' })
   const object = pageMenu.value?.object
   const objectEntries = object ? props.objectContextItems?.(object) ?? [] : []
-  const addObject = (item: RibbonItem) => items.push({ key: item.id, label: item.title, disabled: item.disabled, danger: item.commandId === PDF_WORKBENCH_ACTIONS.removeObject })
-  const split = objectEntries.findIndex(item => item.commandId === PDF_WORKBENCH_ACTIONS.objectProperties)
-  objectEntries.slice(0, split < 0 ? objectEntries.length : split).forEach(addObject)
+  const addObject = (item: RibbonItem) => {
+    if (item.children?.length) items.push({ key: item.id, label: item.title, disabled: item.disabled,
+      children: item.children.map(child => ({ key: child.id, label: child.title, disabled: item.disabled || child.disabled })) })
+    else items.push({ key: item.id, label: item.title, disabled: item.disabled, danger: item.commandId === PDF_WORKBENCH_ACTIONS.removeObject })
+  }
+  const quick = (item: RibbonItem) => item.id === 'pdf.context.copy-object' || item.id === 'pdf.context.cut-object'
+  objectEntries.filter(quick).forEach(addObject)
   if (props.pasteObject && !props.pasteMenu?.hidden) items.push({ key: 'paste-object', label: props.pasteMenu?.title ?? '粘贴', disabled: props.pasteMenu?.disabled })
+  const tiles = pdfQuickTiles([...items, ...contextMenu.value.quick])
+  items.length = 0
+  if (pageMenu.value?.copy && props.replaceTextSelection) items.push({ key: 'replace-text-selection', label: '查找或替换选中文字' })
+  if (props.addTextMenu && !props.addTextMenu.hidden) addObject(props.addTextMenu)
+  const format = (item: RibbonItem) => ['pdf.context.edit-text', 'pdf.context.edit-chart', 'pdf.context.replace-image', 'pdf.context.crop-image'].includes(item.id)
+  const order = ['pdf.context.flip-image-horizontal', 'pdf.context.flip-image-vertical', 'pdf.context.arrange', 'pdf.context.front', 'pdf.context.back']
+  const layout = (item: RibbonItem) => order.includes(item.id)
+  objectEntries.filter(format).forEach(addObject)
+  items.push(...contextMenu.value.format)
+  objectEntries.filter(layout).sort((a, b) => (a.order ?? order.indexOf(a.id)) - (b.order ?? order.indexOf(b.id))).forEach(addObject)
+  items.push(...contextMenu.value.layout)
+  objectEntries.filter(item => !quick(item) && !format(item) && !layout(item)).forEach(addObject)
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接', disabled: !props.updateLink },
     { key: 'remove', label: '删除链接', danger: true, disabled: !props.removeLink })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注', disabled: !props.updateAnnotation },
     { key: 'remove-annotation', label: '删除批注', danger: true, disabled: !props.removeAnnotation })
-  if (split >= 0) objectEntries.slice(split).forEach(addObject)
-  if (contextMenu.value.items.length) {
-    if (items.length) items.push({ type: 'divider' })
-    items.push(...contextMenu.value.items)
-  }
-  return items
+  items.push(...contextMenu.value.others)
+  return [...tiles, ...items]
 })
 let active = true
 const objectPointer = usePdfObjectPointer({
@@ -476,7 +489,7 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
     }
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
     const link = !object && props.editableLinks ? pdfLinkAt(props.links, point) : undefined
-    if (object || link || props.pasteObject || contextMenu.value.items.length) {
+    if (object || link || props.pasteObject || props.addTextMenu && !props.addTextMenu.hidden || contextMenu.value.available) {
       event.preventDefault(); event.stopPropagation(); pageMenu.value = { current, point, object, link }
     }
     return
@@ -485,7 +498,7 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   const link = props.editableLinks && point ? pdfLinkAt(props.links, point) : undefined
   const copy = point && props.textSelection?.some(rectangle => contains(rectangle, point))
   const annotation = point && props.editableAnnotations && props.annotations && annotationAt(point)
-  if (!point || (!link && !copy && !annotation && !props.pasteObject && !contextMenu.value.items.length)) return
+  if (!point || (!link && !copy && !annotation && !props.pasteObject && (!props.addTextMenu || props.addTextMenu.hidden) && !contextMenu.value.available)) return
   event.preventDefault()
   event.stopPropagation()
   pageMenu.value = { current, point, link, copy, annotation: annotation || undefined }
@@ -520,12 +533,18 @@ function runPageMenu(action: string | number): void {
   if (!menu?.current()) return
   const extension = contextMenu.value.actions.get(String(action))
   if (extension) {
-    const invocation = ribbonInvocation(extension)
+    const invocation = pdfContextInvocation(extension)
     if (menu && invocation) emit('contextCommand', invocation.commandId, invocation.params)
     return
   }
+  if (action === 'add-text' && props.addTextMenu) {
+    const invocation = ribbonInvocation(props.addTextMenu)
+    if (invocation) emit('contextCommand', invocation.commandId, invocation.params ?? { pageId: props.page.id })
+    return
+  }
   if (action === 'paste-object' && menu && props.pasteObject && !props.pasteMenu?.disabled && !props.pasteMenu?.hidden) {
-    emit('contextCommand', PDF_WORKBENCH_ACTIONS.paste, { pageId: props.page.id, at: [menu.point.x, menu.point.y] })
+    const invocation = props.pasteMenu ? ribbonInvocation(props.pasteMenu) : { commandId: PDF_WORKBENCH_ACTIONS.paste, params: undefined }
+    if (invocation) emit('contextCommand', invocation.commandId, invocation.params ?? { pageId: props.page.id, at: [menu.point.x, menu.point.y] })
     return
   }
   if (menu?.object && props.objectTool === 'select-object') { emit('objectAction', menu.object.id, String(action)); return }
@@ -546,11 +565,13 @@ function runPageMenu(action: string | number): void {
 
 watch([() => props.interactionOwner, () => props.pdf, () => props.page, () => props.revision, () => props.drawingRegion, () => props.editableLinks,
   () => props.annotationTool, () => props.markingText, () => props.editableAnnotations, () => props.stampMovable, () => props.filling, () => props.objectTool,
-  () => props.contextItems, () => props.backgroundPage], () => {
+  () => props.backgroundPage], () => {
   clearHover()
   pageMenu.value = undefined
   cancelPointer()
 }, { flush: 'sync' })
+// Updating extension state invalidates menu keys, never an unrelated drag or ink stroke.
+watch(contextMenu, () => { pageMenu.value = undefined }, { flush: 'sync' })
 watch(() => props.transformLocked, locked => { if (locked) objectPointer.cancel() }, { flush: 'sync' })
 watch(() => props.textSelection?.length, count => {
   const menu = pageMenu.value
@@ -820,7 +841,7 @@ onBeforeUnmount(() => {
     <Alert v-if="(error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks" :follow-disabled="followDisabled" :interaction-owner="interactionOwner" :revision="revision"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
-    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
+    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || (addTextMenu && !addTextMenu.hidden) || contextMenu.available" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>

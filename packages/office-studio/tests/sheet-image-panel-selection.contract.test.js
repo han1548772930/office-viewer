@@ -1,7 +1,8 @@
+import { createSheetImageEditorDraft, sheetImageTransformFromDraft, rebaseSheetImageTransform, sheetImageHasPendingCrop } from '../src/features/sheet-images/sheet-image-editor-state.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createSheetImageCropReader } from '../src/components/spreadsheet/sheet-image-canvas-host.ts'
-import { sheetImagePanelSelectionChanges } from '../src/features/sheet-images/sheet-image-panel-selection.ts'
+import { sheetImagePanelChanges, sheetImagePanelSelectionChanges } from '../src/features/sheet-images/sheet-image-panel-selection.ts'
 import { sheetImageFrame } from '../src/features/sheet-images/sheet-image-placement.ts'
 import { sheetImageAt, sheetImageTestAxes } from './fixtures/sheet-image-fixture.js'
 
@@ -52,4 +53,44 @@ test('a late crop reader disposal cannot clear the replacement owner or expose i
   release(); assert.equal(current.read().owner, owner); assert.equal(current.read().imageId, 'two')
   valid = false; assert.equal(current.read(), undefined)
   valid = true; releaseNext(); assert.equal(current.read(), undefined)
+})
+
+
+test('single property updates never bake a stale opacity or anchor into a later operation', () => {
+  const { axes, images } = fixture(), ids = ['right']
+  const [first] = sheetImagePanelChanges(images, ids, axes, { opacity: 0 }).changed
+  assert.equal(first.opacity, 0)
+  const placement = sheetImagePanelChanges([first], ids, axes, { anchorType: '2' })
+  assert.equal(placement.placements[0].drawingId, first.id)
+  assert.equal(placement.changed[0].opacity, 0)
+  assert.deepEqual(sheetImageFrame(placement.changed[0], axes), sheetImageFrame(first, axes))
+  assert.deepEqual(sheetImagePanelChanges(placement.changed, ids, axes, { opacity: 0 }).changed, [])
+  assert.throws(() => sheetImagePanelChanges(images, ids, axes, { alignType: '1' }))
+})
+
+
+test('a single transform preserves the crop basis and never commits unrelated draft fields', () => {
+  const axes = sheetImageTestAxes(), image = sheetImageAt('a', axes, undefined, { anchorType: '2', crop: { left: 8, right: 4, top: 2, bottom: 2 } })
+  const draft = createSheetImageEditorDraft(image, 0, 0, axes)
+  Object.assign(draft, { title: 'pending', altText: 'x'.repeat(5000), flipX: true, width: 160, height: 80, left: 150, keepRatio: true })
+  const transform = sheetImageTransformFromDraft(draft)
+  const [next] = sheetImagePanelChanges([image], ['a'], axes, { transform }).changed
+  assert.deepEqual(next.crop, { left: 16, right: 8, top: 4, bottom: 4 })
+  assert.equal(next.title, image.title); assert.equal(next.altText, image.altText); assert.equal(next.flipX, image.flipX)
+  assert.equal(next.absolutePosition.left, 150); assert.equal(next.keepRatio, true)
+  rebaseSheetImageTransform(draft, next)
+  assert.deepEqual(sheetImageTransformFromDraft(draft), { keepRatio: true })
+  assert.equal(draft.title, 'pending'); assert.equal(draft.flipX, true); assert.equal(sheetImageHasPendingCrop(draft), false)
+  draft.crop.left = 21; draft.rotation = 90
+  rebaseSheetImageTransform(draft, next)
+  assert.equal(draft.rotation, next.rotation ?? 0); assert.equal(draft.crop.left, 21); assert.equal(sheetImageHasPendingCrop(draft), true)
+})
+
+test('transform requires an exclusive single image and excludes non-geometric fields', () => {
+  const { axes, images, ids } = fixture()
+  const transform = { rotation: 90 }
+  assert.throws(() => sheetImagePanelChanges(images, ids, axes, { transform }))
+  assert.throws(() => sheetImagePanelChanges(images, ['right'], axes, { transform, opacity: 0 }))
+  assert.throws(() => sheetImagePanelChanges(images, ['right'], axes, { transform: { title: 'unexpected' } }))
+  assert.equal(sheetImagePanelChanges(images, ['right'], axes, { transform }).changed[0].rotation, 90)
 })

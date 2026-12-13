@@ -1,6 +1,7 @@
 //! Native XLSX threads, person directory and backward-compatible comment carriers.
 //! ONLYOFFICE 17bd0351: ThreadedComments.cpp and BinaryReaderS.cpp/addThreadedComment.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -32,7 +33,7 @@ fn add_person<'a>(people: &mut BTreeMap<String, &'a Person>, person: &'a Person,
     Ok(())
 }
 
-pub(super) fn collect_people(workbook: &WorkbookInput) -> Result<BTreeMap<String, &Person>, ExportError> {
+pub(super) fn collect_people(workbook: &WorkbookInput) -> Result<BTreeMap<String, Cow<'_, Person>>, ExportError> {
     let mut people = BTreeMap::new();
     let mut message_ids = BTreeSet::new();
     let mut bytes = 0usize;
@@ -54,12 +55,53 @@ pub(super) fn collect_people(workbook: &WorkbookInput) -> Result<BTreeMap<String
             }
         }
     }
-    Ok(people)
+    let mut directory = people.into_iter().map(|(id, person)| (id, Cow::Borrowed(person))).collect();
+    if let Some(source) = workbook.metadata.as_ref().and_then(|value| value.get("nativeThreadPeople")) {
+        merge_retained_people(&mut directory, source, &mut bytes)?;
+    }
+    Ok(directory)
+}
+
+fn merge_retained_people(
+    directory: &mut BTreeMap<String, Cow<'_, Person>>,
+    source: &serde_json::Value,
+    bytes: &mut usize,
+) -> Result<(), ExportError> {
+    let entries = source.as_array().filter(|items| items.len() <= threads::MAX_MESSAGES)
+        .ok_or_else(|| ExportError::invalid("Invalid retained XLSX person directory"))?;
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        if !entry.as_object().is_some_and(|fields| fields.iter().all(|(key, value)| {
+            matches!(key.as_str(), "id" | "displayName" | "userId" | "providerId") && value.is_string()
+        })) {
+            return Err(ExportError::invalid("Invalid retained XLSX discussion person fields"));
+        }
+        let person = <Person as serde::Deserialize>::deserialize(entry)
+            .map_err(|_| ExportError::invalid("Invalid retained XLSX discussion person"))?;
+        person.validate().map_err(ExportError::invalid)?;
+        let id = canonical_id(&person.id)?;
+        if !seen.insert(id.clone()) {
+            return Err(ExportError::invalid("Duplicate retained XLSX discussion person"));
+        }
+        if let Some(existing) = directory.get(&id) {
+            if existing.display_name != person.display_name || existing.user_id != person.user_id
+                || existing.provider_id != person.provider_id {
+                return Err(ExportError::invalid("Conflicting retained XLSX discussion person"));
+            }
+            continue;
+        }
+        *bytes = bytes.saturating_add(person.projected_bytes());
+        if directory.len() >= threads::MAX_MESSAGES || *bytes > threads::MAX_BYTES {
+            return Err(ExportError::invalid("XLSX discussion person directory exceeds the workbook budget"));
+        }
+        directory.insert(id, Cow::Owned(person));
+    }
+    Ok(())
 }
 
 fn attr(value: &str) -> String { notes::encode_text(value).replace('\n', "&#10;").replace('\t', "&#9;") }
 
-pub(super) fn write_people(people: BTreeMap<String, &Person>, package: &mut Package) -> Result<(), ExportError> {
+pub(super) fn write_people(people: BTreeMap<String, Cow<'_, Person>>, package: &mut Package) -> Result<(), ExportError> {
     if people.is_empty() { return Ok(()); }
     let namespace = threads::NAMESPACE;
     let mut xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><personList xmlns=\"{namespace}\" xmlns:x=\"{MAIN_NS}\">");
@@ -169,6 +211,23 @@ fn check_xml_budget(directory: usize, sheets: impl Iterator<Item = usize>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_directory_survives_without_threads_and_charges_new_references_only_once() {
+        let raw = "abcdefab-1234-4000-8000-000000000001";
+        let mut directory = BTreeMap::new();
+        let mut bytes = 0;
+        let value = serde_json::json!([{"id":raw,"displayName":"李","providerId":"native"}]);
+        merge_retained_people(&mut directory, &value, &mut bytes).unwrap();
+        let first = bytes;
+        assert_eq!(directory[&canonical_id(raw).unwrap()].display_name, "李");
+        merge_retained_people(&mut directory, &value, &mut bytes).unwrap();
+        assert_eq!(bytes, first);
+        let conflicting = serde_json::json!([{"id":raw,"displayName":"Other"}]);
+        assert!(merge_retained_people(&mut directory, &conflicting, &mut bytes).is_err());
+        let duplicate = serde_json::json!([value[0], value[0]]);
+        assert!(merge_retained_people(&mut directory, &duplicate, &mut bytes).is_err());
+    }
 
     #[test]
     fn xml_counts_the_closed_directory_and_all_worksheets() {

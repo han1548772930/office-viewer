@@ -34,7 +34,23 @@ export function rebaseDocumentColumnOffset(offset: number, removed: readonly num
   return offset - low
 }
 
-function repairMetadata(group: UniverDocumentColumnGroup, count: number): boolean {
+/** Reserve authored identities first, including later siblings. An absent
+ * column has no old identity to rebind. Never rename a stored identity. */
+export function reserveDocumentColumnId(ids: Set<string>, value: unknown): void {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096 || ids.has(value))
+    throw new RangeError('多栏组的已有标识无效或冲突，无法安全重绑。')
+  ids.add(value)
+}
+
+export function missingDocumentColumnId(ids: Set<string>, groupId: string, index: number): string {
+  const base = `${groupId}-column-${index + 1}`
+  let id = base
+  for (let i = 2; ids.has(id); i++) id = `${base}-${i}`
+  reserveDocumentColumnId(ids, id)
+  return id
+}
+
+function repairMetadata(group: UniverDocumentColumnGroup, count: number, ids: Set<string>): boolean {
   const authored = group.columns ?? []
   if (!Array.isArray(authored)) throw new TypeError('多栏组的栏描述必须是数组。')
   let changed = authored.length !== count
@@ -49,10 +65,10 @@ function repairMetadata(group: UniverDocumentColumnGroup, count: number): boolea
     const item = authored[index]
     if (item == null) {
       changed = true
-      return { columnId: `${group.columnGroupId}-column-${index + 1}`, widthRatio: 1 }
+      return { columnId: missingDocumentColumnId(ids, group.columnGroupId, index), widthRatio: 1 }
     }
-    if (item.columnId === undefined) {
-      item.columnId = `${group.columnGroupId}-column-${index + 1}`
+    if (item.columnId == null) {
+      item.columnId = missingDocumentColumnId(ids, group.columnGroupId, index)
       changed = true
     }
     const ratio = normalizedDocumentColumnRatio(item.widthRatio)
@@ -86,6 +102,7 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
     }
     stack.push(group)
   }
+  const kept = new Map<UniverDocumentColumnGroup, number>()
   for (const group of outer) {
     let open = false, count = 0, malformed = false, nestedEnd = -1
     const tokenOffsets: number[] = [], nestedTokens: number[] = []
@@ -99,9 +116,22 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
       else if (token === columnClose) { if (!open) malformed = true; open = false; count++ }
     }
     if (open || malformed || !documentColumnCountValid(count)) removed.add(group)
-    else if (repairMetadata(group, count)) repairedGroupIds.push(group.columnGroupId)
+    else kept.set(group, count)
     for (const offset of removed.has(group) ? tokenOffsets : nestedTokens) removedOffsets.push(offset)
   }
+  const ids = new Set<string>()
+  for (const { paragraphId } of body.paragraphs ?? []) if (paragraphId) ids.add(paragraphId)
+  for (const { blockId } of body.blockRanges ?? []) ids.add(blockId)
+  for (const { blockId } of body.customBlocks ?? []) ids.add(blockId)
+  for (const { tableId } of body.tables ?? []) ids.add(tableId)
+  for (const [group, count] of kept) {
+    reserveDocumentColumnId(ids, group.columnGroupId)
+    if (group.columns != null && !Array.isArray(group.columns)) throw new TypeError('多栏组的栏描述必须是数组。')
+    for (const column of group.columns?.slice(0, count) ?? []) {
+      if (column?.columnId != null) reserveDocumentColumnId(ids, column.columnId)
+    }
+  }
+  for (const [group, count] of kept) if (repairMetadata(group, count, ids)) repairedGroupIds.push(group.columnGroupId)
   body.columnGroups = body.columnGroups.filter(group => {
     if (!removed.has(group)) return true
     removedGroupIds.push(group.columnGroupId)

@@ -8,6 +8,8 @@ import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUp
 import type { Component } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { officeConversionFor } from '../../api/office-conversion.ts'
+import type { OfficeDirectoryPage, OfficeDirectoryQuery } from '../../features/collaboration/office-external-access.ts'
+import { pdfMentionKey } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { pdfServerUnitsFor } from '../../api/pdf-server-facade.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObject, type PdfContentObjectInput, type PdfPoint, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
@@ -38,7 +40,7 @@ import WorkbenchRibbon from '../../platform/ribbon/WorkbenchRibbon.vue'
 import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
 import WorkbenchExtensionHost from '../../platform/ribbon/WorkbenchExtensionHost.vue'
 import { INVOKE_WORKBENCH_MENU, WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
-import type { RibbonGroup, RibbonItem, RibbonTab, RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
+import { visibleRibbonItems, type RibbonGroup, type RibbonItem, type RibbonTab, type RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
 import { WorkbenchThemeKey, workbenchThemeColorTokens } from '../../platform/workbench-theme-colors.ts'
 import { RibbonEditorFocusScopeKey } from '../../platform/ribbon/ribbon-popup-scope.ts'
 import { OfficeFontListKey } from '../../platform/ribbon/ribbon-fonts.ts'
@@ -49,6 +51,8 @@ import { officePluginsFor } from '../../api/office-plugins.ts'
 import type { PdfRecordingParameter } from '../../features/pdf/pdf-recording-parameters.ts'
 import { editPdfRecording } from '../../features/pdf/pdf-command-sequence.ts'
 import PdfRecordingDialog from './PdfRecordingDialog.vue'
+import PdfCrossRecordingDialog from './PdfCrossRecordingDialog.vue'
+import type { PdfRecordingMapping, PdfRecordingSource } from '../../features/pdf/pdf-cross-recording.ts'
 import PdfCertificateDialog from './PdfCertificateDialog.vue'
 import PdfChartDialog from './PdfChartDialog.vue'
 import PdfHistoryDialog from './PdfHistoryDialog.vue'
@@ -136,6 +140,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
   [actions.startRecording]: PDF_COMMANDS.startRecording, [actions.stopRecording]: PDF_COMMANDS.stopRecording,
   [actions.cancelRecording]: PDF_COMMANDS.cancelRecording, [actions.replayRecording]: PDF_COMMANDS.runSequence,
+  [actions.importRecording]: PDF_COMMANDS.runSequenceAsync,
   [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
   [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
   [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
@@ -179,6 +184,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
   [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
   [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
+  [actions.insertDefaultTextBox]: PDF_COMMANDS.addContentObject,
   [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertParagraph]: PDF_COMMANDS.addContentObject,
   [actions.insertWordArt]: PDF_COMMANDS.addContentObject,
   [actions.editTextBox]: PDF_COMMANDS.updateContentObject,
@@ -216,9 +222,24 @@ const ribbonEditorOwner = useId()
 provide(RibbonEditorFocusScopeKey, { ownerId: ribbonEditorOwner })
 const unitId = computed(() => props.pdf.getId())
 const remotePdf = computed(() => pdfServerUnitsFor(props.studio).binding(unitId.value))
+const unreadMentions = computed(() => new Set((canView.value && remotePdf.value?.unreadMentions || [])
+  .map(item => pdfMentionKey(item.pageId, item.annotationId))))
+const mentionDirectory = computed(() => {
+  const remote = remotePdf.value, studio = props.studio, id = unitId.value
+  if (!remote?.session || !canAnnotate.value || !remote.policy.capabilities.view) return
+  const generation = remote.policy.generation, owner = studio.currentUserId
+  return async (query: OfficeDirectoryQuery, signal: AbortSignal): Promise<OfficeDirectoryPage | false> => {
+    const current = () => !signal.aborted && remote === remotePdf.value && studio.currentUserId === owner
+      && generation === remote.policy.generation && canAnnotate.value && id === unitId.value
+    if (!current()) return false
+    const result = await studio.executeCommand<Record<string, unknown>, OfficeDirectoryPage | false>(
+      'office.operation.query-members', { unitId: id, query, signal })
+    return current() && result
+  }
+})
 const signatureReportOpen = ref(false)
 const versionsOpen = ref(false)
-type AuxiliaryModal = 'recording' | 'chart' | 'certificate' | 'history'
+type AuxiliaryModal = 'importRecording' | 'recording' | 'chart' | 'certificate' | 'history'
 const modalRestoreFocus = new Map<AuxiliaryModal, () => void>()
 const historyOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId,
   session: remotePdf.value?.session }))
@@ -302,6 +323,34 @@ let recordingOwner: FPdf | undefined
 const recordedSteps = shallowRef<ReturnType<FPdf['stopRecording']>>([])
 const recordingDraft = shallowRef<ReturnType<FPdf['stopRecording']>>()
 const recordingError = ref('')
+const sourceDraft = shallowRef<{ sources: readonly PdfRecordingSource[]; revision: number }>()
+const replayTask = shallowRef<AbortController>()
+function resetSourceReplay() {
+  sourceDraft.value = undefined
+  replayTask.value?.abort()
+  replayTask.value = undefined
+  modalRestoreFocus.delete('importRecording')
+}
+onBeforeUnmount(resetSourceReplay)
+async function replayFrom(source: PdfRecordingSource, mapping: PdfRecordingMapping) {
+  const owner = canvasInteractionOwner.value, draft = sourceDraft.value
+  if (!draft?.sources.includes(source) || !props.studio.pdfCommandRecording || !commandHost.current() || recording.value || replayTask.value
+    || actionLocked(actions.importRecording) || actionLocked(PDF_COMMANDS.runSequence)) return
+  closeAuxiliaryModal('importRecording')
+  if (draft.revision !== owner.pdf.getRevision()) { error.value = '目标文档已更改，请重新指定目标页。'; return }
+  const task = new AbortController()
+  replayTask.value = task
+  try {
+    const result = await owner.pdf.replayRecordingFrom(source, mapping, { signal: task.signal })
+    if (owner !== canvasInteractionOwner.value || task.signal.aborted || !commandHost.current()) return
+    if (!result.result) error.value = result.index < 0 ? '无法开始回放。' : `回放在第 ${result.index + 1} 步停止。`
+  } catch (reason) {
+    if (owner === canvasInteractionOwner.value && !task.signal.aborted && commandHost.current()) {
+      if (reason instanceof DOMException && reason.name === 'AbortError') error.value = '来源或目标文档已更改，请重新选择录制。'
+      else report(reason)
+    }
+  } finally { if (replayTask.value === task) replayTask.value = undefined }
+}
 function saveRecordingSteps(order: number[], edits: PdfRecordingParameter[]) {
   const draft = recordingDraft.value
   if (!draft || draft !== recordedSteps.value || !commandHost.current() || !props.studio.pdfCommandRecording
@@ -319,7 +368,7 @@ const editingMode = ref(props.studio.pdfEditorEnabled)
 const readingTool = ref<'select' | 'hand'>('select')
 // The PDF insertion service rejects VIEW (hand mode), including insertion
 // from the organizer. Keep the same predicate for the menu, drag and command.
-const viewBlockedInserts = new Set<string>([actions.insertBefore, actions.insertAfter, actions.insertTextBox,
+const viewBlockedInserts = new Set<string>([actions.insertBefore, actions.insertAfter, actions.insertTextBox, actions.insertDefaultTextBox,
   actions.insertImage, actions.insertParagraph, actions.insertDivider, actions.insertTable, actions.insertContentList])
 
 const annotationMode = ref<PdfAnnotationKind | null>(null)
@@ -517,7 +566,7 @@ const signature = usePdfSignature({
   select: id => { if (!content.select(id, false)) focus() },
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
-const otherModalOpen = computed(() => !!(recordingDraft.value || versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
+const otherModalOpen = computed(() => !!(sourceDraft.value || recordingDraft.value || versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
   || pageFileDialog.value || imageStamp.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
 const modalOpen = computed(() => organizerOpen.value || otherModalOpen.value)
@@ -586,13 +635,14 @@ const groupSelected = computed(() => content.selection.value.length > 1)
 const canCopySelection = () => content.selection.value.length ? canCopyObject() && (!groupSelected.value || !actionLocked(PDF_COMMANDS.copyContentObjects))
   : canCopy.value && !actionLocked(actions.copy) && !actionLocked(actions.copyText) && !!textRectangles.value.length
 const canCutObject = () => readingTool.value !== 'hand' && !!content.selection.value.length && canEditContent.value
-  && canCopySelection() && !actionLocked(actions.cut) && (!groupSelected.value || !actionLocked(PDF_COMMANDS.removeContentObjects))
+  && canCopySelection() && !actionLocked(actions.cut) && !actionLocked(PDF_COMMANDS.removeContentObject) && (!groupSelected.value || !actionLocked(PDF_COMMANDS.removeContentObjects))
 const selectionMode = computed(() => objectMode.value === 'select-object' ? 'object' : readingTool.value)
 function selectionModeAvailable(command: PdfWorkbenchAction): boolean {
   return !!selected.value && canView.value && !modalOpen.value && extensions.value?.isUIVisible('content') !== false
     && (command !== actions.selectObject || canEditContent.value) && !actionLocked(command)
 }
-const canPasteIntoPage = () => objectClipboardReady() && !!selected.value && canEditContent.value && !actionLocked(actions.paste) && !formatPainter.value
+const canPasteIntoPage = (): boolean => !actionLocked(PDF_COMMANDS.pasteContentObject)
+  && (!actionLocked(PDF_COMMANDS.pasteContentObjects) || !clipboard.hasLocalGroup()) && objectClipboardReady() && !!selected.value && canEditContent.value && !actionLocked(actions.paste) && !formatPainter.value
   && (objectMode.value === null || objectMode.value === 'select-object')
   && selectionMode.value !== 'hand' && !annotationMode.value && !drawingLink.value && !redactionDrawing.value && !formDesignActive.value
 const clipboard = usePdfClipboard({
@@ -600,14 +650,16 @@ const clipboard = usePdfClipboard({
   selectionGroup: () => content.selection.value, selectGroup: ids => { text.clear(); content.selectGroup(ids) },
   editable: () => canEditContent.value, visible: clipboardVisible, browser: () => root.value?.ownerDocument.defaultView,
   canCopy: () => clipboardVisible() && canCopySelection(),
-  sourceAllowed: (pdf, studio) => pdf.can('copy') && !studio.getCommandDisabledReasons(actions.copy, pdf.getId()).length
-    && !studio.getCommandDisabledReasons(PDF_COMMANDS.copyContentObject, pdf.getId()).length,
+  sourceAllowed: (pdf, studio, multiple) => pdf.can('copy') && !studio.getCommandDisabledReasons(actions.copy, pdf.getId()).length
+    && !studio.getCommandDisabledReasons(PDF_COMMANDS.copyContentObject, pdf.getId()).length
+    && (!multiple || !studio.getCommandDisabledReasons(PDF_COMMANDS.copyContentObjects, pdf.getId()).length),
   canCut: () => clipboardVisible() && canCutObject(), canPaste: () => clipboardVisible() && canPasteIntoPage(),
   removed: () => { content.select('', false) }, select: id => { text.clear(); content.select(id, false) }, report,
 })
 type PdfHostInput = { kind: 'copy'; event: ClipboardEvent } | { kind: 'paste'; content: PdfBrowserClipboardContent } | { kind: 'follow-page-edit' | 'pan-thumbnail' }
 const hostInputs = new WeakMap<Readonly<PdfWorkbenchActionParams>, PdfHostInput>()
 watch([canCopy, canView, recording], ([copy, view, active]) => {
+  if (!view || active) resetSourceReplay()
   if (!copy || !view || active) {
     recordingDraft.value = undefined
     recordedSteps.value = []
@@ -702,6 +754,7 @@ function refresh(pdf: FPdf): void {
 watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], ([pdf, studio], previous, cleanup) => {
   error.value = ''
   modalRestoreFocus.clear()
+  resetSourceReplay()
   chartRequest.value = undefined
   versionsOpen.value = false
   signatureReportOpen.value = false
@@ -814,13 +867,19 @@ const canvasContextPosition = computed(() => objectMode.value === 'select-object
 const canvasContextAliases = [PDF_CANVAS_CONTEXT]
 const pasteMenu = computed(() => extensions.value?.decorateItems([{ id: 'paste-object', menuId: PDF_MENU_KEYS.canvas[actions.paste],
   title: '粘贴', type: 'button', commandId: actions.paste }], unitId.value)[0])
+const addTextMenu = computed(() => {
+  const entry: RibbonItem = { id: 'add-text', menuId: PDF_MENU_KEYS.canvas[actions.insertDefaultTextBox], type: 'button',
+    title: '添加文字', commandId: actions.insertDefaultTextBox, disabled: !canEditContent.value || actionLocked(actions.insertDefaultTextBox)
+      || actionLocked(actions.editTextBox) || actionLocked(actions.insertTextBox) }
+  return extensions.value?.decorateItems([entry], unitId.value)[0] ?? entry
+})
 const thumbnailContextItems = computed(() => extensions.value?.contextGroups(PDF_THUMBNAIL_CONTEXT, unitId.value)
-  .flatMap(group => group.hidden ? [] : group.items) ?? [])
+  ?? [])
 function decorateThumbnailItems(items: RibbonItem[]): RibbonItem[] {
   return extensions.value?.decorateItems(items, unitId.value) ?? items
 }
 const canvasContextItems = computed(() => extensions.value?.contextGroups(canvasContextPosition.value, unitId.value, canvasContextAliases)
-  .flatMap(group => group.hidden ? [] : group.items) ?? [])
+  ?? [])
 function objectContextItems(hit: PdfContentObject): RibbonItem[] {
   if (objectMode.value !== 'select-object' || !clipboardVisible()) return []
   const object = contentObjects.value.find(candidate => candidate.id === hit.id)
@@ -837,7 +896,13 @@ function objectContextItems(hit: PdfContentObject): RibbonItem[] {
 }
 function visibleObjectMenu(hit: PdfContentObject): RibbonItem[] {
   const items = objectContextItems(hit)
-  return (extensions.value?.decorateItems(items, unitId.value) ?? items).filter(item => !item.hidden)
+  const layers = items.filter(item => item.commandId === actions.objectForward || item.commandId === actions.objectBackward)
+  if (layers.length) {
+    const index = items.indexOf(layers[0]!)
+    items.splice(index, layers.length, { id: 'pdf.context.arrange', menuId: PDF_MENU_KEYS.canvas.arrange, title: '排列',
+      type: 'menu', children: layers, disabled: !!hit.locked || !canEditContent.value })
+  }
+  return visibleRibbonItems(extensions.value?.decorateItems(items, unitId.value) ?? items)
 }
 function pdfSearchContext(): RibbonGroup[] {
   const target = content.selection.value[0]
@@ -919,7 +984,7 @@ const activeCanvasTools = computed(() => ({
     ? { ...inlineDraft.value!.object, body: inlineDraft.value!.body } : object) : contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
   objectSelection: content.selection.value, selectedCell: inlineTableCell.value ?? content.selectedCell.value,
-  objectContextItems: visibleObjectMenu, pasteObject: canPasteIntoPage() && !pasteMenu.value?.hidden, pasteMenu: pasteMenu.value,
+  objectContextItems: visibleObjectMenu, addTextMenu: addTextMenu.value, pasteObject: canPasteIntoPage() && !pasteMenu.value?.hidden, pasteMenu: pasteMenu.value,
   contextItems: modalOpen.value ? undefined : canvasContextItems.value,
 }))
 function canvasTools(pageId: string) {
@@ -936,7 +1001,7 @@ function canvasTools(pageId: string) {
       redactionMarks: redactionMarks.value.filter(mark => mark.pageId === pageId).map(mark => mark.region),
       startText: text.readyOnPage(pageId) && !drawingLink.value && !annotationTool.value && !objectMode.value
         && readingTool.value === 'select' ? text.start : undefined,
-      objectContextItems: undefined, replaceTextSelection: false,
+      objectContextItems: undefined, addTextMenu: undefined, replaceTextSelection: false,
     }
   } catch { return {} }
 }
@@ -1905,7 +1970,10 @@ function pageOrganizerClosed(): void {
 }
 
 function closeAuxiliaryModal(kind: AuxiliaryModal): void {
-  if (kind === 'recording') {
+  if (kind === 'importRecording') {
+    if (!sourceDraft.value) return
+    sourceDraft.value = undefined
+  } else if (kind === 'recording') {
     if (!recordingDraft.value) return
     recordingDraft.value = undefined
   } else if (kind === 'chart') {
@@ -1922,7 +1990,7 @@ function closeAuxiliaryModal(kind: AuxiliaryModal): void {
 }
 
 function auxiliaryModalClosed(kind: AuxiliaryModal): void {
-  if (kind === 'recording' ? recordingDraft.value : kind === 'chart' ? chartRequest.value : kind === 'certificate' ? signatureReportOpen.value : versionsOpen.value) return
+  if (kind === 'importRecording' ? sourceDraft.value : kind === 'recording' ? recordingDraft.value : kind === 'chart' ? chartRequest.value : kind === 'certificate' ? signatureReportOpen.value : versionsOpen.value) return
   const restore = modalRestoreFocus.get(kind)
   modalRestoreFocus.delete(kind)
   restore?.()
@@ -2168,6 +2236,9 @@ function annotationPanelAction(action: PdfWorkbenchAction, pageId: string, id: s
   if (action === actions.editAnnotation) return annotation.edit(item)
   annotation.select(id, false)
   if (!current() || selectedAnnotation.value?.id !== id) return false
+  if (action === actions.selectAnnotation && unreadMentions.value.has(pdfMentionKey(pageId, id))) {
+    props.studio.executeCommandSync('office.operation.read-pdf-mention', { unitId: unitId.value, pageId, annotationId: id })
+  }
   if (action === actions.replyAnnotation) return annotation.reply(item)
   if (action === actions.resolveAnnotation) return annotation.resolve(item)
   // Only scrolling needs the newly mounted paper. Do not defer mutation or dialog admission.
@@ -2260,7 +2331,8 @@ function objectMenu(id: string, action: string): void {
   const entry = () => {
     const object = contentObjects.value.find(candidate => pdfObjectInteractive(candidate) && candidate.id === id)
     if (!object || owner !== canvasInteractionOwner.value || page !== currentId.value) return
-    return visibleObjectMenu(object).find(item => item.id === action && !item.disabled)
+    return visibleObjectMenu(object).flatMap(item => item.disabled ? [] : item.children ?? [item])
+      .find(item => item.id === action && !item.disabled)
   }
   if (!entry() || !prepareCurrentInput() || content.selectionKey.value !== previous || !entry()) return
   const group = groupSelected.value && content.selection.value.some(item => item.id === id)
@@ -2503,6 +2575,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       recordingError.value = ''
       recordingDraft.value = recordedSteps.value
       return true
+    case actions.importRecording: {
+      if (!prepareTool(command, () => props.studio.pdfCommandRecording && !recording.value && !replayTask.value && !actionLocked(PDF_COMMANDS.runSequence))) return false
+      const owner = canvasInteractionOwner.value, sources = owner.pdf.getRecordingSources()
+      if (owner !== canvasInteractionOwner.value || !commandHost.current()) return false
+      modalRestoreFocus.delete('importRecording')
+      sourceDraft.value = { sources, revision: owner.pdf.getRevision() }
+      return true
+    }
     case actions.replayRecording: {
       if (!prepareTool(command, () => canCopy.value && !recording.value && !!recordedSteps.value.length)) return false
       const owner = canvasInteractionOwner.value
@@ -2822,6 +2902,17 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
         redactions.stopDrawing(); formDesign.stop(); content.stop(); annotation.stop()
         formatPainter.value = undefined
         return beginLink()
+      case actions.insertDefaultTextBox: {
+        const target = props.pdf.getPageById(page)
+        if (!target || actionLocked(actions.insertTextBox) || actionLocked(actions.editTextBox)) return false
+        const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
+        const box = target.insertTextBox({ text: '' })
+        if (props.pdf === pdf && props.studio === studio && studio.currentUserId === user && currentId.value === page && canEditContent.value) {
+          formatPainter.value = undefined
+          if (content.select(box.getId(), false)) requestObjectEditor(box.getId())
+        }
+        return true
+      }
       case actions.insertTextBox: {
         if (objectMode.value !== 'text' && !content.activate('text')) return false
         textWritingMode.value = params.value === 'vertical-rl' ? 'vertical-rl' : 'horizontal-tb'
@@ -2911,7 +3002,7 @@ const annotationTools: Readonly<Partial<Record<PdfWorkbenchAction, PdfAnnotation
 }
 
 const pageInsertionActions = new Set<PdfWorkbenchAction>([
-  actions.insertTextBox, actions.insertImage, actions.replaceImage, actions.insertRectangle, actions.insertEllipse,
+  actions.insertDefaultTextBox, actions.insertTextBox, actions.insertImage, actions.replaceImage, actions.insertRectangle, actions.insertEllipse,
   actions.insertLine, actions.insertDivider, actions.insertParagraph, actions.insertContentList, actions.insertTable, actions.insertWordArt, actions.insertLink,
 ])
 
@@ -3261,7 +3352,8 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.stopRecording, '停止录制', Square, !canCopy.value, true), hidden: !recording.value },
         { ...item(actions.cancelRecording, '取消录制', Undo2, false, true), hidden: !recording.value },
         item(actions.editRecording, '编辑录制步骤', SquarePen, recording.value || !canCopy.value || !recordedSteps.value.length, true),
-        item(actions.replayRecording, '回放录制', Redo2, recording.value || !canCopy.value || !recordedSteps.value.length, true),
+        item(actions.replayRecording, '回放录制', Redo2, recording.value || !!replayTask.value || !canCopy.value || !recordedSteps.value.length, true),
+        item(actions.importRecording, '从其他 PDF 回放', Files, recording.value || !!replayTask.value || actionLocked(PDF_COMMANDS.runSequence), true),
       ] }] : []),
       { id: 'pdf-page-files', title: '页面文件', items: [item(actions.appendPdf, '合并 PDF', Files, !nativeAppendEnabled.value, true),
         item(actions.extractPages, '提取页面', FileOutput, !nativeExportEnabled.value, true), item(actions.splitPdf, '拆分 PDF', Scissors, !nativeExportEnabled.value, true)] },
@@ -3348,7 +3440,7 @@ const tabs = computed<RibbonTab[]>(() => {
             owner: ribbonColorOwner.value, getOwner: () => ribbonColorOwner.value,
             clearDisabled: !clearInkAvailable.value || actionLocked(actions.clearInk), exitDisabled: !selectionModeAvailable(actions.selectObject) } }, 1, 2, 2)] },
       { id: 'pdf-comments', items: [annotationItem(actions.annotationText, '添加便签', StickyNote, 'text', !annotating),
-        { ...item(actions.annotationPanel, '批注列表', MessageSquare, !canView.value, true), activated: annotationPanelOpen.value },
+        { ...item(actions.annotationPanel, unreadMentions.value.size ? `批注列表（${unreadMentions.value.size} 条未读提及）` : '批注列表', MessageSquare, !canView.value, true), activated: annotationPanelOpen.value },
         annotationItem(actions.annotationSquiggly, '波浪线', Waves, 'squiggly', !annotating || !canCopy.value),
         item(actions.annotationSettings, '批注样式', Palette, !annotating, true)] },
       { id: 'pdf-stamps', items: [item(actions.visualSignature, '插入签名', Signature, !signatureEnabled.value, true), stampItem(!annotating)] },
@@ -3763,7 +3855,7 @@ defineExpose({ save, saveCopy, focus })
           </div>
           </div>
         </div>
-        <PdfAnnotationPanel v-if="annotationPanelOpen && !fillMode" :annotations="panelAnnotations" :selected="selectedAnnotation?.id" :page-id="currentId" :scope="annotationScope"
+        <PdfAnnotationPanel v-if="annotationPanelOpen && !fillMode" :annotations="panelAnnotations" :user-id="studio.currentUserId" :unread="unreadMentions" :selected="selectedAnnotation?.id" :page-id="currentId" :scope="annotationScope"
           :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
           :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"
           :close-disabled="actionLocked(actions.annotationPanel)" :scope-disabled="actionLocked(actions.annotationScope)"
@@ -3820,6 +3912,9 @@ defineExpose({ save, saveCopy, focus })
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
         @close="closeAuxiliaryModal('history')" @closed="auxiliaryModalClosed('history')" />
+      <PdfCrossRecordingDialog :sources="sourceDraft?.sources" :pages="pages" :fields="formFields"
+        :locked="actionLocked(actions.importRecording) || actionLocked(PDF_COMMANDS.runSequence)" @replay="replayFrom"
+        @close="closeAuxiliaryModal('importRecording')" @closed="auxiliaryModalClosed('importRecording')" />
       <PdfRecordingDialog :fields="formFields" :steps="recordingDraft" :error="recordingError" :locked="!canCopy || actionLocked(actions.editRecording)"
         @save="saveRecordingSteps" @change="recordingError = ''" @close="closeAuxiliaryModal('recording')" @closed="auxiliaryModalClosed('recording')" />
       <PdfCertificateDialog :request="certificateRequest" @signed="downloadSignedCopy"
@@ -3832,7 +3927,7 @@ defineExpose({ save, saveCopy, focus })
         @submit="updateInformation" @close="closeInformation()" @closed="restoreInformationFocus" />
       <PdfLinkDialog :page-labels="sourceInformation?.pageLabels" :request="linkDialog" :locked="linkLocked || actionLocked(linkDialog?.link ? actions.editLink : actions.insertLink)" :pages="pages" :page-id="currentId" :error="linkError"
         @submit="submitLink" @cancel="cancelLink()" @closed="restoreLinkFocus" />
-      <PdfAnnotationDialog :request="annotationDialog" :locked="annotationSubmitLocked" :error="annotationError" @submit="annotation.submit" @cancel="annotation.close()" @closed="annotation.closed" />
+      <PdfAnnotationDialog :directory="mentionDirectory" :request="annotationDialog" :locked="annotationSubmitLocked" :error="annotationError" @submit="annotation.submit" @cancel="annotation.close()" @closed="annotation.closed" />
       <PdfImageDialog :open="!!imageStamp" stamp :replace="false" :busy="imageStampBusy" :error="annotationError"
         @submit="annotation.submitImageStamp" @cancel="annotation.close()" @closed="annotation.closed" />
       <PdfImageDialog :open="!!imageRequest" :replace="!!imageRequest?.target" :busy="imageBusy" :error="imageError"

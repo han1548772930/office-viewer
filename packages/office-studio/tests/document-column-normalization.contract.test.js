@@ -125,3 +125,37 @@ test('rebased sections and source decorations keep source order at identical pos
   assert.deepEqual(body.sectionBreaks.map(item => item.startIndex), [0, 0, 2])
   assert.equal(input.customDecorations[0].startIndex, b)
 })
+
+
+test('missing column identities reserve later authored names and reject competing stored identities atomically', () => {
+  const left = group('L\r', 'M\r'), right = group('N\r', 'R\r'), dataStream = left + right + '\n'
+  const input = { dataStream, columnGroups: [range('left', dataStream, left), { ...range('right', dataStream, right),
+    columns: [{ columnId: 'left-column-1', widthRatio: 2 }, { columnId: 'left-column-1-2', widthRatio: 3 }] }] }
+  const original = structuredClone(input), { body } = normalize(input)
+  assert.deepEqual(body.columnGroups[0].columns.map(item => item.columnId), ['left-column-1-3', 'left-column-2'])
+  assert.deepEqual(body.columnGroups[1].columns, input.columnGroups[1].columns)
+  assert.deepEqual(normalize(body).body, body)
+  assert.deepEqual(input, original)
+  input.columnGroups[0].columns = [{ columnId: 'left-column-1' }]
+  const damaged = structuredClone(input)
+  assert.throws(() => normalize(input), RangeError)
+  assert.deepEqual(input, damaged)
+})
+
+test('tree normalization applies the same fixed/stack defaults and never overwrites an authored sibling id', () => {
+  const model = createBlankDocument(), p = model.blocks[0], point = { blockId: p.id, offset: 0 }
+  const selection = { anchor: point, focus: point }, command = { id: 'doc.command.normalize-column-groups' }
+  executeDocumentCommand(model, selection, { id: 'doc.command.wrap-column-group', columnGroupId: 'g', blockIds: [p.id], columnCount: 2 })
+  const group = model.blocks[0].columns
+  delete group.layout; delete group.responsive; delete group.columns[0].id
+  group.columns[1].id = 'g-column-1'
+  const next = executeDocumentCommand(model, selection, command)
+  const fixed = model.blocks[0].columns
+  assert.equal(fixed.layout, 'fixed'); assert.equal(fixed.responsive, 'stack')
+  assert.deepEqual(fixed.columns.map(column => column.id), ['g-column-1-2', 'g-column-1'])
+  assert.deepEqual(next.focus, point)
+  fixed.columns[0].id = fixed.columns[1].id
+  const damaged = structuredClone(model)
+  assert.throws(() => executeDocumentCommand(model, next, command), RangeError)
+  assert.deepEqual(model, damaged)
+})

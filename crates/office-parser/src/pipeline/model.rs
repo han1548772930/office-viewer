@@ -249,6 +249,13 @@ pub struct DocumentSectionLayoutPayload {
 pub struct DocumentSectionGeometryPayload {
     pub version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_type: Option<u8>,
+    /// Signed native units, kept distinct from public layout pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_char_space_4096: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_line_pitch_twips: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
@@ -494,6 +501,8 @@ pub struct WorkbookPayload {
     /// Slicer and timeline projections from related XLSX parts and drawing anchors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_slicers: Option<crate::native_slicer_source::NativeSlicerSource>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_thread_people: Vec<office_io_common::sheet_cell_threads::Person>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unbound_slicer_sources: Vec<office_io_common::unbound_slicer_sources::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1038,6 +1047,7 @@ mod tests {
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
             native_slicers: None,
+            native_thread_people: Vec::new(),
             unbound_slicer_sources: Vec::new(),
             native_cell_metadata: None,
             native_workbook_views: None,

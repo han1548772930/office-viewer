@@ -1,3 +1,6 @@
+import { insertDocumentNote } from '../src/features/document/notes/document-notes.ts'
+import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
+import { documentNoteBlockLabels } from '../src/features/document/layout/document-note-image-label.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -151,4 +154,61 @@ test('only a whole visible group can be selected, including nested members', () 
   assert.deepEqual(selected([root]).images.map(image => image.blockId), ['two'])
   model.drawingState.groups[0].visible = false
   assert.throws(() => selected([root]), { code: 'DOC_PRINT_INVALID_SELECTION' })
+})
+
+
+test('selection prints coincident references only inside the text range and checks the visible note identity', () => {
+  const block = createParagraph('AB'), model = { ...createBlankDocument(), blocks: [block] }
+  const layout = layoutDocument(model, measure), line = layout.pageContent[0].lines[0]
+  const marker = { ...line.glyphs[0], offset: 1, end: 1, text: 'I', note: { role: 'reference', noteKind: 'endnote', noteId: 'n' } }
+  line.glyphs.splice(1, 0, marker, { ...marker, text: 'II' }, { ...marker, text: 'control', note: undefined })
+  const select = (a, b) => project(model, { anchor: point(block, a), focus: point(block, b) }, layout)
+  assert.equal(outputText(select(0, 1)), 'A')
+  assert.equal(outputText(select(2, 1)), 'B')
+  const output = select(2, 0)
+  assert.deepEqual(output.lines[0].glyphs.map(g => g.text), ['A', 'I', 'II', 'B'])
+  model.permissionRules = [{ id: 'hide', scope: 'entity', targetId: 'endnote:n', action: 'view', effect: 'deny', userIds: [] }]
+  const validate = selected => assertDocumentPrintPages(model, selected, selectDocumentPrintPages(selected, settings), { documentId: 'print', userId: 'viewer' })
+  assert.throws(() => validate(output), { code: 'DOCUMENT_PERMISSION_DENIED' })
+  validate(select(1, 2))
+})
+
+test('cross-paragraph selection includes a zero-length note at the next paragraph start only after entering it', () => {
+  const a = createParagraph('L'), b = createParagraph('R'), model = { ...createBlankDocument(), blocks: [a, b] }
+  const layout = layoutDocument(model, measure), line = layout.pageContent[0].lines.find(item => item.target.blockId === b.id)
+  line.glyphs.unshift({ ...line.glyphs[0], offset: 0, end: 0, text: '*', note: { role: 'reference', noteKind: 'footnote', noteId: 'n' } })
+  const range = { anchor: point(a, 0), focus: point(b, 0) }
+  assert.equal(outputText(project(model, range, layout)), 'L')
+  range.focus.offset = 1
+  assert.equal(outputText(project(model, range, layout)), 'L*R')
+  const list = projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, undefined, undefined, undefined, undefined,
+    [{ anchor: point(b, 0), focus: point(b, 1) }]))
+  assert.equal(outputText(list), '*R')
+})
+
+for (const type of ['divider', 'pageBreak', 'columnBreak']) test(`selected endnote table cell prints its ${type} labels with the same clip`, () => {
+  const source = createBlankDocument(), body = source.blocks[0]
+  body.runs[0].text = 'ABC'
+  const caret = point(body, 1), { host } = insertDocumentNote(source, { anchor: caret, focus: caret }, 'endnote')
+  const table = createTable(1, 2), block = { ...createParagraph(), type: 'table', runs: [], metadata: { table } }
+  for (const [index, cell] of table.rows[0].cells.entries()) {
+    const owner = { ...createParagraph(), type, runs: [] }
+    owner.metadata.officeNoteBodyMarkers = { version: 1, kind: 'endnote', markers: ['a', 'b'].map(id => ({
+      id: index + id, offset: 0, noteReferenceCount: 0, source: { version: 1, sourceXml: '<w:endnoteRef/>',
+        sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: {} } },
+    })) }
+    cell.blocks = [owner, createParagraph(index ? 'HIDE' : 'KEEP')]
+  }
+  const note = source.endnotes[host.noteId]
+  note.content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [block] }).content
+  note.showBodyReference = true
+  const model = documentModelForBlockHost(source, host), layout = layoutDocument(source, measure)
+  const selection = createDocumentTableViewSelection(model, block.id, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }, 'cell')
+  const output = projectDocumentPrintSelection(layout, documentPrintSelectionPlan(source, selection, host))
+  const carriers = output.auxiliaryContent.flatMap(item => [...item.dividers, ...(item.sourceBreaks ?? [])])
+  assert.deepEqual(carriers.flatMap(documentNoteBlockLabels).map(label => label.glyph.note.markerId), ['0a', '0b'])
+  assert.ok(carriers[0].clip)
+  assert.equal(output.auxiliaryContent.map(outputText).join(''), 'KEEP')
+  assert.ok(selectDocumentPrintPages(output, settings).some(page => page.index === carriers[0].page))
+  assert.equal(outputText(output), '')
 })

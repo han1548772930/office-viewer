@@ -691,11 +691,14 @@ for (const story of [false, true]) for (const scope of ['table', 'grid', 'row', 
 }
 
 
-test('an embedded picture stays with its deleted row through preview, undo and review', () => {
+for (const wrappingStyle of ['inline', 'wrapSquare', 'wrapTopAndBottom', 'behindText', 'inFrontOfText'])
+test(`an embedded ${wrappingStyle} picture stays with its deleted row through preview, undo and review`, () => {
   const { model } = fixture()
   const picture = createRun('')
   const image = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
-    width: 45, height: 30, alt: 'row picture', wrappingStyle: 'inline' }
+    width: 45, height: 30, alt: 'row picture', wrappingStyle,
+    ...(wrappingStyle === 'inline' ? {} : { layer: 17, positionH: { relativeFrom: 1, posOffset: -3 },
+      positionV: { relativeFrom: 1, posOffset: 8 }, distances: { left: 2, top: 3, right: 5, bottom: 6 } }) }
   setDocumentImageAtom(picture, 'row-picture', image)
   tableForBlock(model.blocks[0]).rows[1].cells[0].blocks[0].runs.push(picture)
   setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
@@ -760,11 +763,12 @@ test('review restores the exact tab run in a deleted row without spreading its l
 })
 
 
-function archivedTablePicture(id) {
+function archivedTablePicture(id, wrappingStyle = 'inline') {
   const run = createRun('')
   setDocumentImageAtom(run, id, {
     src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
-    width: 40, height: 30, alt: id, wrappingStyle: 'inline',
+    width: 40, height: 30, alt: id, wrappingStyle,
+    ...(wrappingStyle === 'wrapSquare' ? { wrapSide: 'largest', layer: 20, positionV: { relativeFrom: 1, posOffset: 12 } } : {}),
   })
   return run
 }
@@ -773,7 +777,7 @@ for (const story of [false, true]) test(`whole-table images follow the chosen ph
   const { model } = fixture(story)
   const blocks = blocksIn(model, story), table = tableForBlock(blocks[0])
   blocks.push({ ...createParagraph('Survivor'), id: 'after-table' })
-  const first = archivedTablePicture('first-picture'), last = archivedTablePicture('last-picture')
+  const first = archivedTablePicture('first-picture'), last = archivedTablePicture('last-picture', 'wrapSquare')
   table.rows[0].cells[0].blocks[0].runs.push(first)
   table.rows[2].cells[0].blocks[0].runs = [last]
   const atom = row => documentImageAtom(row.cells[0].blocks[0].runs.at(-1))

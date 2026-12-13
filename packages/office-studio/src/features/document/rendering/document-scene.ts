@@ -1,4 +1,4 @@
-import { documentNoteBlockLabels, documentNoteLabelClip } from '../layout/document-note-image-label'
+import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from '../layout/document-note-image-label'
 import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
@@ -47,6 +47,7 @@ import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} fro
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 import { DocumentTextScenePainter } from './document-text-scene'
+import { documentGridInkGlyph } from '../layout/document-grid-ink'
 import { documentRevisionOnLine, type DocumentRevisionMarkerIndex } from './document-revision-markers'
 import { appendDocumentSpellingWaves, type DocumentSpellingLinePiece } from './document-spelling-markers'
 import type { DocumentSpellingMatch } from '../spelling/document-spelling-model'
@@ -231,7 +232,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
             if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip: rect(page) })
             const selectionRect = storySelection && documentGlyphSourceRangeRect(glyph, selectedStart, selectedEnd)
             if (selectionRect) commands.push({ kind: 'rect', ...rect(selectionRect), fill: selectionFill, clip: rect(page) })
-            painter.append(glyph, baseline, color)
+            painter.append(documentGridInkGlyph(glyph), baseline, color)
             if (glyph.run.underline) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
             if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
           }
@@ -311,14 +312,16 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     }
     for (const item of [...content.images, ...content.dividers, ...auxiliary.flatMap(entry => entry.sourceBreaks ?? [])]) {
-      if (!item.noteBodyLabel || 'src' in item && drawingProperties.get('image:' + item.blockId)?.visible === false) continue
+      if (!item.noteBodyLabel) continue
+      const imageId = documentNoteLabelImageId(item)
+      if (imageId && drawingProperties.get('image:' + imageId)?.visible === false) continue
       const labels = documentNoteBlockLabels(item).filter(label => visible(label.glyph))
       if (!labels.length) continue
       const page = layout.pages[pageIndex]!
       const clip = intersectRect(rect(page), rect(documentNoteLabelClip(item, item.clip ?? page)))
       if (!clip.width || !clip.height) continue
       const painter = new DocumentTextScenePainter(commands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
-      for (const { glyph, baseline } of labels) painter.append(glyph, baseline, documentTextColor(glyph.run.color))
+      for (const { glyph, baseline } of labels) painter.append(documentGridInkGlyph(glyph), baseline, documentTextColor(glyph.run.color))
       painter.flush()
       for (const { glyph, baseline } of labels) {
         const color = documentTextColor(glyph.run.color)
@@ -462,7 +465,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         continue
       }
       const token = code && documentCodeTokenAt(code.tokens, glyph.offset + (line.codeBlock?.sourceOffset ?? 0))
-      painter.append(glyph, baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
+      painter.append(documentGridInkGlyph(glyph), baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
       if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })

@@ -31,7 +31,8 @@ import { normalizeDocumentStructures } from './documentStructures'
 import { assertHydratedDocumentBookmarks, nativeBookmarkRetainedSource, normalizeNativeDocumentBookmarks } from './documentBookmarks'
 import { cloneModel } from '../domain/serialization'
 import { normalizeDocumentDrawingCarrierSources } from '../features/document/shapes/document-drawing-carriers'
-import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
+import { parsedSectionMarkers } from '../features/document/model/document-section-source-owners'
+import { normalizeParsedDocumentGrid, normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
 import { parsedDocumentTextProjection, projectHiddenFieldInstructions, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
@@ -139,6 +140,19 @@ function normalizeDefaultStyle(value: unknown): DocumentDefaultStyle | undefined
     }),
   }
 }
+// Promote once at import. A later public style clear must not fall back to the original XML.
+function paragraphTabMetadata(value: unknown) {
+  const source = record(value)
+  if (source.version !== 1) return {}
+  const { defaultTabStop, fixedTabStops } = source
+  if (defaultTabStop === undefined && fixedTabStops === undefined) return {}
+  if (defaultTabStop !== undefined && (typeof defaultTabStop !== 'number' || !Number.isFinite(defaultTabStop) || defaultTabStop < 0)
+    || fixedTabStops !== undefined && fixedTabStops !== 0 && fixedTabStops !== 1) throw new RangeError('段落制表间距或固定停站标志无效。')
+  const paragraphStyle = { ...(defaultTabStop !== undefined ? { defaultTabStop } : {}),
+    ...(fixedTabStops !== undefined ? { fixedTabStops } : {}) }
+  return { univerBodyParagraphSource: { version: 1, paragraph: { paragraphStyle } } }
+}
+
 function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<typeof documentNumberingIndex>, listScope = ''): DocumentBlock {
   const raw = record(value)
   const details = record(raw.details)
@@ -177,7 +191,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   const block: DocumentBlock = {
     id, type, level, runs: ['sectionBreak', 'columnBreak', 'pageBreak'].includes(type) ? [] : runs,
     style: normalizeParagraphStyle(style),
-    metadata: { source: raw, sourceRefs: raw.sourceRefs, style, listLabel: details.listLabel, numbering, ...(titleStyle ? { namedStyleType: titleStyle } : {}) },
+    metadata: { source: raw, sourceRefs: raw.sourceRefs, ...paragraphTabMetadata(details.officeParagraphTabs), style, listLabel: details.listLabel, numbering, ...(titleStyle ? { namedStyleType: titleStyle } : {}) },
   }
   if (details.officeParagraphBorders !== undefined) {
     const borders = record(details.officeParagraphBorders)
@@ -299,51 +313,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   return block
 }
 
-/** The native reader names each break after the section's starting body
- * node. Unattached sections must leave a hole instead of shifting all later
- * headers, columns, notes and grids onto the previous owner's block. */
-function parsedSectionMarkers(data: Record<string, unknown>, blocks: DocumentBlock[], legacy?: DocumentModel) {
-  const layout = array(data.sectionLayout), documentId = text(data.documentId)
-  const markers = blocks.filter(block => block.type === 'sectionBreak')
-  const bySource = new Map<string, DocumentBlock | undefined>(), byId = new Map<string, DocumentBlock | undefined>()
-  for (const marker of markers) {
-    const sourceId = text(record(marker.metadata.source).id) || marker.id
-    bySource.set(sourceId, bySource.has(sourceId) ? undefined : marker)
-    byId.set(marker.id, byId.has(marker.id) ? undefined : marker)
-  }
-  const owners = legacy?.metadata?.officeSectionLayoutOwners
-  const saved = record(owners), ids = array(saved.ids)
-  const declared = layout.slice(1).map(value => {
-    const node = record(value).startNodeIndex
-    return documentId && typeof node === 'number' && Number.isSafeInteger(node) && node > 0
-      ? `${documentId}-section-break-${node}` : undefined
-  })
-  const nativePrefix = `${documentId}-section-break-`
-  const native = !!documentId && [...bySource.keys()].some(id => id.startsWith(nativePrefix)
-    && /^\d+$/.test(id.slice(nativePrefix.length)))
-  const original = legacy && owners === undefined ? array(data.blocks).map(record).filter(block => {
-    const story = text(record(array(block.sourceRefs)[0]).story, 'body')
-    return story === 'body' && !!(record(record(block.details).sectionBreak).type ?? record(block.sectionBreak).type)
-  }) : []
-  const used = new Set<string>(), duplicates = new Set<string>()
-  const resolved = declared.map((id, index) => {
-    let marker: DocumentBlock | undefined
-    if (owners !== undefined) {
-      if (saved.version !== 1 || ids.length !== layout.length || ids[0] !== 'first') return undefined
-      marker = byId.get(text(ids[index + 1]))
-    } else if (native) marker = id ? bySource.get(id) : undefined
-    else if (legacy) {
-      if (original.length === declared.length) marker = bySource.get(text(original[index]?.id))
-    } else if (markers.length === declared.length) marker = markers[index]
-    if (!marker || marker.id === 'first') return undefined
-    if (used.has(marker.id)) duplicates.add(marker.id)
-    used.add(marker.id)
-    return marker
-  })
-  return resolved.map(marker => marker && !duplicates.has(marker.id) ? marker : undefined)
-}
-
-function normalizeSectionHeaderFooters(data: Record<string, unknown>, sectionBreaks: readonly (DocumentBlock | undefined)[], model: DocumentModel, lists: ReturnType<typeof documentNumberingIndex>, claimed: Set<string>): Record<string, DocumentSectionHeaderFooter> {
+function normalizeSectionHeaderFooters(data: Record<string, unknown>, sectionBreaks: readonly (DocumentBlock | undefined)[], model: DocumentModel, lists: ReturnType<typeof documentNumberingIndex>, claimed: Set<string>, rebound?: readonly (string | undefined)[]): Record<string, DocumentSectionHeaderFooter> {
   const layout = array(data.sectionLayout)
   if (!layout.length) return {}
   const parsedBlocks = array(data.blocks).map(record)
@@ -353,7 +323,7 @@ function normalizeSectionHeaderFooters(data: Record<string, unknown>, sectionBre
       || text(block.id).endsWith(`/${partName}/story`)))
   for (const [index, rawSection] of layout.entries()) {
     const section = record(rawSection)
-    const sectionId = index === 0 ? 'first' : sectionBreaks[index - 1]?.id
+    const sectionId = rebound ? rebound[index] : index === 0 ? 'first' : sectionBreaks[index - 1]?.id
     if (!sectionId) continue
     const headerFields: Record<string, 'header' | 'firstPageHeader' | 'evenPageHeader'> = {
       default: 'header', first: 'firstPageHeader', even: 'evenPageHeader',
@@ -403,7 +373,7 @@ function normalizeSectionHeaderFooters(data: Record<string, unknown>, sectionBre
         || typeof reference.partName !== 'string' || !reference.partName || source.partName !== reference.partName || source.story !== story) {
         throw new TypeError('休眠故事区的当前节、部件或类型无效。')
       }
-      const sectionId = sectionBreaks[Number(index) - 1]?.id
+      const sectionId = rebound ? rebound[Number(index)] : sectionBreaks[Number(index) - 1]?.id
       const section = sectionId ? result[sectionId] : undefined
       if (!sectionId || !section || section.storyLinkToPrevious?.[story as DocumentPageField['story']] !== true
         || hosts.has(sectionId + ':' + String(story))) throw new RangeError('休眠故事区不对应唯一的实际关联内容区。')
@@ -445,6 +415,19 @@ export function upgradeDocumentLegacyStoryBlocks(model: DocumentModel): Document
   for (const section of Object.values(model.sectionHeaderFooters ?? {})) for (const content of Object.values(section.storyContent ?? {})) {
     for (const id of parsedDocumentBlockOwnership(content?.blocks ?? [])) claimed.add(id)
   }
+  const owners = record(model.metadata?.officeSectionLayoutOwners)
+  const ownerIds = array(owners.ids)
+  // A public splice can promote any descriptor to first. Resolve old story
+  // resources by the rebound owner, including the original first descriptor.
+  const live = new Set(['first', ...model.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
+  const unique = new Set<unknown>(), repeated = new Set<unknown>()
+  for (const id of ownerIds) { if (unique.has(id)) repeated.add(id); unique.add(id) }
+  const rebound = model.metadata?.officeSectionLayoutOwners === undefined ? undefined
+    : source.sectionLayout.map((_, index) => {
+      const id = ownerIds[index]
+      return owners.version === 1 && ownerIds.length === array(source.sectionLayout).length
+        && typeof id === 'string' && live.has(id) && !repeated.has(id) ? id : undefined
+    })
   const markers = parsedSectionMarkers(source, model.blocks, model)
   // Removed or ambiguous sections have no local target. Their original
   // dormant parts stay in the retained snapshot. Fresh imports still require
@@ -453,9 +436,9 @@ export function upgradeDocumentLegacyStoryBlocks(model: DocumentModel): Document
   const recoverySource = Array.isArray(retained) ? { ...source, dormantStoryOwners: retained.filter(raw => {
     const index = record(raw).sectionIndex
     return typeof index !== 'number' || !Number.isSafeInteger(index) || index <= 0 || index > markers.length
-      || markers[index - 1] !== undefined
+      || (rebound ? rebound[index] : markers[index - 1]) !== undefined
   }) } : source
-  const restored = normalizeSectionHeaderFooters(recoverySource, markers, model, documentNumberingIndex(source.numberingDefinitions), claimed)
+  const restored = normalizeSectionHeaderFooters(recoverySource, markers, model, documentNumberingIndex(source.numberingDefinitions), claimed, rebound)
   let result: DocumentModel | undefined
   for (const { sectionId, story, content } of eligible) {
     const replacement = restored[sectionId]?.storyContent?.[story]
@@ -516,7 +499,7 @@ function readStory(section: DocumentSectionHeaderFooter, story: DocumentPageFiel
         const style = normalizeParagraphStyle({ ...record(paragraph.style), ...(typeof paragraph.wordWrap === 'boolean' ? { wordWrap: paragraph.wordWrap } : {}) })
         return { startOffset: paragraph.startOffset, endOffset: paragraph.endOffset,
           style,
-          metadata: { source: paragraph, ...(paragraph.sourceFormat !== undefined ? { officeStoryParagraphStyleBaseline: { ...style } } : {}) } }
+          metadata: { source: paragraph, ...paragraphTabMetadata(paragraph.officeParagraphTabs), ...(paragraph.sourceFormat !== undefined ? { officeStoryParagraphStyleBaseline: { ...style } } : {}) } }
       }),
     }
     if (content.locks !== undefined) {
@@ -805,13 +788,9 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
       ? '使用当前原生节、纸张和逐栏几何；未映射属性保留来源，尚待完整验收。'
       : 'StructuredDocument 尚未提供可核实的原生节几何；使用默认页面并保留原数据。',
   }
-  // Only project a typed kind. Word's signed spacing stays in the native
-  // source until its conversion to a character width is known.
   array(data.sectionLayout).forEach((value, index) => {
-    const geometry = record(record(value).geometry), gridType = geometry.gridType
-    if (geometry.version !== 1 || gridType === undefined) return
-    if (gridType !== 0 && gridType !== 1 && gridType !== 2 && gridType !== 3) throw new TypeError('原生文档节网格类型无效。')
-    const descriptor = { gridType, officeStudio: { nativeGridType: gridType } }
+    const descriptor = normalizeParsedDocumentGrid(record(value).geometry)
+    if (!descriptor) return
     if (index === 0) result.metadata!.univerBodyFirstSectionSource = descriptor
     else {
       const marker = breaks[index - 1]

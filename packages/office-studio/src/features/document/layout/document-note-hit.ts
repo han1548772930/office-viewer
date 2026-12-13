@@ -5,7 +5,7 @@ import { hitTestDocumentTableTouch } from './document-table-touch-hit'
 import { hitTestDocumentTable } from './document-table-interaction'
 import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
-import { documentNoteBlockLabels, documentNoteLabelClip } from './document-note-image-label'
+import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from './document-note-image-label'
 import { documentPageAtPoint } from './document-viewport'
 import type { DocumentLayout, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
 
@@ -32,7 +32,9 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
   for (const content of layout.auxiliaryContent ?? []) {
     if (content.page !== page.index || content.host.kind !== 'note') continue
     for (const item of [...content.images, ...content.dividers, ...(content.sourceBreaks ?? [])]) {
-      if (!item.noteBodyLabel || 'src' in item && visibleImage && !visibleImage(item.blockId)) continue
+      if (!item.noteBodyLabel) continue
+      const imageId = documentNoteLabelImageId(item)
+      if (imageId && visibleImage && !visibleImage(imageId)) continue
       const clip = documentNoteLabelClip(item, item.clip ? intersectTableRect(item.clip, page) : page)
       for (const { glyph } of documentNoteBlockLabels(item)) {
         if (!glyph.note || glyph.note.noteId !== content.host.noteId || glyph.note.noteKind !== content.host.noteKind) continue

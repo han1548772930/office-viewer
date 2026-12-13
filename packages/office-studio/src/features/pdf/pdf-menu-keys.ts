@@ -44,6 +44,7 @@ export const PDF_THUMBNAIL_CONTEXT = 'pdfs.contextMenu.page-thumbnail'
 
 const pdfCanvasMenuIds = new Map<string, string>([
   [actions.copy, 'univer.command.copy'], [actions.cut, 'univer.command.cut'], [actions.paste, 'univer.command.paste'],
+  [actions.insertDefaultTextBox, 'pdf.command.insert.text-box'], ['arrange', 'pdf.menu.canvas.arrange'],
   [actions.editTextBox, 'pdf.menu.canvas.edit-text'], [actions.replaceImage, 'pdf.command.replace-image-selection'],
   [actions.flipImageHorizontal, 'pdf.menu.canvas.flip-horizontal'], [actions.flipImageVertical, 'pdf.menu.canvas.flip-vertical'],
   [actions.objectForward, 'pdf.menu.canvas.bring-forward'], [actions.objectBackward, 'pdf.menu.canvas.send-backward'],

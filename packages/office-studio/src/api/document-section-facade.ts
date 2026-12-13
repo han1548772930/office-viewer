@@ -3,7 +3,7 @@ import type { OfficeStudio } from './office-studio'
 import { cloneModel } from '../domain/serialization'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 import { documentToPublicSnapshot } from './document-output'
-import { documentBodyTopLevelSections, documentSectionSetupToBody } from './document-body-section'
+import { assertDocumentSectionGridType, documentBodyTopLevelSections, documentSectionSetupToBody, type DocumentSectionGridType } from './document-body-section'
 import { FDocumentObjectPermission } from './document-permission'
 import { getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { documentLocalSectionId } from '../features/document/model/document-public-section-id'
@@ -83,6 +83,12 @@ export class FDocumentSection {
       || columns.reduce((total, column) => total + column.width + column.paddingEnd, 0) > this.getEffectivePageSetup().contentSize.width) throw new RangeError('节栏宽或分隔线无效或超出可用宽度。')
     return this.update({ columnProperties: cloneModel(columns), columnSeparatorType: separator })
   }
+  getGridType(): DocumentSectionGridType | undefined { return this.getConfig().gridType as DocumentSectionGridType | undefined }
+  setGridType(gridType: DocumentSectionGridType): boolean { assertDocumentSectionGridType(gridType); return this.update({ gridType }) }
+  getCharSpace(): number | undefined { return this.getConfig().charSpace as number | undefined }
+  setCharSpace(charSpace: number): boolean { return this.update({ charSpace }) }
+  getLinePitch(): number | undefined { return this.getConfig().linePitch as number | undefined }
+  setLinePitch(linePitch: number): boolean { return this.update({ linePitch }) }
   setSectionType(sectionType: number): boolean {
     if (![0, 1, 2, 3, 4, 5].includes(sectionType)) throw new RangeError('节起始类型无效。')
     return this.update({ sectionType })
@@ -116,7 +122,7 @@ export class FDocumentSection {
     return this.update(options)
   }
   remove(): boolean { this.resolve(); return this.execute({ unitId: this.document.id, action: 'remove', sectionId: this.sectionId }) }
-  private update(patch: UniverBodyRecord): boolean { this.resolve(); return this.execute({ unitId: this.document.id, action: 'update', sectionId: this.sectionId, patch }) }
+  update(patch: UniverBodyRecord): boolean { this.resolve(); return this.execute({ unitId: this.document.id, action: 'update', sectionId: this.sectionId, patch }) }
   private execute(input: DocumentSectionApiRequest): boolean { return this.api.executeCommandSync(DOCUMENT_SECTION_API_COMMAND, input) }
   private getHeaderFooterId(kind: 'header' | 'footer', variant: SectionHeaderFooterVariant): string | null {
     const value = this.resolve().config[documentSectionStoryReference(kind, variant)]

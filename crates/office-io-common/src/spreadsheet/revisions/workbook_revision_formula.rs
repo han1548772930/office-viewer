@@ -521,7 +521,7 @@ fn scoped_for_owner(
 // parts of a formula. Ordinary transport still validates every qualified
 // operand against the caption timeline, cuts, and axis changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FrameKind { Let, Lambda, Group, Array }
+enum FrameKind { Let, Lambda, Group, Array, Aggregate }
 
 struct Frame {
     kind: FrameKind,
@@ -543,6 +543,7 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
     let operator = |ch: char| ch.is_whitespace() || "=+-*/^%&<>(),;{}".contains(ch);
     let mut endpoints = formula_references::references(formula).into_iter().peekable();
     let mut frames: Vec<Frame> = Vec::new();
+    let mut reductions_open = 0usize;
     let mut visible = BTreeMap::<String, usize>::new();
     let mut remaining = formula;
     while let Some(ch) = remaining.chars().next() {
@@ -592,11 +593,18 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
                 let kind = match name.strip_prefix("_XLFN.").unwrap_or(&name) {
                     "LET" => FrameKind::Let,
                     "LAMBDA" => FrameKind::Lambda,
-                    "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "ABS" | "ROUND" | "LEN" | "IF"
-                    | "IFERROR" | "IFNA" | "AND" | "OR" | "NOT" | "ISERROR" | "ISNA" | "ISNUMBER" | "ISTEXT"
-                    | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "SUMPRODUCT"
-                    | "ROWS" | "COLUMNS" | "MAP" | "BYROW" | "BYCOL" | "REDUCE" | "SCAN" | "MAKEARRAY" => FrameKind::Group,
                     _ if visible.contains_key(&name) => FrameKind::Group,
+                    "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "SUMPRODUCT" | "ROWS" | "COLUMNS" => {
+                        reductions_open += 1;
+                        FrameKind::Aggregate
+                    }
+                    "ABS" | "ROUND" | "LEN" | "IF" | "IFERROR" | "IFNA" | "AND" | "OR" | "NOT"
+                    | "ISERROR" | "ISNA" | "ISNUMBER" | "ISTEXT" | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS"
+                    | "AVERAGEIF" | "AVERAGEIFS" | "MAP" | "BYROW" | "BYCOL" | "REDUCE" | "SCAN" | "MAKEARRAY" => FrameKind::Group,
+                    "FILTER" | "SORT" | "SORTBY" | "UNIQUE" | "SEQUENCE" | "TAKE" | "DROP" | "CHOOSECOLS"
+                    | "CHOOSEROWS" | "HSTACK" | "VSTACK" | "TOCOL" | "TOROW" | "TRANSPOSE" | "WRAPROWS"
+                    | "WRAPCOLS" | "EXPAND" | "XLOOKUP" | "XMATCH" | "_XLWS.FILTER" | "_XLWS.SORT"
+                        if reductions_open > 0 => FrameKind::Group,
                     _ => return false,
                 };
                 frames.push(Frame::new(kind, formula.len() - body.len()));
@@ -622,6 +630,7 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
                 '(' | '{' => frames.push(Frame::new(if ch == '{' { FrameKind::Array } else { FrameKind::Group }, cursor + 1)),
                 ')' | '}' => {
                     let Some(frame) = frames.pop() else { return false };
+                    if frame.kind == FrameKind::Aggregate { reductions_open -= 1; }
                     if (frame.kind == FrameKind::Array) != (ch == '}') { return false; }
                     if frame.kind == FrameKind::Let && (frame.argument < 2 || frame.argument % 2 != 0) { return false; }
                     if matches!(frame.kind, FrameKind::Let | FrameKind::Lambda)
@@ -704,6 +713,24 @@ pub(super) fn write(cell: &mut Element, snapshot: Option<&RevisionCell>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::axis::{RevisionAxisAction, RevisionAxisChange};
+
+    #[test]
+    fn array_inputs_in_cross_sheet_snapshot_require_a_scalar_reduction_and_closed_operands() {
+        for (formula, allowed) in [
+            ("=SUM(_xlfn._xlws.FILTER('O''Neil'!B1:B4,'O''Neil'!B1:B4>0))", true),
+            ("=SUM(UNIQUE({1;1;2}))", true),
+            ("=ROWS(_xlfn._xlws.SORT(VSTACK({1;2},SEQUENCE(2))))", true),
+            ("=SUM(TAKE(SORTBY({1;2},{2;1}),1))", true),
+            ("=SUM(UNIQUE(B1:B4))", false),
+            ("=SUM(UNIQUE(FreeName))", false),
+            ("=SUM(FILTER(OFFSET(A1,1,0),TRUE))", false),
+            ("=SUM(1)+SEQUENCE(2)", false),
+            ("=LET(SUM,LAMBDA(x,x),SUM(SEQUENCE(2)))", false),
+            ("=SUM(_xlfn._xlws.UNKNOWN({1;2}))", false),
+        ] {
+            assert_eq!(super::independent_expression(formula, false), allowed, "{formula}");
+        }
+    }
 
     #[test]
     fn quoted_sheet_captions_cannot_hide_dynamic_calls() {

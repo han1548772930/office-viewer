@@ -1,10 +1,11 @@
 import type { OfficeStudio } from '../../api/office-studio'
 import { cloneCommandPayload } from '../../platform/commands/command-payload'
-import { OFFICE_OLE_DRAWING, OfficeOleError, normalizeOfficeOleOnlineUnit, officeOleNameParts, officeOleRename,
+import { OFFICE_OLE_DRAWING, OfficeOleError, normalizeOfficeOleOnlineUnit, oleRecord, officeOleNameParts, officeOleRename,
   type OfficeOleFile, type OfficeOleOnlineUnit } from '../../domain/office-ole-attachment'
 import { officeOleCarrier, type OfficeOleCarrier, type OfficeOleTarget } from './office-ole-carriers'
 import { readOfficeOleResource, writeOfficeOleResource, type OfficeOleHostModel } from './office-ole-resource'
-import { officeOleUsesFile, officeOleEditablePart, replaceOfficeOleEditablePart, replaceOfficeOlePresentation,
+import { documentImageAtom, setDocumentImageAtom } from '../document/images/document-image-atom'
+import { officeOleDisplayMatches, officeOleUsesFile, officeOleEditablePart, replaceOfficeOleEditablePart, replaceOfficeOlePresentation,
   type OfficeOleEditablePart } from './office-ole-native'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForImage } from '../document/permissions/document-permissions'
 import { assertDocumentImageEditable } from '../document/commands/document-image-commands'
@@ -63,7 +64,8 @@ function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, up
   return model.kind === 'workbook' ? studio.commitWorkbook(target.unitId, label, change, false) : studio.commitDocument(target.unitId, label, change)
 }
 export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
-  part: OfficeOleEditablePart, replacement: OfficeOleFile, previews: OfficeOleFile | readonly OfficeOleFile[] = []): boolean {
+  part: OfficeOleEditablePart, replacement: OfficeOleFile, previews: OfficeOleFile | readonly OfficeOleFile[] = [],
+  projection?: OfficeOleFile): boolean {
   return commit(studio, target, part.kind === 'workbook' ? '保存嵌入工作簿' : '保存嵌入文档', (model, carrier) => {
     const resource = readOfficeOleResource(model), original = resource.files[attachmentId]
     const current = original && officeOleEditablePart(carrier, original)
@@ -76,16 +78,32 @@ export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleT
     const obsolete = new Set<string>()
     for (const preview of Array.isArray(previews) ? previews : [previews]) {
       const replaced = replaceOfficeOlePresentation(carrier, preview)
-      // Only refresh the generated worksheet projection while it still shows
-      // the replaced native media. An authored picture fill belongs to the user.
-      const fill = carrier.kind === 'sheet' ? carrier.shape.shapeData?.fill : undefined
-      const picture = fill?.kind === 'picture' ? fill.picture : undefined
-      if (picture?.resource.id.startsWith('ole-preview-') && preview.dataBase64 && picture.resource.mimeType === preview.mimeType
-        && replaced.some(id => {
-          const original = resource.files[id]
-          return original?.dataBase64 && picture.resource.source === `data:${original.mimeType};base64,${original.dataBase64}`
-        })) {
-        picture.resource = hydrateOfficeImageResource({ ...picture.resource, source: `data:${preview.mimeType};base64,${preview.dataBase64}` })
+      const metafile = /^image\/(?:x-)?[ew]mf$/u.test(preview.mimeType)
+      const display = metafile ? projection : preview
+      if (display?.dataBase64 && replaced.length) {
+        const src = `data:${display.mimeType};base64,${display.dataBase64}`
+        const refresh = (current: string) => {
+          if (!officeOleDisplayMatches(carrier, current, replaced, resource.files)) return false
+          if (carrier.nativeSource) {
+            if (metafile) carrier.nativeSource.previewProjection = { original: preview.sha256, display: display.sha256 }
+            else delete carrier.nativeSource.previewProjection
+          }
+          return true
+        }
+        if (carrier.kind === 'sheet') {
+          const fill = carrier.shape.shapeData?.fill
+          const picture = fill?.kind === 'picture' ? fill.picture : undefined
+          const native = oleRecord(carrier.metadata.nativePresentationImage)
+          const bound = oleRecord(native?.resource)
+          if (picture && (picture.resource.id.startsWith('ole-preview-')
+            || bound && bound.id === picture.resource.id && bound.source === picture.resource.source) && refresh(picture.resource.source)) {
+            picture.resource = hydrateOfficeImageResource({ ...picture.resource, source: src })
+            if (native && bound && bound.id === picture.resource.id) native.resource = { ...picture.resource }
+          }
+        } else {
+          const atom = documentImageAtom(carrier.run)
+          if (atom && refresh(atom.image.src)) setDocumentImageAtom(carrier.run, atom.imageId, { ...atom.image, src })
+        }
       }
       if (replaced.length) resource.files[preview.sha256] = preview
       for (const id of replaced) obsolete.add(id)

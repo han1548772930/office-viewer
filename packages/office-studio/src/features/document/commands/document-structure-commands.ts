@@ -5,7 +5,7 @@ import { clampPoint, selectionCollapsed, collapsedSelection, createParagraph, do
 import { defaultDocumentCalloutColors, defaultDocumentCalloutConfig, defaultDocumentCodeConfig, documentBlockChildContainers, isDocumentStructuredBlock,
   isDocumentTextBlock, validateDocumentCalloutConfig, validateDocumentCodeConfig, validateDocumentColumnGroup,
   visitDocumentBlocks, DOCUMENT_COLUMN_GROUP_MIN_COLUMNS, DOCUMENT_COLUMN_GROUP_MAX_COLUMNS, type DocumentDecoratedBlockType } from '../model/document-structural-blocks'
-import { documentColumnCountValid, normalizedDocumentColumnGap, normalizedDocumentColumnRatio } from '../model/document-column-normalization'
+import { documentColumnCountValid, missingDocumentColumnId, normalizedDocumentColumnGap, normalizedDocumentColumnRatio, reserveDocumentColumnId } from '../model/document-column-normalization'
 import { documentBlockMoveAllowed, documentBlockMoveEntries, documentMovedBlockSelection, type DocumentMoveBlockCommand } from '../model/document-block-move'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { validateDocumentStoryBlocks } from '../model/document-story-blocks'
@@ -241,11 +241,11 @@ function remapControlsForUnwrap(model: DocumentModel, wrapper: DocumentBlock, ch
   }
 }
 /** Preserve paragraph identity and control ownership while peeling inner wrappers first. */
-function normalizeColumnTree(model: DocumentModel, blocks: DocumentBlock[], inside: boolean, affected: Set<string>): void {
+function normalizeColumnTree(model: DocumentModel, blocks: DocumentBlock[], inside: boolean, affected: Set<string>, identities: Set<string>): void {
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index]!
     const isGroup = block.type === 'columns'
-    for (const children of documentBlockChildContainers(block)) normalizeColumnTree(model, children, inside || isGroup, affected)
+    for (const children of documentBlockChildContainers(block)) normalizeColumnTree(model, children, inside || isGroup, affected, identities)
     if (!isGroup) continue
     const group = block.columns
     if (!group || !Array.isArray(group.columns) || block.runs.length || block.children !== undefined)
@@ -260,9 +260,15 @@ function normalizeColumnTree(model: DocumentModel, blocks: DocumentBlock[], insi
       index += children.length - 1
       continue
     }
+    if (group.layout == null) { group.layout = 'fixed'; affected.add(block.id) }
+    if (group.responsive == null) { group.responsive = 'stack'; affected.add(block.id) }
     const gap = normalizedDocumentColumnGap(group.gap)
     if (gap !== group.gap) { group.gap = gap; affected.add(block.id) }
-    for (const column of group.columns) {
+    for (const [position, column] of group.columns.entries()) {
+      if (column.id == null) {
+        column.id = missingDocumentColumnId(identities, block.id, position)
+        affected.add(block.id)
+      }
       const ratio = normalizedDocumentColumnRatio(column.widthRatio)
       if (ratio !== column.widthRatio) { column.widthRatio = ratio; affected.add(block.id) }
     }
@@ -443,7 +449,12 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
     }
     nextSelection = documentMovedBlockSelection(candidate, source.block)
   } else if (command.id === 'doc.command.normalize-column-groups') {
-    normalizeColumnTree(candidate, candidate.blocks, false, affectedIds)
+    const identities = new Set<string>()
+    visitDocumentBlocks(candidate.blocks, block => identities.add(block.id))
+    visitDocumentBlocks(candidate.blocks, block => {
+      for (const column of block.columns?.columns ?? []) if (column.id != null) reserveDocumentColumnId(identities, column.id)
+    })
+    normalizeColumnTree(candidate, candidate.blocks, false, affectedIds, identities)
     if (!affectedIds.size) return currentSelection
   } else if (command.id === 'doc.command.wrap-structured-block' || command.id === 'doc.command.wrap-column-group') {
     const range = blocksForSelection(candidate, currentSelection, command.blockIds)

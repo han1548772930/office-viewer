@@ -168,3 +168,32 @@ fn positioned_tab_inheritance_clear_and_unsupported_leader() {
     run["metadata"]["univerTextStyle"]["positionedTab"]["leader"] = json!(4);
     assert_eq!(super::run_tab(&run).unwrap(), r#"<w:ptab w:alignment="left" w:relativeTo="indent" w:leader="underscore"/>"#);
 }
+
+#[test]
+fn local_settings_respect_bindings_revision_owners_and_explicit_zero() {
+    let mut block = json!({"metadata":{
+        "univerBodyParagraphSource":{"version":1,"paragraph":{"paragraphStyle":{"fixedTabStops":0}}},
+        "univerParagraphPaginationResolution":{"version":1,"inherited":{"defaultTabStop":0,"fixedTabStops":1}}
+    }});
+    let source = format!(r#"<w:pPr xmlns:w="{}" xmlns:ovpt="urn:foreign" xmlns:mc="urn:other" xmlns:m="{}" m:Ignorable="ovpt" xmlns:x="{}" x:defaultTabStop="25"><w:pPrChange><w:pPr x:defaultTabStop="15"/></w:pPrChange></w:pPr>"#,
+        source_xml::WORD_NAMESPACE, super::MC_NS, super::TAB_NS);
+    let mut warnings = Vec::new();
+    let saved = properties(source, &block, &mut warnings).unwrap();
+    assert!(saved.contains(r#"m:Ignorable="ovpt ovpt_""#));
+    assert!(saved.contains(r#"ovpt_:fixedTabStops="0""#));
+    assert!(saved.contains(r#"ovpt_:defaultTabStop="0""#));
+    assert!(!saved.contains(r#"x:defaultTabStop="25""#));
+    let saved = properties(saved, &block, &mut warnings).unwrap();
+    assert_eq!(saved.matches("ovpt_:fixedTabStops=").count(), 1);
+    assert_eq!(warnings.len(), 1);
+    let cleared = properties(saved, &json!({}), &mut warnings).unwrap();
+    assert_eq!(cleared.matches("defaultTabStop=").count(), 1);
+    assert!(cleared.contains(r#"x:defaultTabStop="15""#));
+    assert!(!cleared.contains("fixedTabStops="));
+    block["metadata"]["univerParagraphPaginationResolution"]["inherited"]["defaultTabStop"] = json!(-1);
+    assert!(properties(String::new(), &block, &mut warnings).is_err());
+    block["metadata"]["documentParagraphStyleIdentity"] = json!("named:Normal");
+    let detached = properties(String::new(), &block, &mut warnings).unwrap();
+    assert!(!detached.contains("defaultTabStop="));
+    assert!(detached.contains("fixedTabStops="));
+}

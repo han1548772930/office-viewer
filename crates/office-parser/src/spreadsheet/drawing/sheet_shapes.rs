@@ -146,11 +146,25 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
     let(saved,watermark)=sources(&mut archive,&parts)?;let image_source=crate::sheet_images::source(&mut archive,&parts.custom_xml)?;let types=content_types(&mut archive)?;let theme=crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
     let theme_fingerprint=theme.as_deref().map(xml::parse).transpose()?.map(|node|node.fingerprint());
     let mut warnings=Vec::new();let mut total=0usize;let mut count=0usize;
+    let mut control_budget = contract::MAX_BYTES;
+    let book_extensions = xml::extract(
+        BufReader::new(archive.by_name(&parts.workbook_path).map_err(|error| error.to_string())?),
+        XmlSelectionLimits::default(), |path, node| Ok(path.first().is_some_and(|root| root.is_main("workbook"))
+            && crate::native_slicer_source::is_control_extension(path, node)),
+    )?;
+    crate::native_slicer_source::retain_extensions(&mut workbook.native_slicers, &parts.workbook_path,
+        None, &book_extensions.fragments, &mut control_budget)?;
     for part in parts.sheets.into_iter().chain(parts.chart_sheets){
         let Some(sheet_index)=workbook.sheets.iter().position(|s|s.name==part.name)else{continue;};
         if workbook.formula_calendar_source.as_ref().is_some_and(|s|s.helpers.iter().any(|h|h.office_sheet_id==part.office_sheet_id)){continue;}
         let file=archive.by_name(&part.path).map_err(|e|contract::invalid(&e.to_string()))?;if file.size()>512*1024*1024{return Err(contract::limit("worksheet drawing scan exceeds 512 MiB"));}
-        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&(path[0].is_main("worksheet")||path[0].is_main("chartsheet"))&&(node.is_main("drawing")||node.is_main("legacyDrawing"))))?;
+        let selected = xml::extract(BufReader::new(file), XmlSelectionLimits::default(), |path, node| {
+            Ok(path.first().is_some_and(|root| root.is_main("worksheet") || root.is_main("chartsheet"))
+                && ((path.len() == 2 && (node.is_main("drawing") || node.is_main("legacyDrawing")))
+                    || crate::native_slicer_source::is_control_extension(path, node)))
+        })?;
+        crate::native_slicer_source::retain_extensions(&mut workbook.native_slicers, &part.path,
+            Some(&part), &selected.fragments, &mut control_budget)?;
         let mut drawing_owners=selected.fragments.iter().filter(|node| node.is_main("drawing"));
         let owner=drawing_owners.next();
         if drawing_owners.next().is_some(){return Err(contract::invalid("worksheet has multiple drawing owners"));}
@@ -189,6 +203,9 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}
         let path=xlsx_parts::resolve_target(&part.path,&relation.target).ok_or_else(||contract::invalid("drawing escapes the OPC package"))?;
         let mut drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
+        crate::native_slicer_source::retain_control_sources(
+            &mut archive, &mut workbook.native_slicers, &part, &path, &drawing, &types, &mut control_budget,
+        )?;
         let control_order = workbook.native_slicers.as_ref().and_then(|_| {
             crate::native_slicer_source::ControlOrder::read(&drawing, part.office_sheet_id)
         });

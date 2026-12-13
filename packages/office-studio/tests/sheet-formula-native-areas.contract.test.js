@@ -823,6 +823,13 @@ test('eager scalar and array lexical slots carry the actual external catalogs ac
     ['=LET(fn,LAMBDA(saved,RUNTEST(LAMBDA(x,x+saved))),fn([1]Rate))', 8],
     ['=LET(saved,[1]Rate,derived,saved+1,LET(saved,0,RUNTEST(LAMBDA(x,x+derived))))', 9],
     ['=RUNTEST(LAMBDA(x,x+INDIRECT("[1]Data!R2C3",FALSE)))', 15],
+    ['=RUNTEST(LAMBDA(x,x+INDIRECT("[1]Data!C"&(x-3))))', 15],
+    ['=LET(prefix,"[1]Data!",RUNTEST(LAMBDA(x,x+INDIRECT(prefix&"C"&(x-3)))))', 15],
+    ['=LET(prefix,"[1]Data!",RUNTEST(LAMBDA(x,x+INDIRECT(prefix&"C2")+LET(prefix,"ignored",0))))', 15],
+    ['=RUNTEST(LAMBDA(x,LET(prefix,"[1]Data!",x+INDIRECT(prefix&"C2"))))', 15],
+    ['=LET(prefix,"[1]",RUNTEST(LAMBDA(x,LET(prefix,prefix&"Data!",addr,prefix&"C",x+INDIRECT(addr&(x-3))))))', 15],
+    ['=LET(prefix,"[1]Data!",RUNTEST(LAMBDA(x,LAMBDA(prefix,prefix)(x)+INDIRECT(prefix&"C2"))))', 15],
+    ['=LET(address,"[1]Data!C2",RUNTEST(LAMBDA(x,x+INDIRECT(address))))', 15],
     ['=RUNTEST(LAMBDA(x,x+INDIRECT(("["&"1]")&"Data!R2C3",FALSE)))', 15],
   ]) {
     const { book, packet, run } = await externalWorkerClosure(formula)
@@ -843,5 +850,19 @@ test('equal-valued local slots, shadowing and lazy skipped branches do not inher
     assert.equal(packet.arguments[0].externalBindings, undefined, formula)
     delete book.externalLinks
     assert.equal(run(), 8, formula)
+  }
+})
+
+
+test('an unknown local or a nested parameter shadows the captured address only inside its own scope', async () => {
+  for (const formula of [
+    '=LET(addr,"[1]Data!C2",RUNTEST(LAMBDA(x,LET(addr,"A1",IF(FALSE,INDIRECT(addr),x)))))',
+    '=LET(addr,"[1]Data!C2",RUNTEST(LAMBDA(x,LAMBDA(addr,IF(FALSE,INDIRECT(addr),x))("A1"))))',
+    '=RUNTEST(LAMBDA(x,LET(prefix,"[1]Data!"&x,IF(FALSE,INDIRECT(prefix&"C2"),x))))',
+  ]) {
+    const { book, packet, run } = await externalWorkerClosure(formula)
+    assert.equal(packet.arguments[0].externalBindings, undefined, formula)
+    delete book.externalLinks
+    assert.equal(run(), 5, formula)
   }
 })

@@ -1638,21 +1638,37 @@ fn row_default_margins_are_sparse_and_do_not_become_direct_cell_margins() {
 
 #[test]
 fn archived_row_reopens_embedded_picture_at_utf16_offset_in_body_and_header() {
-    archived_picture_roundtrip(false);
+    archived_picture_roundtrip(false, "inline");
 }
 
 #[test]
 fn archived_row_reopens_text_revisions_on_both_sides_of_picture() {
-    archived_picture_roundtrip(true);
+    archived_picture_roundtrip(true, "inline");
 }
 
-fn archived_picture_roundtrip(with_revisions: bool) {
+#[test]
+fn archived_row_reopens_anchored_pictures_beside_text_revisions() {
+    for wrapping in ["wrapSquare", "wrapTopAndBottom", "behindText", "inFrontOfText"] {
+        archived_picture_roundtrip(true, wrapping);
+    }
+}
+
+fn archived_picture_roundtrip(with_revisions: bool, wrapping: &str) {
     let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
     for story in [false, true] {
         let mut document = model();
         document["blocks"][0]["metadata"]["table"]["rows"] = json!([
             {"id":"live-row","cells":[cell("live-cell", "Keep")]}
         ]);
+        if wrapping != "inline" {
+            let image = &mut removed["blocks"][0]["runs"][1]["metadata"]["imageAtom"]["image"];
+            image["wrappingStyle"] = json!(wrapping);
+            image["positionH"] = json!({"relativeFrom":1,"posOffset":-3});
+            image["positionV"] = json!({"relativeFrom":1,"posOffset":8});
+            image["distances"] = json!({"left":2,"top":3,"right":5,"bottom":6});
+            image["layer"] = json!(17);
+            if wrapping == "wrapSquare" { image["wrapSide"] = json!("largest"); }
+        }
         let mut removed = cell("retired-cell", "");
         removed["blocks"][0]["runs"] = json!([
             {"id":"left","text":"A😀"},
@@ -1692,6 +1708,17 @@ fn archived_picture_roundtrip(with_revisions: bool) {
         assert_eq!(run["end"], 4);
         assert_eq!(run["documentImageRef"]["image"]["src"], src);
         assert_eq!(run["documentImageRef"]["imageId"], "picture");
+        let image = &run["documentImageRef"]["image"];
+        assert_eq!(image["wrappingStyle"], wrapping);
+        if wrapping != "inline" {
+            assert!(xml.contains("<wp:anchor "));
+            assert_eq!(image["positionH"]["relativeFrom"], 1);
+            assert_eq!(image["positionH"]["posOffset"].as_f64(), Some(-3.0));
+            assert_eq!(image["positionV"]["posOffset"].as_f64(), Some(8.0));
+            assert_eq!(image["distances"]["right"].as_f64(), Some(5.0));
+            assert_eq!(image["layer"], 17);
+            if wrapping == "wrapSquare" { assert_eq!(image["wrapSide"], "largest"); }
+        }
         assert!(paragraph["details"].get("archivedDrawingTokens").is_none());
         if with_revisions {
             let edits = &paragraph["details"]["tableRowTextRevisions"];
@@ -1750,6 +1777,15 @@ fn archived_row_retains_positioned_tab_beside_a_regular_tab_in_body_and_header()
 
 #[test]
 fn whole_deleted_table_reopens_inline_picture_in_body_and_header() {
+    whole_table_picture_roundtrip("inline");
+}
+
+#[test]
+fn whole_deleted_table_reopens_floating_picture_in_body_and_header() {
+    whole_table_picture_roundtrip("wrapSquare");
+}
+
+fn whole_table_picture_roundtrip(wrapping: &str) {
     let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
     for story in [false, true] {
         let mut document = model();
@@ -1762,6 +1798,15 @@ fn whole_deleted_table_reopens_inline_picture_in_body_and_header() {
                 "width":40,"height":30,"wrappingStyle":"inline"}}}},
             {"id":"right","text":"B"}
         ]);
+        if wrapping != "inline" {
+            let image = &mut removed["blocks"][0]["runs"][1]["metadata"]["imageAtom"]["image"];
+            image["wrappingStyle"] = json!(wrapping);
+            image["positionH"] = json!({"relativeFrom":1,"posOffset":-3});
+            image["positionV"] = json!({"relativeFrom":1,"posOffset":8});
+            image["distances"] = json!({"left":2,"top":3,"right":5,"bottom":6});
+            image["layer"] = json!(17);
+            if wrapping == "wrapSquare" { image["wrapSide"] = json!("largest"); }
+        }
         table["metadata"]["table"]["rows"] = json!([{"id":"retired","cells":[removed]}]);
         let mut change = json!({"id":"removed-table","kind":"deletion","block":table,
             "beforeBlockId":"live-body","rows":[{"rowId":"retired","author":"Editor"}]});
@@ -1792,6 +1837,17 @@ fn whole_deleted_table_reopens_inline_picture_in_body_and_header() {
         assert_eq!(images[0]["end"], 4);
         assert_eq!(images[0]["documentImageRef"]["image"]["src"], src);
         assert_eq!(images[0]["documentImageRef"]["imageId"], "picture");
+        let image = &images[0]["documentImageRef"]["image"];
+        assert_eq!(image["wrappingStyle"], wrapping);
+        if wrapping != "inline" {
+            assert!(xml.contains("<wp:anchor "));
+            assert_eq!(image["positionH"]["relativeFrom"], 1);
+            assert_eq!(image["positionH"]["posOffset"].as_f64(), Some(-3.0));
+            assert_eq!(image["positionV"]["posOffset"].as_f64(), Some(8.0));
+            assert_eq!(image["distances"]["right"].as_f64(), Some(5.0));
+            assert_eq!(image["layer"], 17);
+            if wrapping == "wrapSquare" { assert_eq!(image["wrapSide"], "largest"); }
+        }
         assert!(paragraph["details"].get("archivedDrawingTokens").is_none());
     }
 }

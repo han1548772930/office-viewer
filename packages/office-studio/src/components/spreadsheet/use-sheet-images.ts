@@ -1,6 +1,7 @@
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { createSheetImageCropReader, SheetImageCanvasHostKey, type SheetImagePopupTransform } from './sheet-image-canvas-host.ts'
 import { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput } from '../../api/sheet-image-commands.ts'
-import { sheetImagePanelSelectionChanges } from '../../features/sheet-images/sheet-image-panel-selection.ts'
+import { sheetImagePanelChanges, sheetImagePanelSelectionChanges, type SheetImagePanelSelectionChanges } from '../../features/sheet-images/sheet-image-panel-selection.ts'
 import { sheetImageAnchorTargets } from '../../features/sheet-images/sheet-image-anchor-selection.ts'
 import { SheetImageOpacityKey } from './sheet-image-opacity-key.ts'
 import { bindSheetImageOpacityPreview, type SheetImageOpacityPreview } from '../../features/sheet-images/sheet-image-opacity-preview.ts'
@@ -69,7 +70,9 @@ interface PendingImagePicker extends CapturedImageHost {
   resolve(resources: readonly SheetImageResource[] | null): void
   controller?: AbortController
 }
-export interface SheetImageEditorRequest { arrange?(type: 0 | 1 | 2 | 3): Promise<void>; anchorIds?: readonly string[]; image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
+export interface SheetImageEditorRequest {
+  commitProperty?(changes: SheetImagePanelSelectionChanges): Promise<SheetFloatingImage | undefined>
+  arrange?(type: 0 | 1 | 2 | 3): Promise<void>; anchorIds?: readonly string[]; image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
 interface PendingImageEditor extends CapturedImageHost { request: SheetImageEditorRequest; controller?: AbortController }
 interface PendingImageSave extends CapturedImageHost { request: SheetImageSaveRequest; save: SheetImageSaveAction; resolve(saved: boolean): void; controller?: AbortController }
 
@@ -403,21 +406,38 @@ export function useSheetImages(context: SheetImageUiContext) {
       }
       dialogGeneration++; closeCurrent = undefined
       const request: SheetImageEditorRequest = { anchorIds, image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column }
-      if ('anchor' in image) request.arrange = type => arrangeImages(request, type)
+      if ('anchor' in image) {
+        request.arrange = async type => { await commitImageProperty(request, { arrangeType: type }) }
+        if (axes) request.commitProperty = changes => commitImageProperty(request, changes)
+      }
       editor.value = { ...state, request }
       imageError.value = ''; busy.value = false
     } catch (reason: unknown) { context.notify(reason instanceof Error ? reason.message : '无法打开图片属性。') }
   }
-  async function arrangeImages(request: SheetImageEditorRequest, arrangeType: 0 | 1 | 2 | 3): Promise<void> {
+  async function commitImageProperty(request: SheetImageEditorRequest, changes: SheetImagePanelSelectionChanges | { arrangeType: 0 | 1 | 2 | 3 }): Promise<SheetFloatingImage | undefined> {
     const state = editor.value
     if (!state || busy.value || state.request !== request || !('anchor' in request.image)) return
     const controller = new AbortController(), ids = request.anchorIds ?? [request.image.id], preview = opacity.value
     state.controller = controller; busy.value = true; imageError.value = ''
     try {
       assertCurrent(state)
-      sheetImageAnchorTargets(state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? [], ids)
-      const changed = await runCaptured(state, SHEET_IMAGE_COMMANDS.arrange, { ...state.input, drawingIds: ids, imageIds: ids,
-        imageId: undefined, drawings: undefined, arrangeType, zOrder: undefined, signal: controller.signal })
+      const previous = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+      const targets = sheetImageAnchorTargets(previous, ids)
+      let expected = targets, changed: boolean
+      const params = { ...state.input, imageIds: ids, drawingIds: undefined, imageId: undefined, drawings: undefined, signal: controller.signal }
+      if ('arrangeType' in changes) {
+        changed = await runCaptured(state, SHEET_IMAGE_COMMANDS.arrange, { ...params, drawingIds: ids, arrangeType: changes.arrangeType, zOrder: undefined })
+      } else {
+        if (!request.axes) throw new Error('图片位置更新需要目标工作表的尺寸索引。')
+        const plan = sheetImagePanelChanges(previous, ids, request.axes, changes)
+        if (!plan.changed.length) return cloneModel(targets[0]!)
+        const replacements = new Map(plan.changed.map(image => [image.id, image]))
+        expected = targets.map(image => replacements.get(image.id) ?? image)
+        changed = plan.alignType
+          ? await runCaptured(state, SHEET_IMAGE_ALIGN_OPERATIONS.align, { ...params, alignType: plan.alignType })
+          : await runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...params, images: plan.changed }, plan.placements)
+        if (!changed) throw new Error('图片属性修改未生效。')
+      }
       if (editor.value !== state || controller.signal.aborted || !changed) return
       await nextTick()
       if (editor.value !== state || controller.signal.aborted) return
@@ -428,17 +448,23 @@ export function useSheetImages(context: SheetImageUiContext) {
       }
       const refreshed = capture({ ...state.input, expectedRevision: undefined })
       const images = refreshed.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
-      const previous = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+      const committed = sheetImageAnchorTargets(images, ids)
       if (refreshed.input.expectedHistoryGeneration !== state.input.expectedHistoryGeneration
-        || JSON.stringify(sheetImageAnchorTargets(images, ids)) !== JSON.stringify(sheetImageAnchorTargets(previous, ids))) {
+        || !equivalentModelData(committed, expected)) {
         cancelEditor(); return
       }
-      // Arrangement commits immediately. Preserve the same dialog request and its other draft fields.
+      // Keep the dialog owner stable. Rebase only after the exact ordered
+      // selection and the history generation match this command's receipt.
       Object.assign(state, refreshed)
-      if (preview?.drawingId === request.image.id) opacity.value = { ...preview, current: () => editor.value === state && currentVersion(state) }
+      request.image = cloneModel(committed[0]!)
+      if (preview?.drawingId === request.image.id && 'arrangeType' in changes) {
+        opacity.value = { ...preview, current: () => editor.value === state && currentVersion(state) }
+      }
+      return cloneModel(committed[0]!)
     } catch (reason) {
-      if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法排列图片。'
+      if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法更新图片属性。'
     } finally {
+      if (editor.value === state && !('arrangeType' in changes)) opacity.value = undefined
       if (editor.value === state) { state.controller = undefined; busy.value = false }
     }
   }
@@ -471,7 +497,7 @@ export function useSheetImages(context: SheetImageUiContext) {
         patch: { ...patch, ...(replacement ? { resource: replacement } : {}) } })
       if (editor.value !== state) return
       if (!changed && (replacement || Object.entries(patch ?? {}).some(([key, value]) =>
-        JSON.stringify(Reflect.get(state.request.image, key)) !== JSON.stringify(value)))) throw new Error('图片修改未生效，请重试。')
+        !equivalentModelData(Reflect.get(state.request.image, key), value)))) throw new Error('图片修改未生效，请重试。')
       if (editor.value === state) { editor.value = undefined; closeCurrent ??= publishedImageCurrent(state) }
     } catch (reason: unknown) { if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法修改图片。' }
     finally {

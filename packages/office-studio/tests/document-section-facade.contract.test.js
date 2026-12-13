@@ -132,3 +132,73 @@ test('section permission blocks actual column/layout edits and BeforeCommandExec
   assert.throws(() => section.setPageSetup({ marginLeft: 100 }), /改变/)
   listener.dispose()
 })
+
+
+test('native grid kind follows the original public section when a new first section is inserted', () => {
+  const input = { ...domain.createBlankDocument(), id: 'native-grid', blocks: [paragraph('a', 'Alpha'), paragraph('tail')],
+    metadata: { source: { sectionLayout: [{ sectionPropertiesXml: '<w:sectPr><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>' }] },
+      officeSectionLayoutOwners: { version: 1, ids: ['first'] }, univerBodyFirstSectionSource: { gridType: 1, officeStudio: { nativeGridType: 1 } } } }
+  const { document, studio } = open(input), original = document.getSection(0)
+  const owners = () => document.getModel().metadata.officeSectionLayoutOwners
+  assert.equal(original.setGridType(0), true)
+  assert.equal(original.getGridType(), 0)
+  assert.equal(original.getConfig().officeStudio.nativeGridType, 1)
+  for (const gridType of [-1, 4, 0.5, '1', null]) assert.throws(() => original.update({ gridType }), /网格类型/)
+  assert.equal(studio.editor.history.units[document.id].undo.length, 1)
+  assert.equal(document.undo(), true); assert.equal(original.getGridType(), 1)
+  assert.equal(document.redo(), true)
+  const inserted = document.insertSectionBreak(2, { gridType: 3 })
+  assert.equal(inserted.getGridType(), 3); assert.equal(original.getGridType(), 0)
+  const local = document.getModel().blocks.find(item => item.type === 'sectionBreak').id
+  assert.notEqual(local, 'first'); assert.deepEqual(owners().ids, [local])
+  const reopened = open(document.save()).document
+  assert.equal(reopened.getSection(1).getConfig().officeStudio.nativeGridType, 1)
+  assert.deepEqual(reopened.getModel().metadata.officeSectionLayoutOwners.ids, [local])
+  assert.equal(inserted.remove(), true); assert.deepEqual(owners().ids, ['first'])
+  assert.equal(document.undo(), true); assert.deepEqual(owners().ids, [local])
+})
+
+test('only deliberate deletion records a removed native section index', () => {
+  const marker = { ...paragraph('later'), type: 'sectionBreak', runs: [], sectionBreak: { type: 'nextPage', setup: {} },
+    metadata: { univerBodySectionSource: { gridType: 2 } } }
+  const { document } = open({ ...domain.createBlankDocument(), id: 'retire-grid', blocks: [paragraph('a'), marker, paragraph('tail')],
+    metadata: { source: { sectionLayout: [{}, {}, {}] }, officeSectionLayoutOwners: { version: 1, ids: ['first', null, 'later'] } } })
+  assert.equal(document.getSection(0).remove(), true)
+  assert.equal(document.getSection(0).getGridType(), 2)
+  assert.deepEqual(document.getModel().metadata.officeSectionLayoutOwners, { version: 1, ids: [null, null, 'first'], removed: [0] })
+  assert.equal(document.undo(), true)
+  assert.deepEqual(document.getModel().metadata.officeSectionLayoutOwners, { version: 1, ids: ['first', null, 'later'] })
+})
+
+
+for (const native of [true, false]) test(`pre-index native sources survive a new first section, reader IDs ${native}`, () => {
+  const original = native ? 'doc-section-break-9' : 'reader-id'
+  const marker = { ...paragraph('local'), type: 'sectionBreak', runs: [], sectionBreak: { type: 'nextPage', setup: {} },
+    metadata: { source: { id: original } } }
+  const { document } = open({ ...domain.createBlankDocument(), id: 'legacy-owners', blocks: [paragraph('a', 'Alpha'), marker, paragraph('tail')],
+    metadata: { source: { documentId: 'doc', sectionLayout: [{}, { startNodeIndex: 9 }],
+      blocks: [{ id: original, details: { sectionBreak: { type: 'nextPage' } } }] } } })
+  const first = document.getSection(0), inserted = document.insertSectionBreak(2)
+  const moved = document.getModel().blocks.find(block => block.type === 'sectionBreak').id
+  assert.equal(first.getIndex(), 1)
+  assert.deepEqual(document.getModel().metadata.officeSectionLayoutOwners.ids, [moved, 'local'])
+  assert.equal(inserted.remove(), true)
+  assert.deepEqual(document.getModel().metadata.officeSectionLayoutOwners.ids, ['first', 'local'])
+})
+
+
+test('editing both native dimensions is one public section transaction and survives a snapshot', () => {
+  const { document, studio } = open({ ...domain.createBlankDocument(), id: 'section-grid-dimensions', blocks: [paragraph('a', 'A')] })
+  const section = document.getSection(0)
+  assert.equal(section.update({ gridType: 2, charSpace: -1.5, linePitch: 24 }), true)
+  assert.equal(studio.editor.history.units[document.id].undo.length, 1)
+  assert.equal(document.undo(), true)
+  assert.equal(section.getLinePitch(), undefined)
+  assert.equal(document.redo(), true)
+  const restored = open(document.save()).document.getSection(0)
+  assert.deepEqual([restored.getGridType(), restored.getCharSpace(), restored.getLinePitch()], [2, -1.5, 24])
+  assert.equal(restored.setCharSpace(0), true)
+  assert.equal(restored.setLinePitch(27.2), true)
+  assert.deepEqual([restored.getCharSpace(), restored.getLinePitch()], [0, 27.2])
+  for (const value of [null, '2', 1e12]) assert.throws(() => restored.update({ linePitch: value }))
+})

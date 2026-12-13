@@ -2933,6 +2933,60 @@ mod tests {
     }
 
     #[test]
+    fn lab_profile_and_neutral_samples_survive_native_redaction_and_reopen() {
+        let profile = super::redaction_images::lab_test_profile();
+        for indexed in [false, true] {
+            let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
+            let range = [0, 100, -128, 127, -128, 127].map(Object::Integer).to_vec();
+            let mut stream = Stream::new(dictionary! { "N" => 3, "Range" => range }, profile.clone());
+            stream.compress().unwrap();
+            let id = input.document.add_object(stream);
+            let icc = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+            let space = if indexed {
+                Object::Array(vec![
+                    Object::Name(b"Indexed".to_vec()),
+                    icc.clone(),
+                    Object::Integer(1),
+                    Object::string_literal(vec![19, 22, 65, 71, 22, 90]),
+                ])
+            } else {
+                icc.clone()
+            };
+            let channels = if indexed { 1 } else { 3 };
+            let mut samples = vec![1; 100 * channels];
+            samples[10 * channels..50 * channels].fill(0);
+            let image = input.document.add_object(Stream::new(dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 10,
+                "BitsPerComponent" => 8, "ColorSpace" => space,
+            }, samples.clone()));
+            input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+                dictionary! { "XObject" => dictionary! { "Im0" => image } });
+            let source = serialize(&mut input.document);
+            let output = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+            let saved = Document::load_mem(&output).unwrap();
+            assert!(!saved.objects.contains_key(&image));
+            let retained = saved.get_object(id).unwrap().as_stream().unwrap();
+            assert_eq!(retained.get_plain_content_with_limit(profile.len() + 1).unwrap(), profile);
+            let replaced = saved.get_dictionary(input.first).unwrap()
+                .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap()
+                .get_deref(b"XObject", &saved).unwrap().as_dict().unwrap()
+                .get_deref(b"Im0", &saved).unwrap().as_stream().unwrap();
+            let space = replaced.dict.get(b"ColorSpace").unwrap();
+            if indexed {
+                let palette = space.as_array().unwrap();
+                assert_eq!(palette[1], icc);
+                assert_eq!(palette[3].as_str().unwrap(), &[0, 128, 128, 71, 22, 90]);
+            } else {
+                assert_eq!(space, &icc);
+                for triple in samples[30..150].chunks_exact_mut(3) {
+                    triple.copy_from_slice(&[0, 128, 128]);
+                }
+            }
+            assert_eq!(replaced.get_plain_content_with_limit(301).unwrap(), samples);
+        }
+    }
+
+    #[test]
     fn indexed_image_retires_stream_palette_and_rejects_a_surviving_lookup() {
         let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
         let table = input.document.add_object(Stream::new(Dictionary::new(), vec![24, 63, 157]));

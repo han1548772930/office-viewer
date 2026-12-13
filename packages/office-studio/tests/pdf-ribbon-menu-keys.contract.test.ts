@@ -1,5 +1,5 @@
 import { PDF_CANVAS_CONTEXT, PDF_THUMBNAIL_CONTEXT } from '../src/features/pdf/pdf-menu-keys.ts'
-import { pdfContextExtensions } from '../src/components/pdf/pdf-context-menu.ts'
+import { pdfContextInvocation, pdfContextExtensions, pdfContextGroups, pdfQuickTiles } from '../src/components/pdf/pdf-context-menu.ts'
 import { expect, test } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { pdfUnitsFor } from '../src/api/pdf-facade.ts'
@@ -63,4 +63,44 @@ test('PDF context aliases share generic positions once, isolate thumbnail mounts
   expect([...rail().actions.values()].map(item => item.id)).toEqual(['common'])
   canvas.dispose()
   expect(drawings()).toEqual(['common', 'legacy'])
+})
+
+test('canvas slots keep distinct keys and skip hidden groups, including nested actions', () => {
+  const entries = (id: string, hidden = false) => ({ id, hidden, items: [
+    { id: 'same', title: id, type: 'button' as const, commandId: id },
+  ] })
+  const menu = pdfContextGroups([entries('contextMenu.layout'), entries('contextMenu.quick'), entries('contextMenu.format', true)])
+  expect(menu.quick).toHaveLength(1)
+  expect(menu.layout).toHaveLength(1)
+  expect(menu.format).toHaveLength(0)
+  expect(menu.actions.size).toBe(2)
+  expect([...menu.actions.values()].map(item => item.commandId)).toEqual(['contextMenu.layout', 'contextMenu.quick'])
+})
+
+
+test('quick tiles preserve the command key, ancestor lock and distinct mounts', () => {
+  const group = (commandId: string) => ({ id: 'contextMenu.quick', items: [
+    { id: 'same', commandId, type: 'button' as const, title: 'Quick' },
+  ] })
+  const menu = pdfContextGroups([group('first'), group('second')])
+  const tiles = pdfQuickTiles([{ key: 'copy', label: 'Copy', disabled: true }, ...menu.quick])
+  expect(tiles[0]).toMatchObject({ key: 'copy', disabled: true, class: 'pdf-quick-tile' })
+  expect(tiles.slice(1).map(tile => menu.actions.get(String(tile?.key))?.commandId)).toEqual(['first', 'second'])
+  expect(pdfContextGroups([{ ...group('hidden'), hidden: true }]).available).toBe(false)
+})
+
+test('context selects build parameters on invocation and preserve overrides and split actions', () => {
+  const calls: (string | number)[] = []
+  const menu = pdfContextExtensions([{ id: 'zoom', title: 'Zoom', type: 'select', commandId: 'scale',
+    options: [{ value: 0, label: 'Fit' }, { value: 1, label: 'Actual', commandId: 'reset', params: null },
+      { value: 2, label: 'Blocked', disabled: true }], valueParams(value) { calls.push(value); return { value } } },
+    { id: 'split', title: 'Split', type: 'split', commandId: 'primary', children: [
+      { id: 'sub', title: 'Sub', type: 'button', commandId: 'secondary' },
+    ] }])
+  expect(calls).toEqual([])
+  expect([...menu.actions.values()].map(pdfContextInvocation)).toEqual([
+    { commandId: 'scale', params: { value: 0 } }, { commandId: 'reset', params: null },
+    { commandId: 'secondary', params: undefined }, { commandId: 'primary', params: undefined },
+  ])
+  expect(calls).toEqual([0])
 })

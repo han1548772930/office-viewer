@@ -1,16 +1,22 @@
 import { scanFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
 
 interface Scope {
-  kind: 'LET' | 'LAMBDA' | '(' | '{'
+  kind: 'LET' | 'LAMBDA' | '(' | '{' | 'aggregate'
   start: number
   argument: number
   pending?: string
   names: Set<string>
 }
 
-const calls = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'COUNTA', 'ABS', 'ROUND', 'LEN', 'IFERROR', 'IFNA',
+// Accept a new array producer only inside a known scalar reduction. Standalone
+// spills need an authorized footprint, which a single rcc snapshot lacks.
+const reductions = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'COUNTA', 'SUMPRODUCT', 'ROWS', 'COLUMNS'])
+const arrayInputs = new Set(['FILTER', 'SORT', 'SORTBY', 'UNIQUE', 'SEQUENCE', 'TAKE', 'DROP', 'CHOOSECOLS',
+  'CHOOSEROWS', 'HSTACK', 'VSTACK', 'TOCOL', 'TOROW', 'TRANSPOSE', 'WRAPROWS', 'WRAPCOLS', 'EXPAND', 'XLOOKUP',
+  'XMATCH', '_XLWS.FILTER', '_XLWS.SORT'])
+const calls = new Set(['ABS', 'ROUND', 'LEN', 'IFERROR', 'IFNA',
   'IF', 'AND', 'OR', 'NOT', 'ISERROR', 'ISNA', 'ISNUMBER', 'ISTEXT', 'SUMIF', 'SUMIFS', 'COUNTIF', 'COUNTIFS',
-  'AVERAGEIF', 'AVERAGEIFS', 'SUMPRODUCT', 'ROWS', 'COLUMNS', 'MAP', 'BYROW', 'BYCOL', 'REDUCE', 'SCAN', 'MAKEARRAY'])
+  'AVERAGEIF', 'AVERAGEIFS', 'MAP', 'BYROW', 'BYCOL', 'REDUCE', 'SCAN', 'MAKEARRAY'])
 
 /** Prove that neither side of a historical cut will capture a new worksheet
  * name. This is a lexical guard, not evaluation. Keep it in step with the
@@ -22,7 +28,7 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
   const literal = /"(?:[^"]|"")*"|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|SPILL!|CALC!|GETTING_DATA)(?=$|[\s=+*/^%&<>(),;{}-])/iy
   const word = /[\p{L}_\\][\p{L}\p{N}\u0300-\u036f_.\\]*/uy
   const open = (kind: Scope['kind'], start: number) => scopes.push({ kind, start, argument: 0, names: new Set() })
-  let cursor = 0, index = 0
+  let cursor = 0, index = 0, reductionsOpen = 0
   while (cursor < formula.length) {
     const span = references[index]
     if (span && cursor > span.start) return false
@@ -45,7 +51,8 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
       if (formula[next] === '(') {
         const fn = name.replace(/^_XLFN\./, '')
         if (fn === 'LET' || fn === 'LAMBDA') open(fn, next + 1)
-        else if (calls.has(fn) || visible.has(name)) open('(', next + 1)
+        else if (visible.has(name) || calls.has(fn) || reductionsOpen > 0 && arrayInputs.has(fn)) open('(', next + 1)
+        else if (reductions.has(fn)) { reductionsOpen++; open('aggregate', next + 1) }
         else return false
         cursor = next + 1
         continue
@@ -70,6 +77,7 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
         if (remaining) visible.set(name, remaining)
         else visible.delete(name)
       }
+      if (scope.kind === 'aggregate') reductionsOpen--
       scopes.pop()
     } else if (ch === ',' || ch === ';') {
       if (scope && (scope.kind === 'LET' || scope.kind === 'LAMBDA')) {

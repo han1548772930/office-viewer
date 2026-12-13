@@ -170,6 +170,10 @@ export class PdfSequenceBindings {
       const parentId = this.objects.get(pdfSequenceIdentity(step, params.input.parentId))
       if (parentId) params.input = { ...params.input, parentId }
     }
+    if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) {
+      const parentId = this.objects.get(pdfSequenceIdentity(step, params.patch.parentId))
+      if (parentId) params.patch = { ...params.patch, parentId }
+    }
     if ('pageId' in params) params.pageId = this.resolvePage(params.pageId)
     if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: this.resolvePage(params.target.pageId) }
     if ('change' in params) {
@@ -211,7 +215,11 @@ export class PdfCommandRecording {
   readonly unitId: string
   readonly user: string
   revision: number
-  constructor(unitId: string, user: string, revision: number) {
+  readonly pages: readonly string[]
+  readonly fields: readonly string[]
+  constructor(unitId: string, user: string, revision: number, pages: readonly string[], fields: readonly string[]) {
+    this.pages = pages
+    this.fields = fields
     this.unitId = unitId
     this.user = user
     this.revision = revision

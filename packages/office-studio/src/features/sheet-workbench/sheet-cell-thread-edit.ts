@@ -75,7 +75,7 @@ export function applySheetCellThreadChange(workbook: WorkbookModel, sheetId: str
   const updated = list.filter(item => item !== prior)
   if (next) updated.push(next)
   const records = normalizeSheetCellThreads(updated)
-  assertWorkbookCellThreadBudget(workbook.sheets.map(item => item === sheet ? { ...sheet, cellThreads: records } : item))
+  assertWorkbookCellThreadBudget(workbook.sheets.map(item => item === sheet ? { ...sheet, cellThreads: records } : item), workbook.metadata?.nativeThreadPeople)
   sheet.cellThreads = records
   return true
 }

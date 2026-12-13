@@ -142,7 +142,7 @@ function printSheet(source: ExcelSheetView, render: SheetPrintRenderConfig): Spr
       : {}),
   }
 }
-function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geometry: SpreadsheetGeometry, includePinned: boolean): CellRange {
+function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geometry: SpreadsheetGeometry, includePinned: boolean, draft: boolean): CellRange {
   let endRow = 0, endCol = 0
   for (const address of Object.keys(sheet.cells)) {
     const match = /^([A-Z]+)([1-9]\d*)$/i.exec(address); if (!match) continue
@@ -150,8 +150,8 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endRow = Math.max(endRow, Number(match[2]) - 1); endCol = Math.max(endCol, col - 1)
   }
   for (const merge of geometry.merges) { endRow = Math.max(endRow, merge.endRow); endCol = Math.max(endCol, merge.endColumn) }
-  const visible = sheetPrintVisibility(workbook, sheet.id)
-  for (const image of sheet.images ?? []) {
+  const visible = draft ? () => false : sheetPrintVisibility(workbook, sheet.id)
+  for (const image of draft ? [] : sheet.images ?? []) {
     if (!visible('image', image) || !printableFrame(sheetImageFrame(image, geometry))) continue
     const range = sheetImageGeometryRange(geometry, image)
     endRow = Math.max(endRow, range.endRow); endCol = Math.max(endCol, range.endCol)
@@ -160,9 +160,9 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endRow = Math.max(endRow, geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)))
     endCol = Math.max(endCol, geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)))
   }
-  for (const chart of workbook.charts ?? []) if (chart.sheetId === sheet.id && visible('chart', chart)) { const bounds = chartDrawingWorldBounds(chart); addBounds({ ...bounds, left: bounds.left - GRID_HEADER_WIDTH, top: bounds.top - GRID_HEADER_HEIGHT }) }
+  for (const chart of draft ? [] : workbook.charts ?? []) if (chart.sheetId === sheet.id && visible('chart', chart)) { const bounds = chartDrawingWorldBounds(chart); addBounds({ ...bounds, left: bounds.left - GRID_HEADER_WIDTH, top: bounds.top - GRID_HEADER_HEIGHT }) }
   const source = workbook.sheets.find(item => item.id === sheet.id)
-  for (const shape of source?.shapes ?? []) {
+  for (const shape of draft ? [] : source?.shapes ?? []) {
     if (!visible('shape', shape) || !printableFrame(sheetShapeFrame(shape, geometry))) continue
     addBounds(drawingAffineBounds(sheetShapeDrawingGeometry(shape, geometry)))
   }
@@ -174,7 +174,7 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endRow = Math.max(endRow, note.row)
     endCol = Math.max(endCol, note.col)
   }
-  for (const slicer of workbook.slicers ?? []) if (slicer.hostSheetId === sheet.id) {
+  for (const slicer of draft ? [] : workbook.slicers ?? []) if (slicer.hostSheetId === sheet.id) {
     if (!visible(slicer.type, slicer) || !printableFrame(resolveSlicerBounds(slicer, geometry))) continue
     addBounds(drawingAffineBounds(slicerDrawingGeometry(slicer, geometry)))
   }
@@ -218,7 +218,7 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
   // not read or normalize unrelated drawing collections (including accessors).
   const hosts = new Set(requested.map(target => target.id))
   const view = toExcelWorkbookView({ ...workbook, sheets: workbook.sheets.map(sheet => {
-    if (hosts.has(sheet.id)) return sheet
+    if (hosts.has(sheet.id) && !settings.sheets?.[sheet.id]?.draft) return sheet
     const fields = Object.getOwnPropertyDescriptors(sheet)
     delete fields.shapes
     delete fields.images
@@ -235,10 +235,10 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
     const titleRows = repeatBand(local, source, 'row', layout), titleColumns = repeatBand(local, source, 'column', layout)
     // Sparse axes cover the Office grid without allocating a row per index.
     // An explicit blank range or an absolute drawing may exceed used cells.
-    const previous = sheets.get(source.id), printable: SpreadsheetRenderSheet = previous?.sheet ?? { ...printSheet(source, render), rowCount: 1048576, columnCount: 16384 },
+    const previous = sheets.get(source.id), printable: SpreadsheetRenderSheet = previous?.sheet ?? { ...printSheet(source, local?.draft ? { ...render, gridlines: false } : render), rowCount: 1048576, columnCount: 16384 },
       axes = previous?.geometry ?? new SpreadsheetGeometry(printable)
     const usesPrintArea = !target.range && !context.ignorePrintArea
-    const ranges = target.range ? [target.range] : usesPrintArea && local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes, local?.cellComments === 'asDisplayed')]
+    const ranges = target.range ? [target.range] : usesPrintArea && local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes, local?.cellComments === 'asDisplayed', local?.draft === true)]
     if (!ranges.length) throw new SheetPrintError('SHEET_PRINT_EMPTY_AREA', '此工作表的打印区域已为空，请重新设置打印区域或清除区域设置。')
     const sheetPlan: SheetPrintSheetPlan = previous ?? { sheet: printable, geometry: axes, ranges: [], usesPrintArea: false }
     const size = sheetPrintPageSize(layout), margin = sheetPrintMargins(layout)

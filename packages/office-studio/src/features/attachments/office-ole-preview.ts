@@ -45,5 +45,5 @@ export async function convertOlePresentation(studio: OfficeStudio, unitId: strin
   signal.throwIfAborted()
   const sha256 = await officeOleDigest(bytes)
   signal.throwIfAborted()
-  return normalizeOfficeOleFile({ name: `preview.${mime.slice(6)}`, mimeType: mime, size: bytes.length, sha256, dataBase64: officeOleBase64(bytes) })
+  return normalizeOfficeOleFile({ name: `preview.${mime.slice(6).replace(/^x-/u, '')}`, mimeType: mime, size: bytes.length, sha256, dataBase64: officeOleBase64(bytes) })
 }

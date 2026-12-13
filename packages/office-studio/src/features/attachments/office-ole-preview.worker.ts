@@ -1,7 +1,7 @@
 import { isWriterWasmResult, loadWriterWasm } from '../../parser/wasm-modules.ts'
 import { isCompleteArrayBufferView, isWasmRecord, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult,
   requireWasmTaskControl, serializeWasmError, type WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
-import { OLE_RASTER_BUDGET, validOleRaster, validOleRasterMetrics } from './office-ole-preview-contract.ts'
+import { isOleRasterType, OLE_RASTER_BUDGET, validOleRaster, validOleRasterMetrics } from './office-ole-preview-contract.ts'
 
 const scope = self as unknown as { onmessage: (event: MessageEvent<unknown>) => void; postMessage(data: unknown, transfer?: Transferable[]): void }
 let started = false
@@ -15,7 +15,7 @@ scope.onmessage = async ({ data }) => {
     const { input, mime, moduleUrl } = data
     if (!(input instanceof Uint8Array) || !isCompleteArrayBufferView(input) || !input.length || input.length > context.budget.maxInputBytes
       || context.budget.maxInputBytes > OLE_RASTER_BUDGET.maxInputBytes || context.budget.maxOutputBytes > OLE_RASTER_BUDGET.maxOutputBytes
-      || context.budget.maxWorkingBytes !== OLE_RASTER_BUDGET.maxWorkingBytes || (mime !== 'image/bmp' && mime !== 'image/gif')
+      || context.budget.maxWorkingBytes !== OLE_RASTER_BUDGET.maxWorkingBytes || !isOleRasterType(mime)
       || typeof moduleUrl !== 'string' || !moduleUrl.trim()) throw new Error('附件预览参数无效。')
     const writer = await loadWriterWasm(moduleUrl)
     if (!writer.module.write_ole_preview) throw new Error('写出器未提供附件预览接口。')

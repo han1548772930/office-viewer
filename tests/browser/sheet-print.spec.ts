@@ -146,7 +146,7 @@ test('error printing remains a per-sheet preview change until a single undoable 
   await expect.poll(async () => (await state()).author).toEqual(before.author)
 })
 
-test('native print options stay local to a sheet and resetting both allows preview again', async ({ page }) => {
+test('native monochrome and draft permit preview and output without changing peer sheets', async ({ page }) => {
   await page.goto(fixtureURL + '?twoFitSheets')
   await page.waitForFunction(() => !!window.sheetPrintFixture)
   const state = () => page.evaluate(() => ({ author: window.sheetPrintFixture.author(), history: window.sheetPrintFixture.history() }))
@@ -156,7 +156,8 @@ test('native print options stay local to a sheet and resetting both allows previ
   await dialog.getByRole('tab', { name: '区域与分页' }).click()
   const mono = dialog.getByRole('checkbox', { name: '黑白打印' }), draft = dialog.getByRole('checkbox', { name: '草稿质量' })
   await mono.check(); await draft.check()
-  await expect(dialog.getByRole('button', { name: '打印 / 保存为 PDF' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: '打印 / 保存为 PDF' })).toBeEnabled()
+  await expect(dialog.locator('.print-page-canvas canvas[data-render-backend]')).toBeVisible()
   await dialog.getByRole('button', { name: '保存页面设置', exact: true }).click()
   await expect.poll(state).toMatchObject({ history: before.history + 1, author: { sheets: { data: { blackAndWhite: true, draft: true } } } })
   expect((await state()).author).not.toHaveProperty('sheets.peer.draft')

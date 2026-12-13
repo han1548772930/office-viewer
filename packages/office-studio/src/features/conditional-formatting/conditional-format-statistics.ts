@@ -36,13 +36,9 @@ const defaultBudget = 64 * 1024 * 1024
 const emptyValues: readonly number[] = Object.freeze([])
 const yieldToHost = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
-/** ONLYOFFICE cell/sdk-all.js aij prepares a rule's statistics before its cell
- * closures (99dbe255, lines 9031-9037). This derived, cancellable preparation
- * shares equal ranges, preserves this model's scalar/ACL semantics, and uses
- * the existing Rust numeric sort/moments outside Canvas painting. Population
- * variance follows ONLYOFFICE's aboveAverage/stdDev rule semantics.
- * Source classification/frequency counting is chunked on the host; no JS sorting engine
- * or second authoritative worksheet is introduced. */
+/** Univer 1.6.3 HighlightCellCalculateUnit.preComputing groups equal keys before
+ * paint. Only authorized cells enter the dictionary. Transfer indices to the
+ * same cancellable Rust stepper as rank and population summaries. */
 export async function prepareConditionalFormatStatistics(sheet: ExcelSheetView,
   options: ConditionalFormatStatisticsOptions): Promise<ConditionalFormatStatistics> {
   const budget = options.memoryBudgetBytes ?? defaultBudget
@@ -89,7 +85,7 @@ export async function prepareConditionalFormatStatistics(sheet: ExcelSheetView,
   for (const plan of plans.values()) {
     await pause()
     const ranges = plan.rules[0]!.ranges, counts = new Map<string, number>()
-    let numericCount = 0
+    let numericCount = 0, keyedCount = 0
     const inside = (row: number, column: number) => ranges.some(range => row >= range.startRow && row <= range.endRow
       && column >= range.startCol && column <= range.endCol) && options.canViewCell(row, column)
     for (const key in sheet.cells) {
@@ -105,10 +101,55 @@ export async function prepareConditionalFormatStatistics(sheet: ExcelSheetView,
       if (plan.duplicate) {
         const valueKey = conditionalFormatValueKey(value)
         if (valueKey !== undefined) {
-          if (!counts.has(valueKey)) { const bytes = 96 + valueKey.length * 2; reserve(bytes); retained += bytes }
-          counts.set(valueKey, (counts.get(valueKey) ?? 0) + 1)
+          keyedCount++
+          if (!counts.has(valueKey)) {
+            const bytes = 96 + valueKey.length * 2
+            reserve(bytes); retained += bytes
+            counts.set(valueKey, counts.size)
+          }
         }
       }
+    }
+    if (keyedCount) {
+      const params = { operation: 'frequencies' as const, rows: keyedCount, columns: counts.size, rightColumns: 0, constant: false }
+      reserve(estimateFormulaNumericMemory(params).estimatedPeakBytes)
+      const keys = new Float64Array(keyedCount)
+      let offset = 0
+      for (const key in sheet.cells) {
+        if (++work % preparationBatch === 0) await pause()
+        if (!Object.hasOwn(sheet.cells, key)) continue
+        metrics.scannedCells++
+        const position = parseCellKey(key)
+        if (!position || !inside(position.row, position.col)) continue
+        const valueKey = conditionalFormatValueKey(sheet.cells[key]!.rawValue)
+        if (valueKey === undefined) continue
+        const index = counts.get(valueKey)
+        if (index === undefined || offset >= keyedCount) throw new ComputeError('COMPUTE_STALE_RESULT', '条件格式来源在准备过程中发生变化。')
+        keys[offset++] = index
+      }
+      check()
+      if (offset !== keyedCount) throw new ComputeError('COMPUTE_STALE_RESULT', '条件格式来源在准备过程中发生变化。')
+      metrics.packedBytes += keys.byteLength
+      const result = await options.compute().submit({ kind: 'formulaNumeric', left: keys, right: new Float64Array(0), params }, {
+        documentId: options.documentId, modelRevision: options.modelRevision, signal: options.signal, ownership: 'transfer',
+        priority: 'background', memoryBudgetBytes: budget - retained,
+      }).promise
+      check()
+      const output = result.output
+      if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision
+        || output.kind !== 'formulaNumeric' || output.status !== 0 || !(output.values instanceof Float64Array) || output.values.length !== counts.size)
+        throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '条件格式频次结果与当前来源不一致。')
+      let total = 0
+      for (const [key, index] of counts) {
+        if (++work % preparationBatch === 0) await pause()
+        const count = output.values[index]!
+        if (!Number.isSafeInteger(count) || count < 1 || count > keyedCount - total)
+          throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '条件格式频次无效。')
+        total += count
+        counts.set(key, count)
+      }
+      if (total !== keyedCount) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '条件格式频次总数无效。')
+      metrics.tasks.push(result.metrics)
     }
     const summary: ConditionalFormatScopeValues = { scoped: emptyValues, numeric: emptyValues, numericCount,
       minimum: Infinity, maximum: -Infinity, average: Number.NaN, standardDeviation: Number.NaN, counts }

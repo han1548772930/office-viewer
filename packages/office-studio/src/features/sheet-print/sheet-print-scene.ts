@@ -1,3 +1,4 @@
+import { monochromeSheetPrintPage } from './sheet-print-monochrome.ts'
 import type { WorkbookModel } from '../../domain/model.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand, RenderRect, RenderScene } from '../../rendering/contracts.ts'
@@ -22,6 +23,8 @@ import { conditionalViewportAreas } from '../../rendering/spreadsheet/conditiona
 
 export interface SheetPrintSceneResources {
   workbook: WorkbookModel; plan: SheetPrintPlan; now: Date; locale?: string
+  printMode?(sheetId: string): { draft: boolean; blackAndWhite: boolean } | undefined
+  reservePrintPixels?(bytes: number): () => void
   imageSource(resource: SheetImageResource): CanvasImageSource | undefined
   canViewCell?(sheetId: string, row: number, column: number): boolean
   canReadSource?(sheetId: string, range: import('../../domain/model.ts').CellRange, unitId?: string): boolean
@@ -61,9 +64,11 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     resources.assertOverlays?.(page.sheetId)
     resources.assertGrid?.(page)
   }
+  const mode = resources.printMode?.(page.sheetId) ?? resources.plan.settings.sheets?.[page.sheetId]
+  const draft = mode?.draft === true, blackAndWhite = mode?.blackAndWhite === true
   const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
-    drawings = page.fragments.length ? createSheetDrawingScene(resources.workbook, page.sheetId) : undefined,
-    visible = sheetPrintVisibility(resources.workbook, page.sheetId),
+    drawings = !draft && page.fragments.length ? createSheetDrawingScene(resources.workbook, page.sheetId) : undefined,
+    visible = draft ? () => false : sheetPrintVisibility(resources.workbook, page.sheetId),
     drawingOrder = drawings && drawingPaintOrder(drawings)
   if (page.fragments.length && resources.prepareConditionalPage && !options.conditionalFormatFormulas && sheet.sheet.conditionalFormats?.some(rule => conditionalRuleExpressions(rule).length)) {
     throw new SheetPrintError('SHEET_PRINT_STALE', '打印页面的条件格式公式尚未准备。')
@@ -76,10 +81,10 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     if (cells > 250000) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单页可见单元格超过绘制预算，请调整适页或打印区域。')
     const from = { x: geometry.headerWidth, y: geometry.headerHeight, width: fragment.rect.width, height: fragment.rect.height },
       viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
-      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => visible('image', layout.image)), resources.imageSource),
+      imageCommands = draft ? [] : sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => visible('image', layout.image)), resources.imageSource),
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
-        printing: true, printErrorText: resources.nativeErrorText?.get(page.sheetId),
-        region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
+        printing: true, printDraft: draft, printBlackAndWhite: blackAndWhite, printErrorText: resources.nativeErrorText?.get(page.sheetId),
+        region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: draft ? undefined : resources.overlayCommands?.get(page.sheetId),
         conditionalFormatScopes: resources.conditionalStatistics?.get(page.sheetId)?.read,
         conditionalFormatFormulas: options.conditionalFormatFormulas,
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
@@ -107,14 +112,15 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
   const fieldContext = { page, workbookName: resources.workbook.name, now: resources.now, locale: resources.locale }, nativeHeader = resources.nativeHeaders?.get(page.sheetId)
   commands.push(...(nativeHeader ? nativePrintHeaderCommands(fieldContext, nativeHeader,
     page.sheetNumber - (resources.plan.settings.sheets?.[page.sheetId]?.firstPageNumber ?? 1), resources.imageSource) : sheetPrintHeaderFooterCommands(fieldContext)))
-  let watermarkCanvas: HTMLCanvasElement | undefined
+  let watermarkCanvas: HTMLCanvasElement | undefined, releaseMonochrome: (() => void) | undefined
   try {
     const tile = resources.watermark(page)
     if (tile) {
       watermarkCanvas = options.watermarkCanvas ?? document.createElement('canvas'); paintSheetWatermarkViewport(watermarkCanvas, tile, page.size.w, page.size.h, options.watermarkPixelRatio)
       commands.push({ kind: 'image', x: 0, y: 0, width: page.size.w, height: page.size.h, source: watermarkCanvas, sourceVersion: options.watermarkVersion })
     }
+    if (blackAndWhite) releaseMonochrome = monochromeSheetPrintPage(commands, resources.reservePrintPixels)
     assertSheetPrintTask(options)
-    return { scene: { width: page.size.w, height: page.size.h, background: '#ffffff', commands }, dispose() { if (watermarkCanvas && !options.watermarkCanvas) { watermarkCanvas.width = watermarkCanvas.height = 1; watermarkCanvas = undefined } } }
-  } catch (reason: unknown) { if (watermarkCanvas && !options.watermarkCanvas) watermarkCanvas.width = watermarkCanvas.height = 1; throw reason }
+    return { scene: { width: page.size.w, height: page.size.h, background: '#ffffff', commands }, dispose() { releaseMonochrome?.(); if (watermarkCanvas && !options.watermarkCanvas) { watermarkCanvas.width = watermarkCanvas.height = 1; watermarkCanvas = undefined } } }
+  } catch (reason: unknown) { releaseMonochrome?.(); if (watermarkCanvas && !options.watermarkCanvas) watermarkCanvas.width = watermarkCanvas.height = 1; throw reason }
 }

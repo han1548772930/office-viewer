@@ -164,7 +164,10 @@ fn read_part(
     xml::parse(&text).map_err(|cause| format!("XLSX {kind} part {path}: {cause}"))
 }
 
-pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
+pub(crate) fn restore(
+    bytes: &[u8],
+    sheets: &mut [SheetPayload],
+) -> Result<Vec<office_io_common::sheet_cell_threads::Person>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut count = 0;
     let mut used = 0;
@@ -242,7 +245,12 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
         }
         sheet.cell_notes = records.into_values().collect();
     }
-    Ok(())
+    // Remove references only after all sheets have resolved their people.
+    // An unused directory entry is workbook data, never a synthetic comment.
+    Ok(crate::sheet_cell_threads::unreferenced_people(
+        people,
+        sheets.iter().flat_map(|sheet| &sheet.cell_threads),
+    ))
 }
 
 #[cfg(test)]

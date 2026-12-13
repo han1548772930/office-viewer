@@ -487,23 +487,36 @@ function editableSource(chart: DocumentDrawingChartDTO) {
   const current = embeddedWorkbookSource(chart)
   if (!current || !/\.xlsx$/iu.test(current.name)) return
   const { packet, parts, source, path } = current
-  if (typeof source.embeddedWorkbookRelationshipId !== 'string' || typeof packet.ownerPart !== 'string'
+  if (typeof packet.ownerPart !== 'string' || typeof source.chartPartName !== 'string'
     || !Array.isArray(packet.relationships) || typeof source.nativeChartXml !== 'string' || !record(source.baseline)) return
-  let owners = 0
+  const chartKey = chartPartKey(source.chartPartName), workbookKey = chartPartKey(path)
+  if (!chartKey || !workbookKey) return
+  let owners = 0, packages = 0, relationshipId: string | undefined
   for (const item of [packet, ...parts]) {
     const part = record(item), owner = item === packet ? packet.ownerPart : part?.partName
     if (!part || typeof owner !== 'string' || part.relationships !== undefined && !Array.isArray(part.relationships)) return
     if (part.partName === path && Array.isArray(part.relationships) && part.relationships.length) return
+    const chartOwner = item !== packet && chartPartKey(owner) === chartKey
     for (const input of (part.relationships ?? []) as unknown[]) {
       const relation = record(input)
       if (!relation || typeof relation.target !== 'string') return
+      const packageEdge = chartOwner && nativeRelationship(relation.kind, 'package')
+      if (packageEdge) packages++
       if (relation.external === true) continue
       const target = chartPartKey(relation.target, owner)
       if (!target) return
-      if (target === chartPartKey(path)) owners++
+      if (target !== workbookKey) continue
+      owners++
+      if (packageEdge && relation.external === false && typeof relation.id === 'string') relationshipId = relation.id
     }
   }
-  return owners === 1 ? current : undefined
+  if (owners !== 1 || !relationshipId) return
+  // Legacy imports may omit the ID. Only promote an exclusive, unambiguous
+  // package edge. The writer also checks the native externalData owner.
+  if (source.embeddedWorkbookRelationshipId === undefined ? packages !== 1
+    : source.embeddedWorkbookRelationshipId !== relationshipId) return
+  return { ...current, relationshipId }
+
 }
 
 export function canEditDocumentChartEmbeddedWorkbook(chart: DocumentDrawingChartDTO): boolean {
@@ -557,10 +570,12 @@ export async function applyDocumentChartEmbeddedWorkbook(chart: DocumentDrawingC
       chunks.push(btoa(String.fromCharCode(...bytes.subarray(start, start + step))))
     }
     assertChartPreparationCurrent(context)
-    if (editableSource(chart)?.encoded !== current.encoded) throw new RangeError('嵌入工作簿版本已变化。')
+    const latest = editableSource(chart)
+    if (!latest || latest.encoded !== current.encoded || latest.path !== path || latest.relationshipId !== current.relationshipId
+      || latest.packet !== packet || latest.parts !== parts) throw new RangeError('嵌入工作簿版本已变化。')
     const updated = parts.map(part => record(part)?.partName === path ? { ...record(part), dataBase64: chunks.join('') } : part)
     return { ...chart, data, metadata: { ...chart.metadata, officeDocumentChartSource: { ...source,
-      dataReferences: references, package: { ...packet, parts: updated },
+      embeddedWorkbookRelationshipId: current.relationshipId, dataReferences: references, package: { ...packet, parts: updated },
       embeddedWorkbookEdit: { version: 1, partName: path, data, ...(formulaRenames.length ? { formulaRenames } : {}) } } } }
   } finally { writer.dispose() }
 }

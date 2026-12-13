@@ -66,3 +66,41 @@ test('a locked member, disabled dependency, abort or malformed last image leaves
   expect(pdf.getRevision()).toBe(revision)
   expect(page.getContentObjects().map(item => item.id)).toEqual([a, b])
 })
+
+test('clipboard callbacks retain identity and a listener cannot redirect a paste or swap the captured signal', async t => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create(), page = pdf.getPageByIndex(0)!
+  t.onTestFinished(() => studio.dispose())
+  const id = page.addContentObject({ kind: 'rectangle', bounds: [.1, .1, .3, .3] })!
+  const options = { signal: new AbortController().signal, onMetrics: () => {} }
+  const data = (await page.copyContentObjects([id], options))!
+  expect(data).toHaveLength(1)
+  const revision = pdf.getRevision()
+  studio.events.addEvent('BeforeCommandExecute', event => {
+    const params = event.params as { options: typeof options; data: unknown }
+    if (event.id === PDF_COMMANDS.copyContentObjects) params.options.signal = new AbortController().signal
+    if (event.id === PDF_COMMANDS.pasteContentObjects) params.data = [{ object: { ...data[0]!.object, angle: 45 } }]
+  })
+  await expect(page.copyContentObjects([id], options)).rejects.toMatchObject({ name: 'AbortError' })
+  await expect(page.pasteContentObjects(data, options)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(pdf.getRevision()).toBe(revision)
+})
+
+
+test('direct asynchronous commands cannot change clipboard content before dispatch', async t => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create(), page = pdf.getPageByIndex(0)!
+  t.onTestFinished(() => studio.dispose())
+  const first = page.addContentObject({ kind: 'rectangle', bounds: [.1, .1, .3, .3] })!
+  const second = page.addContentObject({ kind: 'ellipse', bounds: [.4, .4, .6, .6] })!
+  const target = { unitId: pdf.getId(), pageId: page.getId() }, version = pdf.getRevision()
+  const data = (await page.copyContentObjects([first, second]))!
+  const copy = { ...target, ids: [first] }, paste = { ...target, data: [...data] }
+  const copying = studio.executeCommand(PDF_COMMANDS.copyContentObjects, copy)
+  copy.ids[0] = second
+  await expect(copying).rejects.toMatchObject({ name: 'AbortError' })
+  const pasting = studio.executeCommand(PDF_COMMANDS.pasteContentObjects, paste)
+  paste.data.reverse()
+  await expect(pasting).rejects.toMatchObject({ name: 'AbortError' })
+  expect(pdf.getRevision()).toBe(version)
+  await expect(studio.executeCommand(PDF_COMMANDS.pasteContentObjects, paste)).resolves.toHaveLength(2)
+  expect(pdf.getRevision()).toBe(version + 1)
+})

@@ -64,7 +64,30 @@ pub(super) struct Styles {
     styles: HashMap<String, (Properties, Option<String>)>,
 }
 impl Styles {
-    pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
+    const TAB_NS: &str = "urn:office-studio:paragraph-tabs:1";
+
+fn author_settings(node: &Node) -> Option<Value> {
+    if !word(node, "pPr") { return None; }
+    let mut settings = json!({"version":1});
+    let step = node.attribute_ns(TAB_NS, "defaultTabStop")
+        .and_then(|raw| raw.parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
+    let fixed = node.attribute_ns(TAB_NS, "fixedTabStops")
+        .filter(|raw| matches!(*raw, "0" | "1"));
+    if let Some(step) = step { settings["defaultTabStop"] = json!(step); }
+    if let Some(fixed) = fixed { settings["fixedTabStops"] = json!(u8::from(fixed == "1")); }
+    (step.is_some() || fixed.is_some()).then_some(settings)
+}
+
+pub(crate) fn story_settings(
+    xml: &str, node: &Element, inherited: &BTreeMap<String, String>,
+) -> Option<Value> {
+    let ns = scope(node, inherited);
+    if !ns.values().any(|uri| uri == TAB_NS) { return None; }
+    let part = complete_fragment(xml, node, &ns).ok()?;
+    author_settings(&chart_xml::parse(&part).ok()?)
+}
+
+pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
         let part = part_for_type(archive, ".styles+xml", "word/styles.xml")?;
         read_xml(archive, &part)?
             .map(|xml| Self::from_xml(&xml))
@@ -225,12 +248,15 @@ pub(super) fn read(
     }
     // Preserve the resolved empty grid after clear declarations so consumers
     // cannot restore stale Duke stops from the legacy paragraph-style cache.
-    if !has_tab_source && !direction_specified {
+    let settings = ppr.and_then(author_settings);
+    if !has_tab_source && !direction_specified && settings.is_none() {
         return Ok(None);
     }
-    Ok(Some(
-        json!({"version":1,"direction":if bidi{"rtl"}else{"ltr"},"directionSpecified":direction_specified,"stops":tabs.into_values().collect::<Vec<_>>()}),
-    ))
+    let mut result = settings.unwrap_or_else(|| json!({"version":1}));
+    result["direction"] = json!(if bidi { "rtl" } else { "ltr" });
+    result["directionSpecified"] = json!(direction_specified);
+    result["stops"] = Value::Array(tabs.into_values().collect());
+    Ok(Some(result))
 }
 
 #[cfg(test)]

@@ -51,6 +51,7 @@ export interface DocumentOfficeSourceDto {
 }
 
 export interface RawParserPayloadData extends Record<string, unknown> {
+  nativeThreadPeople?: import('../domain/sheet-cell-threads.ts').SheetCellThreadPerson[]
   nativeCellMetadata?: import('../features/formula/native-cell-metadata.ts').NativeCellMetadataCatalog
   calculationMode?: 'automatic' | 'manual'
   calculationSettings?: import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings
@@ -142,6 +143,9 @@ export interface DocumentSectionLayoutDto {
 
 export interface DocumentSectionGeometryDto {
   version: 1
+  gridType?: 0 | 1 | 2 | 3
+  gridCharSpace4096?: number
+  gridLinePitchTwips?: number
   width?: number
   height?: number
   marginTop?: number

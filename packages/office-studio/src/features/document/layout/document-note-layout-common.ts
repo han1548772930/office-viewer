@@ -16,11 +16,11 @@ import type { DocumentNoteKind } from '../notes/document-note-types'
 import { appendDocumentBlocks } from './document-block-layout'
 import { DocumentSectionFlow, type DocumentParagraphDestinationFrame } from './document-section-flow'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
-import { documentDividerMetrics, documentNoteLabelBand, documentNotePictureMetrics, documentNotePicturePlacement, documentNoteBlockLabels, measureDocumentNoteImageLabel } from './document-note-image-label'
+import { placeBeforeNoteFloats, documentDividerMetrics, documentNoteLabelOverflows, documentNoteLabelBand, documentNotePictureMetrics, documentNotePicturePlacement, documentNoteBlockLabels, measureDocumentNoteImageLabel } from './document-note-image-label'
 import { paragraphGeometry } from './document-paragraph-layout'
 import { documentParagraphGroupOpening } from './document-pagination-layout'
 import { documentTableOpeningHeight } from './document-table-opening'
-import { paragraphLineHeight, wrapRuns } from './document-text-layout'
+import { documentPhysicalLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
@@ -126,13 +126,27 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
   if (image) {
     const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
     const before = block.style.spaceBefore
-    const placement = frame ? documentNotePicturePlacement(image, { ...frame, cursor: frame.cursor + before }, frame.column.x,
-      width, maximum, block.style.align, marker) : documentNotePictureMetrics(image, width, maximum, marker)
+    if (marker && documentNoteLabelOverflows(block, marker, maximum)) return before + labelHeight(marker.row(0), before)
+    const target = frame && { ...frame, cursor: frame.cursor + before }
+    const placement = target && marker ? placeBeforeNoteFloats(blocks, 0, display, target, block.style.spaceAfter, maximum,
+      obstacles => documentNotePicturePlacement(image, { ...target, obstacles }, target.column.x, width, maximum, block.style.align, marker))
+      : documentNotePictureMetrics(image, width, maximum, marker)
     return before + Math.max(1, placement.occupied)
   }
   if (block.type === 'divider' || block.type === 'pageBreak' || block.type === 'columnBreak') {
     const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
-    if (block.type === 'divider') return block.style.spaceBefore + documentDividerMetrics(block, marker ? labelHeight(marker, block.style.spaceBefore) : 0).height
+    if (marker && documentNoteLabelOverflows(block, marker, maximum)) {
+      const before = block.type === 'divider' ? block.style.spaceBefore : 0
+      return before + labelHeight(marker.row(0), before)
+    }
+    if (block.type === 'divider') {
+      const before = block.style.spaceBefore
+      if (!marker || !frame) return before + documentDividerMetrics(block, marker?.height ?? 0).height
+      const target = { ...frame, cursor: frame.cursor + before }
+      return before + placeBeforeNoteFloats(blocks, 0, display, target, block.style.spaceAfter, maximum, obstacles => ({
+        occupied: documentDividerMetrics(block, documentNoteLabelBand(target.column.x, target.cursor, width, marker, obstacles).height).height,
+      })).occupied
+    }
     return marker ? labelHeight(marker) : 1
   }
   if (frame && flow && flow.paginationEnabled && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)) {
@@ -140,10 +154,10 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
     return Math.max(1, opening.height)
   }
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
-  const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
-    { ...display, leading: display.leadingLabels?.get(block.id), bodyLabels: display.positionedNoteLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
+  const lines = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
+    { ...display, leading: display.leadingLabels?.get(block.id), bodyLabels: display.positionedNoteLabels?.get(block.id) }, { direction: documentParagraphDirection(block), gridMetrics: block.style.snapToGrid === false ? undefined : display.gridMetrics })
   const border = documentParagraphBorderPlan(blocks, 0, display.paragraphBorderTraditional !== false)
-  return border.spaceBefore + border.leading + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
+  return border.spaceBefore + border.leading + documentPhysicalLineHeight(lines, 0, 0, geometry.markerHeight, block.style, display)
 }
 
 /** Decorations use the same block kernel, without creating an ordinary note host. */

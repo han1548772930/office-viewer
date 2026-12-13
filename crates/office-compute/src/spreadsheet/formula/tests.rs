@@ -205,3 +205,21 @@ fn malformed_blocks_and_budget_fail_before_work_and_result_requires_completion()
     assert!(job.take_result().is_err());
     assert!(!job.step(1).unwrap());
 }
+
+#[test]
+fn frequencies_count_dictionary_indices_across_steps_and_reject_invalid_keys() {
+    let input = [0.0, 1.0, 1.0, 0.0, 1.0, 2.0];
+    let settings = params(FormulaNumericOperation::Frequencies, 6, 3, 0, false);
+    let result = calculate(&input, &[], settings.clone(), 1);
+    assert_eq!(result.values, [2.0, 3.0, 1.0]);
+    for invalid in [-1.0, 3.0, 0.5] {
+        let mut keys = input;
+        keys[5] = invalid;
+        let mut job = FormulaNumeric::new(keys.to_vec(), Vec::new(), settings.clone(), usize::MAX)
+            .unwrap();
+        assert!(!job.step(5).unwrap());
+        assert!(job.step(1).is_err());
+        assert!(job.take_result().is_err());
+    }
+    assert!(params(FormulaNumericOperation::Frequencies, 2, 3, 0, false).lengths().is_err());
+}

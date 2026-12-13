@@ -148,6 +148,9 @@ impl Revision {
             "paragraphStyle",
             self.before.get("publicStyle"),
         )?;
+        if self.before.get("publicStyle").is_some() {
+            previous["metadata"]["univerBodyParagraphSource"]["version"] = serde_json::json!(1);
+        }
         Ok(previous)
     }
 

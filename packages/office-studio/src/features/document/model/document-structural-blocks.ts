@@ -4,7 +4,7 @@ import { documentTableCellContentContainers } from './document-table-continuatio
 
 export type DocumentDecoratedBlockType = 'quote' | 'callout' | 'code'
 export const DOCUMENT_DECORATED_BLOCK_TYPES: readonly DocumentDecoratedBlockType[] = ['quote', 'callout', 'code']
-/** Fixed v1.6.0 docs-column public contract; section columns have separate bounds. */
+/** Fixed v1.6.3 docs-column public contract; section columns have separate bounds. */
 export const DOCUMENT_COLUMN_GROUP_MIN_COLUMNS = 2
 export const DOCUMENT_COLUMN_GROUP_MAX_COLUMNS = 5
 export const DOCUMENT_COLUMN_HORIZONTAL_PADDING = 8

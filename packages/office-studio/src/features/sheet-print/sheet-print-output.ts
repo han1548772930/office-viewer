@@ -62,6 +62,9 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
       const product = createSheetPrintPageScene(prepared, page, { ...options, watermarkPixelRatio: dpr, watermarkCanvas, watermarkVersion: index + 1, conditionalFormatFormulas })
       let blob: Blob
       try {
+        if (pageBytes * 4 + encodedBytes + decodedBytes > totalMaximum - prepared.estimatedWorkingBytes) {
+          throw new SheetPrintError('SHEET_PRINT_LIMIT', '黑白打印图像和页面光栅超过内存预算。')
+        }
         surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene)
         // Capture this frame before yielding: the WebGPU presentation texture
         // can expire at the next rendering opportunity. Page encoding is async,

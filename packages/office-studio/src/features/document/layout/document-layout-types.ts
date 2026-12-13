@@ -57,8 +57,16 @@ export interface LayoutPositionedNoteGlyphDisplay extends LayoutNoteGlyphDisplay
   noteReferenceCount: number
   revision?: 'insertion' | 'deletion'
 }
+export interface DocumentGridMetrics {
+  spacing?: number
+  centered?: boolean
+  pitch?: number
+  adjustInTable?: boolean
+}
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
+  gridMetrics?: DocumentGridMetrics
+  sectionGridMetrics?: ReadonlyMap<string, DocumentGridMetrics | undefined>
   combControls?: ReadonlyMap<string, readonly import('../../../domain/model').DocumentContentControl[]>
   /** Derived compatibility context shared by body, cell and story measurements. */
   paragraphBorderTraditional?: boolean
@@ -84,6 +92,9 @@ export interface DocumentTextLayoutDisplay {
 export interface LayoutGlyph extends LayoutRect {
   /** Original layout coordinates before page presentation and table viewport shifts. */
   drawingSourceX?: number
+  /** Ink and logical cell have separate bounds when snapped to characters. */
+  gridInkOffset?: number
+  gridInkWidth?: number
   drawingSourceY?: number
   comb?: import('./document-form-comb-layout').DocumentCombGlyph
   /** Transient physical-line substitution (SHY -> hyphen); text/offset/end remain source coordinates. */
@@ -157,6 +168,8 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }
 export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Separate marker rows keep visibility tied to their source picture. */
+  noteLabelImageId?: string
   /** Only the first band of a leading note divider owns its paragraph label. */
   noteBodyLabel?: LayoutImage['noteBodyLabel']
   page: number; blockId?: string; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean

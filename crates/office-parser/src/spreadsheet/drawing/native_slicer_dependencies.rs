@@ -1,0 +1,194 @@
+//! Preserve the actual anchor and its OPC graph before pruning compatibility
+//! drawings. A surviving frame alone never creates a cache, view or binding.
+use super::{Archive, Budget, Element, MC, NativeSlicerSource, SourceFragment, append_anchors,
+    collect_scoped, DrawingBindings, is_anchor, records, string};
+use crate::xlsx_parts::{self, WorksheetPart};
+use office_io_common::document_drawing_package as package;
+use office_io_common::{document_custom_xml as opc, unbound_slicer_sources::DrawingGraph};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+// The shape pass already scans the worksheet even when every control part,
+// relationship and MIME override disappeared. Never bind by ordinal or name.
+pub(crate) fn retain_extensions(
+    source: &mut Option<NativeSlicerSource>, owner: &str, sheet: Option<&WorksheetPart>,
+    fragments: &[Element], remaining: &mut usize,
+) -> Result<(), String> {
+    if source.as_ref().is_some_and(|s| s.extensions.iter().any(|f| f.owner == owner)) { return Ok(()); }
+    let mut budget = Budget { remaining: *remaining };
+    for fragment in fragments.iter().filter(|node| node.is_main("ext")) {
+        if records(std::slice::from_ref(fragment), sheet.is_none()).next().is_none() { continue; }
+        let xml = fragment.render();
+        budget.include(xml.len())?;
+        let source = source.get_or_insert_with(NativeSlicerSource::default);
+        if let Some(sheet) = sheet {
+            source.sheets.entry(sheet.office_sheet_id.to_string()).or_insert_with(|| sheet.name.clone());
+        }
+        source.detached_extensions.insert(source.extensions.len());
+        source.extensions.push(SourceFragment { owner: owner.to_owned(), extension_uri: string(fragment, "uri"), xml });
+    }
+    *remaining = budget.remaining;
+    Ok(())
+}
+
+fn edges(archive: &mut Archive<'_>, owner: &str) -> Result<Vec<package::Relationship>, String> {
+    let path = opc::relationship_part(owner);
+    match archive.by_name(&path) {
+        Ok(_) => (),
+        Err(zip::result::ZipError::FileNotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(opc::relationships(&xlsx_parts::required_xml_part(archive, &path)?)?
+        .into_iter().map(package::Relationship::from).collect())
+}
+
+// Keep only live edges in the regular Package so its complete-closure
+// invariant stays intact. Store the exact dangling edges with their owner.
+fn available(archive: &mut Archive<'_>, owner: &str, edges: Vec<package::Relationship>,
+    missing: &mut BTreeMap<String, Vec<package::Relationship>>,
+) -> Result<Vec<package::Relationship>, String> {
+    let mut live = Vec::new();
+    for edge in edges {
+        if !edge.external {
+            let target = opc::resolve_target(owner, &edge.target)?;
+            match archive.by_name(&opc::zip_part_name(&target)?) {
+                Ok(_) => (),
+                Err(zip::result::ZipError::FileNotFound) => {
+                    missing.entry(owner.to_owned()).or_default().push(edge);
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        live.push(edge);
+    }
+    Ok(live)
+}
+
+fn capture(archive: &mut Archive<'_>, owner: &str, mut ids: BTreeSet<String>,
+    types: &(BTreeMap<String, String>, BTreeMap<String, String>),
+) -> Result<DrawingGraph, String> {
+    let mut missing = BTreeMap::new();
+    let roots = edges(archive, owner)?.into_iter().filter(|edge| ids.remove(&edge.id)).collect();
+    let roots = available(archive, owner, roots, &mut missing)?;
+    let graph = package::capture_relationships(owner, roots, |path| {
+        let kind = types.1.get(&path.to_ascii_lowercase()).or_else(|| types.0.get(
+            &path.rsplit('.').next().unwrap_or("").to_ascii_lowercase()))
+            .ok_or("Missing drawing dependency content type")?.clone();
+        let name = opc::zip_part_name(path)?;
+        let file = archive.by_name(&name).map_err(|error| error.to_string())?;
+        if file.size() > package::MAX_PART_BYTES as u64 { return Err("Drawing dependency exceeds limit".into()); }
+        let mut bytes = Vec::new();
+        file.take(package::MAX_PART_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+        let children = edges(archive, &name)?;
+        Ok((kind, bytes, available(archive, path, children, &mut missing)?))
+    })?;
+    Ok(DrawingGraph { graph, missing_ids: ids, missing_targets: missing })
+}
+
+pub(crate) fn retain_control_sources(
+    archive: &mut Archive<'_>,
+    source: &mut Option<NativeSlicerSource>,
+    sheet: &WorksheetPart,
+    path: &str,
+    drawing: &Element,
+    types: &(BTreeMap<String, String>, BTreeMap<String, String>),
+    remaining: &mut usize,
+) -> Result<(), String> {
+    let mut frames = Vec::new();
+    let mut bindings = DrawingBindings::default();
+    bindings.enter(drawing);
+    let anchors = || drawing.children.iter().filter(|node| is_anchor(node) || node.is(MC, "AlternateContent"));
+    let mut dependencies = BTreeSet::new();
+    let mut found = false;
+    for anchor in anchors() {
+        frames.clear();
+        collect_scoped(anchor, None, None, &mut frames, &mut bindings)?;
+        if frames.is_empty() { continue; }
+        found = true;
+        dependencies.extend(package::references(anchor));
+    }
+    if !found { return Ok(()); }
+    let source = source.get_or_insert_with(NativeSlicerSource::default);
+    let mut budget = Budget { remaining: *remaining };
+    let id = sheet.office_sheet_id;
+    source.sheets.entry(id.to_string()).or_insert_with(|| sheet.name.clone());
+    if !source.drawings.iter().any(|item| item.owner == path && item.office_sheet_id == id) {
+        // The initial control pass skips worksheets with no slicer/timeline
+        // relationship, including files which also lost the MIME override.
+        append_anchors(anchors().map(|anchor| drawing.detached_child(anchor)),
+            &mut budget, path, id, &mut source.drawings)?;
+    }
+    if !dependencies.is_empty() && !source.drawing_dependencies.contains_key(path) {
+        let graph = capture(archive, path, dependencies, types)?;
+        for part in &graph.graph.parts { budget.include(part.data_base64.len())?; }
+        for edges in graph.missing_targets.values() {
+            for edge in edges { budget.include(edge.id.len() + edge.kind.len() + edge.target.len())?; }
+        }
+        source.drawing_dependencies.insert(path.to_owned(), graph);
+    }
+    *remaining = budget.remaining;
+    Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use office_io_common::unbound_slicer_sources as retained;
+    use serde_json::json;
+
+    #[test]
+    fn absent_root_relationship_and_missing_nested_image_preserve_live_siblings() {
+        let owner = "xl/drawings/d.xml";
+        let relationships = |body: &str| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>"#);
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in [
+            ("xl/drawings/_rels/d.xml.rels", relationships(r#"<Relationship Id="root" Type="urn:test:chart" Target="chart.xml"/>"#)),
+            ("xl/drawings/chart.xml", "<chart/>".to_owned()),
+            ("xl/drawings/_rels/chart.xml.rels", relationships(r#"<Relationship Id="missing" Type="urn:test:image" Target="../media/absent.png"/>
+                <Relationship Id="kept" Type="urn:test:image" Target="../media/present.png"/>"#)),
+            ("xl/media/present.png", "abc".to_owned()),
+        ] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(data.as_bytes()).unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        let mut archive = Archive::new(Cursor::new(bytes.as_slice())).unwrap();
+        let defaults = BTreeMap::from([("xml".into(), "application/xml".into()), ("png".into(), "image/png".into())]);
+        let graph = capture(&mut archive, owner, BTreeSet::from(["root".into(),"absent".into()]), &(defaults, BTreeMap::new())).unwrap();
+        assert_eq!(graph.graph.parts.len(), 2);
+        assert!(graph.missing_ids.contains("absent"));
+        let anchor = format!(r#"<anchor xmlns:r="{}" r:id="root" r:embed="absent"/>"#, package::REL_NS);
+        let input = json!({"nativeSlicers":{"sheets":{"1":"Data"},"drawingDependencies":{(owner):graph},
+            "drawings":[{"owner":owner,"order":0,"officeSheetId":1,"xml":anchor}]},"nativeSlicerUnbound":{"drawings":[0]}});
+        let stored = retained::encode(&input).unwrap().unwrap();
+        let records = retained::decode(std::str::from_utf8(&stored).unwrap()).unwrap();
+        let mut value = serde_json::to_value(&records).unwrap();
+        let source = &mut value[0]["drawingDependencies"][owner];
+        assert_eq!(source["missingTargets"]["xl/drawings/chart.xml"][0]["target"], "../media/absent.png");
+        assert_eq!(source["graph"]["parts"][1]["dataBase64"], "YWJj");
+        assert_eq!(retained::encode(&json!({"unboundSlicerSources":records})).unwrap().unwrap(), stored);
+        source["missingTargets"]["xl/drawings/chart.xml"][0]["target"] = json!("../media/present.png");
+        assert!(retained::decode(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn only_extension_without_anchor_or_mime_still_has_an_inert_owner() {
+        let mut native = None;
+        let mut remaining = super::super::MAX_SOURCE_BYTES;
+        let sheet = WorksheetPart { workbook_index: 0, office_sheet_id: 4, name: "Report".into(),
+            path: "xl/worksheets/solo.xml".into(), visible: "visible".into() };
+        let node = super::super::xml::parse(&format!(r#"<ext xmlns="{}" xmlns:x="{}" uri="{{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}}"><x:slicerList><x:slicer/></x:slicerList></ext>"#,
+            super::super::xml::MAIN_NAMESPACE, super::super::xml::X14_NAMESPACE)).unwrap();
+        for _ in 0..2 {
+            retain_extensions(&mut native, &sheet.path, Some(&sheet), std::slice::from_ref(&node), &mut remaining).unwrap();
+        }
+        let source = native.unwrap();
+        assert_eq!(source.extensions.len(), 1);
+        assert_eq!(source.sheets["4"], "Report");
+        assert!(source.views.is_empty());
+        assert!(source.detached_extensions.contains(&0));
+    }
+}

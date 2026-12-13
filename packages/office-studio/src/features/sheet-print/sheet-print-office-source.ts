@@ -17,11 +17,10 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
   const local = settings.sheets?.[sheetId]
   const metadata = record(source) ? source : {}
   const codes = new Set<unknown>(Array.isArray(metadata.unresolved) ? metadata.unresolved : [])
-  // Until device rendering is supported, avoid silently printing a colour/full
-  // quality substitute. Only an explicit reset may clear a native request.
+  // A typed local flag resolves the old diagnostic. A diagnostic by itself
+  // does not prove the source value and must still block output.
   for (const [key, code] of [['blackAndWhite', 'SHEET_PRINT_NATIVE_BLACKANDWHITE'], ['draft', 'SHEET_PRINT_NATIVE_DRAFT']] as const) {
-    if (local?.[key] === true) codes.add(code)
-    if (local?.[key] === false) codes.delete(code)
+    if (typeof local?.[key] === 'boolean') codes.delete(code)
   }
   if (local?.cellComments !== undefined) codes.delete('SHEET_PRINT_NATIVE_CELL_COMMENTS')
   const rawBaseline = metadata.diagnosticBaseline ?? metadata.baseline

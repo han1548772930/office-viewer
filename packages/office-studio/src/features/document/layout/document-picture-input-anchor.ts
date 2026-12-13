@@ -3,7 +3,7 @@ import { imageForBlock, runText, type TextTarget } from '../model/document-model
 import type { ParagraphListMarker } from '../model/document-lists'
 import { documentTextFields } from '../model/document-text-fields'
 import { appendListMarker, paragraphGeometry } from './document-paragraph-layout'
-import { paragraphLineHeight, positionLine, wrapRuns } from './document-text-layout'
+import { documentPhysicalLineHeight, positionLine, wrapRuns } from './document-text-layout'
 import type { DocumentTextLayoutDisplay, LayoutImage, LayoutLine, LayoutMeasurer } from './document-layout-types'
 import { documentParagraphDirection } from './document-bidi-line'
 
@@ -29,7 +29,7 @@ export function layoutDocumentPictureInputAnchor(anchor: DocumentBlock, image: L
   const raw = wrapRuns(anchor.runs, geometry.width, measurer, anchor.style.wordWrap === true, undefined, undefined,
     { references: display?.references, leading: display?.leadingLabels?.get(anchor.id), bodyLabels: display?.positionedNoteLabels?.get(anchor.id) }, { direction: documentParagraphDirection(anchor) })[0]
   if (!raw) throw new RangeError('图片输入锚点缺少合法的空文字布局。')
-  const height = Math.min(image.height, paragraphLineHeight(Math.max(raw.fontHeight, geometry.markerHeight), anchor.style))
+  const height = Math.min(image.height, documentPhysicalLineHeight([raw], 0, 0, geometry.markerHeight, anchor.style, display, !!image.tableCellId))
   const marker = list?.marker ?? (anchor.type === 'quote' ? '│' : undefined)
   const line = positionLine(raw, target, image.x, image.y + image.height - height, image.width, height, image.page, 'left', false, marker)
   if (image.tableCellId) line.tableCellId = image.tableCellId

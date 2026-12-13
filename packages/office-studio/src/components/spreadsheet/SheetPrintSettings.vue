@@ -160,7 +160,7 @@ function applyHeader(value: SheetPrintRenderConfig['headerFooterSetting']) {
           <Checkbox :checked="local?.blackAndWhite === true" :disabled="disabled" @change="setLocal({ blackAndWhite: $event.target.checked })">黑白打印</Checkbox>
           <Checkbox :checked="local?.draft === true" :disabled="disabled" @change="setLocal({ draft: $event.target.checked })">草稿质量</Checkbox>
         </div></FormItem>
-        <Alert v-if="local?.blackAndWhite || local?.draft" type="warning" show-icon title="这些选项可保存到 XLSX。当前浏览器输出尚不支持，请关闭后预览或打印。" />
+        <Alert v-if="local?.blackAndWhite || local?.draft" type="info" show-icon :title="[local?.blackAndWhite && '黑白打印使用黑字、白底和灰度图像。', local?.draft && '草稿质量省略图形、底色和网格线，保留批注与水印。'].filter(Boolean).join('')" />
         <FormItem label="批注打印位置" :html-for="formId + '-comments'">
           <Select :id="formId + '-comments'" :value="local?.cellComments ?? 'none'" :options="commentOptions" :disabled="disabled"
             @change="setLocal({ cellComments: $event })" />

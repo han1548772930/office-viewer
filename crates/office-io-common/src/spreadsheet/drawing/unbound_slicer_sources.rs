@@ -1,6 +1,9 @@
 //! Inert source records for native controls with no unambiguous binding.
 //! Fragments are never injected into active Office XML or used to resolve URLs.
 use serde::{Deserialize, Serialize};
+#[path = "unbound_slicer_dependencies.rs"]
+mod dependencies;
+pub use dependencies::DrawingGraph;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +38,8 @@ pub struct Fragment {
 pub struct Source {
     sheets: BTreeMap<String, String>,
     fragments: BTreeMap<String, Vec<Fragment>>,
+    #[serde(default, rename = "drawingDependencies", skip_serializing_if = "BTreeMap::is_empty")]
+    drawing_dependencies: BTreeMap<String, Value>,
 }
 
 fn validate(sources: &[Source]) -> Result<(), String> {
@@ -43,6 +48,7 @@ fn validate(sources: &[Source]) -> Result<(), String> {
         if source.fragments.is_empty() || source.sheets.len() > MAX_FRAGMENTS {
             return Err("Invalid unbound slicer source".into());
         }
+        dependencies::validate(source)?;
         for (group, fragments) in &source.fragments {
             if !GROUPS.contains(&group.as_str())
                 || fragments.is_empty()
@@ -87,8 +93,27 @@ pub fn encode(metadata: &Value) -> Result<Option<Vec<u8>>, String> {
         }
         None => Vec::new(),
     };
-    if let Some(indexes) = metadata.get("nativeSlicerUnbound") {
-        let native = &metadata["nativeSlicers"];
+    let native = &metadata["nativeSlicers"];
+    let mut indexes = metadata.get("nativeSlicerUnbound").cloned();
+    // Extensions whose relationship disappeared have no part owner in the
+    // binding index. Merge their original ordinals without inventing a part.
+    if let Some(detached) = native.get("detachedExtensions") {
+        let detached = detached.as_array().ok_or("Invalid detached slicer extensions")?;
+        if !detached.is_empty() {
+            let selection = indexes.get_or_insert_with(|| Value::Object(Default::default()))
+                .as_object_mut().ok_or("Invalid slicer indexes")?;
+            let array = selection.entry("extensions").or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut().ok_or("Invalid slicer extension indexes")?;
+            let mut seen = array.iter().filter_map(Value::as_u64).collect::<BTreeSet<_>>();
+            for item in detached {
+                if seen.insert(item.as_u64().ok_or("Invalid detached extension index")?) {
+                    array.push(item.clone());
+                }
+            }
+            array.sort_by_key(Value::as_u64);
+        }
+    }
+    if let Some(indexes) = indexes {
         let sheets = serde_json::from_value(native["sheets"].clone()).map_err(|e| e.to_string())?;
         let mut fragments = BTreeMap::new();
         for (group, selected) in indexes.as_object().ok_or("Invalid slicer indexes")? {
@@ -127,7 +152,8 @@ pub fn encode(metadata: &Value) -> Result<Option<Vec<u8>>, String> {
                 fragments.insert(group.clone(), items);
             }
         }
-        sources.push(Source { sheets, fragments });
+        let drawing_dependencies = dependencies::select(native, &fragments)?;
+        sources.push(Source { sheets, fragments, drawing_dependencies });
     }
     if sources.is_empty() {
         return Ok(None);
@@ -162,5 +188,49 @@ mod tests {
         }
         assert!(decode(r#"[{"sheets":{},"fragments":{"other":[]}}]"#).is_err());
         assert!(encode(&json!({"nativeSlicers":source})).unwrap().is_none());
+    }
+    #[test]
+    fn detached_extension_survives_without_a_control_part_or_an_index() {
+        let wrapper = json!({"owner":"xl/worksheets/missing.xml","xml":"<ext/>"});
+        let source = json!({"sheets":{"1":"Report"}, "extensions":[wrapper], "detachedExtensions":[0]});
+        for indexes in [None, Some(json!({"extensions":[0]}))] {
+            let mut metadata = json!({"nativeSlicers":source});
+            if let Some(indexes) = indexes { metadata["nativeSlicerUnbound"] = indexes; }
+            let bytes = encode(&metadata).unwrap().unwrap();
+            let result = decode(std::str::from_utf8(&bytes).unwrap()).unwrap();
+            assert_eq!(result[0].fragments["extensions"].len(), 1);
+            assert!(!result[0].fragments.contains_key("parts"));
+        }
+    }
+
+    #[test]
+    fn isolated_anchors_keep_only_reachable_relationships_and_shared_targets_twice() {
+        let owner = "xl/drawings/custom.xml";
+        let edge = |id: &str, target: &str| json!({"id":id,"kind":"urn:test:image","target":target,"external":false});
+        let anchor = |order, id: &str| json!({"owner":owner,"officeSheetId":7,"order":order,
+            "xml":format!(r#"<pic xmlns:r="{}" r:embed="{id}"/>"#,crate::document_drawing_package::REL_NS)});
+        let graph = json!({"version":1,"ownerPart":owner,"relationships":[edge("keep", "a.xml"),
+                edge("also", "../media/shared.png"), edge("skip", "../media/other.png")],
+            "parts":[{"partName":"xl/drawings/a.xml","contentType":"application/xml","dataBase64":"PGEvPg==",
+                "relationships":[edge("nested","../media/shared.png")]},
+                {"partName":"xl/media/shared.png","contentType":"image/png","dataBase64":"AQID"},
+                {"partName":"xl/media/other.png","contentType":"image/png","dataBase64":"BAUG"}]});
+        let metadata = json!({"nativeSlicers":{"sheets":{"7":"Control"},"drawings":[anchor(0,"keep"),anchor(1,"also"),anchor(2,"skip")],
+            "drawingDependencies":{(owner):graph}},"nativeSlicerUnbound":{"drawings":[0,1]}});
+        let bytes = encode(&metadata).unwrap().unwrap();
+        let decoded = decode(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let saved = &decoded[0].drawing_dependencies[owner];
+        assert_eq!(saved["parts"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["parts"][1]["dataBase64"], "AQID");
+        assert_eq!(saved["relationships"].as_array().unwrap().len(), 2);
+        assert_eq!(encode(&json!({"unboundSlicerSources":decoded})).unwrap().unwrap(), bytes);
+        for replacement in [graph, json!({"version":1,"ownerPart":owner,"relationships":[],"parts":[]})] {
+            let mut invalid = serde_json::to_value(&decoded).unwrap();
+            invalid[0]["drawingDependencies"][owner] = replacement;
+            assert!(decode(&invalid.to_string()).is_err());
+        }
+        let mut invalid = metadata.clone();
+        invalid["nativeSlicers"]["drawingDependencies"][owner]["relationships"][0]["target"] = json!("../../../escaped.xml");
+        assert!(encode(&invalid).is_err());
     }
 }

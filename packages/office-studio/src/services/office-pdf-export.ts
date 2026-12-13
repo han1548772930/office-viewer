@@ -79,6 +79,8 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         admission(sheets.estimatedWorkingBytes, pageBytes)
         const product = createSheetPrintPageScene(sheets, page, { ...common, watermarkCanvas, watermarkPixelRatio: dpr, watermarkVersion: index + 1, conditionalFormatFormulas })
         try {
+          // Monochrome drawing sources are retained only after scene creation.
+          admission(sheets.estimatedWorkingBytes, pageBytes)
           surface.resize(page.size.w, page.size.h, dpr)
           semantics.collect(product.scene, page.size.w, page.size.h, requested)
           surface.render(product.scene)

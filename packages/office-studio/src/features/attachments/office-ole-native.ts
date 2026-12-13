@@ -1,3 +1,4 @@
+import { isOleRasterType, type OleRasterType } from './office-ole-preview-contract'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { cloneModel } from '../../domain/serialization'
 import { canonicalDocumentCustomXmlPartName } from '../../domain/document-custom-xml'
@@ -201,7 +202,7 @@ export function replaceOfficeOleEditablePart(carrier: OfficeOleCarrier, part: Of
 }
 
 export type BrowserPresentationType = 'image/png' | 'image/jpeg' | 'image/webp'
-export type OfficeOlePresentationType = BrowserPresentationType | 'image/bmp' | 'image/gif'
+export type OfficeOlePresentationType = BrowserPresentationType | OleRasterType
 function* officeOlePresentations(carrier: OfficeOleCarrier) {
   const source = carrier.nativeSource
   if (!source || typeof source.objectXml !== 'string') return
@@ -218,7 +219,7 @@ function* officeOlePresentations(carrier: OfficeOleCarrier) {
     for (const raw of closure.parts) {
       const part = oleRecord(raw)
       if (!part || part.contentType !== 'image/png' && part.contentType !== 'image/jpeg' && part.contentType !== 'image/webp'
-        && part.contentType !== 'image/bmp' && part.contentType !== 'image/gif') continue
+        && !isOleRasterType(part.contentType)) continue
       const path = partName(part.partName), id = refs[path]
       if (!imagePaths.has(path) || typeof id !== 'string') continue
       yield { id, part, refs, path, mimeType: part.contentType as OfficeOlePresentationType }
@@ -231,6 +232,23 @@ export function officeOleHasPngPresentation(carrier: OfficeOleCarrier): boolean 
 }
 export function officeOlePresentationTypes(carrier: OfficeOleCarrier): OfficeOlePresentationType[] {
   return [...new Set(Array.from(officeOlePresentations(carrier), entry => entry.mimeType))]
+}
+
+/** Preserve a user-authored fill or inline image when the underlying native
+ * preview changes. Metafiles have a separate browser projection on reopen. */
+export function officeOleDisplayMatches(carrier: OfficeOleCarrier, src: string, originals: readonly string[], files: Record<string, OfficeOleFile>): boolean {
+  if (originals.some(id => {
+    const original = files[id]
+    return original?.dataBase64 && src === `data:${original.mimeType};base64,${original.dataBase64}`
+  })) return true
+  const projection = oleRecord(carrier.nativeSource?.previewProjection)
+  if (!projection || typeof projection.original !== 'string' || !originals.includes(projection.original)
+    || typeof projection.display !== 'string' || !HASH.test(projection.display)) return false
+  const prefix = /^data:image\/(?:bmp|png|svg\+xml);base64,/u.exec(src)?.[0]
+  if (!prefix || src.length > 4 * 1024 * 1024 + prefix.length) return false
+  try {
+    return fileForPart({ partName: 'preview.bmp', contentType: 'image/bmp', dataBase64: src.slice(prefix.length) }).sha256 === projection.display
+  } catch { return false }
 }
 
 /** Update existing image relationships for objects displayed as content. */

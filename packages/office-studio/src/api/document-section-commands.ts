@@ -8,7 +8,7 @@ import { documentToPublicSnapshot } from './document-output'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
 import { getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { documentPublicBodyIndex, documentPublicRangeToFlat } from './document-public-body'
-import { documentBodyTopLevelSections, documentSectionSetupFromBody } from './document-body-section'
+import { assertDocumentSectionGridType, documentBodyTopLevelSections, documentSectionSetupFromBody } from './document-body-section'
 import { documentEffectiveSectionSetup } from '../features/document/services/document-settings'
 import { documentId, textTargets } from '../features/document/model/document-model'
 import { documentTextFieldParagraphs } from '../features/document/model/document-text-fields'
@@ -17,6 +17,7 @@ import { assertDocumentTextSelectionEditable } from '../features/document/servic
 import { reconcileDocumentContentControlBlockEdits } from '../features/document/model/content-control-block-edits'
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer'
 import { assertDocumentStoryLocksPreserved } from '../features/document/services/document-story-locks'
+import { documentSectionSourceOwners } from '../features/document/model/document-section-source-owners'
 import { documentPublicFlavor } from '../features/document/model/document-public-flavor'
 
 export const DOCUMENT_SECTION_API_COMMAND = 'doc.command.section-api'
@@ -31,7 +32,7 @@ export type DocumentSectionApiRequest = { unitId: string; allowUnspecified?: boo
 
 const HEADER_FIELDS = ['defaultHeaderId', 'defaultFooterId', 'firstPageHeaderId', 'firstPageFooterId', 'evenPageHeaderId', 'evenPageFooterId', 'useFirstPageHeaderFooter', 'evenAndOddHeaders']
 const SECTION_FIELDS = new Set(['pageNumberStart', 'pageSize', 'pageOrient', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight',
-  'marginHeader', 'marginFooter', 'columnProperties', 'columnSeparatorType', 'sectionType', ...HEADER_FIELDS, 'noteProperties', 'suppressEndnotes'])
+  'marginHeader', 'marginFooter', 'columnProperties', 'columnSeparatorType', 'sectionType', 'gridType', 'charSpace', 'linePitch', ...HEADER_FIELDS, 'noteProperties', 'suppressEndnotes'])
 
 export function assertTraditionalDocumentSections(model: DocumentModel): void {
   const flavor = documentPublicFlavor(model)
@@ -50,6 +51,8 @@ export function documentSectionStoryReference(kind: 'header' | 'footer', variant
 function validateSectionPatch(patch: UniverBodyRecord): UniverBodyRecord {
   assertDocumentBodySerializable(patch)
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || Object.keys(patch).some(key => !SECTION_FIELDS.has(key))) throw new TypeError('公开节配置含不支持的字段。')
+  if (patch.gridType !== undefined) assertDocumentSectionGridType(patch.gridType)
+  if (patch.charSpace === null || patch.linePitch === null) throw new RangeError('节网格尺寸须为有限数值。')
   const defined = Object.fromEntries(Object.entries(cloneModel(patch)).filter(([, value]) => value != null))
   if (Array.isArray(defined.columnProperties) && defined.columnProperties.length === 0) delete defined.columnProperties
   documentSectionSetupFromBody(defined)
@@ -101,6 +104,33 @@ function spliceBodyToken(body: UniverBodyRecord, at: number, insert: string): vo
   if (Array.isArray(extension.flowBreaks)) extension.flowBreaks = extension.flowBreaks.map(value => ({ ...bodyRecord(value), startIndex: map(Number(bodyRecord(value).startIndex)) }))
 }
 
+/** Native sources stay in original file order. Public descriptors follow their
+ * terminating LF, while the first local section always has the key `first`.
+ * A deleted descriptor and an unbound import need different export policies. */
+function rebindSectionSources(source: DocumentModel, next: DocumentModel, previous: readonly UniverBodyRecord[], current: readonly UniverBodyRecord[]) {
+  const owners = documentSectionSourceOwners(source)
+  if (owners.version !== 1 || !Array.isArray(owners.ids)) return
+  const before = documentSectionIds(source), after = documentSectionIds(next)
+  if (previous.length !== before.length || current.length !== after.length) throw new RangeError('节来源与实际正文节数不一致。')
+  const byPublic = new Map(current.map((section, index) => [section.sectionId, after[index]!] as const))
+  const ancestry = new Map(previous.map((section, index) => [before[index]!, section.sectionId] as const))
+  if (byPublic.size !== current.length || new Set(ancestry.values()).size !== previous.length) throw new RangeError('公开节身份重复。')
+  const removed: number[] = []
+  const prior = new Set(Array.isArray(owners.removed) ? owners.removed : [])
+  const ids = owners.ids.map((id, index) => {
+    if (id === null) {
+      if (prior.has(index)) removed.push(index)
+      return null
+    }
+    if (typeof id !== 'string' || !id.trim()) throw new RangeError('原生节来源身份无效。')
+    const local = ancestry.has(id) ? byPublic.get(ancestry.get(id)) : undefined
+    if (local === undefined) removed.push(index)
+    return local ?? null
+  })
+  next.metadata ??= {}
+  next.metadata.officeSectionLayoutOwners = { version: 1, ids, ...(removed.length ? { removed } : {}) }
+}
+
 export function captureDocumentSectionApiTarget(api: OfficeStudio, input: unknown): { unitId: string; assertCurrent(): void } {
   assertDocumentBodySerializable(input)
   const value = bodyRecord(input)
@@ -121,7 +151,8 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
     const flavor = documentPublicFlavor(source)
     if (!(input.allowUnspecified === true && flavor === 0 && (input.action === 'header-footer' || input.action === 'update'))) assertTraditionalDocumentSections(source)
     const snapshot = documentToPublicSnapshot(source), body = bodyRecord(snapshot.body)
-    let sections = documentBodyTopLevelSections(body)
+    const previous = documentBodyTopLevelSections(body)
+    let sections = previous
     const at = 'sectionId' in input ? sections.findIndex(section => section.sectionId === input.sectionId) : -1
     const context = { documentId: input.unitId, userId: api.currentUserId, permissionAdminUserId: api.permissionAdminUserId }
     const targets = at < 0 ? [] : [{ scope: 'section' as const, id: getDocumentSectionPermissionObjectId('', String(sections[at]!.sectionId)) }]
@@ -198,6 +229,7 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
         if (snapshot.officeStudio) delete snapshot.officeStudio.comments
       }
       const next = documentFromPublicInput(snapshot, base)
+      if (input.action === 'insert' || input.action === 'remove') rebindSectionSources(source, next, previous, sections)
       for (const id of documentSectionIds(next)) documentEffectiveSectionSetup(next, id)
       if (textEdit) {
         next.comments = savedComments

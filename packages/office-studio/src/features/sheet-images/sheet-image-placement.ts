@@ -206,7 +206,10 @@ export function patchSheetFloatingImage(image: SheetFloatingImage, patch: SheetF
     next.drawingGeometry = { ...image.drawingGeometry, matrix: multiplyDrawingAffine(delta, image.drawingGeometry.matrix) }
   }
   if (placement) next = applySheetImagePlacement(next, placement, axes)
-  else if (fields.absolutePosition) next = sheetImageWithFrame(next, { ...fields.absolutePosition, ...(fields.size ?? { width: before.width, height: before.height }) }, axes, '2')
+  else if (fields.absolutePosition) {
+    next.size = { ...image.size }
+    next = sheetImageWithFrame(next, { ...fields.absolutePosition, ...(fields.size ?? { width: before.width, height: before.height }) }, axes, '2')
+  }
   else if (fields.endAnchor) next = applySheetImagePlacement(next, { kind: '1', from: sheetImagePublicMarker(fields.anchor ?? image.anchor), to: sheetImagePublicMarker(fields.endAnchor) }, axes)
   else if (fields.anchor || fields.size || fields.anchorType !== undefined || changedOrientation) {
     let frame = { ...before, ...(fields.size ?? {}) }

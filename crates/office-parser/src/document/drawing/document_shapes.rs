@@ -1303,8 +1303,93 @@ fn convert_word_picture(node: &mut Element) {
     }
 }
 
-// Live pictures stay with Duke. Deleted rows are extracted without its media
-// resources, so project only their embedded inline picture into a marker.
+// Only project frames with a single, representable placement. Unsupported
+// contours or competing coordinates must stay in the source recovery path.
+fn archived_picture_frame(node: &Element) -> Option<&Element> {
+    let [frame] = node.children.as_slice() else { return None; };
+    if !wp_namespace(&frame.namespace) || !matches!(frame.name.as_str(), "inline" | "anchor") {
+        return None;
+    }
+    let mut horizontal = false;
+    let mut vertical = false;
+    let mut wrap = None;
+    let mut identity = false;
+    let mut graphic = false;
+    for child in &frame.children {
+        match child.name.as_str() {
+            "positionH" | "positionV" => {
+                let along_y = child.name == "positionV";
+                let seen = if along_y { &mut vertical } else { &mut horizontal };
+                if *seen || child.namespace != frame.namespace { return None; }
+                *seen = true;
+                let [coordinate] = child.children.as_slice() else { return None; };
+                let percent = if along_y { "pctPosVOffset" } else { "pctPosHOffset" };
+                if !(coordinate.namespace == frame.namespace && matches!(coordinate.name.as_str(), "align" | "posOffset"))
+                    && !coordinate.is(contract::WP14_NS, percent) { return None; }
+            }
+            name if name.starts_with("wrap") => {
+                if wrap.is_some() || child.namespace != frame.namespace
+                    || !matches!(name, "wrapSquare" | "wrapTopAndBottom" | "wrapNone") { return None; }
+                if name == "wrapSquare" && !matches!(child.attribute_ns("", "wrapText"),
+                    Some("left" | "right" | "largest" | "bothSides")) { return None; }
+                wrap = Some(name);
+            }
+            "docPr" => {
+                if identity || child.namespace != frame.namespace { return None; }
+                identity = true;
+            }
+            "graphic" => {
+                if graphic || !shapes::native::main(child, "graphic") || child.children.len() != 1 { return None; }
+                graphic = true;
+            }
+            _ => {}
+        }
+    }
+    if !identity || !graphic { return None; }
+    if frame.name == "inline" {
+        return (!horizontal && !vertical && wrap.is_none()).then_some(frame);
+    }
+    if !horizontal || !vertical || wrap.is_none()
+        || !matches!(frame.attribute_ns("", "simplePos"), None | Some("0" | "false"))
+        || !matches!(frame.attribute_ns("", "behindDoc"), None | Some("0" | "1" | "false" | "true"))
+        || (wrap != Some("wrapNone") && matches!(frame.attribute_ns("", "behindDoc"), Some("1" | "true"))) {
+        return None;
+    }
+    for attr in ["distT", "distB", "distL", "distR"] {
+        if let Some(raw) = frame.attribute_ns("", attr) {
+            if raw.parse::<u32>().ok()? > 952_500_000 { return None; }
+        }
+    }
+    Some(frame)
+}
+
+#[cfg(test)]
+mod archived_picture_frame_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_ambiguous_anchor_geometry_and_unsupported_contours() {
+        let source = format!(r#"<drawing xmlns:wp="{}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:x="urn:other">
+            <wp:anchor simplePos="0"><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+            <wp:positionV relativeFrom="paragraph"><wp:align>top</wp:align></wp:positionV>
+            <wp:wrapSquare wrapText="largest"/><wp:docPr id="1"/><a:graphic><a:graphicData/></a:graphic></wp:anchor></drawing>"#, contract::WP_NS);
+        assert!(archived_picture_frame(&xml::parse(&source).unwrap()).is_some());
+        for invalid in [
+            source.replace("wp:positionH", "x:positionH"),
+            source.replace("wp:align", "x:align"),
+            source.replace("wp:wrapSquare", "wp:wrapTight"),
+            source.replace("wp:wrapSquare", "wp:wrapThrough"),
+            source.replace("</wp:positionV>", "<wp:posOffset>1</wp:posOffset></wp:positionV>"),
+            source.replace("</wp:anchor>", "<wp:wrapNone/></wp:anchor>"),
+            source.replace("</drawing>", "<wp:inline/></drawing>"),
+        ] {
+            assert!(archived_picture_frame(&xml::parse(&invalid).unwrap()).is_none());
+        }
+    }
+}
+
+// Live pictures stay with Duke. Archived runs use a single real marker for
+// either placement so floating images retain the source UTF-16 anchor.
 fn archived_picture(
     node: &Element,
     part: &str,
@@ -1313,7 +1398,7 @@ fn archived_picture(
     scope: &BTreeMap<String, String>,
     output: &mut Restoration,
 ) -> Result<Option<String>, String> {
-    let Some(frame) = node.children.iter().find(|item| is_word_drawing(item, "inline")) else {
+    let Some(frame) = archived_picture_frame(node) else {
         return Ok(None);
     };
     let Some(data) = frame.children.iter().find(|item| shapes::native::main(item, "graphic"))

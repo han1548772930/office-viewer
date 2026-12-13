@@ -81,11 +81,12 @@ export function assertDocumentArchivedTableContent(blocks: DocumentBlock[], allo
       const { imageAtom: _image, ...rest } = run.metadata ?? {}
       if (!run.id || atom.runId !== run.id || !atom.imageId.trim() || pictures.has(atom.imageId) || owners.has(run.id)
         || !/^data:image\/(?:png|jpe?g|gif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/iu.test(atom.image.src)
-        || atom.image.wrappingStyle && atom.image.wrappingStyle !== 'inline'
         || rest.officeEmbeddedDocInline || rest.officeNativeEmbeddedSource
         || !supportedRevisionParagraph({ ...block, metadata, runs: [{ ...run, text: '', metadata: rest }] })) {
-        throw new RangeError('归档图片缺少独立的嵌入资源或行内宿主。')
+        throw new RangeError('归档图片缺少独立的嵌入资源或文字锚点。')
       }
+      // Both inline and floating images own a single anchored run. The shared
+      // normalizer validates the five supported styles, positions and extents.
       normalizeDocumentImage(atom.image)
       pictures.add(atom.imageId); owners.add(run.id)
       positions.push(start)

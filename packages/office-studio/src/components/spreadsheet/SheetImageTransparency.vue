@@ -8,7 +8,7 @@ import type { SheetImageEditorRequest } from './use-sheet-images.ts'
 import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 
 const props = defineProps<{ request: SheetImageEditorRequest; opacity: number; disabled: boolean }>()
-const emit = defineEmits<{ change: [opacity: number] }>()
+const emit = defineEmits<{ change: [opacity: number]; complete: [opacity: number] }>()
 const preview = inject(SheetImageOpacityKey, undefined), composition = useSheetMenuComposition()
 const queue = sheetImageTransparencyQueue(opacity => preview?.preview(props.request, opacity))
 const presets = SHEET_IMAGE_TRANSPARENCIES.map(value => ({ label: `${value}%`, value }))
@@ -22,7 +22,15 @@ function change(value: unknown, dragging = false) {
   input.value = undefined
   emit('change', 100 - value)
   if (dragging) queue.drag(value)
-  else queue.flush(value)
+  else { queue.flush(value); emit('complete', (100 - value) / 100) }
+}
+function cancelDrag() {
+  queue.clear()
+  const image = props.request.image
+  if ('anchor' in image) {
+    emit('change', image.opacity * 100)
+    preview?.preview(props.request, image.opacity)
+  }
 }
 function keydown(event: KeyboardEvent) {
   const next = stepSheetImageTransparency(percentage.value, event.key)
@@ -44,7 +52,7 @@ function enter(event: KeyboardEvent) {
 </script>
 <template>
   <div class="sheet-image-transparency">
-    <div @keydown.capture="keydown" @pointercancel="queue.flush()">
+    <div @keydown.capture="keydown" @pointercancel="cancelDrag">
       <Slider :value="percentage" :disabled="disabled" :min="0" :max="100" :step="1" aria-label="图片透明度"
         @change="change($event, true)" @change-complete="change($event)" />
     </div>

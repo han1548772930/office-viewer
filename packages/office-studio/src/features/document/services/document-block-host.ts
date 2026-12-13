@@ -1,3 +1,4 @@
+import { bindDocumentControlNoteIndex } from '../model/content-control-note-boundary'
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent, DocumentStoryLock, DocumentThreadComment } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -165,6 +166,7 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
       documentEditingContentGeometry: geometry, documentEditingPublicSectionId: documentPublicSectionId(model, view.sectionId),
       ...(host.kind === 'noteDecoration' ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
+  bindDocumentControlNoteIndex(scoped, model)
   inheritDocumentRevisionTracking(model, scoped)
   return scoped
 }

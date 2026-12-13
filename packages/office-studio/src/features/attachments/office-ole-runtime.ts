@@ -10,6 +10,7 @@ import { officeServerPluginForUnit } from '../collaboration/office-server-plugin
 import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
 import { requestSheetPrintScreenshot } from '../../api/sheet-print-editors'
 import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
+import { isOleRasterType } from './office-ole-preview-contract'
 import { officeOleEditablePart, officeOlePresentationTypes, type BrowserPresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
 import { assertOfficeOleAccess, commitOfficeOleEditable, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
@@ -237,16 +238,17 @@ export class OfficeOleRuntime implements Disposable {
         check()
         return documentOlePngPresentation(child, model, signal, isCurrent, type)
       }
-      let png: Promise<OfficeOleFile | undefined> | undefined
+      let png: Promise<OfficeOleFile | undefined> | undefined, projection: OfficeOleFile | undefined
       for (const mimeType of officeOlePresentationTypes(current.carrier)) {
         check()
         try {
-          const convert = mimeType === 'image/bmp' || mimeType === 'image/gif'
+          const convert = isOleRasterType(mimeType)
           let preview = await (convert || mimeType === 'image/png' ? png ??= render('image/png') : render(mimeType))
           check()
           if (preview && convert) {
             const { convertOlePresentation } = await import('./office-ole-preview')
             check()
+            if (mimeType.endsWith('mf')) projection = preview
             preview = await convertOlePresentation(this.studio, target.unitId, saved.revision, preview, mimeType, signal)
             check()
           }
@@ -271,7 +273,7 @@ export class OfficeOleRuntime implements Disposable {
       if (sha256 === owner.attachmentId) { this.closePreview(); return false }
       const replacement = normalizeOfficeOleFile({ name: original.name, mimeType: original.mimeType, size: bytes.length,
         sha256, dataBase64: officeOleBase64(bytes) })
-      const committed = commitOfficeOleEditable(this.studio, target, owner.attachmentId, editor.part, replacement, previews)
+      const committed = commitOfficeOleEditable(this.studio, target, owner.attachmentId, editor.part, replacement, previews, projection)
       if (!committed) throw new OfficeOleError('OLE_SAVE_FAILED', '编辑后的附件尚未保存。')
       if (this.previewOwner === owner) this.closePreview()
       return true

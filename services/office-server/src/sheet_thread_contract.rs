@@ -90,6 +90,13 @@ fn office_message_id(message: &mut Value) {
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT: usize = 32_767;
 
+#[derive(Clone, Copy, PartialEq)]
+enum PersonSource {
+    Directory,
+    Author,
+    Mention,
+}
+
 #[derive(Default)]
 pub(crate) struct WorkbookThreads<'a> {
     ids: BTreeSet<String>,
@@ -108,7 +115,24 @@ impl<'a> WorkbookThreads<'a> {
         Ok(())
     }
 
-    fn person(&mut self, value: &'a Value, legacy_author: bool) -> Result<()> {
+    /// Imported identities are file metadata. They neither grant access nor
+    /// create local collaborators. Shares the budget with every sheet.
+    pub(crate) fn from_workbook(model: &'a Value) -> Result<Self> {
+        let mut budget = Self::default();
+        let Some(directory) = model["metadata"].get("nativeThreadPeople") else {
+            return Ok(budget);
+        };
+        let people = directory
+            .as_array()
+            .filter(|items| items.len() <= MAX_MESSAGES)
+            .ok_or_else(|| ApiError::invalid("Invalid worksheet comment directory."))?;
+        for person in people {
+            budget.person(person, PersonSource::Directory)?;
+        }
+        Ok(budget)
+    }
+
+    fn person(&mut self, value: &'a Value, source: PersonSource) -> Result<()> {
         let attribute = |key: &str| -> Result<Option<&'a str>> {
             match value.get(key) {
                 Some(Value::String(text)) if text.len() <= 4096 => Ok(Some(text)),
@@ -130,9 +154,11 @@ impl<'a> WorkbookThreads<'a> {
                 .flatten()
                 .map(|part| part.len())
                 .sum::<usize>();
-        self.charge(size)?;
+        if source != PersonSource::Directory {
+            self.charge(size)?;
+        }
         // Existing server snapshots can have a display-only author, never a display-only mention.
-        if legacy_author && value.get("id").is_none() {
+        if source == PersonSource::Author && value.get("id").is_none() {
             return Ok(());
         }
         let key = value["id"]
@@ -141,6 +167,9 @@ impl<'a> WorkbookThreads<'a> {
             .ok_or_else(|| ApiError::invalid("A worksheet comment person needs a UUID."))?
             .to_ascii_lowercase();
         if let Some(previous) = self.people.get(&key) {
+            if source == PersonSource::Directory {
+                return Err(ApiError::invalid("Duplicate worksheet comment person."));
+            }
             if *previous != identity {
                 return Err(ApiError::invalid(
                     "Conflicting worksheet comment person identity.",
@@ -171,7 +200,7 @@ impl<'a> WorkbookThreads<'a> {
             .filter(|s| s.len() <= 3 * MAX_TEXT && s.encode_utf16().count() <= MAX_TEXT)
             .ok_or_else(|| ApiError::invalid("Invalid worksheet comment text."))?;
         self.charge(200 + text.len())?;
-        self.person(&value["author"], true)?;
+        self.person(&value["author"], PersonSource::Author)?;
         if let Some(mentions) = value.get("mentions") {
             let entries = mentions
                 .as_array()
@@ -206,7 +235,7 @@ impl<'a> WorkbookThreads<'a> {
                     ));
                 }
                 self.charge(150)?;
-                self.person(&entry["person"], false)?;
+                self.person(&entry["person"], PersonSource::Mention)?;
             }
         }
         Ok(id)
@@ -396,6 +425,28 @@ mod tests {
         assert_eq!(budget.people.len(), 1);
         budget.charge(MAX_BYTES - budget.bytes).unwrap();
         assert!(budget.charge(1).is_err());
+    }
+
+    #[test]
+    fn native_directory_is_charged_once_and_checked_against_all_authors() {
+        let person = json!({"id":"{ABC00000-0000-0000-0000-000000000001}","displayName":"张"});
+        let alias = json!({"id":"abc00000-0000-0000-0000-000000000001","displayName":"张"});
+        let workbook = json!({"kind":"workbook", "id":"book", "metadata":{"nativeThreadPeople":[person]},
+            "sheets":[{"id":"sheet", "cells":{}}]});
+        let mut budget = WorkbookThreads::from_workbook(&workbook).unwrap();
+        assert_eq!(budget.bytes, 151);
+        budget.person(&alias, PersonSource::Author).unwrap();
+        assert_eq!(budget.bytes, 302);
+        assert_eq!(budget.people.len(), 1);
+        let mut duplicate = workbook.clone();
+        duplicate["metadata"]["nativeThreadPeople"] = json!([person, alias]);
+        assert!(mutations::validate(&duplicate, "book", MAX_BYTES).is_err());
+        let mut conflicting = workbook.clone();
+        conflicting["sheets"][0]["cellThreads"] = json!([{"row":0,"col":0,"resolved":false,"root":{
+            "id":"00000000-0000-0000-0000-000000000002", "text":"ok", "author":alias}}]);
+        mutations::validate(&conflicting, "book", MAX_BYTES).unwrap();
+        conflicting["metadata"]["nativeThreadPeople"][0]["displayName"] = json!("another");
+        assert!(mutations::validate(&conflicting, "book", MAX_BYTES).is_err());
     }
 
     #[test]

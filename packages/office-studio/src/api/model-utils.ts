@@ -27,7 +27,7 @@ import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeSheetCellNotes, SHEET_CELL_NOTE_LIMIT } from '../domain/sheet-cell-notes.ts'
-import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
+import { assertWorkbookCellThreadBudget, normalizeNativeThreadPeople, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { normalizeNativeWorkbookViews } from '../domain/workbook-views.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
@@ -122,9 +122,12 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const cellThreads = model.sheets.map(sheet => sheet.cellThreads === undefined ? undefined : normalizeSheetCellThreads(sheet.cellThreads))
   if (cellNotes.reduce((count, notes) => count + (notes?.length ?? 0), 0) > SHEET_CELL_NOTE_LIMIT) throw new RangeError('工作簿批注超过上限。')
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
+  const nativePeople = normalizeNativeThreadPeople(model.metadata?.nativeThreadPeople)
   const workbookViews = model.metadata?.nativeWorkbookViews === undefined ? undefined : normalizeNativeWorkbookViews(model.metadata.nativeWorkbookViews)
   const next = clone(model)
   if (signature !== undefined) next.nativeSignature = signature
+  if (nativePeople.length) next.metadata = { ...next.metadata, nativeThreadPeople: nativePeople }
+  else if (next.metadata) delete next.metadata.nativeThreadPeople
   if (workbookViews !== undefined) next.metadata = { ...next.metadata, nativeWorkbookViews: workbookViews }
   if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
   if (watermark !== undefined) next.watermark = watermark
@@ -165,7 +168,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
   if (printSettings !== undefined) next.printSettings = restoreLegacySheetPrintFit(printSettings, next.sheets)
-  assertWorkbookCellThreadBudget(next.sheets)
+  assertWorkbookCellThreadBudget(next.sheets, next.metadata?.nativeThreadPeople)
   if (model.externalLinks !== undefined) next.externalLinks = normalizeWorkbookExternalLinks(model.externalLinks)
   next.calculationMode ??= 'automatic'
   next.calculationSettings = normalizeWorkbookCalculationSettings(model.calculationSettings)

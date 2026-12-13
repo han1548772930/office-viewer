@@ -499,3 +499,49 @@ fn arbitrary_legacy_ids_resolve_only_from_a_complete_original_body_marker_sequen
     input["blocks"][2]["id"] = json!("doc-section-break-12");
     assert!(Plan::new(&input).is_err());
 }
+
+#[test]
+fn public_splices_rebind_native_first_and_distinguish_removed_from_unresolved() {
+    let mut input = model();
+    input["metadata"] = json!({"source":{"sectionLayout":[
+        {"sectionPropertiesXml":"<w:sectPr><w:docGrid w:linePitch='321'/></w:sectPr>"},
+        {"sectionPropertiesXml":"<w:sectPr><w:docGrid w:linePitch='654'/></w:sectPr>"}]},
+        "officeSectionLayoutOwners":{"version":1,"ids":["moved","first"]}});
+    input["blocks"] = json!([paragraph(), {"id":"moved","type":"sectionBreak"}]);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.contains("654"));
+    assert!(plan.sections[1].grid_xml.contains("321"));
+    input["metadata"]["officeSectionLayoutOwners"]["ids"][0] = json!(null);
+    assert!(Plan::new(&input).is_err());
+    input["metadata"]["officeSectionLayoutOwners"]["removed"] = json!([0]);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.contains("654"));
+    assert!(plan.sections[1].grid_xml.is_empty());
+    for invalid in [json!([0,0]), json!([1]), json!([2]), json!([-1])] {
+        input["metadata"]["officeSectionLayoutOwners"]["removed"] = invalid;
+        assert!(Plan::new(&input).is_err());
+    }
+}
+
+
+#[test]
+fn signed_character_grid_and_twip_pitch_overlay_only_changed_native_values() {
+    let mut input = model();
+    input["metadata"] = json!({
+        "officeSectionLayoutOwners":{"version":1,"ids":["first"]},
+        "univerBodyFirstSectionSource":{"gridType":2,"charSpace":-1.5,"linePitch":24},
+        "source":{"sectionLayout":[{"sectionPropertiesXml":
+            "<w:sectPr><w:docGrid w:type='linesAndChars' w:linePitch='0360' w:charSpace='-4096'/></w:sectPr>"}]}
+    });
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.contains(r#"w:linePitch="0360""#));
+    assert!(plan.sections[0].grid_xml.contains(r#"w:charSpace="-4608""#));
+    input["metadata"]["univerBodyFirstSectionSource"] = json!({"gridType":1,"linePitch":27.2,"charSpace":0});
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[0].grid_xml.contains(r#"w:linePitch="408""#));
+    assert!(plan.sections[0].grid_xml.contains(r#"w:charSpace="0""#));
+    for raw in [json!(true), json!("3"), json!(1e12)] {
+        input["metadata"]["univerBodyFirstSectionSource"]["charSpace"] = raw;
+        assert!(Plan::new(&input).is_err());
+    }
+}

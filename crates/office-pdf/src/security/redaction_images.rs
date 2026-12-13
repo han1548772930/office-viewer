@@ -8,6 +8,12 @@
 //! bounded decoders, and fresh native streams instead of C++ renderer state.
 
 mod colour_space;
+
+#[cfg(test)]
+pub(super) fn lab_test_profile() -> Vec<u8> {
+    colour_space::lab_test_profile()
+}
+
 mod fax;
 mod filters;
 mod indexed;

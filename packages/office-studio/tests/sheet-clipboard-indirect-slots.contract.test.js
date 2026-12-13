@@ -25,7 +25,7 @@ test('split static INDIRECT operands retain literal boundaries, escaped strings 
   assert.equal(mapExternalFormulaSlots(authored, () => 12), authored.replace('"1]"', '"12]"'))
   const escaped = `=INDIRECT("'[12]O''Brien"&"'!A1")`
   assert.equal(mapExternalFormulaSlots(escaped, () => 1), escaped.replace('[12]', '[1]'))
-  for (const untouched of ['=INDIRECT("[1]Source!"&A1)', '=INDIRECT("[1]Source!"&ADDRESS(1,1))',
+  for (const untouched of ['=INDIRECT("[1]Source"&A1)', '=INDIRECT("["&A1&"]Source!A1")',
     '=Other!INDIRECT("[1]Source!A1")', '=MY_INDIRECT("[1]Source!A1")', '=LEN("INDIRECT(""[1]Source!A1"")")',
     `=SUM(Table1[Label'] INDIRECT("[1]Source!A1")])`]) {
     assert.equal(mapExternalFormulaSlots(untouched, () => assert.fail(untouched)), untouched)
@@ -65,4 +65,34 @@ test('breaking one slot freezes its folded INDIRECT and remaps the surviving slo
   assert.equal(sheet.cells['0:0'].value, 11)
   assert.equal(sheet.cells['0:1'].formula, reference(1))
   assert.equal(evaluateFormula(reference(1), workbook, sheet.id), 22)
+})
+
+
+test('dynamic address suffixes keep their source prefix and expressions across slot remaps', () => {
+  for (const formula of ['=INDIRECT("[1]Source!"&A1)', '=INDIRECT("[1]Source!"&ADDRESS(1,1))',
+    `=INDIRECT(("'["&"1]Source'!")&("A"&ROW()))`, '=INDIRECT("[1]Source!R"&ROW()&"C1",0)']) {
+    const seen = []
+    const changed = mapExternalFormulaSlots(formula, slot => { seen.push(slot); return 12 })
+    assert.deepEqual(seen, [1]); assert.match(changed, /12\]Source/)
+    assert.equal(changed.slice(changed.lastIndexOf('&')), formula.slice(formula.lastIndexOf('&')))
+    assert.doesNotMatch(mapExternalFormulaSlots(formula, () => null), /Source/)
+  }
+})
+
+test('dynamic suffix copy transports the catalog once and portable paste does not bind the local slot', () => {
+  const source = book('src', 11), target = book('dst', 99)
+  const formula = `=LET(addr,"A1",INDIRECT("'[1]Source'!"&addr))`
+  source.sheets[0].cells['0:0'] = cell(0, formula, 11)
+  const snapshot = captureSheetClipboard(source, location(source), { id: 'dynamic-indirect' })
+  assert.deepEqual(snapshot.externalFormulaLinks.map(item => item.slot), [1])
+  const detached = parsePortableSheetClipboard(serializePortableSheetClipboard(snapshot), snapshot.id)
+  const plan = data => createSheetClipboardPastePlan(target, location(target), data, 'formulas', { userId: 'local-user' })
+  const lost = plan(detached).sheetChanges[0].cells['0:0'].formula
+  assert.deepEqual(evaluateFormula(lost, target, target.sheets[0].id), { kind: 'error', code: '#REF!' })
+  applySheetClipboardPastePlan(target, plan(snapshot))
+  const rebound = target.sheets[0].cells['0:0'].formula
+  assert.equal(rebound, formula.replace('[1]', '[2]'))
+  assert.equal(evaluateFormula(rebound, target, target.sheets[0].id), 11)
+  applyExternalWorkbookLinkChange(target, { kind: 'break', slots: [1] }, 'local-user')
+  assert.equal(target.sheets[0].cells['0:0'].formula, formula)
 })

@@ -311,3 +311,61 @@ test('recorded choices, native button names and plain text preserve identities a
     expect(() => editPdfRecording([step] as never, [0], [{ index: 0, field: 'objectText', value: 'new' }])).toThrow()
   }
 })
+
+
+test('cross-PDF replay maps insertions, links and page identities before publishing', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
+  onTestFinished(() => studio.dispose())
+  const existing = target.insertPage(1)!
+  source.startRecording()
+  const added = source.insertPage(1)!
+  const linkId = source.addLink('page-1', link.params.rectangle, { kind: 'page', pageId: added.getId() })!
+  source.moveLink('page-1', linkId, .4, .5)
+  source.stopRecording()
+  const take = target.getRecordingSources()[0]!
+  expect(take).toMatchObject({ pages: ['page-1'], stepCount: 3 })
+  expect(take).not.toHaveProperty('steps')
+  const before = target.getRevision()
+  await expect(target.replayRecordingFrom(take, { pages: {} })).rejects.toThrow()
+  const pages = { 'page-1': existing.getId() }
+  await expect(target.replayRecordingFrom(take, { pages, order: [1, 0] })).rejects.toThrow()
+  await expect(target.replayRecordingFrom({ ...take }, { pages })).rejects.toThrow()
+  expect(target.getRevision()).toBe(before)
+  expect(await target.replayRecordingFrom(take, { pages })).toEqual({ result: true, index: -1 })
+  const copy = target.getPageByIndex(1)!
+  expect(copy.getId()).not.toBe(added.getId())
+  expect(existing.getLinks()[0]).toMatchObject({ target: { kind: 'page', pageId: copy.getId() }, rectangle: { x: .4, y: .5 } })
+  expect(target.getLinks('page-1')).toEqual([])
+  expect([target.undo(), target.undo(), target.undo()]).toEqual([true, true, true])
+  expect(target.getPageCount()).toBe(2)
+})
+
+test('cross-PDF source revocation between steps prevents the following publication', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
+  onTestFinished(() => studio.dispose())
+  source.startRecording()
+  source.changePages(rotate.params.change)
+  source.changePages(rotate.params.change)
+  source.stopRecording()
+  const take = target.getRecordingSources()[0]!, pages = { 'page-1': 'page-1' }
+  const observer = studio.events.addEvent('CommandExecuted', e => {
+    if (e.id === rotate.id) queueMicrotask(() => units.providePermission(source.getId(), grant => grant.operation !== 'copy'))
+  })
+  expect(await target.replayRecordingFrom(take, { pages })).toMatchObject({ result: false, index: 1 })
+  observer.dispose()
+  expect(target.getPages()[0]!.rotation).toBe(90)
+  expect(target.getRecordingSources()).toEqual([])
+  await expect(target.replayRecordingFrom(take, { pages })).rejects.toThrow()
+})
+
+test('queued PDF commands reject a changed sequence before the first step', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), target = pdfUnitsFor(studio).create()
+  onTestFinished(() => studio.dispose())
+  for (const id of [PDF_COMMANDS.runSequence, PDF_COMMANDS.runSequenceAsync]) {
+    const request = { unitId: target.getId(), steps: [rotate] }
+    const result = studio.executeCommand(id, request)
+    request.steps.push(rotate)
+    await expect(result).rejects.toThrow()
+    expect(target.canUndo()).toBe(false)
+  }
+})

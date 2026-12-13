@@ -18,7 +18,9 @@ function options(extra = {}) {
       calls.push({ task, context, values: [...task.left] })
       assert.equal(context.ownership, 'transfer')
       const values = [...task.left], mean = values.reduce((sum, value) => sum + value, 0) / values.length
-      const output = task.params.operation === 'sort' ? values.sort((a, b) => a - b)
+      const output = task.params.operation === 'frequencies'
+        ? values.reduce((counts, key) => { counts[key]++; return counts }, Array(task.params.columns).fill(0))
+        : task.params.operation === 'sort' ? values.sort((a, b) => a - b)
         : [values.length, mean * values.length, mean, Math.min(...values), Math.max(...values), values.reduce((sum, value) => sum + (value - mean) ** 2, 0), 0, 0]
       return { promise: Promise.resolve({ documentId: context.documentId, modelRevision: context.modelRevision,
         output: { kind: 'formulaNumeric', status: 0, values: Float64Array.from(output) }, metrics: emptyMetrics }) }
@@ -32,8 +34,9 @@ test('prepared summaries preserve rank ties, duplicate scalar keys, means and vi
     rule('colorScale', { config: { thresholds: [{ value: { type: 'min' }, color: '#000000' },
       { value: { type: 'percentile', value: 60 }, color: '#888888' }, { value: { type: 'max' }, color: '#ffffff' }] } })]
   const source = sheetOf(values, rules), context = options(), batch = await prepareConditionalFormatStatistics(source, context)
-  assert.deepEqual(context.calls.map(call => call.task.params.operation), ['sort', 'moments'], 'identical ranges share one sort and one population summary')
-  assert.deepEqual(context.calls[0].values, [1, 2, 2, 4, 9])
+  assert.deepEqual(context.calls.map(call => call.task.params.operation), ['frequencies', 'sort', 'moments'], 'identical ranges share frequency, sort and population summaries')
+  assert.deepEqual(context.calls[0].values, [0, 1, 1, 2, 3, 4, 4, 5, 6])
+  assert.deepEqual(context.calls[1].values, [1, 2, 2, 4, 9])
   for (const item of rules) {
     const read = createConditionalFormatStyleResolver([item], () => { throw new Error('paint scanned the source') }, batch.read)
     const positioned = values.map((value, row) => ({ row, column: 0, value }))
@@ -41,8 +44,8 @@ test('prepared summaries preserve rank ties, duplicate scalar keys, means and vi
     assert.equal(batch.read(item).numeric.length, 0)
     assert.equal(batch.read(item).scoped.length, 0)
   }
-  assert.equal(batch.metrics.packedBytes, 80)
-  assert.equal(batch.metrics.scannedCells, values.length * 2)
+  assert.equal(batch.metrics.packedBytes, 80 + 9 * 8)
+  assert.equal(batch.metrics.scannedCells, values.length * 3)
 })
 
 test('standard deviation uses population variance, both directions and strict/inclusive equality', async () => {
@@ -65,8 +68,9 @@ test('standard deviation uses population variance, both directions and strict/in
 test('large duplicate scopes do not rescan cells as visible cells or scroll frames change', async () => {
   const item = rule('duplicateValues'), values = Array.from({ length: 50_000 }, (_, index) => index % 7)
   const context = options(), batch = await prepareConditionalFormatStatistics(sheetOf(values, [item]), context)
-  assert.equal(batch.metrics.scannedCells, values.length)
-  assert.equal(context.calls.length, 0)
+  assert.equal(batch.metrics.scannedCells, values.length * 2)
+  assert.deepEqual(context.calls.map(call => call.task.params.operation), ['frequencies'])
+  assert.equal(batch.read(item).counts.get('number:0'), 7143)
   for (let frame = 0; frame < 3; frame++) {
     const at = createConditionalFormatStyleResolver([item], () => { throw new Error('paint rescanned') }, batch.read)
     for (let row = frame * 200; row < (frame + 1) * 200; row++) assert.equal(at(row, 0, row % 7).fill, '#aabbcc')
@@ -115,4 +119,18 @@ test('memory and Worker errors reject preparation without synchronous painting f
   })), /worker unavailable/)
   const at = createConditionalFormatStyleResolver([rule('top10')], () => { throw new Error('blocking fallback') }, () => undefined)
   assert.deepEqual(at(0, 0, 1), {})
+})
+
+
+test('frequency input omits hidden values and rejects inconsistent worker counts', async () => {
+  const item = rule('uniqueValues'), source = sheetOf([1, '1', 'ALPHA', 'alpha', 'hidden'], [item])
+  const context = options({ canViewCell: row => row !== 4 })
+  const prepared = await prepareConditionalFormatStatistics(source, context)
+  assert.deepEqual(context.calls[0].values, [0, 1, 2, 2])
+  assert.deepEqual([...prepared.read(item).counts], [['number:1', 1], ['string:1', 1], ['string:alpha', 2]])
+  for (const values of [[1, 1, 1], [1, 0, 3], [1, 1.5, 1.5], [1, 1, 3]]) {
+    const bad = { documentId: 'book', modelRevision: 7, output: { kind: 'formulaNumeric', status: 0, values: Float64Array.from(values) } }
+    await assert.rejects(prepareConditionalFormatStatistics(source, { ...context, compute: () => ({ submit: () => ({ promise: Promise.resolve(bad) }) }) }),
+      error => error.code === 'COMPUTE_PROTOCOL_MISMATCH')
+  }
 })

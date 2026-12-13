@@ -8,6 +8,7 @@ export function validFormulaNumericParams(value: unknown): value is FormulaNumer
   for (const key of ['rows', 'columns', 'rightColumns']) if (!Number.isSafeInteger(value[key]) || Number(value[key]) < 0 || Number(value[key]) > COMPUTE_LIMITS.maxElements) return false
   const params = value as unknown as FormulaNumericParams
   if (!params.rows || params.operation === 'multiply' && (!params.columns || !params.rightColumns)
+    || params.operation === 'frequencies' && (!params.columns || params.columns > params.rows || params.constant || params.rightColumns !== 0)
     || params.operation === 'leastSquares' && !params.columns && !params.constant
     || (params.operation === 'inverse' || params.operation === 'determinant') && params.columns !== params.rows) return false
   const lengths = formulaNumericLengths(params)

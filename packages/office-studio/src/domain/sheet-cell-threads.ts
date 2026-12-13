@@ -90,6 +90,24 @@ function normalizePerson(value: unknown): SheetCellThreadPerson {
     ...(person.userId === undefined ? {} : { userId: personAttribute(person.userId) }),
     ...(person.providerId === undefined ? {} : { providerId: personAttribute(person.providerId) }) }
 }
+/** Unused native identities survive a save, without becoming local authors or collaborators. */
+export function normalizeNativeThreadPeople(value: unknown): SheetCellThreadPerson[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > SHEET_CELL_THREAD_MESSAGE_LIMIT) throw new TypeError('工作簿评论人员目录无效。')
+  let bytes = 0
+  const ids = new Set<string>(), result: SheetCellThreadPerson[] = []
+  for (const entry of value) {
+    if (Object.keys(object(entry)).some(key => !['id', 'displayName', 'userId', 'providerId'].includes(key))) {
+      throw new TypeError('工作簿评论人员目录字段无效。')
+    }
+    const person = normalizePerson(entry)
+    if (ids.has(person.id)) throw new TypeError('工作簿评论人员目录 GUID 重复。')
+    bytes += personBytes(person)
+    if (bytes > SHEET_CELL_THREAD_BYTE_LIMIT) throw new RangeError('工作簿评论人员目录超出内容上限。')
+    ids.add(person.id); result.push(person)
+  }
+  return result
+}
 function normalizeMessage(value: unknown): SheetCellThreadMessage {
   const message = object(value), { text, date } = message
   if (typeof text !== 'string' || text.length > SHEET_CELL_THREAD_TEXT_LIMIT
@@ -127,13 +145,17 @@ export function normalizeSheetCellThreads(value: unknown): SheetCellThread[] {
 }
 
 /** The native compatibility carrier has joint occupancy with a legacy Note. */
-export function assertWorkbookCellThreadBudget(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[]): void {
-  measureWorkbookCellThreads(sheets)
+export function assertWorkbookCellThreadBudget(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[], nativePeople?: unknown): void {
+  measureWorkbookCellThreads(sheets, nativePeople)
 }
 
-export function measureWorkbookCellThreads(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[]) {
+export function measureWorkbookCellThreads(sheets: readonly Pick<SpreadsheetSheet, 'cellNotes' | 'cellThreads' | 'metadata'>[], nativePeople?: unknown) {
   let bytes = 0
   const messageIds = new Set<string>(), people = new Map<string, SheetCellThreadPerson>()
+  for (const person of normalizeNativeThreadPeople(nativePeople)) {
+    people.set(person.id, person)
+    bytes += personBytes(person)
+  }
   const countPerson = (person: SheetCellThreadPerson) => {
     const prior = people.get(person.id)
     if (prior && !equivalentModelData(prior, person)) throw new TypeError('同一人员 GUID 对应了不同的人员信息。')

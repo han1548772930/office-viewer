@@ -88,3 +88,22 @@ export function pdfSelectedPageIndices(pages: readonly PdfPage[], ids: readonly 
   }
   return selected
 }
+
+/** Validate the complete partition before dispatching its first native job. */
+export function pdfExportGroups(pages: readonly PdfPage[], groups: readonly (readonly string[])[]): readonly (readonly string[])[] {
+  if (!Array.isArray(groups) || !groups.length || groups.length > pages.length) throw new RangeError('Invalid PDF export group count.')
+  const result: (readonly string[])[] = [], ids: string[] = []
+  for (const group of groups) {
+    if (!Array.isArray(group) || !group.length || group.length > pages.length - ids.length) throw new RangeError('Invalid PDF export group size.')
+    const part = Object.freeze([...group])
+    ids.push(...part)
+    result.push(part)
+  }
+  pdfSelectedPageIndices(pages, ids)
+  return Object.freeze(result)
+}
+
+export function pdfExportPartName(title: string, index: number, count: number): string {
+  const base = title.replace(/\.pdf$/i, '') || 'PDF'
+  return `${base}-${String(index + 1).padStart(String(count).length, '0')}.pdf`
+}

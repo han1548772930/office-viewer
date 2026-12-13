@@ -64,6 +64,24 @@ mod browser_tests {
     use wasm_bindgen_test::*;
     wasm_bindgen_test_configure!(run_in_browser);
     #[wasm_bindgen_test]
+    fn frequency_output_is_sized_by_dictionary_and_owned_by_caller() {
+        let context = TaskControl { protocol_version: office_wasm_bridge::CONTROL_VERSION, request_id: "frequency".into(),
+            unit_id: "workbook".into(), base_revision: 4, kind: TaskKind::FormulaNumeric, budget: Default::default() };
+        let control = to_control(&serde_json::json!({ "context": context, "params": {
+            "operation": "frequencies", "rows": 4, "columns": 2, "rightColumns": 0, "constant": false
+        }})).unwrap();
+        let input = Float64Array::from(&[1.0, 0.0, 1.0, 1.0][..]);
+        let mut stepper = create_formula_numeric(input.clone(), Float64Array::new_with_length(0), control).unwrap();
+        input.set_index(0, 0.0);
+        assert!(!stepper.step(1).unwrap());
+        while !stepper.step(1).unwrap() {}
+        let mut result = stepper.finish().unwrap();
+        assert!(stepper.finish().is_err());
+        let values = result.copy_values().unwrap();
+        drop(result);
+        assert_eq!(values.to_vec(), vec![1.0, 3.0]);
+    }
+    #[wasm_bindgen_test]
     fn output_has_independent_ownership_and_survives_owner_release() {
         let context = TaskControl { protocol_version: office_wasm_bridge::CONTROL_VERSION, request_id: "numeric-lease".into(),
             unit_id: "workbook".into(), base_revision: 3, kind: TaskKind::FormulaNumeric, budget: Default::default() };

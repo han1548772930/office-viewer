@@ -69,6 +69,8 @@ export interface SpreadsheetSceneOptions {
   hoveredOutlineId?: string
   /** Page-only error replacement. An empty string intentionally prints a blank. */
   printing?: boolean
+  printDraft?: boolean
+  printBlackAndWhite?: boolean
   printErrorText?: string
   /** Default when the worksheet has no custom color (e.g. printing). */
   gridlinesColor?: string
@@ -138,7 +140,7 @@ export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTex
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
 export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
 type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'cellControlInsets' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
-  | 'searchMatchAt' | 'printing' | 'printErrorText' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
+  | 'searchMatchAt' | 'printing' | 'printDraft' | 'printBlackAndWhite' | 'printErrorText' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
   | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes' | 'conditionalFormatFormulas'>
@@ -157,7 +159,9 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
   const cellAt = options.cellAt ?? ((row: number, column: number) => sheetViewCellAt(geometry.sheet, row, column))
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   const interaction = createSpreadsheetInteractionTheme(options.interactionTheme)
-  const gridlineColor = geometry.sheet.showGridlines === false ? undefined
+  const draft = options.printing && options.printDraft
+  const plainPaper = draft || options.printing && options.printBlackAndWhite
+  const gridlineColor = draft || geometry.sheet.showGridlines === false ? undefined
     : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor ?? sheetThemeGridlineColor(interaction.headerBorder, interaction.headerText))
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext,
@@ -221,8 +225,8 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const visible = intersectRect(rect, clip)
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
     const canView = options.canViewCell?.(row, column) !== false
-    const pattern = canView ? cell?.patternFill : undefined
-    if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: pattern ? pattern.background ?? '#ffffff'
+    const pattern = canView && !plainPaper ? cell?.patternFill : undefined
+    if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: plainPaper ? '#ffffff' : pattern ? pattern.background ?? '#ffffff'
       : cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip,
       ...(pattern ? { pattern: { name: pattern.pattern, color: pattern.foreground ?? '#000000', unit: Math.max(1, z) } } : {}) })
     if (!canView) {
@@ -232,7 +236,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const validationRule = sheetValidationListRuleAt(geometry.sheet.dataValidations, row, column)
     const validationOptions = validationRule && options.validationTagOptions?.(row, column)
     const validationFill = sheetValidationSingleOptionColor(validationRule, cell, validationOptions)
-    if (validationFill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: validationFill, clip })
+    if (!plainPaper && validationFill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: validationFill, clip })
     const conditionalFormulaValue = (formula: string, rule: NonNullable<typeof geometry.sheet.conditionalFormats>[number]) => {
         const numeric = formula.trim().replace(/^=/, '')
         if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(numeric)) return Number(numeric)
@@ -257,8 +261,8 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       }
     const conditionalStyle = conditionalStyleAt(row, column, cell?.rawValue,
       (formula, rule) => { const result = conditionalFormulaValue(formula, rule); return result === true || typeof result === 'number' && result !== 0 }, conditionalFormulaValue)
-    if (conditionalStyle.fill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: conditionalStyle.fill, clip })
-    if (conditionalStyle.dataBar && !foregroundOnly) {
+    if (!plainPaper && conditionalStyle.fill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: conditionalStyle.fill, clip })
+    if (!draft && conditionalStyle.dataBar && !foregroundOnly) {
       const bar = conditionalStyle.dataBar
       const width = rect.width * bar.fraction
       const x = rect.x + rect.width * bar.start - (bar.negative ? width : 0)
@@ -271,12 +275,12 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
         }
       } else commands.push({ kind: 'rect', x, y: rect.y + rect.height * 0.18, width, height: rect.height * 0.64, fill: bar.color, clip })
     }
-    const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
+    const conditionalIcon = !draft && conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
     const authoredBody = sheetCellBodyContent(cell)
     const picture = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const effectiveImage = isSheetCellImageVisible(picture) ? picture : undefined
-    const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
+    const decodedImage = !draft && !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
     const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
     if (decodedImage && effectiveImage && !foregroundOnly) {
       const bounds = formulaCellImageRect(rect, formulaImageIntrinsicSize(decodedImage, effectiveImage.resource),
@@ -316,7 +320,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       sheetNumberFormatPreviewPatternAt(options.numberFormatPreview, row, column))
     const hideValue = Boolean(conditionalStyle.dataBar && !conditionalStyle.dataBar.showValue || conditionalStyle.icon && !conditionalStyle.icon.showValue)
     const text = hideValue ? '' : printError ? presentation.text : imagePresentation?.kind === 'image' && effectiveImage
-      ? decodedImage ? '' : formulaImageRenderLabel(options.imageStatus?.(effectiveImage.resource)) : presentation.text
+      ? draft || decodedImage ? '' : formulaImageRenderLabel(options.imageStatus?.(effectiveImage.resource)) : presentation.text
     const filter = geometry.sheet.autoFilter
     const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
       : filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol ? SHEET_FILTER_ICON_SIZE * z : 0
@@ -327,7 +331,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color,
       align: 'center', baseline: 'middle', clip: intersectRect(contentRect, clip) })
     if (!foregroundOnly && options.searchMatchAt?.(key)) commands.push({ kind: 'rect', ...rect, fill: interaction.searchFill, clip })
-    const validationTags = !printError && !hideValue && (!options.canViewCell || options.canViewCell(row, column))
+    const validationTags = !plainPaper && !printError && !hideValue && (!options.canViewCell || options.canViewCell(row, column))
       ? createSheetValidationTagCommands(validationRule, { ...cell, value: cell?.value ?? '', color: conditionalStyle.fontColor ?? cell?.color,
         bold: conditionalStyle.bold ?? cell?.bold, italic: conditionalStyle.italic ?? cell?.italic,
         underline: conditionalStyle.underline ?? cell?.underline, strike: conditionalStyle.strike ?? cell?.strike }, contentRect, intersectRect(clip, contentRect), z,
@@ -335,8 +339,8 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const checkbox = printError ? undefined : options.checkboxStaticState?.(row, column)
     if (checkbox) {
       const { x, y, width: size } = sheetCheckboxRect(cell, rect, z), checkboxClip = intersectRect(rect, clip),
-        color = conditionalStyle.fontColor ?? cell?.color ?? interaction.primary,
-        paper = conditionalStyle.fill ?? cell?.background ?? '#ffffff'
+        color = plainPaper ? '#000000' : conditionalStyle.fontColor ?? cell?.color ?? interaction.primary,
+        paper = plainPaper ? '#ffffff' : conditionalStyle.fill ?? cell?.background ?? '#ffffff'
       foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? color : 'transparent', stroke: color, strokeWidth: z, pixelSnap: true, clip: checkboxClip })
       if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: paper, width: 2 * z, clip: checkboxClip },
         { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: paper, width: 2 * z, clip: checkboxClip })
@@ -347,7 +351,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       foreground.push(...(createSheetCellBodyCommands({ cell, rect: bodyRect, clip: intersectRect(clip, bodyRect), zoom: z,
         iconPadding: conditionalIcon ? 18 * z : 0, color: conditionalStyle.fontColor, underline: conditionalStyle.underline,
         strike: conditionalStyle.strike, fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic },
-        imageSource: options.imageSource, imagesVisible: !options.imageVisible || options.imageVisible(row, column),
+        imageSource: options.imageSource, imagesVisible: !draft && (!options.imageVisible || options.imageVisible(row, column)),
         imageHit: hit => addImageHit(key, hit),
         imageLabel: resource => formulaImageRenderLabel(options.imageStatus?.(resource)),
         hyperlinkHit: hit => hyperlinkHits.push({ ...hit, key }) }) ?? []))
@@ -372,7 +376,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
         hyperlinkHit: cell?.richText?.length ? hit => hyperlinkHits.push({ ...hit, key }) : undefined,
         fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic } }))
     }
-    if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
+    if (!draft && !foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
     const cellHasNote = options.cellNoteAt?.(row, column)
     const threadState = options.cellThreadStateAt?.(row, column)
     // Both note interceptors own the same top-right corner. A resolved

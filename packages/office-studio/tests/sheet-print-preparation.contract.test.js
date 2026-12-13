@@ -186,21 +186,59 @@ test('legacy device options restore independently and an explicit false takes pr
   sheet.metadata.printOfficeSource.unresolved.push('SHEET_PRINT_NATIVE_BLACKANDWHITE', 'SHEET_PRINT_NATIVE_DRAFT')
   const recovered = restoreLegacySheetPrintFit(settings, workbook.sheets)
   assert.deepEqual(recovered.sheets.s, { blackAndWhite: true, draft: true, printErrors: 'dash' })
-  await assert.rejects(prepareSheetPrint(workbook, recovered), /SHEET_PRINT_NATIVE_BLACKANDWHITE/)
+  const both = await prepareSheetPrint(workbook, recovered)
+  try { assert.deepEqual(both.printMode('s'), { blackAndWhite: true, draft: true }) } finally { both.dispose() }
   recovered.sheets.s.blackAndWhite = false
-  await assert.rejects(prepareSheetPrint(workbook, recovered), /SHEET_PRINT_NATIVE_DRAFT/)
+  const onlyDraft = await prepareSheetPrint(workbook, recovered)
+  try { assert.deepEqual(onlyDraft.printMode('s'), { blackAndWhite: false, draft: true }) } finally { onlyDraft.dispose() }
   recovered.sheets.s.draft = false
   const reopened = restoreLegacySheetPrintFit(recovered, workbook.sheets)
   const ready = await prepareSheetPrint(workbook, reopened)
   try { assert.equal(ready.nativeErrorText.get('s'), '--') } finally { ready.dispose() }
 })
 
-test('a browser print cannot silently drop an authored device request without source metadata', async () => {
-  const { workbook, settings } = sample()
-  settings.sheets = { s: { draft: true } }
+test('a diagnostic without a recoverable value still blocks printing', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.metadata = { printOfficeSource: { unresolved: ['SHEET_PRINT_NATIVE_DRAFT'] } }
   await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_DRAFT/)
 })
 
+test('draft skips native logos and image decoding but retains body and header text', async () => {
+  sample()
+  const { workbook, settings, header, sheet } = nativeHeaderSample()
+  header.differentFirst = false; header.differentOddEven = false
+  sheet.cells['1:0'] = sheetCellBodyFixture(1, 0)
+  settings.sheets = { s: { draft: true, blackAndWhite: true } }
+  settings.render.gridlines = true
+  const output = await prepareSheetPrint(workbook, settings)
+  try {
+    assert.equal(readSheetImageResources.mock.calls.length, 0)
+    assert.equal(output.plan.sheets.get('s').sheet.showGridlines, false)
+    const page = createSheetPrintPageScene(output, output.plan.pages[0])
+    try {
+      const text = page.scene.commands.filter(c => c.kind === 'text')
+      assert.ok(text.some(c => c.text === 'Center'))
+      assert.ok(text.some(c => c.text === 'Body' && c.color === '#000000'))
+      assert.equal(page.scene.commands.some(c => c.kind === 'image'), false)
+    } finally { page.dispose() }
+    assert.equal(settings.render.gridlines, true)
+  } finally { output.dispose() }
+})
+
+test('a remote drawing does not enlarge the draft print range or access an unrelated drawing source', async () => {
+  sample()
+  const { workbook, sheet, axes } = sheetImageFixture(), settings = createSheetPrintSettings()
+  sheet.cells['0:0'] = createCell(0, 0, 'Body')
+  sheet.images = [sheetImageAt('far', axes, { left: 2400, top: 1200, width: 120, height: 60 })]
+  settings.sheets = { source: { draft: true } }
+  const print = await prepareSheetPrint(workbook, settings)
+  try {
+    assert.equal(print.plan.pages.length, 1)
+    assert.equal(print.plan.targets[0].range.endCol, 0)
+    assert.equal(readSheetImageResources.mock.calls.length, 0)
+    assert.equal(sheet.images[0].id, 'far')
+  } finally { print.dispose() }
+})
 
 test('explicitly disabling legacy notes preserves the native error substitution while unknown values remain blocked', async () => {
   for (const position of ['asDisplayed', 'atEnd']) {

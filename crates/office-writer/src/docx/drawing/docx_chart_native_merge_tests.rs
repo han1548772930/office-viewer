@@ -583,6 +583,12 @@ fn direct_workbook_edit_keeps_the_native_sheet_formula_and_current_xlsx() {
     let expected = formulas(&xml);
     assert!(!expected.is_empty());
     assert_eq!(formulas(&xml::parse(&updated).unwrap()), expected);
+    let mut shared = source.clone();
+    let mut alias = shared["package"]["parts"][root]["relationships"].as_array().unwrap().iter()
+        .find(|relation| relation["id"] == id).unwrap().clone();
+    alias["id"] = json!("aliasWorkbook");
+    shared["package"]["parts"][root]["relationships"].as_array_mut().unwrap().push(alias);
+    assert!(super::merge(&edited, &shared).is_err());
     source["embeddedWorkbookEdit"]["partName"] = json!("word/stale.xlsx");
     assert!(super::merge(&edited, &source).is_err());
 }

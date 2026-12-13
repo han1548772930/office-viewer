@@ -642,3 +642,63 @@ fn invalid_report_edges_and_unresolved_cache_ids_remain_inert() {
         assert_eq!(read("", 7, members).unsupported_filter, Some(true));
     }
 }
+
+#[test]
+fn last_control_relationship_removed_keeps_sheet_extension_and_anchor_inert() {
+    use std::io::{Cursor, Read, Write};
+    use serde_json::json;
+    let original = super::read(EXCEL_SAMPLE).unwrap().0.unwrap();
+    let timeline = original.views.iter().find(|view| view.kind == Kind::Timeline).unwrap();
+    let part = original.parts.iter().find(|part| part.path == timeline.part_path).unwrap();
+    let rel_path = super::xlsx_parts::relationship_part_path(&part.owner);
+    let mut archive = zip::ZipArchive::new(Cursor::new(EXCEL_SAMPLE)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == rel_path {
+            let mut root = super::xml::parse(std::str::from_utf8(&data).unwrap()).unwrap();
+            root.replace_children(|edge| super::attribute(edge, "Type").is_some_and(|kind| {
+                kind == Kind::Timeline.relationship(false) || kind == Kind::Slicer.relationship(false)
+            }), Vec::new());
+            data = root.render().into_bytes();
+        }
+        output.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        output.write_all(&data).unwrap();
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    let envelope = parser::parse_excel_bytes(&bytes, "lost-relationship.xlsx").unwrap();
+    let DocumentModel::Spreadsheet(book) = envelope.payload else { panic!("expected workbook"); };
+    let source = book.native_slicers.unwrap();
+    assert!(source.views.iter().all(|view| view.office_sheet_id != timeline.office_sheet_id));
+    let index = source.drawings.iter().position(|anchor| anchor.name == timeline.name
+        && anchor.office_sheet_id == timeline.office_sheet_id).unwrap();
+    assert!(source.detached_extensions.iter().any(|i| source.extensions[*i].owner == part.owner));
+    let model = json!({"kind":"workbook","sheets":[{"id":"one","name":"Reports","cells":{}}],
+        "metadata":{"nativeSlicers":source,"nativeSlicerUnbound":{"drawings":[index]}}});
+    let (written, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+    let (active, retained) = super::read(&written).unwrap();
+    assert!(active.is_none());
+    let fragments = serde_json::to_value(retained).unwrap();
+    assert_eq!(fragments[0]["fragments"]["drawings"][0]["xml"], source.drawings[index].xml);
+    assert!(fragments[0]["fragments"]["extensions"].as_array().unwrap().iter().any(|e| e["owner"] == part.owner));
+}
+
+#[test]
+fn unrelated_valid_extension_of_same_type_does_not_get_detached() {
+    let mut archive = super::Archive::new(std::io::Cursor::new(EXCEL_SAMPLE)).unwrap();
+    let parts = super::xlsx_parts::workbook_parts(&mut archive).unwrap();
+    let relation = parts.relationships.values().find(|edge| edge.type_uri == Kind::Timeline.relationship(true)).unwrap();
+    let extension = |id: &str| super::xml::parse(&format!(r#"<ext xmlns="{}" xmlns:x="{}" xmlns:r="{}">
+        <x:timelineCacheRefs><x:timelineCacheRef r:id="{id}"/></x:timelineCacheRefs></ext>"#,
+        super::xml::MAIN_NAMESPACE, super::X15, super::REL)).unwrap();
+    let mut source = super::NativeSlicerSource::default();
+    let mut budget = super::Budget { remaining: super::MAX_SOURCE_BYTES };
+    super::collect_related(&mut archive, &mut budget, &mut source, &parts.workbook_path,
+        &parts.relationships, &[extension(&relation.id), extension("missing")], None, &Default::default()).unwrap();
+    assert_eq!(source.detached_extensions.into_iter().collect::<Vec<_>>(), vec![1]);
+    assert_eq!(source.parts.len(), 1);
+    assert_eq!(source.parts[0].detached, None);
+}

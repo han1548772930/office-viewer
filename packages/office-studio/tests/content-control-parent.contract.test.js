@@ -1,3 +1,4 @@
+import { documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { permissionTargetsForChangedBlocks, permissionTargetsForImage, permissionTargetsForTableRowRevision, resolveDocumentPermission } from '../src/features/document/permissions/document-permissions.ts'
 import { documentShapePermissionTargets, documentShapeMutationPermissionTargets } from '../src/features/document/shapes/document-shape-permissions.ts'
 import { documentChartPermissionTargets } from '../src/features/document/charts/document-chart-model.ts'
@@ -544,4 +545,29 @@ test('SDT scope uses the root note index without lending a second host its text 
   source.contentControls.push(copy(wrapper))
   assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(1), wrapper.id, resources), undefined)
   assert.equal(interaction.documentContentControlInteractionCurrent({ source, controlId: wrapper.id, selection: selection(1) }, { source }), false)
+})
+
+
+test('live note scope resolves legacy aliases for implicit commands and stored SDT range validation', () => {
+  const source = fixture(), block = source.blocks[0], host = { kind: 'note', noteKind: 'footnote', noteId: 'container' }
+  block.runs = [modelUtils.createRun('L'), { ...modelUtils.createRun(''), id: 'alias', metadata: { officeStoryRunSourceId: 'raw' } }, modelUtils.createRun('R')]
+  source.blocks = [modelUtils.createParagraph('body')]
+  source.footnotes = { container: { id: 'container', text: 'LR', referenceBlockId: source.blocks[0].id,
+    content: { blocks: [block], runs: copy(block.runs), paragraphs: [{ startOffset: 0, endOffset: 2, style: {} }] } } }
+  source.endnotes = { child: { id: 'child', referenceRunId: 'raw', referenceBlockId: 'p', text: 'nested' } }
+  source.contentControls = [
+    { id: 'outer', type: 'group', blockId: 'p', startOffset: 0, endOffset: 2, endNoteReferenceCount: 1 },
+    { id: 'inner', type: 'richText', blockId: 'p', startOffset: 1, endOffset: 2, startNoteReferenceCount: 1, endNoteReferenceCount: 1, parentId: 'outer' },
+  ]
+  const before = copy(source), scope = documentModelForBlockHost(source, host)
+  assert.equal(scope.footnotes, undefined); assert.equal(scope.endnotes, undefined)
+  assert.equal(controls.selectedDocumentContentControlForSelection(scope, selection(2)).id, 'inner')
+  assert.equal(controls.selectedDocumentContentControlForSelection(scope, selection(1)).id, 'outer')
+  assert.equal(controls.selectedDocumentContentControlForSelection(copy(scope), selection(2)), undefined)
+  assert.equal(controls.selectedDocumentContentControlForSelection(copy(scope), selection(2), undefined, source).id, 'inner')
+  controls.validateDocumentContentControlRanges(source)
+  controls.validateDocumentContentControlRanges(scope)
+  assert.deepEqual(source, before)
+  source.contentControls[1].endNoteReferenceCount = 2
+  assert.throws(() => controls.validateDocumentContentControlRanges(source), RangeError)
 })

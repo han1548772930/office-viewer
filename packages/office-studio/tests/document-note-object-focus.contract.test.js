@@ -1284,3 +1284,101 @@ test('an overwide atomic note mark clips at its own nested column and never hits
   assert.equal(hitTestDocumentNoteGlyph(layout, 60, y), undefined)
   assert.equal(hitTestDocumentNoteGlyph(layout, 80, y)?.rect.width, 24)
 })
+
+
+for (const type of ['image', 'divider', 'pageBreak', 'columnBreak']) {
+  test(`an oversized endnote ${type} marker group continues by glyph row and preserves its source`, () => {
+    const { source, note, host } = fixture('endnote')
+    Object.assign(source.page, { width: 320, height: 320, marginLeft: 60, marginRight: 60, marginTop: 60, marginBottom: 60 })
+    const item = type === 'image' ? note.content.blocks[0] : { ...createParagraph(), type, runs: [] }
+    const ids = Array.from({ length: 36 }, (_, i) => 'mark-' + i)
+    item.metadata.officeNoteBodyMarkers = { version: 1, kind: 'endnote', markers: ids.map(id => ({
+      id, offset: 0, noteReferenceCount: 0, source: { version: 1, sourceXml: '<w:endnoteRef/>',
+        sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: {} } },
+    })) }
+    note.content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [item] }).content
+    note.showBodyReference = true
+    const before = structuredClone(source), layout = layoutDocument(source, { measure: text => /[ABC]/.test(text) ? 6 : 128 })
+    const fragments = layout.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === host.noteId)
+    const rows = fragments.flatMap(content => [...content.dividers, ...content.images, ...(content.sourceBreaks ?? [])]
+      .flatMap(owner => documentNoteBlockLabels(owner).map(({ glyph }) => ({ owner, glyph }))))
+      .sort((a, b) => a.owner.page - b.owner.page || a.glyph.y - b.glyph.y || a.glyph.x - b.glyph.x)
+    assert.ok(new Set(rows.map(row => row.owner.page)).size > 1)
+    assert.deepEqual(rows.map(row => row.glyph.note.markerId), ids)
+    assert.ok(fragments.every(content => !content.lines.length))
+    for (const { owner, glyph } of rows) {
+      const x = glyph.x + glyph.width / 2, y = glyph.y + glyph.height / 2
+      assert.equal(owner.blockId, item.id)
+      assert.equal(hitTestDocumentNoteGlyph(layout, x, y)?.markerId, glyph.note.markerId)
+      if (type === 'image') assert.equal(hitTestDocumentNoteGlyph(layout, x, y, id => id !== item.id), undefined)
+    }
+    if (type === 'image') {
+      assert.equal(fragments.flatMap(content => content.images).length, 1)
+      assert.equal(rows.at(-1).owner.height, 30)
+      assert.equal(rows.at(-1).owner.src, item.metadata.image.src)
+    }
+    assert.deepEqual(source, before)
+  })
+}
+
+test('a cut inside a cell marker group resumes unplaced symbols at the new width before the actual page break', () => {
+  const cut = { ...createParagraph(), type: 'pageBreak', runs: [] }, table = containingTable('marks-table', [cut])
+  const row = table.metadata.table.rows[0], marks = Array.from({ length: 12 }, (_, i) => ({
+    markerId: 'm' + i, noteKind: 'endnote', noteId: 'n', label: 'XI', offset: 0, noteReferenceCount: 0,
+  }))
+  const measure = (width, continuation) => measureDocumentBlockCollections([[cut]], { width, continuation, tableCellId: row.cells[0].id,
+    markers: new Map(), maximumObjectHeight: 44, measurer: { measure: () => 16 }, display: { positionedNoteLabels: new Map([[cut.id, marks]]) } })
+  const initial = measure(32), boundary = initial.dividers[1].y + initial.dividers[1].height
+  const cursor = documentTableSourceContinuation(table, { ...initial, tables: [{ tableId: table.id,
+    rows: [{ row: 0, id: row.id, y: 0, height: initial.height + 5 }] }] }, boundary).content
+  assert.equal(cursor.complete.has(cut.id), false)
+  assert.equal(cursor.noteLabelCounts.get(cut.id), 4)
+  const next = measure(48, cursor)
+  assert.deepEqual(next.dividers.flatMap(documentNoteBlockLabels).map(item => item.glyph.note.markerId), marks.slice(4).map(item => item.markerId))
+  assert.equal(next.pageBreaks.length, 1)
+  assert.equal(next.pageBreaks[0].at, next.dividers.at(-1).y + next.dividers.at(-1).height)
+})
+
+
+test('following picture wrap agrees across the endnote opening and relative cell projection', () => {
+  const { source, note } = fixture('endnote'), [first, second] = note.content.blocks
+  note.showBodyReference = true
+  for (const block of [first, second]) Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, align: 'left' })
+  const picture = second.metadata.image
+  Object.assign(picture, { wrappingStyle: 'wrapTopAndBottom', height: 50, positionV: { relativeFrom: 0, posOffset: 0 } })
+  const label = { reference: { kind: 'endnote', note, sectionId: 'body' }, label: '2' }
+  const display = documentNoteBodyDisplay(source, label, {}), measurer = { measure: () => 6 }
+  const opening = height => {
+    const column = { x: 0, y: 0, width: 120, height }
+    return documentNoteFirstHeight(source, label, 120, 180, measurer, display,
+      { column, page: { ...column, content: column, pageNumber: 1 }, cursor: 0, obstacles: [] })
+  }
+  const cell = (blocks = [first, second]) => measureDocumentBlockCollections([blocks],
+    { width: 120, tableCellId: 'cell', markers: new Map(), display, measurer })
+  assert.equal(opening(180), 80)
+  assert.equal(opening(80), 30)
+  const [image, float] = cell().images
+  assert.equal(float.y, 0)
+  assert.equal(image.y, 50)
+  assert.ok(documentNoteImageLabel(image).glyph.y >= 50)
+  const barrier = { ...createParagraph(), type: 'pageBreak', runs: [] }
+  assert.equal(cell([first, barrier, second]).images[0].y, 0)
+  picture.wrappingStyle = 'wrapSquare'
+  picture.positionV = { relativeFrom: 1, posOffset: -15 }
+  assert.equal(opening(180), 30)
+  assert.equal(documentNoteImageLabel(cell().images[0]).glyph.x, 40)
+  picture.wrappingStyle = 'wrapTopAndBottom'
+  assert.equal(cell().images[0].y, 0)
+})
+
+for (const kind of ['footnote', 'endnote']) test(`${kind} backward side wrap keeps the actual marker hit target`, () => {
+  const { source, note, host } = fixture(kind), [first, second] = note.content.blocks
+  note.showBodyReference = true
+  for (const block of [first, second]) Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, align: 'left' })
+  Object.assign(second.metadata.image, { wrappingStyle: 'wrapSquare', positionV: { relativeFrom: 1, posOffset: -15 } })
+  const layout = layoutDocument(source, { measure: () => 6 })
+  const [image, float] = layout.auxiliaryContent.filter(item => item.host.noteId === host.noteId).flatMap(item => item.images)
+  const { glyph } = documentNoteImageLabel(image)
+  assert.ok(glyph.x >= float.x + float.width)
+  assert.equal(hitTestDocumentNoteGlyph(layout, glyph.x + glyph.width / 2, glyph.y + glyph.height / 2)?.noteId, host.noteId)
+})

@@ -1,7 +1,8 @@
 import { validOleRaster } from '../src/features/attachments/office-ole-preview-contract.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { officeOlePresentationTypes, officeOleHasPngPresentation, replaceOfficeOlePresentation } from '../src/features/attachments/office-ole-native.ts'
+import { createHash } from 'node:crypto'
+import { officeOleDisplayMatches, officeOlePresentationTypes, officeOleHasPngPresentation, replaceOfficeOlePresentation } from '../src/features/attachments/office-ole-native.ts'
 
 function carrier(count = 0, icon = false) {
   const source = { objectXml: `<oleObject dvAspect="${icon ? 'DVASPECT_ICON' : 'DVASPECT_CONTENT'}"/>`,
@@ -51,7 +52,7 @@ test('native JPEG and PNG presentations refresh in place without changing relati
 })
 
 
-for (const ext of ['webp', 'bmp', 'gif']) test(`${ext} content only refreshes on a matching encoder result and a local image relationship`, () => {
+for (const ext of ['webp', 'bmp', 'gif', 'emf', 'wmf']) test(`${ext} content only refreshes on a matching encoder result and a local image relationship`, () => {
   for (const icon of [false, true]) {
     const object = carrier(3, icon), source = object.nativeSource
     for (const index of [1, 2]) {
@@ -85,4 +86,31 @@ test('encoded previews require bounded dimensions, a complete BMP stride and one
     const invalid = gif.slice(); invalid[at] = value
     assert.equal(validOleRaster(invalid, 'image/gif'), false)
   }
+})
+
+
+test('only a matching native part and its unchanged browser projection can refresh', () => {
+  const object = carrier(1), files = { old: { mimeType: 'image/emf', dataBase64: 'AA==' } }
+  const hash = createHash('sha256').update(Buffer.from('AQ==', 'base64')).digest('hex')
+  object.nativeSource.previewProjection = { original: 'old', display: hash }
+  assert.equal(officeOleDisplayMatches(object, 'data:image/bmp;base64,AQ==', ['old'], files), true)
+  assert.equal(officeOleDisplayMatches(object, 'data:image/png;base64,AQ==', ['other'], files), false)
+  assert.equal(officeOleDisplayMatches(object, 'data:image/bmp;base64,Ag==', ['old'], files), false)
+  assert.equal(officeOleDisplayMatches(object, 'data:image/emf;base64,AA==', ['old'], files), true)
+})
+
+test('VML-only preview binds the generated SVG to its native image and preserves unrelated pictures', () => {
+  const object = carrier(), source = object.nativeSource, legacy = carrier(1).nativeSource
+  source.legacyPackage = { ...legacy.package, ownerPart: 'xl/drawings/vmlDrawing1.vml' }
+  source.legacyPackageFileIds = legacy.packageFileIds
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>A &amp; B</text></svg>')
+  source.previewProjection = { original: 'old-0', display: createHash('sha256').update(svg).digest('hex') }
+  const displayed = `data:image/svg+xml;base64,${svg.toString('base64')}`
+  assert.deepEqual(officeOlePresentationTypes(object), ['image/png'])
+  const replaced = replaceOfficeOlePresentation(object, { sha256: 'new', mimeType: 'image/png' })
+  assert.deepEqual(replaced, ['old-0'])
+  assert.equal(officeOleDisplayMatches(object, displayed, replaced, {}), true)
+  assert.equal(officeOleDisplayMatches(object, displayed, ['unrelated'], {}), false)
+  assert.equal(officeOleDisplayMatches(object, 'data:image/svg+xml;base64,QQ==', replaced, {}), false)
+  assert.equal(source.legacyPackageFileIds['xl/media/preview0.png'], 'new')
 })

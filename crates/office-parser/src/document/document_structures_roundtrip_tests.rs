@@ -371,3 +371,19 @@ fn document_tab_settings_survive_column_group_export_with_native_precedence() {
     source["metadata"]["source"]["defaultTabStopTwips"] = json!(0);
     assert!(office_writer::export_docx_bytes(&source.to_string()).is_err());
 }
+
+#[test]
+fn paragraph_automatic_interval_reopens_separately_from_settings_and_explicit_stops() {
+    let mut first = paragraph("custom", "A\tB");
+    first["metadata"]["univerBodyParagraphSource"] = json!({"version":1,"paragraph":{"paragraphStyle":{
+        "defaultTabStop":12.375,"fixedTabStops":1,"tabStops":[{"offset":20,"alignment":2}]
+    }}});
+    let data = reopen(&export(&json!({"kind":"document","blocks":[first,paragraph("normal", "C\tD")],
+        "metadata":{"source":{"defaultTabStopTwips":720}}})));
+    assert_eq!(data["defaultTabStopTwips"], 720);
+    let tabs = &data["blocks"][0]["details"]["officeParagraphTabs"];
+    assert_eq!(tabs["defaultTabStop"], 12.375);
+    assert_eq!(tabs["fixedTabStops"], 1);
+    assert_eq!(tabs["stops"][0]["positionTwips"], 300);
+    assert!(data["blocks"][1]["details"]["officeParagraphTabs"].get("defaultTabStop").is_none());
+}

@@ -34,9 +34,20 @@ test('Office content preview encodes real BMP and GIF, reopens with white compos
         images.push([output.mimeType, String.fromCharCode(...bytes.subarray(0, 2)), image.width, image.height, ...paint.getImageData(0, 0, 3, 1).data])
       } finally { image.close() }
     }
-    return { images, cancelled }
+    const { validOleRaster } = await import(base + 'office-ole-preview-contract.ts') as typeof import('../../packages/office-studio/src/features/attachments/office-ole-preview-contract')
+    const metafiles = []
+    for (const mime of ['image/emf', 'image/x-wmf'] as const) {
+      const output = await convertOlePresentation(studio, 'preview-test', 2, source, mime, new AbortController().signal)
+      const bytes = await readOfficeOleFile(output), start = mime === 'image/emf' ? 208 : 136
+      const before = validOleRaster(bytes, mime)
+      bytes[mime === 'image/emf' ? 136 : 68] = 0
+      metafiles.push([output.name, output.mimeType, before, validOleRaster(bytes, mime), ...bytes.slice(start, start + 12)])
+    }
+    return { images, cancelled, metafiles }
   }, sources)
   expect(results.cancelled).toBe(true)
+  const bgr = [0, 0, 255, 127, 127, 127, 255, 255, 255, 0, 0, 0]
+  expect(results.metafiles).toEqual([['preview.emf', 'image/emf', true, false, ...bgr], ['preview.wmf', 'image/x-wmf', true, false, ...bgr]])
   const frame = [3, 1, 255, 0, 0, 255, 127, 127, 127, 255, 255, 255, 255, 255]
   expect(results.images).toEqual([['image/bmp', 'BM', ...frame], ['image/gif', 'GI', ...frame]])
 })

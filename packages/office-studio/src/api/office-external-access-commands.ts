@@ -1,3 +1,4 @@
+import { pdfServerUnitsFor } from './pdf-server-facade.ts'
 import type { OfficeStudio } from './office-studio'
 import type { Disposable } from './events'
 import { officeServerPluginForUnit } from '../features/collaboration/office-server-plugin'
@@ -10,13 +11,16 @@ export const OFFICE_EXTERNAL_ACCESS_COMMANDS = {
 } as const
 export interface OfficeExternalAccessCommandInput {
   unitId: string; create?: OfficeExternalAccessCreate; update?: OfficeExternalAccessUpdate
-  accessId?: string; query?: OfficeDirectoryQuery; append?: boolean; displayName?: string
+  signal?: AbortSignal; accessId?: string; query?: OfficeDirectoryQuery; append?: boolean; displayName?: string
 }
 export function registerOfficeExternalAccessCommands(studio: OfficeStudio): Disposable {
   const registrations = Object.entries(OFFICE_EXTERNAL_ACCESS_COMMANDS).map(([action, id]) => studio.registerCommand(id,
     async (input: OfficeExternalAccessCommandInput) => {
       if (!input || typeof input.unitId !== 'string') throw new TypeError('外部访问命令参数无效。')
       const plugin = officeServerPluginForUnit(studio.authority, input.unitId)
+      if (!plugin && action === 'members' && input.query && pdfServerUnitsFor(studio).binding(input.unitId)) {
+        return pdfServerUnitsFor(studio).queryMembers(input.unitId, input.query, input.signal)
+      }
       if (!plugin) throw new OfficeServerError('SYNC_NOT_READY', '文档未连接协作服务。')
       const members = plugin.members(input.unitId)
       if (action === 'create' && input.create) return members.create(input.create)
@@ -26,5 +30,8 @@ export function registerOfficeExternalAccessCommands(studio: OfficeStudio): Disp
       if (action === 'rename' && typeof input.displayName === 'string') { await plugin.renameExternalIdentity(input.unitId, input.displayName); return true }
       throw new TypeError('外部访问命令缺少操作参数。')
     }, { asynchronous: true }))
+  registrations.push(studio.registerCommand('office.operation.read-pdf-mention',
+    ({ unitId, pageId, annotationId }: { unitId: string; pageId: string; annotationId: string }) =>
+      pdfServerUnitsFor(studio).markRead(unitId, pageId, annotationId)))
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

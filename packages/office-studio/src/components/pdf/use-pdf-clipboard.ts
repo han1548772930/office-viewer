@@ -17,7 +17,7 @@ interface PdfClipboardHost {
   visible(): boolean
   browser(): Window | null | undefined
   canCopy(): boolean
-  sourceAllowed(pdf: FPdf, studio: OfficeStudio): boolean
+  sourceAllowed(pdf: FPdf, studio: OfficeStudio, multiple: boolean): boolean
   canCut(): boolean
   canPaste(): boolean
   removed(): void
@@ -60,7 +60,7 @@ export function usePdfClipboard(host: PdfClipboardHost) {
     if (!owner) return
     const { studio, userId, pdf, page, selectionId } = owner
     const sourceAllowed = host.sourceAllowed
-    const valid = () => !studio.isDisposed && studio.currentUserId === userId && sourceAllowed(pdf, studio)
+    const valid = () => !studio.isDisposed && studio.currentUserId === userId && sourceAllowed(pdf, studio, ids.length > 1)
     try {
       const marker = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
       const { width, height, rotation } = page
@@ -101,6 +101,10 @@ export function usePdfClipboard(host: PdfClipboardHost) {
   function clear(): void {
     stop()
     clearPdfSessionClipboard(sessionOwner(host.studio()))
+  }
+
+  function hasLocalGroup(): boolean {
+    return (pdfSessionClipboard(sessionOwner(host.studio()), host.studio().currentUserId)?.data.length ?? 0) > 1
   }
 
   function hasLocalOnly(): boolean {
@@ -160,5 +164,5 @@ export function usePdfClipboard(host: PdfClipboardHost) {
 
   watch([host.pdf, host.studio, () => host.page()?.id, () => host.studio().currentUserId, selectionKey, host.editable, host.visible], stop, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; stop() })
-  return { copy, paste, clear, hasLocalOnly }
+  return { copy, paste, clear, hasLocalOnly, hasLocalGroup }
 }

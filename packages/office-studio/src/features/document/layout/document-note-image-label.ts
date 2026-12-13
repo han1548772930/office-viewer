@@ -1,7 +1,7 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
-import type { LayoutImage, LayoutRect, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
-import type { DocumentImage } from '../model/document-model'
+import type { DocumentTextLayoutDisplay, LayoutImage, LayoutRect, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
+import { imageForBlock, type DocumentImage } from '../model/document-model'
 import type { DocumentParagraphDestinationFrame } from './document-section-flow'
 import { positionDocumentImage, documentImageBox, documentImageObstacle, documentImageWrapBands, type DocumentImageObstacle } from './document-image-layout'
 import { wrapRuns } from './document-text-layout'
@@ -34,26 +34,45 @@ export function measureDocumentNoteImageLabel(leading: LayoutNoteGlyphDisplay | 
     drop = Math.max(drop, vertical(glyph))
   }
   const ascent = (line.ascent ?? line.fontHeight * 0.82) + rise
-  const rowHeight = line.fontHeight + rise + drop, height = rowHeight * rows.length
-  return { width: widest, height, rows: rows.length,
-    place(x: number, y: number, occupied: number): NonNullable<LayoutImage['noteBodyLabel']> {
-      const labels = rows.flatMap((row, index) => {
-        let left = x
-        const top = y + occupied - height + index * rowHeight
-        return row.glyphs.map(glyph => {
-          const item = { glyph: { ...glyph, x: left, y: top, height: rowHeight }, baseline: top + ascent + vertical(glyph) }
-          left += glyph.width
-          return item
+  const rowHeight = line.fontHeight + rise + drop
+  const measure = (selected: typeof rows, width: number) => {
+    const height = rowHeight * selected.length
+    return { width, height, rows: selected.length,
+      place(x: number, y: number, occupied: number): NonNullable<LayoutImage['noteBodyLabel']> {
+        const labels = selected.flatMap((row, index) => {
+          let left = x
+          const top = y + occupied - height + index * rowHeight
+          return row.glyphs.map(glyph => {
+            const item = { glyph: { ...glyph, x: left, y: top, height: rowHeight }, baseline: top + ascent + vertical(glyph) }
+            left += glyph.width
+            return item
+          })
         })
-      })
-      // A marker is one shaped glyph even if its caption is wider than a
-      // nested column. Clip the carrier's label, not the picture or source.
-      return { ...labels[0]!, ...(labels.length > 1 ? { following: labels.slice(1) } : {}),
-        ...(widest > available + 1e-6 ? { clipWidth: Math.max(0, available) } : {}) }
-    } }
+        return { ...labels[0]!, ...(labels.length > 1 ? { following: labels.slice(1) } : {}),
+          ...(width > available + 1e-6 ? { clipWidth: Math.max(0, available) } : {}) }
+      } }
+  }
+  return { ...measure(rows, widest), row(index: number) {
+    const row = rows[index]!
+    return { ...measure([row], row.width), count: row.glyphs.length }
+  } }
 }
 
-type MeasuredLabel = ReturnType<typeof measureDocumentNoteImageLabel>
+type LabelGroup = NonNullable<ReturnType<typeof measureDocumentNoteImageLabel>>
+type MeasuredLabel = Omit<LabelGroup, 'row'> | undefined
+
+/** Keep ordinary groups intact. An over-height group can release complete
+ * marker rows before its carrier. At least one row stays with the object. */
+export function documentNoteLabelOverflows(block: DocumentBlock, label: LabelGroup | undefined, maximum: number): boolean {
+  if (!label || label.rows < 2) return false
+  const required = block.type === 'divider' ? documentDividerMetrics(block, label.height).height
+    : label.height + (block.type === 'image' ? 1 : 0)
+  return required > maximum + 1e-6
+}
+
+export function documentNoteLabelImageId(owner: { blockId?: string; src?: string; noteLabelImageId?: string }) {
+  return 'src' in owner ? owner.blockId : owner.noteLabelImageId
+}
 
 /** A marker row must never collapse a picture into the minimum-width fallback.
  * Reserve a separate row if the label and the fitted picture cannot coexist. */
@@ -87,6 +106,67 @@ export function documentInlineNotePictureBand(x: number, y: number, width: numbe
   if (!label || metrics.floated || !obstacles.length) return { x, y, width, height: metrics.occupied }
   return documentNoteLabelBand(x, y, width, { width: Math.max(label.width, metrics.labelWidth + metrics.box.width),
     height: metrics.occupied }, obstacles)
+}
+
+type NotePictureFrame = Parameters<typeof positionDocumentImage>
+type NoteWrapFrame = { page: NotePictureFrame[1]; column: NotePictureFrame[2]; cursor: number; obstacles: readonly DocumentImageObstacle[] }
+
+/** A following float consumes no line. Resolve it against the same destination
+ * only while its anchor remains there after placing the marker. Never borrow
+ * obstacles across an intervening paragraph, marker, break or host boundary. */
+export function placeBeforeNoteFloats<T extends { occupied: number }>(blocks: readonly DocumentBlock[], index: number,
+  display: DocumentTextLayoutDisplay | undefined, frame: NoteWrapFrame, after: number, maximum: number,
+  place: (obstacles: readonly DocumentImageObstacle[]) => T, relativeHost = false, complete?: ReadonlySet<string>): T {
+  let placed = place(frame.obstacles)
+  const fixed: DocumentImageObstacle[] = []
+  const moving: ((height: number) => DocumentImageObstacle)[] = []
+  let spacing = after
+  for (let next = index + 1; next < blocks.length; next++) {
+    const block = blocks[next]!
+    if (block.type !== 'image' || complete?.has(block.id) || display?.leadingLabels?.has(block.id)
+      || display?.positionedNoteLabels?.has(block.id) || block.style.pageBreakBefore || block.style.keepNext) break
+    const image = imageForBlock(block)
+    if (!image || image.wrappingStyle !== 'wrapSquare' && image.wrappingStyle !== 'wrapTopAndBottom') break
+    const anchorStart = frame.cursor + spacing + block.style.spaceBefore
+    const fits = (height: number) => relativeHost || anchorStart + height + 1 <= frame.column.y + frame.column.height + 1e-6
+    if (!fits(placed.occupied)) break
+    spacing += block.style.spaceBefore + block.style.spaceAfter
+    const box = documentImageBox(image, frame.column.width, maximum)
+    const project = (height: number) => {
+      const anchor = anchorStart + height
+      const column = relativeHost ? { ...frame.column, height: Math.max(box.height,
+        Number.isFinite(maximum) ? maximum : anchor + box.height) } : frame.column
+      const page = relativeHost ? { ...column, content: column, pageNumber: 1 } : frame.page
+      const position = positionDocumentImage(image, page, column, anchor, box)
+      return documentImageObstacle({ ...position, ...box }, image)!
+    }
+    const vertical = image.positionV?.relativeFrom ?? 1
+    const autoHeight = relativeHost && !Number.isFinite(maximum)
+    if (vertical === 1 || vertical === 2 || autoHeight && (vertical > 3 || image.positionV?.align !== undefined
+      || image.positionV?.percent !== undefined)) {
+      moving.push(project)
+      continue
+    }
+    // Keep even currently disjoint bands. A later absolute anchor can push
+    // this carrier down to an earlier picture further down the same column.
+    const obstacle = project(placed.occupied)
+    fixed.push(obstacle)
+    if (obstacle.y >= frame.cursor + placed.occupied - 1e-6 || obstacle.y + obstacle.height <= frame.cursor + 1e-6) continue
+    const candidate = place([...frame.obstacles, ...fixed])
+    if (!fits(candidate.occupied)) { fixed.pop(); break }
+    placed = candidate
+  }
+  // Anchor-relative objects follow the final cursor. Side wraps can move a
+  // marker horizontally. A vertical shift would also move its own obstacle.
+  for (const project of moving) {
+    const obstacle = project(placed.occupied)
+    if (obstacle.y >= frame.cursor + placed.occupied - 1e-6 || obstacle.y + obstacle.height <= frame.cursor + 1e-6) continue
+    const candidate = place([...frame.obstacles, ...fixed, obstacle])
+    if (Math.abs(candidate.occupied - placed.occupied) > 1e-6) continue
+    fixed.push(obstacle)
+    placed = candidate
+  }
+  return placed
 }
 
 /** A speculative separator must use the same picture anchor and free bands

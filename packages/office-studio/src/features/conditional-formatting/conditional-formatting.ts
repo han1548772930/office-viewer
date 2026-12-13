@@ -357,7 +357,7 @@ function applyConditionalStyle(output: SheetConditionalFormatStyle, assigned: Se
 
 export function conditionalFormatValueKey(value: unknown): string | undefined {
   if (value === null || value === undefined || value === '') return undefined
-  return `${typeof value}:${String(value).toLocaleLowerCase()}`
+  return `${typeof value}:${typeof value === 'string' ? value.toLowerCase() : String(value)}`
 }
 
 function compareThreshold(operator: string | undefined, threshold: number, value: number): boolean {

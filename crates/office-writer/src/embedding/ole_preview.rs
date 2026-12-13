@@ -28,7 +28,12 @@ impl Write for BoundedPreview {
 }
 
 fn encode(png: &[u8], mime: &str, limit: usize) -> Result<Vec<u8>, ExportError> {
-    if !matches!(mime, "image/bmp" | "image/gif") || png.len() > MAX_BYTES || limit == 0 {
+    if !matches!(
+        mime,
+        "image/bmp" | "image/gif" | "image/emf" | "image/x-emf" | "image/wmf" | "image/x-wmf"
+    ) || png.len() > MAX_BYTES
+        || limit == 0
+    {
         return Err(ExportError::invalid("Invalid OLE preview format or size"));
     }
     let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
@@ -59,6 +64,10 @@ fn encode(png: &[u8], mime: &str, limit: usize) -> Result<Vec<u8>, ExportError> 
         limit: limit.min(MAX_BYTES),
         exceeded: false,
     };
+    if mime != "image/gif" && mime != "image/bmp" {
+        return office_io_common::ole_metafile::encode(&pixels, width, height, mime, out.limit)
+            .map_err(ExportError::invalid);
+    }
     if mime == "image/bmp" {
         image::codecs::bmp::BmpEncoder::new(&mut out)
             .encode(&pixels, width, height, image::ExtendedColorType::Rgb8)
@@ -140,5 +149,36 @@ fn previews_roundtrip_real_color_alpha_stride_and_limits() {
         assert!(encode(&png, mime, result.len() - 1).is_err());
         assert!(encode(&png[..12], mime, MAX_BYTES).is_err());
     }
-    assert!(encode(&png, "image/emf", MAX_BYTES).is_err());
+    assert!(encode(&png, "application/octet-stream", MAX_BYTES).is_err());
+    for (mime, dib, trailer) in [("emf", 168, 20), ("wmf", 96, 6)] {
+        let name = format!("image/{mime}");
+        let wrapped = encode(&png, &name, MAX_BYTES).unwrap();
+        let end = wrapped.len() - trailer;
+        assert_eq!(end - dib, 40 + 12);
+        assert_eq!(
+            &wrapped[dib + 40..end],
+            &[0, 0, 255, 127, 127, 127, 255, 255, 255, 0, 0, 0]
+        );
+        assert_eq!(
+            wrapped,
+            encode(&png, &format!("image/x-{mime}"), wrapped.len()).unwrap()
+        );
+        assert!(encode(&png, &name, wrapped.len() - 1).is_err());
+        let word = |at| u32::from_le_bytes(wrapped[at..at + 4].try_into().unwrap());
+        if mime == "emf" {
+            assert_eq!(word(48) as usize, wrapped.len());
+            assert_eq!(word(92) as usize, end - 88);
+            assert_eq!(word(end), 14);
+        } else {
+            assert_eq!(word(28) as usize * 2, wrapped.len() - 22);
+            assert_eq!(word(68) as usize * 2, end - 68);
+            assert_eq!(word(end), 3);
+            assert_eq!(
+                wrapped[..22]
+                    .chunks_exact(2)
+                    .fold(0, |a, v| a ^ u16::from_le_bytes([v[0], v[1]])),
+                0
+            );
+        }
+    }
 }

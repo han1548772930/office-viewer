@@ -284,7 +284,7 @@ import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
 import { clearPdfSessionClipboard } from '../features/pdf/pdf-object-clipboard.ts'
-import { activePdfUnitId, pdfUnitsFor, captureQueuedPdfOutput, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
+import { activePdfUnitId, pdfUnitsFor, captureQueuedPdfRequest, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -2930,8 +2930,8 @@ export class OfficeStudio {
   }
 
   executeCommand<P = Record<string, unknown>, R = boolean>(id: string, params?: P, execution?: { cancelled: boolean }): Promise<R> {
-    let queuedPdf: ReturnType<typeof captureQueuedPdfOutput>
-    try { queuedPdf = captureQueuedPdfOutput(this, id, params) }
+    let queuedPdf: ReturnType<typeof captureQueuedPdfRequest>
+    try { queuedPdf = captureQueuedPdfRequest(this, id, params) }
     catch (error) { return Promise.reject(error) }
     return Promise.resolve().then(async () => {
       let exportTarget: ReturnType<typeof captureOfficeExportCommandTarget>
@@ -2956,11 +2956,11 @@ export class OfficeStudio {
         commandTarget?.assertCurrent()
         this.assertCommandEnabled(id, commandTarget?.unitId ?? commandUnitId(params))
         const result = await (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
-        queuedPdf?.assertCurrent()
+        queuedPdf?.afterDelivery?.()
         const recheckSelection = this.captureDocumentResultSelection(params, result)
         this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
         recheckSelection()
-        queuedPdf?.assertCurrent()
+        queuedPdf?.afterDelivery?.()
         return result
       } finally {
         exportTarget?.release(); signatureTarget?.release()
@@ -3756,7 +3756,9 @@ export class OfficeStudio {
         throw new Error('当前用户不能编辑此范围的单元格批注或评论。')
       }
     }
-    if (changed) assertWorkbookCellThreadBudget(after.sheets)
+    if (changed || !equivalentModelData(before.metadata?.nativeThreadPeople, after.metadata?.nativeThreadPeople)) {
+      assertWorkbookCellThreadBudget(after.sheets, after.metadata?.nativeThreadPeople)
+    }
   }
 
   /** Chart mutations and history share actual old/new host-sheet authorization. */

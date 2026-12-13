@@ -133,7 +133,7 @@ function previewReply({ context, input, mime }) {
     boundary: { inputCopies: 1, inputBytes, outputCopies: 1, outputBytes, rustBufferClones: 0, controlDtoConversions: 2, jsonConversions: 0 },
     transport: { inputBytes, outputBytes, inputTransfers: 1, outputTransfers: 1, structuredResultMessages: 0 } } }
 }
-for (const mode of ['success', 'stale', 'cancel']) test(`saving embedded workbook with PNG, GIF and BMP parts: ${mode}`, async t => {
+for (const mode of ['success', 'native', 'stale', 'cancel']) test(`saving embedded workbook with PNG, GIF and BMP parts: ${mode}`, async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
   if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
   t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
@@ -148,6 +148,10 @@ for (const mode of ['success', 'stale', 'cancel']) test(`saving embedded workboo
   const displayed = mode === 'stale' ? previewFixtures.gif : originalGif
   carrier.shapeData.fill = { kind: 'picture', picture: { mode: 'stretch', resource: { id: 'ole-preview-1-7', name: 'preview',
     mimeType: 'image/gif', source: 'data:image/gif;base64,' + displayed, byteLength: Buffer.from(displayed, 'base64').length, width: 1, height: 1 } } }
+  if (mode === 'native') {
+    carrier.shapeData.fill.picture.resource.id = 'original-picture-7'
+    carrier.metadata.nativePresentationImage = { resource: structuredClone(carrier.shapeData.fill.picture.resource) }
+  }
   let captures = 0, writes = 0, terminated = 0
   const requests = []
   const studio = new OfficeStudio({ workbook: normalizeWorkbook(parent([carrier])), ole: { convertOffice: async (_, options) =>
@@ -206,6 +210,11 @@ for (const mode of ['success', 'stale', 'cancel']) test(`saving embedded workboo
   const saved = current()
   const newPaint = paint()
   assert.equal(newPaint, 'data:image/gif;base64,' + previewFixtures.gif)
+  if (mode === 'native') {
+    const updated = studio.getWorkbookModel(unitId).sheets[0].shapes[0]
+    assert.equal(updated.metadata.nativePresentationImage.resource.source, newPaint)
+    assert.equal(updated.shapeData.fill.picture.resource.id, 'original-picture-7')
+  }
   assert.deepEqual(saved.relationships, original.relationships)
   assert.deepEqual(saved.parts.map(part => part.dataBase64), [Buffer.from(after).toString('base64'), previewFixtures.gif,
     mode === 'stale' ? original.parts[2].dataBase64 : previewFixtures.bmp, previewFixtures.png])

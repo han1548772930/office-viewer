@@ -138,6 +138,7 @@ import { drawingPaintOrder, DRAWING_ALIGN_MENU, DRAWING_ARRANGE_MENU, DRAWING_GR
 import { pickSheetDrawing, sheetDrawingGeometryRange, sheetDrawingPaneLayouts, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 import { sheetDrawingKeyboardAllowed } from '../../features/sheet-drawings/sheet-drawing-keyboard.ts'
 import { captureSheetDrawingUiSession, type SheetDrawingUiSession } from '../../features/sheet-drawings/sheet-drawing-ui-session.ts'
+import SheetDrawingCommonPanel from './SheetDrawingCommonPanel.vue'
 import { useSheetDrawingCanvas } from './use-sheet-drawing-canvas.ts'
 import type { SheetDrawingCommandInput } from '../../api/sheet-drawing-commands.ts'
 import SheetValidationCellControl from './SheetValidationCellControl.vue'
@@ -1256,19 +1257,46 @@ const drawingContextOpen = ref(false), drawingContextPosition = ref({ x: 0, y: 0
 const drawingContextPopupClass = `sheet-drawing-context-popup-${pasteOptionsOwner}`
 type DrawingFloatingMenu = 'image-popup' | 'group' | 'arrange' | 'align' | 'image-arrange' | 'image-crop' | 'image-align'
 const drawingFloatingMenu = ref<DrawingFloatingMenu>(), drawingUiSession = shallowRef<SheetDrawingUiSession>()
+const drawingPanel = shallowRef<SheetDrawingUiSession>()
+const drawingPanelKey = ref(0)
 let drawingUiLifetime = 0
 const captureDrawingUi = () => captureSheetDrawingUiSession(() => ({ host: root.value, owner: props.workbookOwner, lifetime: drawingUiLifetime,
   unitId: props.workbookId, sheetId: props.sheet.id, sheet: props.sheet, userId: props.currentUserId ?? 'local-user',
   revision: props.workbookRevision, historyGeneration: props.workbookHistoryGeneration,
   selection: props.selectedDrawingRefs ?? [], imageIds: imageSelectionIds.value,
   active: active && !disposed, blocked: !!(props.readOnly || props.editingKey || composing.value || smartArtCanvas.composing.value || props.imageInteractionBlocked || props.formatPainter) }))
+function closeDrawingPanel(origin = drawingPanel.value, restore = true): void {
+  if (!origin || origin !== drawingPanel.value) return
+  origin.retire(); drawingPanel.value = undefined
+  if (restore) void nextTick(() => {
+    if (!drawingPanel.value && origin.canRestoreFocus() && document.activeElement === document.body) focus()
+  })
+}
+function showDrawingPanel(): void {
+  const origin = captureDrawingUi()
+  if (!origin.current() || !drawingCanvas.editable.value || !drawingCanvas.frame.value || drawingCanvas.hasGesture()) return
+  closeDrawingPanel(undefined, false)
+  drawingPanelKey.value++; drawingPanel.value = origin
+}
+function drawingPanelActive(origin: SheetDrawingUiSession) {
+  return origin === drawingPanel.value && origin.current() && drawingCanvas.editable.value && !drawingCanvas.hasGesture()
+}
+function drawingPanelAction(origin: SheetDrawingUiSession, key: string) {
+  if (drawingPanelActive(origin)) chooseDrawingMenu(key, origin)
+}
+function drawingPanelTransform(origin: SheetDrawingUiSession, frame: SheetDrawingAffineGeometry) {
+  if (drawingPanelActive(origin)) drawingCanvas.run(SHEET_DRAWING_GROUP_COMMAND_IDS.transform, { frame })
+}
+function drawingPanelRatio(origin: SheetDrawingUiSession, value: boolean) {
+  if (drawingPanelActive(origin) && !drawingCanvas.ratioRequired.value) drawingCanvas.panelRatio.value = value
+}
 function closeDrawingContextMenu(): void {
   const focused = document.activeElement, session = drawingUiSession.value
   drawingContextOpen.value = false
   void nextTick(() => { session?.retire() })
   if (!(focused instanceof Element) || !focused.closest('.' + drawingContextPopupClass)) return
   void nextTick(() => {
-    if (drawingContextOpen.value || drawingFloatingMenu.value || drawingUiSession.value !== session || !session?.canRestoreFocus()) return
+    if (drawingPanel.value || drawingContextOpen.value || drawingFloatingMenu.value || drawingUiSession.value !== session || !session?.canRestoreFocus()) return
     const current = document.activeElement
     if (current === document.body || current instanceof Element && current.closest('.' + drawingContextPopupClass)) focus()
   })
@@ -1368,6 +1396,7 @@ const drawingContextMenu = computed(() => { const session = drawingUiSession.val
     { key: 'shape:flipH', label: '水平翻转', disabled: !drawingCanvas.editable.value }, { key: 'shape:flipV', label: '垂直翻转', disabled: !drawingCanvas.editable.value }] : []),
   ...(drawingMenuSlicer.value ? [{ key: 'slicer:settings', label: drawingMenuSlicer.value.type === 'timeline' ? '时间线设置' : '切片器设置', disabled: !drawingCanvas.editable.value },
     ...(!drawingMenuSlicer.value.tableId ? [{ key: 'slicer:connections', label: '报表连接', disabled: !drawingCanvas.editable.value }] : [])] : []),
+  ...(drawingCanvas.sharedControls.value ? [{ key: 'drawing:properties', label: '绘图属性', disabled: !drawingCanvas.editable.value }] : []),
   { key: 'group', label: '组合', children: drawingGroupMenu.value.items },
   { key: 'arrange', label: '排列', children: DRAWING_ARRANGE_MENU.items.map(item => ({ key: `arrange:${item.action}`, label: item.label, disabled: !drawingCanvas.editable.value })) },
   { key: 'align', label: '对齐', children: drawingAlignMenu.value.items },
@@ -1377,7 +1406,8 @@ function chooseDrawingMenu(key: string, session = captureDrawingUi()): void {
   if (!session.current()) return
   closeDrawingContextMenu()
   drawingFloatingMenu.value = undefined
-  if (key === 'image:properties' && session.imageIds.length > 0) imageAction(SHEET_IMAGE_COMMANDS.edit, {}, session)
+  if (key === 'drawing:properties') showDrawingPanel()
+  else if (key === 'image:properties' && session.imageIds.length > 0) imageAction(SHEET_IMAGE_COMMANDS.edit, {}, session)
   else if ((key === 'image:flipH' || key === 'image:flipV' || key === 'image:reset') && session.imageIds.length === 1) {
     imageCanvas.applyPopupTransform(session.imageIds[0]!, key === 'image:flipH' ? 'flipH' : key === 'image:flipV' ? 'flipV' : 'reset')
   }
@@ -1406,12 +1436,23 @@ function chooseDrawingMenu(key: string, session = captureDrawingUi()): void {
   }
 }
 watch([() => props.workbookOwner, () => props.workbookId, () => props.sheet.id, () => props.currentUserId, () => props.workbookHistoryGeneration], () => {
+  closeDrawingPanel(undefined, false); drawingCanvas.panelRatio.value = false
   drawingUiLifetime++; drawingUiSession.value?.retire(); drawingContextOpen.value = false; drawingFloatingMenu.value = undefined
 }, { flush: 'sync' })
 watch([() => props.sheet, () => props.workbookRevision, () => JSON.stringify(props.selectedDrawingRefs ?? []), () => JSON.stringify(imageSelectionIds.value),
   () => props.imageInteractionBlocked, () => props.formatPainter, () => props.editingKey, () => props.readOnly, composing, smartArtCanvas.composing, viewport], () => {
   drawingUiSession.value?.retire(); drawingContextOpen.value = false; drawingFloatingMenu.value = undefined
 }, { flush: 'sync' })
+watch([() => props.sheet, () => props.workbookRevision, () => JSON.stringify(props.selectedDrawingRefs ?? []),
+  () => JSON.stringify(imageSelectionIds.value), drawingCanvas.editable, () => drawingCanvas.frame.value && JSON.stringify(drawingCanvas.frame.value),
+  smartArtCanvas.composing], () => {
+  const origin = drawingPanel.value
+  if (!origin) return
+  const retain = origin.canRestoreFocus() && drawingCanvas.editable.value && drawingCanvas.sharedControls.value
+    && origin.revision !== undefined && props.workbookRevision === origin.revision + 1
+  closeDrawingPanel(origin, false)
+  if (retain) showDrawingPanel()
+}, { flush: 'post' })
 const imageArrangeMenu = computed(() => { const session = drawingUiSession.value; return { items: [{ key: '0', label: '上移一层' }, { key: '1', label: '下移一层' },
   { key: '2', label: '置于顶层' }, { key: '3', label: '置于底层' }], onClick: (info: { key: string | number }) => {
   const arrangeType = Number(info.key)
@@ -3844,6 +3885,7 @@ onUnmounted(() => window.removeEventListener('blur', resetDrawingHover))
 onUnmounted(resetDrawingHover)
 onDeactivated(() => {
   clearPivotFilter()
+  closeDrawingPanel(undefined, false); drawingCanvas.panelRatio.value = false
   drawingUiLifetime++; drawingUiSession.value?.retire(); drawingFloatingMenu.value = undefined
   resetDrawingHover()
   stopCaretBlink()
@@ -3906,9 +3948,16 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     <div v-if="!readOnly&&smartArtCanvas.textEdit.value" class="sheet-smart-art-text-clip" :style="smartArtCanvas.textClip.value" @pointerdown.stop @dblclick.stop @keydown.stop="smartArtCanvas.keydown">
       <Form class="sheet-smart-art-text-editor" :style="smartArtCanvas.textStyle.value" layout="vertical" :disabled="!smartArtCanvas.editable.value"><FormItem><Input.TextArea :ref="smartArtCanvas.setTextInput" v-model:value="smartArtCanvas.draft.value" :style="{width:'100%',height:'100%',resize:'none'}" @compositionstart="smartArtCanvas.composition(true)" @compositionend="smartArtCanvas.composition(false)" @blur="smartArtCanvas.blurText" /></FormItem></Form>
     </div>
+    <SheetDrawingCommonPanel v-if="drawingPanel && drawingCanvas.frame.value && drawingCanvas.editable.value" :key="drawingPanelKey"
+      :session="drawingPanel" :frame="drawingCanvas.frame.value" :transformable="drawingCanvas.transformable.value"
+      :can-group="drawingCanvas.canGroup.value" :can-ungroup="drawingCanvas.canUngroup.value" :error="drawingCanvas.error.value"
+      :resize-width="drawingCanvas.allowedHandle('e')" :resize-height="drawingCanvas.allowedHandle('s')"
+      :ratio-required="drawingCanvas.ratioRequired.value" :keep-ratio="drawingCanvas.ratioRequired.value || drawingCanvas.panelRatio.value"
+      @action="drawingPanelAction" @close="closeDrawingPanel" @transform="drawingPanelTransform" @ratio="drawingPanelRatio" />
     <div v-if="!readOnly&&!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" ref="drawingToolbarHost" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerenter="resetDrawingHover" @pointermove.stop @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
+      <Button size="small" :disabled="!drawingCanvas.editable.value" aria-label="绘图属性" @click="showDrawingPanel">属性</Button>
       <Button v-if="drawingMenuShape" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.format)">形状格式</Button>
       <Button v-if="drawingMenuShape && !drawingMenuShape.shapeData?.connector && !drawingMenuShape.shapeData?.formulaBinding" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">编辑文字</Button>
       <Tooltip v-if="drawingMenuSlicer" :title="drawingMenuSlicer.type === 'timeline' ? '时间线设置' : '切片器设置'"><Button size="small" :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('slicer:settings')">设置</Button></Tooltip>

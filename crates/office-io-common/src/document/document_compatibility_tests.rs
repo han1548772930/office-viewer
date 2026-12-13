@@ -227,3 +227,19 @@ fn malformed_duplicate_and_non_boolean_hanging_tab_settings_are_rejected() {
         );
     }
 }
+
+#[test]
+fn table_grid_adjustment_is_an_independent_namespaced_flag() {
+    let settings = format!(r#"<w:settings xmlns:w="{WORD}" xmlns:f="urn:other"><w:compat>
+        <w:noTabHangInd w:val="0"/><f:adjustLineHeightInTable/><w:adjustLineHeightInTable/>
+        </w:compat></w:settings>"#);
+    let mut source = from_settings(Some(&settings)).unwrap();
+    assert_eq!(source.adjust_line_height_in_table, Some(true));
+    source.adjust_line_height_in_table = Some(false);
+    let emitted = to_xml(&source).unwrap();
+    let new = format!(r#"<w:settings xmlns:w="{WORD}">{emitted}</w:settings>"#);
+    let reopened = from_settings(Some(&new)).unwrap();
+    assert_eq!(reopened.adjust_line_height_in_table, Some(false));
+    assert_eq!(reopened.no_tab_hang_ind, Some(false));
+    assert!(from_settings(Some(&settings.replace("f:adjust", "w:adjust"))).is_err());
+}

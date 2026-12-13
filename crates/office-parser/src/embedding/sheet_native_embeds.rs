@@ -303,10 +303,12 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                 }
             }
             if existing.is_none() && picture.is_none() {
-                if let Some(preview) = package.image_resources()?.into_iter().find(|resource| resource.data_base64.is_some()
-                    && resource.mime_type.as_deref().is_some_and(|mime| matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/webp"))) {
-                    let mime = preview.mime_type.unwrap_or_default();
-                    let data = preview.data_base64.unwrap_or_default();
+                let mut images = package.image_resources()?;
+                if let Some((_, legacy_package)) = &legacy { images.extend(legacy_package.image_resources()?); }
+                let dimension = |axis: &str| shape["geometry"][axis].as_f64().filter(|v| v.is_finite() && *v > 0.0);
+                let width = dimension("width").unwrap_or(320.0);
+                let height = dimension("height").unwrap_or(128.0);
+                if let Some((mime, data)) = crate::ole_canvas_preview::select(images, &mut source, program, width, height, true) {
                     shape["shapeData"]["fill"] = json!({"kind":"picture","picture":{"mode":"stretch", "resource":{
                         "id":format!("ole-preview-{}-{native_id}",part.office_sheet_id),"name":program,
                         "mimeType":mime,"source":format!("data:{mime};base64,{data}"),

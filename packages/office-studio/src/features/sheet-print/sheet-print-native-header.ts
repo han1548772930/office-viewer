@@ -9,12 +9,13 @@ import { sheetPrintFieldText, type SheetPrintFieldContext } from './sheet-print-
 import { SheetPrintError } from './sheet-print-model.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
 
-export interface PreparedNativePrintHeader { header: NativePrintHeader; edited?: Partial<SheetPrintHeaderFooter>; images: ReadonlyMap<string, SheetImageResource> }
+export interface PreparedNativePrintHeader { header: NativePrintHeader; edited?: Partial<SheetPrintHeaderFooter>; images: ReadonlyMap<string, SheetImageResource>; omitPictures?: boolean }
 export function nativePrintHeaderFont(run: NativePrintHeaderRun, scale = 1): string {
   return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${run.fontSize * scale}px ${JSON.stringify(run.fontFamily)}`
 }
-export function nativePrintHeaderResources(header: NativePrintHeader, native: WorkbookNativePrintSource, edited?: Partial<SheetPrintHeaderFooter>): PreparedNativePrintHeader {
+export function nativePrintHeaderResources(header: NativePrintHeader, native: WorkbookNativePrintSource, edited?: Partial<SheetPrintHeaderFooter>, omitPictures = false): PreparedNativePrintHeader {
   const images = new Map<string, SheetImageResource>(), owned = new Map<string, SheetImageResource>()
+  if (omitPictures) return { header, images, edited, omitPictures }
   const ordinarySlots: Record<string, keyof SheetPrintHeaderFooter> = {
     LH: 'topLeft', CH: 'topCenter', RH: 'topRight', LF: 'bottomLeft', CF: 'bottomCenter', RF: 'bottomRight',
   }
@@ -59,6 +60,7 @@ export function nativePrintHeaderCommands(context: SheetPrintFieldContext, prepa
     }]
     for (const run of content) {
       if (run.kind === 'picture') {
+        if (prepared.omitPictures) continue
         const picture = header.pictures[slot]!, resource = prepared.images.get(slot)!
         append({ run, image: resource, width: picture.width * scale, height: picture.height * scale }); continue
       }

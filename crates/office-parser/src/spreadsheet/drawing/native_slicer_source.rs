@@ -117,6 +117,10 @@ pub struct NativeSlicerSource {
     views: Vec<NativeView>,
     caches: Vec<NativeCache>,
     drawings: Vec<NativeDrawing>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    drawing_dependencies: BTreeMap<String, office_io_common::unbound_slicer_sources::DrawingGraph>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    detached_extensions: BTreeSet<usize>,
     parts: Vec<RelatedPart>,
     extensions: Vec<SourceFragment>,
     styles: Vec<SourceFragment>,
@@ -469,20 +473,24 @@ fn extensions(
         if workbook && nodes.len() == 2 && nodes[1].is_main("pivotCaches") {
             return Ok(true);
         }
-        if nodes.len() != 3 || !main_extension(nodes) {
-            return Ok(false);
-        }
-        let uri = attribute(node, "uri").unwrap_or("");
-        Ok(matches!(
-            uri.to_ascii_uppercase().as_str(),
-            "{BBE1A952-AA13-448E-AADC-164F8A28A991}"
-                | "{46BE6895-7355-4A93-B00E-2C351335B9C9}"
-                | "{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}"
-                | "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}"
-                | "{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}"
-                | "{7E03D99C-DC04-49D9-9315-930204A7B6E9}"
-        ))
+        Ok(is_control_extension(nodes, node))
     })
+}
+
+pub(crate) fn is_control_extension(nodes: &[XmlName], node: &Element) -> bool {
+    if nodes.len() != 3 || !main_extension(nodes) {
+        return false;
+    }
+    let uri = attribute(node, "uri").unwrap_or("");
+    matches!(
+        uri.to_ascii_uppercase().as_str(),
+        "{BBE1A952-AA13-448E-AADC-164F8A28A991}"
+            | "{46BE6895-7355-4A93-B00E-2C351335B9C9}"
+            | "{A8765BA9-456A-4DAB-B4F3-ACF838C121DE}"
+            | "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}"
+            | "{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}"
+            | "{7E03D99C-DC04-49D9-9315-930204A7B6E9}"
+    ) 
 }
 
 fn relation<'a>(
@@ -593,10 +601,12 @@ fn collect_related(
     let mut missing = None;
     let views_before = source.views.len();
     let parts_before = source.parts.len();
+    let extensions_before = source.extensions.len();
     let mut loaded_targets = BTreeSet::new();
     let mut unresolved_types = BTreeSet::new();
-    let mut retained = BTreeSet::new();
+    let mut retained = BTreeMap::new();
     for (fragment, kind, list) in records(fragments, workbook) {
+        let mut detached = false;
         for reference in &list.children {
             let reference_name = match (kind, workbook) {
                 (Kind::Slicer, true) => "slicerCache",
@@ -613,6 +623,7 @@ fn collect_related(
                 // A remaining typed relationship is evidence, not permission
                 // to attach a view or cache by matching its name or position.
                 unresolved_types.insert(kind.relationship(workbook));
+                detached = true;
                 continue;
             };
             let link = relation(relations, id, kind, workbook)?;
@@ -663,7 +674,8 @@ fn collect_related(
             source.parts.push(part);
         }
         let xml = fragment.render();
-        if retained.insert(xml.clone()) {
+        let index = *retained.entry(xml.clone()).or_insert(source.extensions.len());
+        if index == source.extensions.len() {
             budget.include(xml.len())?;
             source.extensions.push(SourceFragment {
                 owner: owner.to_owned(),
@@ -671,9 +683,9 @@ fn collect_related(
                 xml,
             });
         }
+        if detached { source.detached_extensions.insert(index); }
     }
     for expected in unresolved_types {
-        let mut retained_part = false;
         for link in relations.values().filter(|link| {
             link.type_uri == expected && !link.external && !loaded_targets.contains(link.id.as_str())
         }) {
@@ -683,17 +695,12 @@ fn collect_related(
             let (mut part, _) = related(archive, budget, owner, link, &mut missing)?;
             part.detached = Some(true);
             source.parts.push(part);
-            retained_part = true;
-        }
-        // An extension alone cannot be represented as a related part. Never
-        // fabricate a relationship, a target path, or an empty source body.
-        if !retained_part {
-            return Err(format!("XLSX_SLICER_INVALID: no unclaimed internal relationship for {expected}"));
         }
     }
     // The regular drawing pass only runs for sheets with parsed views.
     // Retain surviving anchors once if the last view part is missing or empty.
-    if source.views.len() == views_before && source.parts.len() > parts_before
+    if source.views.len() == views_before
+        && (source.parts.len() > parts_before || source.extensions.len() > extensions_before)
         && let Some((office_sheet_id, _)) = sheet
         && let Some(path) = crate::sheet_chart_source::drawing_path(archive, owner)?
     {
@@ -1270,7 +1277,7 @@ fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) {
 
 fn prune_scoped(node: &mut Element, names: &BTreeSet<(&str, &str)>, bindings: &mut DrawingBindings) -> Pruned {
     if let Some((kind, control)) = control_frame(node) {
-        return if attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name))) {
+        return if names.contains(&(kind.record_name(), attribute(control, "name").unwrap_or_default())) {
             Pruned::Removed
         } else {
             Pruned::Unchanged
@@ -1393,6 +1400,16 @@ fn drawing_anchors(
                 .any(|name| xdr(node, name))
                 || node.is(MC, "AlternateContent")))
     })?;
+    append_anchors(fragments, budget, path, office_sheet_id, result)
+}
+
+fn append_anchors(
+    fragments: impl IntoIterator<Item = Element>,
+    budget: &mut Budget,
+    path: &str,
+    office_sheet_id: u32,
+    result: &mut Vec<NativeDrawing>,
+) -> Result<(), String> {
     for (order, outer) in fragments.into_iter().enumerate() {
         let mut frames = Vec::new();
         collect_controls(&outer, None, None, &mut frames)?;
@@ -1655,6 +1672,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<SlicerImport, String> {
 #[cfg(test)]
 #[path = "native_slicer_source_tests.rs"]
 mod tests;
+
+#[path = "native_slicer_dependencies.rs"]
+mod dependencies;
+pub(crate) use dependencies::{retain_control_sources, retain_extensions};
 
 #[path = "native_slicer_groups.rs"]
 mod groups;

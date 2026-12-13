@@ -555,7 +555,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
     }),
   }
   if (view.printSettings === null && workbook.printSettings !== undefined) resetWorkbookPrintSettings(result)
-  assertWorkbookCellThreadBudget(result.sheets)
+  assertWorkbookCellThreadBudget(result.sheets, result.metadata?.nativeThreadPeople)
   refreshWorkbookCellStyles(result, workbook, true, numberFormatLocale)
   for (const sheet of result.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, result)
   return result

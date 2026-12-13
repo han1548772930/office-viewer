@@ -82,6 +82,86 @@ pub(super) fn document_settings(model: &Value) -> Result<String, ExportError> {
     Ok(format!("<w:defaultTabStop w:val=\"{twips}\"/>"))
 }
 
+const TAB_NS: &str = "urn:office-studio:paragraph-tabs:1";
+const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+fn bind_prefix(root: &mut Element, preferred: &str, uri: &str) -> String {
+    let mut prefix = preferred.to_owned();
+    loop {
+        let name = format!("xmlns:{prefix}");
+        match root.attributes.iter().find(|attribute| attribute.name == name) {
+            Some(binding) if binding.value == uri => return prefix,
+            Some(_) => prefix.push('_'),
+            None => {
+                root.attributes.push(source_xml::Attribute {
+                    name, local: prefix.clone(), namespace: source_xml::XMLNS_NAMESPACE.into(),
+                    value: uri.into(),
+                });
+                return prefix;
+            }
+        }
+    }
+}
+
+/// Word has no paragraph-local automatic interval or fixed ordinal flag.
+/// Store only these two values, independently of the editable native tab list.
+fn paragraph_settings(
+    xml: String,
+    authored: Option<&Value>,
+    inherited: Option<&Value>,
+    warnings: &mut Vec<ExportWarning>,
+) -> Result<String, ExportError> {
+    let setting = |key: &str| [authored, inherited].into_iter().flatten()
+        .find_map(|style| style.get(key).filter(|value| !value.is_null()));
+    let step = setting("defaultTabStop").map(|value| {
+        value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+            .ok_or_else(|| invalid("invalid paragraph default interval"))
+    }).transpose()?;
+    let fixed = setting("fixedTabStops").map(|value| {
+        value.as_u64().filter(|n| *n <= 1)
+            .ok_or_else(|| invalid("invalid fixed tab flag"))
+    }).transpose()?;
+    let active = step.is_some() || fixed.is_some();
+    if !active && !xml.contains(TAB_NS) { return Ok(xml); }
+    let mut root = if xml.is_empty() { Element::word("pPr") } else {
+        source_xml::parse_xml(&xml, false).map_err(ExportError::invalid)?
+    };
+    if !root.is_word("pPr") { return Err(invalid("invalid paragraph property owner")); }
+    root.attributes.retain(|attr| attr.namespace != TAB_NS
+        || !matches!(attr.local.as_str(), "defaultTabStop" | "fixedTabStops"));
+    if active {
+        let prefix = bind_prefix(&mut root, "ovpt", TAB_NS);
+        if let Some(attr) = root.attributes.iter_mut().find(|attr| attr.namespace == MC_NS && attr.local == "Ignorable") {
+            if !attr.value.split_whitespace().any(|value| value == prefix) {
+                attr.value.push(' ');
+                attr.value.push_str(&prefix);
+            }
+        } else {
+            let mc = bind_prefix(&mut root, "mc", MC_NS);
+            root.attributes.push(source_xml::Attribute {
+                name: format!("{mc}:Ignorable"), namespace: MC_NS.into(),
+                local: "Ignorable".into(), value: prefix.clone(),
+            });
+        }
+        for (local, value) in [("defaultTabStop", step.map(|v| v.to_string())),
+                               ("fixedTabStops", fixed.map(|v| v.to_string()))] {
+            if let Some(value) = value {
+                root.attributes.push(source_xml::Attribute {
+                    name: format!("{prefix}:{local}"), namespace: TAB_NS.into(), local: local.into(), value,
+                });
+            }
+        }
+        if !warnings.iter().any(|warning| warning.code == DEFAULT_WARNING) {
+            warnings.push(ExportWarning::new(DEFAULT_WARNING,
+                "Paragraph-specific automatic spacing and fixed tab behavior use an ignorable Office Studio extension. Other editors may use document defaults."));
+        }
+    }
+    source_xml::validate_namespace_bindings(&root,
+        &BTreeMap::from([("w".into(), source_xml::WORD_NAMESPACE.into())]))
+        .map_err(ExportError::invalid)?;
+    Ok(root.render(None))
+}
+
 pub(super) fn properties(
     xml: String,
     block: &Value,
@@ -97,20 +177,7 @@ pub(super) fn properties(
         .is_some_and(|id| id.starts_with("named:"));
     let inherited = (get(resolution, "version").as_u64() == Some(1) && !detached)
         .then(|| get(resolution, "inherited"));
-    if [authored, inherited]
-        .into_iter()
-        .flatten()
-        .any(|style| get(style, "defaultTabStop").as_f64().is_some())
-        && !warnings
-            .iter()
-            .any(|warning| warning.code == DEFAULT_WARNING)
-    {
-        warnings.push(ExportWarning::new(
-            DEFAULT_WARNING,
-            "DOCX stores automatic tab spacing at document scope. \
-             Paragraph-specific spacing was left in the editor model.",
-        ));
-    }
+    let xml = paragraph_settings(xml, authored, inherited, warnings)?;
 
     let toc = get(metadata, "documentToc");
     if get(toc, "role").as_str() == Some("entry")

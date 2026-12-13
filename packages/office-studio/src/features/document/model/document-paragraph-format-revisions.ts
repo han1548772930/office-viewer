@@ -69,7 +69,7 @@ export function applyDocumentParagraphFormat(block: DocumentBlock, value: Docume
   const publicSource = object(metadata.univerBodyParagraphSource), paragraph = { ...object(publicSource.paragraph) }
   if (value.publicStyle === undefined) delete paragraph.paragraphStyle
   else paragraph.paragraphStyle = cloneModel(value.publicStyle)
-  if (publicSource.paragraph !== undefined || value.publicStyle !== undefined) metadata.univerBodyParagraphSource = { ...publicSource, paragraph }
+  if (publicSource.paragraph !== undefined || value.publicStyle !== undefined) metadata.univerBodyParagraphSource = { ...publicSource, version: 1, paragraph }
   delete metadata.html
   block.metadata = metadata
 }

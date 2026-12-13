@@ -118,6 +118,22 @@ pub(crate) fn read_people<R: Read + Seek>(
     Ok(people)
 }
 
+pub(crate) fn unreferenced_people<'a>(
+    mut people: People,
+    records: impl Iterator<Item = &'a CellThread>,
+) -> Vec<Person> {
+    for thread in records {
+        for message in thread.messages() {
+            people.remove(&message.author.id);
+            for mention in &message.mentions {
+                people.remove(&mention.person.id);
+            }
+        }
+        if people.is_empty() { break; }
+    }
+    people.into_values().collect()
+}
+
 fn person(
     people: &People,
     raw_id: Option<&str>,
@@ -546,6 +562,35 @@ mod tests {
         assert_eq!(moved[0].root.id, root);
         assert_ne!(moved[1].root.id, root);
         assert_eq!(notes, BTreeMap::from([((2, 3), orphan)]));
+    }
+
+    #[test]
+    fn retained_people_reopen_without_threads_and_exclude_later_sheet_mentions() {
+        let retained = json!({"id":"{ABCDEFAB-1234-4000-8000-000000000001}",
+            "displayName":"甲 & 乙", "providerId":"native", "userId":"id1"});
+        let mut model = json!({"kind":"workbook","name":"People",
+            "metadata":{"nativeThreadPeople":[retained]},
+            "sheets":[{"id":"a","name":"A","cells":{}},{"id":"b","name":"B","cells":{}}]});
+        let reopen = |book: &Value| {
+            let (bytes, _) = office_writer::export_xlsx_bytes(&book.to_string()).unwrap();
+            let mut package = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            assert!(package.by_name("xl/persons/person.xml").is_ok());
+            let result = serde_json::to_value(parse_office_bytes(&bytes, "people.xlsx").unwrap()).unwrap();
+            result["payload"]["data"].clone()
+        };
+        let first = reopen(&model);
+        assert_eq!(first["nativeThreadPeople"], json!([retained]));
+        let mentioned = json!({"id":"{ABCDEFAB-1234-4000-8000-000000000002}","displayName":"Li"});
+        let author = json!({"id":"{ABCDEFAB-1234-4000-8000-000000000003}","displayName":"Zhou"});
+        model["metadata"]["nativeThreadPeople"] = json!([retained, mentioned, author]);
+        model["sheets"][1]["cellThreads"] = json!([{"row":0,"col":0,"resolved":false,"root":{
+            "id":"{ABCDEFAB-1234-4000-8000-000000000004}","author":author,"text":"@Li",
+            "mentions":[{"id":"{ABCDEFAB-1234-4000-8000-000000000005}","person":mentioned,"start":0,"length":3}]}}]);
+        let second = reopen(&model);
+        assert_eq!(second["nativeThreadPeople"], first["nativeThreadPeople"]);
+        assert_eq!(second["sheets"][1]["cellThreads"], model["sheets"][1]["cellThreads"]);
+        model["metadata"]["nativeThreadPeople"] = json!([]);
+        assert!(reopen(&model).get("nativeThreadPeople").is_none());
     }
 
     #[test]

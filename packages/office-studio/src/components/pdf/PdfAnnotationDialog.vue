@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
-import { computed, ref, watch } from 'vue'
-import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
+import type { OfficeDirectoryMember, OfficeDirectoryPage, OfficeDirectoryQuery } from '../../features/collaboration/office-external-access.ts'
+import { pdfMentionQuery, insertPdfMention, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
+import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
+import { Alert, Button, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
 import { annotationHex, annotationRgb, PDF_ANNOTATION_LABELS, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../../features/pdf/pdf-stamps.ts'
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
-const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
+const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean
+  directory?: (query: OfficeDirectoryQuery, signal: AbortSignal) => Promise<OfficeDirectoryPage | false> }>()
 const emit = defineEmits<{ submit: [style: PdfAnnotationStyle, content: string, mentions?: readonly PdfAnnotationMention[]]; cancel: []; closed: [] }>()
 const draft = ref({ color: '#ffcc00', opacity: 100 as number | null, lineWidth: 1.5 as number | null, content: '' })
 const stroke = ref({ enabled: false, color: '', inheritColor: true, inheritOpacity: true, opacity: 100 as number | null,
@@ -47,6 +49,73 @@ watch(() => props.request, request => {
     lineWidth: request.style.lineWidth, content: request.annotation?.content ?? request.input?.content ?? '' }
   mentions.value = (request.annotation ?? request.input)?.mentions ?? []
 }, { immediate: true })
+
+const memberId = useId()
+const textarea = shallowRef<HTMLTextAreaElement>()
+const cursor = ref({ start: 0, end: 0 })
+const candidates = shallowRef<OfficeDirectoryMember[]>([])
+const nextCursor = ref<string>()
+const loading = ref(false), directoryError = ref('')
+const lookup = computed(() => props.request?.kind === 'text' && editableContent.value && !props.locked && props.directory)
+const search = computed(() => cursor.value.start === cursor.value.end
+  ? pdfMentionQuery(draft.value.content, cursor.value.start, mentions.value) : undefined)
+const options = computed(() => candidates.value.map(m => ({ label: `${m.displayName} (${m.userId})`, value: m.userId })))
+watch(() => props.request, () => {
+  const end = draft.value.content.length
+  cursor.value = { start: end, end }; textarea.value = undefined
+}, { immediate: true })
+function rememberSelection(event: Event) {
+  const target = event.target
+  if (!(target instanceof HTMLTextAreaElement)) return
+  textarea.value = target
+  cursor.value = { start: target.selectionStart, end: target.selectionEnd }
+}
+let more: (() => void) | undefined
+watch([lookup, () => search.value?.search, composing, () => props.request], ([directory, term, ime], _, cleanup) => {
+  candidates.value = []; nextCursor.value = undefined; directoryError.value = ''; loading.value = false; more = undefined
+  if (!directory || ime) return
+  const controller = new AbortController(), { signal } = controller
+  const seen = new Set<string>(), users = new Set<string>()
+  async function load() {
+    if (loading.value || signal.aborted || !directory) return
+    loading.value = true; directoryError.value = ''
+    try {
+      const page = await directory({ kind: 'mention', search: term, after: nextCursor.value }, signal)
+      if (signal.aborted) return
+      if (!page) throw new Error('无法查询成员。')
+      if (page.nextAfter && seen.has(page.nextAfter) || seen.size >= 1000 || users.size + page.members.length > 10000) {
+        nextCursor.value = undefined
+        throw new Error('请在 @ 后输入更具体的成员名称。')
+      }
+      const added = page.members.filter(m => m.available && !users.has(m.userId))
+      added.forEach(m => users.add(m.userId))
+      candidates.value = [...candidates.value, ...added]
+      if (page.nextAfter) seen.add(page.nextAfter)
+      nextCursor.value = page.nextAfter ?? undefined
+    } catch (error) {
+      if (!signal.aborted) directoryError.value = error instanceof Error ? error.message : '无法查询成员。'
+    } finally { if (!signal.aborted) loading.value = false }
+  }
+  more = load
+  const timer = setTimeout(load, 180)
+  cleanup(() => { clearTimeout(timer); controller.abort() })
+}, { immediate: true, flush: 'sync' })
+function chooseMember(id: unknown) {
+  const member = candidates.value.find(m => m.userId === id)
+  if (!lookup.value || composing.value || !member) return
+  try {
+    const result = insertPdfMention(draft.value.content, mentions.value, search.value?.start ?? cursor.value.start, cursor.value.end, member)
+    draft.value.content = result.content
+    mentions.value = result.mentions
+    cursor.value = { start: result.caret, end: result.caret }; validation.value = ''
+    const target = textarea.value
+    void nextTick(() => {
+      if (target?.isConnected && target === textarea.value && target.value === result.content) {
+        target.focus(); target.setSelectionRange(result.caret, result.caret)
+      }
+    })
+  } catch (error) { validation.value = error instanceof Error ? error.message : '无法插入提及。' }
+}
 
 function confirm(): void {
   if (!props.request || composing.value || props.locked) return
@@ -116,7 +185,14 @@ function confirm(): void {
       </template>
       <FormItem v-if="lineWidthEnabled && !customStamp && !imageStamp" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
       <FormItem v-if="customStamp" label="图章文字"><Input v-model:value="draft.content" aria-label="图章文字" /></FormItem>
-      <FormItem v-else-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
+      <FormItem v-else-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容"
+        @focus="rememberSelection" @input="rememberSelection" @click="rememberSelection" @keyup="rememberSelection" @select="rememberSelection" @blur="rememberSelection" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
+      <FormItem v-if="lookup" label="提及成员" :html-for="memberId">
+        <Select :id="memberId" :value="null" :options="options" :loading="loading" :disabled="composing"
+          :placeholder="search ? `@${search.search} · 选择成员` : '在批注中输入 @ 搜索，或从列表选择'" @update:value="chooseMember" />
+        <Button v-if="nextCursor || directoryError" type="link" :loading="loading" @click="more?.()">{{ directoryError ? '重新查询' : '更多成员' }}</Button>
+        <Alert v-if="directoryError" type="warning" :message="directoryError" />
+      </FormItem>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />
     </Form>
   </Modal>

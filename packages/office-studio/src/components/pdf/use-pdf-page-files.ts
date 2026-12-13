@@ -2,6 +2,7 @@ import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { officeConversionFor } from '../../api/office-conversion.ts'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
+import { pdfExportGroups, pdfExportPartName } from '../../features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { pdfDownloadFileType, pdfDownloadRequiresCopy } from '../../features/pdf/pdf-download-model.ts'
 import type { PdfDownloadSelection } from './PdfDownloadDialog.vue'
@@ -151,19 +152,20 @@ export function usePdfPageFiles(options: {
     if (!context || !input || input.mode !== 'extract' && input.mode !== 'split' || active || finished.value || readyFile.value || !current(context, input.mode)) return
     const mode = input.mode
     if (!exportGroups && groups?.length) {
-      exportGroups = Object.freeze(groups.map(group => Object.freeze([...group])))
-      exportTotal.value = groups.length
+      try { exportGroups = pdfExportGroups(input.pages, groups) }
+      catch (reason) { error.value = reason instanceof Error ? reason.message : '无法拆分所选页面。'; return }
+      exportTotal.value = exportGroups.length
     }
     const part = exportGroups?.[exported.value]
     if (!part) return
     const task = start()
     const { signal } = task
     const title = context.pdf.getName().replace(/\.pdf$/i, '') || 'PDF'
-    const suffix = mode === 'split' ? `-${String(exported.value + 1).padStart(String(exportTotal.value).length, '0')}` : '-提取页面'
+    const fileName = mode === 'split' ? pdfExportPartName(context.pdf.getName(), exported.value, exportTotal.value) : `${title}-提取页面.pdf`
     try {
       const file = await options.queue.run(() => {
         if (!current(context, mode)) throw new DOMException('PDF 页面状态已变化。', 'AbortError')
-        return context.pdf.exportPdf({ pageIds: part, fileName: `${title}${suffix}.pdf`, signal })
+        return context.pdf.exportPdf({ pageIds: part, fileName, signal })
       }, signal, false)
       if (active !== task || !current(context, mode)) return
       readyFile.value = file

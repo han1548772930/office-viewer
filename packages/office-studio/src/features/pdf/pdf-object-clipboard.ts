@@ -68,17 +68,21 @@ function displaySize(page: ClipboardFrame): readonly [number, number] {
 
 export function pdfSessionPasteBounds(bounds: PdfAnnotationBounds, source: ClipboardFrame, target: ClipboardFrame,
   pasted: number, at?: PdfPoint): PdfAnnotationBounds {
-  const [w, h] = displaySize(source), [tw, th] = displaySize(target)
-  const offset = at ? 0 : pdfCssPxToPoints(10 * (pasted + 1))
-  const projected: PdfAnnotationBounds = [(bounds[0] * w + offset) / tw, (bounds[1] * h + offset) / th,
-    (bounds[2] * w + offset) / tw, (bounds[3] * h + offset) / th]
+  const projected = projectClipboardBounds(bounds, source, target, at ? 0 : pasted + 1)
   return at ? pdfClipboardObjectBounds(projected, ...at) : projected
+}
+
+function projectClipboardBounds(bounds: PdfAnnotationBounds, source: ClipboardFrame, target: ClipboardFrame, steps: number): PdfAnnotationBounds {
+  const [w, h] = displaySize(source), [tw, th] = displaySize(target)
+  const offset = pdfCssPxToPoints(10 * steps)
+  return [(bounds[0] * w + offset) / tw, (bounds[1] * h + offset) / th,
+    (bounds[2] * w + offset) / tw, (bounds[3] * h + offset) / th]
 }
 
 /** A pointer paste translates the group once; centering every item separately would collapse it. */
 export function pdfSessionPasteObjects(entry: PdfSessionClipboard, page: ClipboardFrame, at?: PdfPoint): readonly PdfObjectClipboardData[] {
   const items = entry.data.map(({ object, image }) => ({ image, object: { ...object,
-    bounds: pdfSessionPasteBounds(object.bounds, entry.frame, page, at ? -1 : entry.pasted) } }))
+    bounds: projectClipboardBounds(object.bounds, entry.frame, page, at ? 0 : entry.pasted + 1) } }))
   if (!at) return items
   const frames = items.map(item => item.object.bounds)
   const box: PdfAnnotationBounds = [Math.min(...frames.map(b => b[0])), Math.min(...frames.map(b => b[1])),

@@ -499,6 +499,12 @@ export class FOffice {
   updateExternalAccess(unitId: string, accessId: string, update: import('../features/collaboration/office-external-access').OfficeExternalAccessUpdate): Promise<import('../features/collaboration/office-external-access').OfficeExternalAccess | false> {
     return this.studio.executeCommand('office.operation.update-external-access', { unitId, accessId, update })
   }
+  getUnreadPdfMentions(unitId: string): readonly import('../features/pdf/pdf-annotation-mentions.ts').PdfMentionNotice[] {
+    return pdfServerUnitsFor(this.studio).unread(unitId)
+  }
+  markPdfMentionRead(unitId: string, pageId: string, annotationId: string): boolean {
+    return this.studio.executeCommandSync('office.operation.read-pdf-mention', { unitId, pageId, annotationId })
+  }
   queryCollaborationMembers(unitId: string, query: import('../features/collaboration/office-external-access').OfficeDirectoryQuery): Promise<import('../features/collaboration/office-external-access').OfficeDirectoryPage | false> {
     return this.studio.executeCommand('office.operation.query-members', { unitId, query })
   }

@@ -30,7 +30,7 @@ import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetCellNotes } from '../domain/sheet-cell-notes.ts'
-import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
+import { assertWorkbookCellThreadBudget, normalizeNativeThreadPeople, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
 import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
 import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState, rebindImportedShapeChartOwners } from './workbookShapes.ts'
 import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './workbookImages.ts'
@@ -654,7 +654,8 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
   const id = text(data.embeddedUnitId, fallbackUnitId ?? crypto.randomUUID())
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
-  assertWorkbookCellThreadBudget(sheets)
+  const nativeThreadPeople = normalizeNativeThreadPeople(data.nativeThreadPeople)
+  assertWorkbookCellThreadBudget(sheets, nativeThreadPeople)
   const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames), data.nativeEmbeddingAnchors)
   assertWorkbookConditionalFormatBudget(sheets)
   const pivotTables = normalizePivotTables(data.pivotTables, sheets, id)
@@ -696,6 +697,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
+      ...(nativeThreadPeople.length ? { nativeThreadPeople } : {}),
       ...(Array.isArray(data.unboundSlicerSources) && data.unboundSlicerSources.length
         ? { unboundSlicerSources: data.unboundSlicerSources } : {}),
       ...(data.nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataCatalog(data.nativeCellMetadata) }),

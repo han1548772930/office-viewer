@@ -247,14 +247,12 @@ fn project(
             .unwrap_or("");
         let width = dimension(style, "width", 320.0);
         let height = dimension(style, "height", 128.0);
-        let preview = closure.image_resources()?.into_iter().find(|resource| resource.kind == "image" && resource.data_base64.is_some())
-            .and_then(|resource| Some(format!("data:{};base64,{}", resource.mime_type?, resource.data_base64?)))
-            .unwrap_or_else(|| {
-                let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"><rect width=\"100%\" height=\"100%\" fill=\"#f5f5f5\"/><text x=\"12\" y=\"24\" font-size=\"14\">{}</text></svg>", xml::escape(program));
-                format!("data:image/svg+xml;base64,{}", opc::encode_resource(svg.as_bytes()))
-            });
         let mut source =
             json!({"version":1,"objectXml":node.render(),"package":closure,"program":program});
+        let (mime, data) = crate::ole_canvas_preview::select(
+            closure.image_resources()?, &mut source, program, width, height, false,
+        ).ok_or("OFFICE_NATIVE_EMBED_INVALID: missing document presentation")?;
+        let preview = format!("data:{mime};base64,{data}");
         if let Some(prior) = prior {
             source["anchor"] = prior;
         }
