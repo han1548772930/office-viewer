@@ -20,7 +20,7 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
   const scopes: Scope[] = [], visible = new Map<string, number>()
   // A split immediately before an address is not a closed error literal.
   const literal = /"(?:[^"]|"")*"|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|SPILL!|CALC!|GETTING_DATA)(?=$|[\s=+*/^%&<>(),;{}-])/iy
-  const word = /[A-Za-z_\\][A-Za-z0-9_.\\]*/y
+  const word = /[\p{L}_\\][\p{L}\p{N}\u0300-\u036f_.\\]*/uy
   const open = (kind: Scope['kind'], start: number) => scopes.push({ kind, start, argument: 0, names: new Set() })
   let cursor = 0, index = 0
   while (cursor < formula.length) {
@@ -53,7 +53,7 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
       if (scope && (scope.kind === 'LAMBDA' || scope.kind === 'LET' && scope.argument % 2 === 0)
         && (formula[next] === ',' || formula[next] === ';') && !formula.slice(scope.start, cursor).trim()) {
         const local = name.replace(/^_XLPM\./, '')
-        if (!/^[A-Z_\\][A-Z0-9_\\]*$/.test(local) || /^(?:R|C|TRUE|FALSE|LET|LAMBDA|INDIRECT|OFFSET)$/.test(local) || scope.names.has(name)) return false
+        if (!/^[\p{L}_\\][\p{L}\p{N}\u0300-\u036f_\\]*$/u.test(local) || /^(?:R|C|TRUE|FALSE|LET|LAMBDA|INDIRECT|OFFSET)$/.test(local) || scope.names.has(name)) return false
         scope.pending = name
       } else if (name !== 'TRUE' && name !== 'FALSE' && !visible.has(name)) return false
       cursor = end

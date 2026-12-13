@@ -122,16 +122,19 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   let nextCheckpoint = 512
   if (tracked) yield { phase: 'paragraph-text', completed: 0, total: textUnits }
   if (display?.leading) {
-    const label = display.leading, source = runs[0], defaults = createDocumentDefaultStyle().text
+    const label = display.leading, source = label.textStyle ? undefined : runs[0]
+    const defaults = label.baseTextStyle ?? createDocumentDefaultStyle().text
     // A display label has a stable layout identity and only text marks. It must
     // neither allocate content IDs nor inherit reference/field/control metadata.
     const run: DocumentRun = { ...defaults, id: `layout:${label.noteKind}:${label.noteId}:label`, text: '',
       fontFamily: source?.fontFamily ?? defaults.fontFamily, eastAsiaFontFamily: source?.eastAsiaFontFamily ?? defaults.eastAsiaFontFamily,
-      fontSize: source?.fontSize ?? 10, color: source?.color ?? defaults.color,
-      bold: source?.bold ?? false, italic: source?.italic ?? false, underline: source?.underline ?? false, strike: source?.strike ?? false,
+      fontSize: source?.fontSize ?? defaults.fontSize, color: source?.color ?? defaults.color,
+      bold: source?.bold ?? defaults.bold, italic: source?.italic ?? defaults.italic, underline: source?.underline ?? defaults.underline, strike: source?.strike ?? defaults.strike,
       verticalAlign: 'superscript', ...label.textStyle }
-    const font = resolvedFont(run), gap = label.label ? measurer.measure(' ', font) : 0
-    tokens.push({ text: label.label, offset: 0, end: 0, width: measurer.measure(label.label, font) + gap, run, font,
+    // The implicit reference is one display glyph with zero source length.
+    // Authored whitespace or tabs in the first run supply their own advance.
+    const font = resolvedFont(run)
+    tokens.push({ text: label.label, offset: 0, end: 0, width: measurer.measure(label.label, font), run, font,
       note: { noteKind: label.noteKind, noteId: label.noteId, role: 'bodyLabel' } })
   }
   for (const run of runs) {
@@ -207,11 +210,11 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   if (tracked) yield { phase: 'paragraph-text', completed: textUnits, total: textUnits }
   if (display?.bodyLabels?.length) {
     tokens = insertDocumentBodyMarkerGlyphs(tokens, display.bodyLabels, options.paragraphRuns ?? runs, options.sourceOffset ?? 0, textUnits, measurer, (label, source) => {
-      const defaults = createDocumentDefaultStyle().text, offset = label.offset - (options.sourceOffset ?? 0)
+      const defaults = label.baseTextStyle ?? createDocumentDefaultStyle().text, offset = label.offset - (options.sourceOffset ?? 0)
       const run: DocumentRun = { ...defaults, id: `layout:${label.markerId}`, text: '',
         fontFamily: source?.fontFamily ?? defaults.fontFamily, eastAsiaFontFamily: source?.eastAsiaFontFamily ?? defaults.eastAsiaFontFamily,
-        fontSize: source?.fontSize ?? 10, color: source?.color ?? defaults.color,
-        bold: source?.bold ?? false, italic: source?.italic ?? false, underline: source?.underline ?? false, strike: source?.strike ?? false,
+        fontSize: source?.fontSize ?? defaults.fontSize, color: source?.color ?? defaults.color,
+        bold: source?.bold ?? defaults.bold, italic: source?.italic ?? defaults.italic, underline: source?.underline ?? defaults.underline, strike: source?.strike ?? defaults.strike,
         verticalAlign: 'superscript', ...label.textStyle,
         ...(label.revision === 'insertion' ? { underline: true } : label.revision === 'deletion' ? { strike: true } : {}) }
       const font = resolvedFont(run)

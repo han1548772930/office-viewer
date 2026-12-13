@@ -1,7 +1,7 @@
 import type { PdfPage } from './pdf-page-plan.ts'
 import { pdfCssPxToPoints } from './pdf-unit-controls.ts'
 import type { PdfAnnotationBounds, PdfPoint } from './pdf-annotation-model.ts'
-import { MAX_PDF_IMAGE_BYTES, normalizeContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
+import { MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
 
 export interface PdfObjectClipboardData {
   readonly object: Readonly<PdfContentObjectInput>
@@ -19,6 +19,23 @@ export function normalizePdfObjectClipboard(data: PdfObjectClipboardData): PdfOb
   }
   if (image !== undefined) throw new TypeError('Only a PDF image can contain clipboard image data.')
   return Object.freeze({ object })
+}
+
+export function normalizePdfClipboardBatch(data: readonly PdfObjectClipboardData[]): readonly PdfObjectClipboardData[] {
+  if (!Array.isArray(data) || !data.length || data.length > MAX_PAGE_CONTENT_OBJECTS) throw new RangeError('Invalid PDF clipboard selection size.')
+  let bytes = 0
+  const resources = new Set<Blob>()
+  const result: PdfObjectClipboardData[] = []
+  for (const item of data) {
+    const payload = normalizePdfObjectClipboard(item)
+    if (payload.image && !resources.has(payload.image)) {
+      resources.add(payload.image)
+      bytes += payload.image.size
+      if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF clipboard image budget exceeded.')
+    }
+    result.push(payload)
+  }
+  return Object.freeze(result)
 }
 
 export function pdfClipboardObjectBounds(bounds: PdfAnnotationBounds, x: number, y: number): PdfAnnotationBounds {
@@ -58,11 +75,27 @@ export function pdfSessionPasteBounds(bounds: PdfAnnotationBounds, source: Clipb
   return at ? pdfClipboardObjectBounds(projected, ...at) : projected
 }
 
+/** A pointer paste translates the group once; centering every item separately would collapse it. */
+export function pdfSessionPasteObjects(entry: PdfSessionClipboard, page: ClipboardFrame, at?: PdfPoint): readonly PdfObjectClipboardData[] {
+  const items = entry.data.map(({ object, image }) => ({ image, object: { ...object,
+    bounds: pdfSessionPasteBounds(object.bounds, entry.frame, page, at ? -1 : entry.pasted) } }))
+  if (!at) return items
+  const frames = items.map(item => item.object.bounds)
+  const box: PdfAnnotationBounds = [Math.min(...frames.map(b => b[0])), Math.min(...frames.map(b => b[1])),
+    Math.max(...frames.map(b => b[2])), Math.max(...frames.map(b => b[3]))]
+  const [left, top] = pdfClipboardObjectBounds(box, ...at)
+  const dx = left - box[0], dy = top - box[1]
+  return items.map(({ object, image }) => {
+    const [x1, y1, x2, y2] = object.bounds
+    return { image, object: { ...object, bounds: [x1 + dx, y1 + dy, x2 + dx, y2 + dy] as PdfAnnotationBounds } }
+  })
+}
+
 export interface PdfSessionClipboard {
   readonly sourceId: string
   readonly userId: string
   readonly frame: ClipboardFrame
-  readonly data: PdfObjectClipboardData
+  readonly data: readonly PdfObjectClipboardData[]
   readonly marker: string
   readonly valid: () => boolean
   readonly lifetime: AbortController

@@ -2,7 +2,7 @@ import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { projectPdfLinkMove, type PdfPageLink } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfPlacementBounds, type PdfPlacement, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { pdfMarqueeObjects, hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfPlacementBounds, type PdfPlacement, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
@@ -13,6 +13,9 @@ export function usePdfObjectPointer(options: {
   transformLocked: () => boolean
   objects: () => readonly PdfContentObject[]
   selected: () => PdfContentObject | undefined
+  selection?: () => readonly PdfContentObject[]
+  selectGroup?: (ids: readonly string[]) => boolean
+  marqueeEnabled?: () => boolean
   linkAt?: (point: PdfPagePoint) => PdfPageLink | undefined
   linkEnabled?: () => boolean
   selectLink?: (id: string) => boolean
@@ -39,8 +42,10 @@ export function usePdfObjectPointer(options: {
     rotation: number; owner: unknown; pageId: string; transformable: boolean
     dragged?: boolean; object?: PdfContentObject; handle?: PdfObjectControl; frame?: number
     link?: PdfPageLink; touch?: boolean; movingLink?: boolean
+    marquee?: { contain: boolean; previous: readonly string[] }
     lifetime: PdfPointerLifetime
   }
+  const marquee = shallowRef<{ box: PdfObjectBounds; ids: readonly string[] }>()
   const linkPreview = shallowRef<PdfPageLink['rectangle']>()
   const preview = shallowRef<PdfObjectPreview>()
   const cursor = shallowRef<string>()
@@ -53,6 +58,7 @@ export function usePdfObjectPointer(options: {
     cursor.value = undefined
     gesture = undefined
     activeHandle.value = undefined
+    marquee.value = undefined
     linkPreview.value = undefined
     preview.value = undefined
     if (!before) return
@@ -72,21 +78,25 @@ export function usePdfObjectPointer(options: {
       || width <= 0 || height <= 0 || pageSize.width <= 0 || pageSize.height <= 0) return true
     const owner = options.owner(), pageId = options.pageId(), rotation = options.rotation(), revision = options.revision(), transformable = !options.transformLocked()
     let object: PdfContentObject | undefined, handle: PdfObjectControl | undefined, link: PdfPageLink | undefined
+    let box: Gesture['marquee']
     if (tool === 'select-object') {
       const controls = !options.transformLocked() && selected ? options.controls() : undefined
       handle = controls ? objectControlAt(controls, origin, event.pointerType) : undefined
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
       if (!object && options.linkEnabled?.()) link = options.linkAt?.(origin)
+      if (!object && !link && options.selectGroup && options.marqueeEnabled?.()) {
+        box = { contain: event.altKey, previous: (event.ctrlKey || event.metaKey) ? options.selection?.().map(item => item.id) ?? [] : [] }
+      }
       if (link ? !options.selectLink?.(link.id) : options.select(object?.id ?? '', false) === false) return true
       if (options.owner() !== owner || options.pageId() !== pageId || options.rotation() !== rotation || options.tool() !== tool || options.revision() !== revision
         || options.valid?.(owner, revision, pageId) === false) return true
       if (object) object = options.objects().find(candidate => candidate.id === object!.id)
-      if (!object && !link) return true
+      if (!object && !link && !box) return true
     }
     if (options.width() !== width || options.height() !== height || options.valid?.(owner, revision, pageId) === false) return true
     const lifetime = bindPdfPointerLifetime(element, cancel, event.pointerId)
     if (!lifetime.current()) { lifetime.release(); return true }
-    gesture = { element, pointerId: event.pointerId, revision, origin, point: origin, tool, width, height,
+    gesture = { element, marquee: box, pointerId: event.pointerId, revision, origin, point: origin, tool, width, height,
       pageWidth: pageSize.width, pageHeight: pageSize.height, rotation, owner, pageId, transformable, object, handle, lifetime, link, touch: event.pointerType === 'touch' }
     activeHandle.value = handle
     cursor.value = link ? 'move' : object ? (handle ? pdfResizeCursor(handle, object.angle) : !transformable ? 'pointer' : 'move') : 'crosshair'
@@ -101,6 +111,14 @@ export function usePdfObjectPointer(options: {
     owner.point = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height }
     if (Math.hypot((owner.point.x - owner.origin.x) * owner.width, (owner.point.y - owner.origin.y) * owner.height) >= 4) owner.dragged = true
     return Number.isFinite(owner.point.x) && Number.isFinite(owner.point.y)
+  }
+
+  function projectMarquee(owner: Gesture) {
+    if (!owner.marquee || !owner.dragged) return
+    const { origin, point } = owner
+    const box: PdfObjectBounds = [Math.min(origin.x, point.x), Math.min(origin.y, point.y), Math.max(origin.x, point.x), Math.max(origin.y, point.y)]
+    const ids = pdfMarqueeObjects(options.objects(), box, owner.width, owner.height, owner.marquee.contain, owner.marquee.previous)
+    return { box, ids }
   }
 
   function projectLink(owner: Gesture) {
@@ -135,6 +153,7 @@ export function usePdfObjectPointer(options: {
       && options.owner() === owner.owner && options.pageId() === owner.pageId && options.rotation() === owner.rotation
       && options.tool() === owner.tool && options.revision() === owner.revision && options.width() === owner.width && options.height() === owner.height
       && (!options.pageSize || options.pageSize().width === owner.pageWidth && options.pageSize().height === owner.pageHeight)
+      && (!owner.marquee || options.marqueeEnabled?.() === true)
       && (!owner.link || options.linkEnabled?.() === true && options.selectedLink?.() === owner.link.id)
       && (!owner.object || options.selected()?.id === owner.object.id && options.objects().some(object => object.id === owner.object!.id))
   }
@@ -147,7 +166,8 @@ export function usePdfObjectPointer(options: {
       owner.frame = undefined
       if (gesture === owner) {
         if (!current(owner)) { cancel(); return }
-        if (owner.link) linkPreview.value = projectLink(owner)
+        if (owner.marquee) marquee.value = projectMarquee(owner)
+        else if (owner.link) linkPreview.value = projectLink(owner)
         else preview.value = project(owner)
       }
     })
@@ -158,6 +178,12 @@ export function usePdfObjectPointer(options: {
     const owner = gesture
     if (!owner || owner.pointerId !== event.pointerId) return false
     if (!current(owner) || !point(event, owner)) { cancel(); return true }
+    if (owner.marquee) {
+      const final = projectMarquee(owner)
+      cancel()
+      if (final) options.selectGroup?.(final.ids)
+      return true
+    }
     if (owner.link) {
       const final = projectLink(owner)
       cancel()
@@ -186,5 +212,5 @@ export function usePdfObjectPointer(options: {
   }, { flush: 'sync' })
   watch(options.transformLocked, locked => { if (locked && !gesture?.link) cancel() }, { flush: 'sync' })
   onScopeDispose(cancel)
-  return { activeHandle, preview, linkPreview, cursor, start, move, end, cancel, lost }
+  return { activeHandle, preview, marquee, linkPreview, cursor, start, move, end, cancel, lost }
 }

@@ -13,7 +13,7 @@ import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cel
 import { canSheetCellTextOverflow } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { createSheetCellTextCommands, type SheetCellTextHyperlinkHit } from './cell-text.ts'
 import { createSheetCellBodyCommands } from './cell-body.ts'
-import { sheetCellBodyContent } from '../../features/sheet-images/sheet-cell-body-content.ts'
+import { isSheetCellImageVisible, sheetCellBodyContent } from '../../features/sheet-images/sheet-cell-body-content.ts'
 import { createSheetBorderLines as createBorderLines } from './borders.ts'
 import { sparklineCommandsForCell, type SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
 import { createConditionalFormatStyleResolver, type ConditionalFormatScopeReader } from '../../features/conditional-formatting/conditional-formatting.ts'
@@ -274,7 +274,8 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
     const authoredBody = sheetCellBodyContent(cell)
-    const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
+    const picture = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
+    const effectiveImage = isSheetCellImageVisible(picture) ? picture : undefined
     const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
     const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
     if (decodedImage && effectiveImage && !foregroundOnly) {

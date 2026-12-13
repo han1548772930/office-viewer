@@ -43,6 +43,7 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
   const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id }
   references = documentSectionTabDisplay(references, label.reference.sectionId)
   const scoped = documentModelForBlockHost(model, host)
+  const baseTextStyle = documentDefaultStyle(model).text
   const positioned = new Map<string, LayoutPositionedNoteGlyphDisplay[]>()
   const native = label.reference.note.metadata?.officeNoteSource
   const layout = native && typeof native === 'object' ? Reflect.get(native, 'bodyMarkerLayout') : undefined
@@ -56,7 +57,7 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
     explicit = true
     positioned.set(block.id, label.reference.note.showBodyReference === false ? [] : collection.markers.map(marker => ({
       noteKind: label.reference.kind, noteId: label.reference.note.id, label: label.label, textStyle: label.reference.note.referenceTextStyle,
-      markerId: marker.id, offset: marker.offset, noteReferenceCount: marker.noteReferenceCount,
+      baseTextStyle, markerId: marker.id, offset: marker.offset, noteReferenceCount: marker.noteReferenceCount,
       ...(marker.source.officeReviewMarkup === 'insertion' || marker.source.officeReviewMarkup === 'deletion' ? { revision: marker.source.officeReviewMarkup } : {}),
     })))
   })
@@ -68,7 +69,7 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
     ? first.id : target?.cellBlockId ?? target?.blockId
   return { ...references, leadingLabels: label.reference.note.showBodyReference === false || !owner ? undefined : new Map([
     [owner, { noteKind: label.reference.kind, noteId: label.reference.note.id,
-      label: label.label, textStyle: label.reference.note.referenceTextStyle }],
+      label: label.label, textStyle: label.reference.note.referenceTextStyle, baseTextStyle }],
   ]) }
 }
 
@@ -90,7 +91,7 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
   // A table (including projected layout tables) has a separate native
   // paragraph before it. That paragraph may be the only content in the frame.
   if (block.type === 'table' || isDocumentStructuredBlock(block)) {
-    const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
+    const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, undefined, width)
     if (prefix) return labelHeight(prefix)
   }
   if (isDocumentStructuredBlock(block)) {

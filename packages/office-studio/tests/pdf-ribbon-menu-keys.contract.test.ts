@@ -26,6 +26,8 @@ test('PDF reference and local paths mount in one group and keep command and edit
   expect(result[0]!.groups[0]!.items).toMatchObject([{ id: 'pdf.ui.copy', title: 'Copy selection', disabled: true },
     { id: 'pdf.ui.cut', disabled: true }, { id: 'legacy' }, { id: 'public' }])
   expect(result[1]).toMatchObject({ title: 'Table tools', groups: [{ title: 'Cell', items: [{ id: 'tools' }] }] })
+  menus.updateMenuConfig({ 'pdf.menu.copy': { commandId: 'host.custom-copy', disabled: false } })
+  expect(current()[0]!.groups[0]!.items[0]).toMatchObject({ commandId: 'host.custom-copy', disabled: true })
   local.dispose(); standard.dispose(); cell.dispose(); lock.dispose()
   expect(current()[0]!.groups[0]!.items).toMatchObject([{ disabled: false }, { disabled: true }])
   expect(current()[1]!.groups[0]!.items).toHaveLength(0)

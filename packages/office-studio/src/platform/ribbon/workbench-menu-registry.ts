@@ -153,7 +153,7 @@ export class WorkbenchMenuRegistry {
   }
   getMenuConfig(id: string, commandId?: string): WorkbenchMenuOverride | undefined {
     void this.version.value
-    const config = this.overrides.get(id) ?? (commandId ? this.overrides.get(commandId) : undefined)
+    const config = this.aliasConfig(commandId, id)
     return config ? { ...config } : undefined
   }
   private itemOverride(item: WorkbenchMenuItem): WorkbenchMenuItem & WorkbenchMenuOverride { return { ...item, ...this.overrides.get(item.id) } }
@@ -211,9 +211,11 @@ export class WorkbenchMenuRegistry {
     const children = item.children?.map(child => this.overrideItem(child, childPath, unitId, publicChild))
     const reasons = [...item.disabledReasons ?? []]
     if (item.disabled) reasons.push({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
+    const original = item.commandId ?? item.popupCommandId
+    if (original && config?.commandId && original !== config.commandId) reasons.push(...this.api.getCommandDisabledReasons(original, unitId))
     if (config?.disabled) reasons.push({ id: 'menu-configuration', message: config.description ?? '菜单配置已禁用此操作' })
     return this.commandState({ ...item, ...(config ? { ...config, icon: config.icon ? this.getComponent(config.icon) : item.icon } : {}),
-      disabled: Boolean(item.disabled || config?.disabled), disabledReasons: reasons,
+      hidden: item.hidden || config?.hidden, disabled: Boolean(item.disabled || config?.disabled), disabledReasons: reasons,
       ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) }, undefined, unitId)
   }
   decorateItems(items: readonly RibbonItem[], unitId?: string): RibbonItem[] { void this.version.value; return items.map(item => this.overrideItem(item, [], unitId)) }

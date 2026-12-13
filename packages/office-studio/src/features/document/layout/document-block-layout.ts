@@ -151,11 +151,15 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     // introductory w:r directly. The note writer emits a separate paragraph.
     // Keep its label outside the first cell and repeated header fragments.
     if (!tableContinuation && !continuation?.lineIndex && (block.type === 'table' || isDocumentStructuredBlock(block))) {
-      const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
-      if (prefix) {
-        const measurePrefix = () => documentNoteLabelBand(flow.column.x, flow.cursor, flow.column.width, prefix, flow.currentWrapObstacles)
-        let band = measurePrefix()
-        flow.ensureRoom(band.height, () => (band = measurePrefix()).height)
+      const leading = display.leadingLabels?.get(block.id)
+      if (leading?.label) {
+        const measurePrefix = () => {
+          const prefix = measureDocumentNoteImageLabel(leading, measurer, undefined, flow.column.width)!
+          return { prefix, band: documentNoteLabelBand(flow.column.x, flow.cursor, flow.column.width, prefix, flow.currentWrapObstacles) }
+        }
+        let prepared = measurePrefix()
+        flow.ensureRoom(prepared.band.height, () => (prepared = measurePrefix()).band.height)
+        const { prefix, band } = prepared
         result.dividers.push({ blockId: block.id, page: flow.page.index, ...flow.location, x: band.x, y: band.y,
           width: 0, height: 0, noteBodyLabel: prefix.place(0, 0, prefix.height) })
         flow.consume(band.height)

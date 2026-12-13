@@ -25,7 +25,14 @@ interface Address { row: number; column: number; absoluteRow: boolean; absoluteC
 export interface FormulaReferenceAreaSpan { start: number; end: number; area: FormulaReferenceArea }
 export interface FormulaReferenceAreaMatch { end: number; area: FormulaReferenceArea }
 
-const identifier = (value: string | undefined): boolean => value !== undefined && /[\p{L}\p{N}_.\\]/u.test(value)
+// Boundaries use UTF-16 offsets, but the adjacent identifier character can
+// occupy two code units. Never project the A1 suffix of a supplementary name.
+function identifierAt(source: string, offset: number): boolean {
+  const unit = source.charCodeAt(offset)
+  if (unit >= 0xdc00 && unit <= 0xdfff && offset > 0) offset--
+  const point = source.codePointAt(offset)
+  return point !== undefined && /[\p{L}\p{M}\p{N}_.\\]/u.test(String.fromCodePoint(point))
+}
 const columnIndex = (letters: string): number => [...letters.toUpperCase()].reduce((value, letter) => value * 26 + letter.charCodeAt(0) - 64, 0) - 1
 export function columnLabel(column: number): string {
   let result = '', value = column + 1
@@ -57,7 +64,7 @@ function readCell(source: string, start: number): Address | undefined {
   const matched = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)/.exec(source.slice(start))
   if (!matched) return undefined
   const end = start + matched[0].length, row = Number(matched[4]) - 1, column = columnIndex(matched[2]!)
-  if (identifier(source[end]) || source[end] === '$' || source[end] === '!' || /^\s*\(/.test(source.slice(end))
+  if (identifierAt(source, end) || source[end] === '$' || source[end] === '!' || /^\s*\(/.test(source.slice(end))
     || row > MAX_ROW || column > MAX_COLUMN) return undefined
   return { row, column, absoluteRow: matched[3] === '$', absoluteColumn: matched[1] === '$', end }
 }
@@ -85,7 +92,7 @@ function readArea(source: string, start: number): FormulaReferenceAreaSpan | und
   const secondAxis = /^(\$?)([A-Za-z]{1,3}|[1-9]\d*)/.exec(source.slice(secondAxisStart))
   if (!secondAxis) return undefined
   const end = secondAxisStart + secondAxis[0].length
-  if (identifier(source[end]) || source[end] === '$' || /^\s*\(/.test(source.slice(end))) return undefined
+  if (identifierAt(source, end) || source[end] === '$' || /^\s*\(/.test(source.slice(end))) return undefined
   const row = /^\d/.test(firstAxis[2]!), secondRow = /^\d/.test(secondAxis[2]!)
   if (row !== secondRow) return undefined
   const firstIndex = row ? Number(firstAxis[2]) - 1 : columnIndex(firstAxis[2]!)
@@ -112,7 +119,7 @@ export function scanFormulaReferenceAreas(source: string): FormulaReferenceAreaS
       }
       continue
     }
-    if (!identifier(source[index - 1])) {
+    if (!identifierAt(source, index - 1)) {
       const span = readArea(source, index)
       if (span) { spans.push(span); index = span.end; continue }
     }
@@ -132,7 +139,7 @@ export function scanFormulaReferenceAreas(source: string): FormulaReferenceAreaS
 
 /** Shared lexical boundary for formula parsing and reference-only transformations. */
 export function readFormulaReferenceArea(source: string, start: number): FormulaReferenceAreaMatch | undefined {
-  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length || identifier(source[start - 1])) return undefined
+  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length || identifierAt(source, start - 1)) return undefined
   const span = readArea(source, start)
   return span ? { end: span.end, area: { ...span.area } } : undefined
 }
@@ -202,14 +209,14 @@ export function formatFormulaSheetQualifier(name: string): string {
 
 /** Shared qualifier reader for reference and identifier transformations. */
 export function readFormulaSheetQualifier(source: string, start: number): (FormulaSheetQualifier & { end: number }) | undefined {
-  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length || identifier(source[start - 1])) return undefined
+  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length || identifierAt(source, start - 1)) return undefined
   const qualifier = readQualifier(source, start)
   return qualifier ? { sheetName: qualifier.sheetName, external: qualifier.external, threeDimensional: qualifier.threeDimensional, end: qualifier.end } : undefined
 }
 
 /** Native external names also occur without a sheet or exclamation mark. */
 export function readBareFormulaExternalName(formula: string, start: number): { qualifier: string; name: string; end: number } | undefined {
-  if (formula[start] !== '[' || identifier(formula[start - 1])) return undefined
+  if (formula[start] !== '[' || identifierAt(formula, start - 1)) return undefined
   const match = /^(\[[1-9]\d{0,6}\])([\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*)/u.exec(formula.slice(start))
   if (!match) return undefined
   const end = start + match[0].length
@@ -232,7 +239,7 @@ export function mapFormulaSheetQualifiers(formula: string,
       }
       continue
     }
-    const qualifier = !identifier(formula[index - 1]) ? readQualifier(formula, index) : undefined
+    const qualifier = !identifierAt(formula, index - 1) ? readQualifier(formula, index) : undefined
     const bareExternal = !qualifier && readBareFormulaExternalName(formula, index)
     if (bareExternal) {
       const name = transform({ sheetName: bareExternal.qualifier, external: true, threeDimensional: false })

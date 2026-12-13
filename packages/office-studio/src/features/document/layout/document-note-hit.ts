@@ -5,7 +5,7 @@ import { hitTestDocumentTableTouch } from './document-table-touch-hit'
 import { hitTestDocumentTable } from './document-table-interaction'
 import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
-import { documentNoteBlockLabels } from './document-note-image-label'
+import { documentNoteBlockLabels, documentNoteLabelClip } from './document-note-image-label'
 import { documentPageAtPoint } from './document-viewport'
 import type { DocumentLayout, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
 
@@ -16,7 +16,8 @@ const contains = (rect: LayoutRect, x: number, y: number) => rect.width > 0 && r
   && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
 
 /** Only actual visible glyphs are navigation targets; decoration stories are excluded. */
-export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: number): DocumentNoteGlyphHit | undefined {
+export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: number,
+  visibleImage?: (id: string) => boolean): DocumentNoteGlyphHit | undefined {
   const page = documentPageAtPoint(layout.pages, x, y)
   if (!page || page.isParityBlank) return undefined
   const lines = [...(layout.pageContent[page.index]?.lines ?? []),
@@ -31,10 +32,11 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
   for (const content of layout.auxiliaryContent ?? []) {
     if (content.page !== page.index || content.host.kind !== 'note') continue
     for (const item of [...content.images, ...content.dividers, ...(content.sourceBreaks ?? [])]) {
-      if (!item.noteBodyLabel) continue
+      if (!item.noteBodyLabel || 'src' in item && visibleImage && !visibleImage(item.blockId)) continue
+      const clip = documentNoteLabelClip(item, item.clip ? intersectTableRect(item.clip, page) : page)
       for (const { glyph } of documentNoteBlockLabels(item)) {
         if (!glyph.note || glyph.note.noteId !== content.host.noteId || glyph.note.noteKind !== content.host.noteKind) continue
-        const rect = intersectTableRect(glyph, item.clip ? intersectTableRect(item.clip, page) : page)
+        const rect = intersectTableRect(glyph, clip)
         if (contains(rect, x, y)) return { ...glyph.note, page: page.index, rect }
       }
     }

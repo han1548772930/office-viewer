@@ -582,9 +582,11 @@ const clipboardVisible = () => !!viewport.value?.isConnected && canView.value &&
   && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false)
 const objectClipboardReady = () => !inlineDraft.value && !inlineText.busy.value
 const canCopyObject = () => objectClipboardReady() && canCopy.value && !actionLocked(actions.copy) && !actionLocked(PDF_COMMANDS.copyContentObject)
-const canCopySelection = () => selectedObject.value ? canCopyObject()
+const groupSelected = computed(() => content.selection.value.length > 1)
+const canCopySelection = () => content.selection.value.length ? canCopyObject() && (!groupSelected.value || !actionLocked(PDF_COMMANDS.copyContentObjects))
   : canCopy.value && !actionLocked(actions.copy) && !actionLocked(actions.copyText) && !!textRectangles.value.length
-const canCutObject = () => readingTool.value !== 'hand' && !!selectedObject.value && !selectedObject.value.locked && canEditContent.value && canCopyObject() && !actionLocked(actions.cut)
+const canCutObject = () => readingTool.value !== 'hand' && !!content.selection.value.length && canEditContent.value
+  && canCopySelection() && !actionLocked(actions.cut) && (!groupSelected.value || !actionLocked(PDF_COMMANDS.removeContentObjects))
 const selectionMode = computed(() => objectMode.value === 'select-object' ? 'object' : readingTool.value)
 function selectionModeAvailable(command: PdfWorkbenchAction): boolean {
   return !!selected.value && canView.value && !modalOpen.value && extensions.value?.isUIVisible('content') !== false
@@ -595,6 +597,7 @@ const canPasteIntoPage = () => objectClipboardReady() && !!selected.value && can
   && selectionMode.value !== 'hand' && !annotationMode.value && !drawingLink.value && !redactionDrawing.value && !formDesignActive.value
 const clipboard = usePdfClipboard({
   pdf: () => props.pdf, studio: () => props.studio, page: () => selected.value, selection: () => selectedObject.value,
+  selectionGroup: () => content.selection.value, selectGroup: ids => { text.clear(); content.selectGroup(ids) },
   editable: () => canEditContent.value, visible: clipboardVisible, browser: () => root.value?.ownerDocument.defaultView,
   canCopy: () => clipboardVisible() && canCopySelection(),
   sourceAllowed: (pdf, studio) => pdf.can('copy') && !studio.getCommandDisabledReasons(actions.copy, pdf.getId()).length
@@ -823,17 +826,23 @@ function objectContextItems(hit: PdfContentObject): RibbonItem[] {
   const object = contentObjects.value.find(candidate => candidate.id === hit.id)
   const index = selectedStack.value.findIndex(slot => slot.layer === 'content' && slot.id === hit.id)
   if (!object || index < 0) return []
-  return pdfObjectMenuItems(object, { index, count: selectedStack.value.length, unitId: unitId.value, pageId: currentId.value,
+  const group = groupSelected.value && content.selection.value.some(item => item.id === hit.id)
+  const items = pdfObjectMenuItems(object, { index, count: selectedStack.value.length, unitId: unitId.value, pageId: currentId.value,
     layerBlocked: target => layerBlocked(target, index),
     editable: canEditContent.value, copy: canCopyObject(), imageBusy: imageBusy.value, cropAvailable: cropAvailable.value, locked: actionLocked })
+  if (!group) return items
+  return items.filter(item => item.commandId === actions.copy || item.commandId === actions.cut || item.commandId === actions.removeObject)
+    .map(item => ({ ...item, disabled: item.disabled || (item.commandId === actions.copy ? !canCopySelection()
+      : item.commandId === actions.cut ? !canCutObject() : actionLocked(PDF_COMMANDS.removeContentObjects)) }))
 }
 function visibleObjectMenu(hit: PdfContentObject): RibbonItem[] {
   const items = objectContextItems(hit)
   return (extensions.value?.decorateItems(items, unitId.value) ?? items).filter(item => !item.hidden)
 }
 function pdfSearchContext(): RibbonGroup[] {
-  if (!selectedObject.value) return []
-  return [{ id: 'pdf-object-context', title: '对象', items: objectContextItems(selectedObject.value) }]
+  const target = content.selection.value[0]
+  if (!target) return []
+  return [{ id: 'pdf-object-context', title: '对象', items: objectContextItems(target) }]
 }
 const inlineTableCell = computed(() => {
   const editing = inlineDraft.value, body = editing?.body
@@ -909,7 +918,7 @@ const activeCanvasTools = computed(() => ({
   objects: inlineDraft.value?.body ? contentObjects.value.map(object => object.id === inlineDraft.value!.object.id
     ? { ...inlineDraft.value!.object, body: inlineDraft.value!.body } : object) : contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
-  selectedCell: inlineTableCell.value ?? content.selectedCell.value,
+  objectSelection: content.selection.value, selectedCell: inlineTableCell.value ?? content.selectedCell.value,
   objectContextItems: visibleObjectMenu, pasteObject: canPasteIntoPage() && !pasteMenu.value?.hidden, pasteMenu: pasteMenu.value,
   contextItems: modalOpen.value ? undefined : canvasContextItems.value,
 }))
@@ -920,7 +929,7 @@ function canvasTools(pageId: string) {
   try {
     return {
       ...activeCanvasTools.value, highlights: [], textSelection: [], selectionRegion: undefined,
-      selectedAnnotation: undefined, selectedLinkId: undefined, selectedObject: undefined, selectedCell: undefined, selectedRedaction: undefined,
+      selectedAnnotation: undefined, selectedLinkId: undefined, selectedObject: undefined, objectSelection: undefined, selectedCell: undefined, selectedRedaction: undefined,
       activeFieldId: undefined, fieldFrames: [],
       links: props.pdf.getLinks(pageId), annotations: showAnnotations.value ? props.pdf.getAnnotations(pageId) : [],
       objects: props.pdf.getContentObjects(pageId), formFields: formFields.value.filter(field => field.pageId === pageId),
@@ -1657,6 +1666,13 @@ function startFormatPainter(continuous = false): boolean {
   return true
 }
 
+function selectCanvasGroup(ids: readonly string[]): boolean {
+  if (applyingFormat || formatPainter.value || !canEditContent.value || objectMode.value !== 'select-object' || !prepareCurrentInput()) return false
+  if (!content.selectGroup(ids)) return false
+  selectedLinkId.value = undefined
+  return true
+}
+
 function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellPosition): boolean {
   if (applyingFormat) return false
   if ((inlineDraft.value || inlineText.busy.value || selectedObject.value?.id !== id || cell && (content.selectedCell.value?.row !== cell.row
@@ -2240,15 +2256,17 @@ function leaveFormWidget(): void {
 }
 
 function objectMenu(id: string, action: string): void {
-  const owner = canvasInteractionOwner.value, page = currentId.value, previous = selectedObject.value?.id
+  const owner = canvasInteractionOwner.value, page = currentId.value, previous = content.selectionKey.value
   const entry = () => {
     const object = contentObjects.value.find(candidate => pdfObjectInteractive(candidate) && candidate.id === id)
     if (!object || owner !== canvasInteractionOwner.value || page !== currentId.value) return
     return visibleObjectMenu(object).find(item => item.id === action && !item.disabled)
   }
-  if (!entry() || !prepareCurrentInput() || selectedObject.value?.id !== previous || !entry() || !content.select(id, false)) return
+  if (!entry() || !prepareCurrentInput() || content.selectionKey.value !== previous || !entry()) return
+  const group = groupSelected.value && content.selection.value.some(item => item.id === id)
+  if (!group && !content.select(id, false)) return
   const item = entry()
-  if (item?.commandId && selectedObject.value?.id === id) execute(item.commandId, item.params)
+  if (item?.commandId && (group ? previous === content.selectionKey.value : selectedObject.value?.id === id)) execute(item.commandId, item.params)
 }
 
 function copyText(event?: ClipboardEvent): boolean {
@@ -2327,14 +2345,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     return command === actions.print ? openPrintDialog(params.pageIds) : quickPrint(showAnnotations.value, params.pageIds)
   }
   if (command === actions.copyText || command === actions.copy || command === actions.cut || command === actions.paste) {
-    const page = currentId.value, objectId = selectedObject.value?.id
+    const page = currentId.value, selection = content.selectionKey.value
     const available = () => clipboardVisible() && !!page && page === currentId.value
-      && (params.pageId === undefined || params.pageId === page) && objectId === selectedObject.value?.id
+      && (params.pageId === undefined || params.pageId === page) && selection === content.selectionKey.value
       && (command === actions.cut ? canCutObject() : command === actions.paste ? canPasteIntoPage()
         : command === actions.copy ? canCopySelection() : !actionLocked(actions.copyText))
     if (!available()) return false
     const gesture = hostInputs.get(params)
-    if (command === actions.copyText || command === actions.copy && !objectId) return copyText(command === actions.copy && gesture?.kind === 'copy' ? gesture.event : undefined)
+    if (command === actions.copyText || command === actions.copy && !content.selection.value.length) return copyText(command === actions.copy && gesture?.kind === 'copy' ? gesture.event : undefined)
     if (command !== actions.copy && (!prepareCurrentInput() || !available())) return false
     if (command === actions.paste) void clipboard.paste(params.at ?? visiblePageCenter() ?? [.5, .5], gesture?.kind === 'paste' ? gesture.content : undefined, params.at !== undefined)
     else void clipboard.copy(command === actions.cut)
@@ -2349,6 +2367,13 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     return permitted() && prepareCurrentInput() && permitted() && formDesign.begin(formKind)
   }
   if (command === actions.nudgeObject && (!params.direction || objectMode.value !== 'select-object' || formatPainter.value)) return false
+  if (command === actions.removeObject && groupSelected.value) {
+    const selection = content.selectionKey.value, owner = canvasInteractionOwner.value, page = currentId.value
+    const allowed = () => owner === canvasInteractionOwner.value && page === currentId.value && !modalOpen.value && canEditContent.value
+      && selection === content.selectionKey.value && (params.pageId === undefined || params.pageId === page)
+      && !actionLocked(command) && !actionLocked(PDF_COMMANDS.removeContentObjects)
+    return allowed() && prepareCurrentInput() && allowed() && content.remove()
+  }
   if (objectSelectionActions.has(command)) {
     const id = selectedObject.value?.id, page = currentId.value
     const owner = canvasInteractionOwner.value
@@ -3490,6 +3515,9 @@ function onKeydown(event: KeyboardEvent): void {
         return
       }
     }
+    if (objectMode.value === 'select-object' && groupSelected.value && key === 'delete') {
+      event.preventDefault(); execute(actions.removeObject); return
+    }
     if (objectMode.value === 'select-object' && selectedObject.value) {
       if (key === 'tab' && selectedObject.value.body?.kind === 'table') {
         event.preventDefault(); execute(actions.navigateTableCell, { value: event.shiftKey ? 'backward' : 'forward' }); return
@@ -3551,8 +3579,8 @@ function onKeydown(event: KeyboardEvent): void {
     if (target === viewport.value && !event.shiftKey && key === 'home') command = actions.first
     if (target === viewport.value && !event.shiftKey && key === 'end') command = actions.last
     if (target === viewport.value && !event.shiftKey && key === 'a' && textReady.value) command = actions.selectAllText
-    if (target === viewport.value && !event.shiftKey && key === 'c' && (selectedObject.value || textRectangles.value.length)) command = actions.copy
-    if (target === viewport.value && !event.shiftKey && key === 'x' && selectedObject.value) command = actions.cut
+    if (target === viewport.value && !event.shiftKey && key === 'c' && (content.selection.value.length || textRectangles.value.length)) command = actions.copy
+    if (target === viewport.value && !event.shiftKey && key === 'x' && content.selection.value.length) command = actions.cut
     if (target === viewport.value && !event.shiftKey && key === 'v' && canPasteIntoPage() && clipboard.hasLocalOnly()) command = actions.paste
   } else if (target === viewport.value && !event.altKey && !event.shiftKey) {
     if (key === 'pageup') command = pageKey(-1)
@@ -3684,7 +3712,7 @@ defineExpose({ save, saveCopy, focus })
               :editing-content-object-bounds="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.bounds : undefined"
               :interaction-owner="canvasInteractionOwner" :viewport-region="visiblePageRegions.get(frame.id)"
               :interaction-current="canvasInteractionCurrent"
-              :pick-link="selectCanvasLink" :pick-object="selectCanvasObject" :pick-annotation="selectCanvasAnnotation"
+              :pick-link="selectCanvasLink" :pick-object="selectCanvasObject" :pick-object-group="selectCanvasGroup" :pick-annotation="selectCanvasAnnotation"
               :apply-object-transform="(id, bounds, sourceRevision, angle, owner) => transformCanvasObject(id, bounds, sourceRevision, angle, owner, frame.id)"
               v-bind="canvasTools(frame.id)"
               @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion"

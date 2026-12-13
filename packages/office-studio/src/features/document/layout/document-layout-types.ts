@@ -50,7 +50,7 @@ export interface LayoutTabGlyph {
   alignment?: 'left' | 'center' | 'right' | 'decimal'
 }
 export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: string; role: 'reference' | 'bodyLabel'; markerId?: string }
-export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
+export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text']; baseTextStyle?: DocumentDefaultStyle['text'] }
 export interface LayoutPositionedNoteGlyphDisplay extends LayoutNoteGlyphDisplay {
   markerId: string
   offset: number
@@ -151,7 +151,7 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
   /** Display only. Relative coordinates follow page and column translations. */
-  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number; following?: readonly { glyph: LayoutGlyph; baseline: number }[] }
+  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number; clipWidth?: number; following?: readonly { glyph: LayoutGlyph; baseline: number }[] }
   listMarkerTarget?: TextTarget
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number

@@ -49,11 +49,19 @@ export function pdfObjectFromClipboardHtml(html: string): PdfObjectClipboardData
   return normalizePdfObjectClipboard({ object: decoded.object, image })
 }
 
-export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData>, plain: string, current: () => boolean, marker?: string): Promise<void> {
+export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData | readonly PdfObjectClipboardData[]>, plain: string, current: () => boolean, marker?: string): Promise<void> {
   // The browser may reject write immediately or request representations later.
   // Do not release either representation before asynchronous image encoding and
   // the final ownership/permission check have completed.
-  const ready = data.then(payload => pdfClipboardHtml(payload, marker)).then(html => {
+  const ready = data.then(payload => {
+    if ('object' in payload) return pdfClipboardHtml(payload, marker)
+    if (payload.length === 1) return pdfClipboardHtml(payload[0]!, marker)
+    // Never expose a misleading single-object fragment for a group. Its resources
+    // stay in the authorized session; external applications get the plain text.
+    if (!marker || !/^[0-9a-f-]+$/i.test(marker)) throw new TypeError('Invalid PDF clipboard session.')
+    const escaped = plain.replace(/[&<>]/g, key => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[key]!)
+    return `<div data-office-pdf-session="${marker}">${escaped || '&#8203;'}</div>`
+  }).then(html => {
     if (!current()) throw new DOMException('PDF clipboard selection changed.', 'AbortError')
     return html
   })

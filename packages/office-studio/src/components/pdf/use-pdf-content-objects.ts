@@ -28,6 +28,7 @@ export function usePdfContentObjects(options: {
 }) {
   const mode = options.mode
   const selectedId = ref('')
+  const groupIds = shallowRef<readonly string[]>([])
   const selectedCellId = ref('')
   const panelOpen = ref(false)
   const focusText = ref(0)
@@ -44,6 +45,13 @@ export function usePdfContentObjects(options: {
     try { return pdf.getContentObjects(page.id) } catch { return [] }
   })
   const selected = computed(() => objects.value.find(object => object.id === selectedId.value && pdfObjectInteractive(object)))
+  const selection = computed(() => {
+    if (!groupIds.value.length) return selected.value ? [selected.value] : []
+    const ids = new Set(groupIds.value)
+    const group = objects.value.filter(object => ids.has(object.id) && pdfObjectInteractive(object))
+    return group.length === ids.size ? group : []
+  })
+  const selectionKey = computed(() => JSON.stringify(selection.value.map(item => item.id)))
   const selectedCell = computed<PdfTableCellPosition | undefined>(() => {
     const table = selected.value?.body
     if (table?.kind !== 'table') return
@@ -83,7 +91,7 @@ export function usePdfContentObjects(options: {
     if (mode.value === 'image') mode.value = null
   }
 
-  function clearSelection(): void { selectedId.value = ''; selectedCellId.value = ''; panelOpen.value = false }
+  function clearSelection(): void { groupIds.value = []; selectedId.value = ''; selectedCellId.value = ''; panelOpen.value = false }
 
   function stop(): void { cancelImage(); mode.value = null; clearSelection() }
 
@@ -121,11 +129,26 @@ export function usePdfContentObjects(options: {
     if (id && !objects.value.some(object => object.id === id && pdfObjectInteractive(object))) return false
     mode.value = 'select-object'
     if (id) {
+      groupIds.value = []
       if (id !== selectedId.value) selectedCellId.value = ''
       selectedId.value = id
       if (cell) selectCell(cell)
       if (openPanel) panelOpen.value = true
     } else clearSelection()
+    options.focus()
+    return true
+  }
+
+  function selectGroup(ids: readonly string[]): boolean {
+    const wanted = new Set(ids)
+    if (wanted.size <= 1) return select(ids[0] ?? '')
+    const owner = capture()
+    if (!owner || !owns(owner)) return false
+    const next = objects.value.filter(object => wanted.has(object.id) && pdfObjectInteractive(object))
+    if (next.length !== wanted.size) return false
+    clearSelection()
+    mode.value = 'select-object'
+    groupIds.value = next.map(object => object.id)
     options.focus()
     return true
   }
@@ -241,6 +264,15 @@ export function usePdfContentObjects(options: {
   }
 
   function remove(): boolean {
+    if (groupIds.value.length) {
+      const owner = capture(), group = groupIds.value
+      if (!owner || !owns(owner) || !selection.value.length) return false
+      try {
+        const changed = owner.pdf.removeContentObjects(owner.pageId, group)
+        if (changed && sameView(owner) && groupIds.value === group) { clearSelection(); restoreSoon() }
+        return changed
+      } catch (reason) { options.report(reason); return false }
+    }
     const owner = capture(), object = selected.value
     if (!owner || !object || !owns(owner)) return false
     try {
@@ -282,11 +314,11 @@ export function usePdfContentObjects(options: {
     } else cancelImage()
   }, { flush: 'sync' })
   watch(options.revision, () => {
-    if (selectedId.value && !selected.value) clearSelection()
+    if ((selectedId.value || groupIds.value.length) && !selection.value.length) clearSelection()
     if (!imageTask && (imageRequest.value && !owns(imageRequest.value.owner) || stagedImage && !owns(stagedImage.owner))) cancelImage()
   })
   watch(mode, value => { if (!value) clearSelection() })
   onScopeDispose(cancelImage)
-  return { mode, objects, selected, selectedCell, panelOpen, focusText, activate, select, selectCell, create, insertDivider, patch, transform, remove, layer, nudge, stop,
+  return { mode, objects, selected, selection, selectionKey, selectGroup, selectedCell, panelOpen, focusText, activate, select, selectCell, create, insertDivider, patch, transform, remove, layer, nudge, stop,
     imageRequest, imageBusy, imageError, chooseImage, confirmImage, cancelImage, imageDialogClosed }
 }

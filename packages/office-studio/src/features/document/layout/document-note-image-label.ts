@@ -1,6 +1,6 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
-import type { LayoutImage, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
+import type { LayoutImage, LayoutRect, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentParagraphDestinationFrame } from './document-section-flow'
 import { positionDocumentImage, documentImageBox, documentImageObstacle, documentImageWrapBands, type DocumentImageObstacle } from './document-image-layout'
@@ -46,7 +46,10 @@ export function measureDocumentNoteImageLabel(leading: LayoutNoteGlyphDisplay | 
           return item
         })
       })
-      return labels.length === 1 ? labels[0]! : { ...labels[0]!, following: labels.slice(1) }
+      // A marker is one shaped glyph even if its caption is wider than a
+      // nested column. Clip the carrier's label, not the picture or source.
+      return { ...labels[0]!, ...(labels.length > 1 ? { following: labels.slice(1) } : {}),
+        ...(widest > available + 1e-6 ? { clipWidth: Math.max(0, available) } : {}) }
     } }
 }
 
@@ -103,6 +106,15 @@ export function documentNotePicturePlacement(image: DocumentImage, frame: Pick<D
 }
 
 type LabelOwner = Pick<LayoutImage, 'x' | 'y' | 'noteBodyLabel'>
+
+/** Apply the local column edge after all page, table and image translations. */
+export function documentNoteLabelClip(owner: LabelOwner, bounds: LayoutRect): LayoutRect {
+  const label = owner.noteBodyLabel
+  if (label?.clipWidth === undefined) return bounds
+  const left = owner.x + label.glyph.x, x = Math.max(bounds.x, left)
+  return { x, y: bounds.y, height: bounds.height,
+    width: Math.max(0, Math.min(bounds.x + bounds.width, left + label.clipWidth) - x) }
+}
 
 export function documentNoteBlockLabels(owner: LabelOwner) {
   const first = owner.noteBodyLabel

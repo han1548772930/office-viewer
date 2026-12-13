@@ -5,7 +5,7 @@ import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyD
 import { intersectRect } from '../../rendering/geometry.ts'
 import { cellAddress, type GridViewport, type SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import { effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../formula/formula-presentation.ts'
-import { authoredSheetCellImages } from './sheet-cell-body-content.ts'
+import { authoredSheetCellImages, isSheetCellImageVisible } from './sheet-cell-body-content.ts'
 import { patchSheetFloatingImage, sheetImageFootprint, sheetImageFrame, sheetImageLocalFrameDelta, sheetImageWorldFrameDelta,
   sheetImageNormalizedCrop, sheetImageRotatedBounds, sheetImageWithFrame } from './sheet-image-placement.ts'
 
@@ -118,7 +118,7 @@ export function visibleSheetImageResources(geometry: SpreadsheetGeometry, viewpo
     if (!visible(ownerRow, ownerColumn)) continue
     const image = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, ownerRow, ownerColumn))
     if (readFormulaPresentation(cell)?.kind === 'image') { if (image) add(image.resource) }
-    else for (const authored of authoredSheetCellImages(cell)) add(authored.resource)
+    else for (const authored of authoredSheetCellImages(cell)) if (isSheetCellImageVisible(authored)) add(authored.resource)
   }
   return [...resources.values()]
 }

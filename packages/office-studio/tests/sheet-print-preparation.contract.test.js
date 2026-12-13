@@ -625,3 +625,46 @@ test('a partially visible picture must be authorized to its far edge before deco
     assert.throws(() => createSheetPrintPageScene(output, output.plan.pages[0]), /denied far edge/)
   } finally { output.dispose() }
 })
+
+
+test('partial print of a merged cell authorizes the owner before reads, at handoff and on every page', async () => {
+  const { workbook, sheet, settings } = sample()
+  const merge = { startRow: 0, endRow: 0, startCol: 0, endCol: 1 }, covered = { ...merge, startCol: 1 }
+  sheet.mergedRanges = [merge, { ...merge, startRow: 7, endRow: 7 }]
+  sheet.cells['0:0'].image = { resource: { id: 'owner', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10, height: 10 } }
+  settings.layout.area = 'CurrentSelection'
+  let allowed = false, requests = 0
+  const options = { selections: [{ sheetId: 's', ranges: [covered] }], assertPrintTargets(targets) {
+    assert.ok(targets.every(t => t.sheetId === 's' && t.range.startRow === 0))
+    const owner = targets.find(t => t.range.startCol === 0 && t.range.endCol === 1)
+    if (owner) {
+      requests++
+      owner.range.startCol = 42
+      if (!allowed) throw new Error('merge owner denied')
+    }
+  } }
+  await assert.rejects(prepareSheetPrint(workbook, settings, options), /merge owner denied/)
+  assert.equal(readSheetImageResources.mock.calls.length, 0)
+  allowed = true; requests = 0
+  const output = await prepareSheetPrint(workbook, settings, options)
+  try {
+    assert.ok(requests >= 2)
+    assert.equal(merge.startCol, 0)
+    assert.deepEqual(output.plan.targets[0].range, covered)
+    allowed = false
+    assert.throws(() => createSheetPrintPageScene(output, output.plan.pages[0]), /merge owner denied/)
+  } finally { output.dispose() }
+})
+
+test('hidden legacy pictures and covered copies never schedule print media reads', async () => {
+  const { workbook, sheet, settings } = sample()
+  const resource = { id: 'shared', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10, height: 10 }
+  sheet.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
+  sheet.cells['0:0'].image = { id: 'hidden', resource, metadata: { publicDrawing: { visible: false } } }
+  sheet.cells['0:1'] = { ...createCell(0, 1, null), image: { id: 'covered', resource } }
+  const output = await prepareSheetPrint(workbook, settings)
+  try {
+    assert.equal(readSheetImageResources.mock.calls.length, 0)
+    assert.equal(decodeSheetImageSource.mock.calls.length, 0)
+  } finally { output.dispose() }
+})

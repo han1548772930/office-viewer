@@ -392,6 +392,36 @@ test('PDF session copy works without browser clipboard and hand mode rejects all
   })).toEqual([true, false, false, false, false, false, false, false, true, true])
 })
 
+test('marquee cuts and pastes both objects in one undo step without a system clipboard', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }) })
+  const { canvas, viewport } = await open(page)
+  const ids = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const a = target.addContentObject({ kind: 'rectangle', bounds: [.18, .12, .29, .20] })!
+    const b = target.addContentObject({ kind: 'ellipse', bounds: [.40, .13, .50, .22] })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return [a, b]
+  })
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const box = (await canvas.boundingBox())!
+  await page.mouse.move(box.x + box.width * .1, box.y + box.height * .08)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * .55, box.y + box.height * .25, { steps: 5 })
+  await page.mouse.up()
+  await expect(canvas).toHaveAttribute('data-pdf-selection-count', '2')
+  await viewport.press('ControlOrMeta+x')
+  await expect.poll(async () => (await objects(page)).length).toBe(0)
+  await viewport.press('ControlOrMeta+v')
+  await expect(canvas).toHaveAttribute('data-pdf-selection-count', '2')
+  const pasted = await objects(page)
+  expect(pasted.map(item => item.kind)).toEqual(['rectangle', 'ellipse'])
+  expect(pasted.every(item => !ids.includes(item.id))).toBe(true)
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await objects(page)).length).toBe(0)
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await objects(page)).map(item => item.id)).toEqual(ids)
+})
+
 test('changing screen density repaints the selected text grips without resizing the CSS page', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Screen emulation requires Chromium')
   const { canvas } = await open(page)

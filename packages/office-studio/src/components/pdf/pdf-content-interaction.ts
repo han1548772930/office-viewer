@@ -5,8 +5,23 @@ import { hitPdfWordArt } from '../../features/pdf/pdf-word-art.ts'
 import { pdfDefaultElementInsertionFrame } from '../../features/pdf/pdf-content-placement.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
-import { rotatedObjectPoint as rotatedPoint, type PdfObjectBounds, type PdfObjectHandle } from './pdf-object-controls.ts'
+import { objectCorners, rotatedObjectPoint as rotatedPoint, type PdfObjectBounds, type PdfObjectHandle } from './pdf-object-controls.ts'
 export { objectControlAt, objectControlLayout, objectCorners, objectFrameCommands, objectHandleAt, pdfResizeCursor, rotatedObjectAngle, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectHandle } from './pdf-object-controls.ts'
+
+/** Test transformed axis-aligned extents; a common edge counts as an intersection. */
+export function pdfMarqueeObjects(objects: readonly PdfContentObject[], box: PdfObjectBounds, width: number, height: number,
+  contain: boolean, previous: readonly string[] = []): string[] {
+  const [left, top, right, bottom] = box
+  const retained = new Set(previous)
+  return objects.filter(object => {
+    if (!pdfObjectInteractive(object)) return false
+    if (retained.has(object.id)) return true
+    const corners = objectCorners(object.bounds, object.angle, width, height)
+    const xs = corners.map(c => c.point.x), ys = corners.map(c => c.point.y)
+    return contain ? left <= Math.min(...xs) && top <= Math.min(...ys) && right >= Math.max(...xs) && bottom >= Math.max(...ys)
+      : left <= Math.max(...xs) && top <= Math.max(...ys) && right >= Math.min(...xs) && bottom >= Math.min(...ys)
+  }).map(object => object.id)
+}
 
 export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
 

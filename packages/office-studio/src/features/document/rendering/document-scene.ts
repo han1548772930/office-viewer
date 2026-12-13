@@ -1,4 +1,4 @@
-import { documentNoteBlockLabels } from '../layout/document-note-image-label'
+import { documentNoteBlockLabels, documentNoteLabelClip } from '../layout/document-note-image-label'
 import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
@@ -314,7 +314,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (!item.noteBodyLabel || 'src' in item && drawingProperties.get('image:' + item.blockId)?.visible === false) continue
       const labels = documentNoteBlockLabels(item).filter(label => visible(label.glyph))
       if (!labels.length) continue
-      const page = rect(layout.pages[pageIndex]!), clip = item.clip ? intersectRect(page, rect(item.clip)) : page
+      const page = layout.pages[pageIndex]!
+      const clip = intersectRect(rect(page), rect(documentNoteLabelClip(item, item.clip ?? page)))
+      if (!clip.width || !clip.height) continue
       const painter = new DocumentTextScenePainter(commands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
       for (const { glyph, baseline } of labels) painter.append(glyph, baseline, documentTextColor(glyph.run.color))
       painter.flush()

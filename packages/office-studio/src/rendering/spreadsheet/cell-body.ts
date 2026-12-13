@@ -3,6 +3,7 @@ import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { SHEET_DEFAULT_TEXT_COLOR } from './interaction-theme.ts'
 import type { SheetCellImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand, RenderRect } from '../contracts.ts'
+import { isSheetCellImageVisible } from '../../features/sheet-images/sheet-cell-body-content.ts'
 import { layoutSheetCellBody } from '../../features/sheet-workbench/sheet-cell-body-layout.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { sheetCellShrinkToFit, sheetCellTextRotation, sheetCellWrapStrategy } from '../../features/sheet-workbench/sheet-cell-layout.ts'
@@ -52,11 +53,10 @@ export function createSheetCellBodyCommands(options: SheetCellBodyPaintOptions):
   const commands: DrawCommand[] = []
   for (const piece of layout.fragments) {
     if (piece.kind === 'image') {
-      if (options.imagesVisible === false) continue
+      if (options.imagesVisible === false || !isSheetCellImageVisible(piece.image)) continue
       const source = options.imageSource?.(piece.image.resource, piece.image)
       const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
       const drawing = record(piece.image.metadata?.publicDrawing), transform = record(drawing.transform), crop = record(drawing.srcRect)
-      if (drawing.visible === false) continue
       const imageRotation = typeof transform.angle === 'number' && Number.isFinite(transform.angle) ? transform.angle : 0
       const docSize = record(record(drawing.docTransform).size)
       const extent = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback

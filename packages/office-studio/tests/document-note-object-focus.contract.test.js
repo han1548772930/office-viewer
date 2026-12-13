@@ -12,7 +12,8 @@ import { createPinia } from 'pinia'
 import { documentNoteBodyDisplay, documentNoteFirstHeight } from '../src/features/document/layout/document-note-layout-common.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentBlockCollections } from '../src/features/document/layout/document-block-measurement.ts'
-import { documentNoteLabelBand, documentInlineNotePictureBand, documentFloatingNoteLabel, documentNotePictureMetrics, measureDocumentNoteImageLabel, documentNoteBlockLabel, documentNoteBlockLabels, documentNoteImageLabel } from '../src/features/document/layout/document-note-image-label.ts'
+import { wrapRuns } from '../src/features/document/layout/document-text-layout.ts'
+import { documentNoteLabelClip, documentNoteLabelBand, documentInlineNotePictureBand, documentFloatingNoteLabel, documentNotePictureMetrics, measureDocumentNoteImageLabel, documentNoteBlockLabel, documentNoteBlockLabels, documentNoteImageLabel } from '../src/features/document/layout/document-note-image-label.ts'
 import { hitTestDocumentNoteGlyph } from '../src/features/document/layout/document-note-hit.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, textTargets } from '../src/features/document/model/document-model.ts'
@@ -1235,4 +1236,51 @@ test('narrow continuation frames scale both column and callout insets around the
   assert.deepEqual(documentInsetFrame(column.x, column.width, 44, 12), column)
   assert.deepEqual(documentInsetFrame(11, 31, 40, 20), { x: 31, width: 1 })
   assert.deepEqual(documentInsetFrame(11, 100, 40, 20), { x: 51, width: 40 })
+})
+
+
+test('implicit note glyph has no artificial gap or inherited first-run marks with explicit styling', () => {
+  const { source, note, host } = fixture('footnote')
+  const base = source.defaultStyle.text
+  base.fontSize = 17
+  base.eastAsiaFontFamily = 'Document East'
+  const leading = { noteKind: 'footnote', noteId: host.noteId, label: 'IV', baseTextStyle: base,
+    textStyle: { fontFamily: 'Reference', fontSize: 14, color: '#334455', bold: false, italic: false, strike: false, underline: false } }
+  const paragraph = createParagraph(' A')
+  Object.assign(paragraph.runs[0], { eastAsiaFontFamily: 'Body East', italic: true, fontSize: 31 })
+  const measure = { measure: text => text.length * 7 }
+  const line = wrapRuns(paragraph.runs, 300, measure, false, undefined, undefined, { leading })[0]
+  const symbol = line.glyphs.find(glyph => glyph.note)
+  assert.equal(symbol.offset, symbol.end)
+  assert.equal(symbol.width, 14)
+  assert.equal(symbol.run.verticalAlign, 'superscript')
+  assert.equal(symbol.run.eastAsiaFontFamily, 'Document East')
+  assert.equal(symbol.run.italic, false)
+  assert.equal(line.glyphs.filter(glyph => glyph.text === ' ').length, 1)
+  const display = documentNoteBodyDisplay(source, { reference: { kind: 'footnote', note, sectionId: 'body' }, label: 'I' }, {})
+  const implicit = measureDocumentNoteImageLabel(display.leadingLabels.get('first'), measure).place(0, 0, 20)
+  assert.equal(implicit.glyph.run.fontSize, 17)
+  assert.equal(implicit.glyph.width, 7)
+})
+
+test('an overwide atomic note mark clips at its own nested column and never hits a hidden carrier', () => {
+  const { host } = fixture('endnote')
+  const metric = measureDocumentNoteImageLabel({ ...host, label: '👩‍🔬XIV' }, { measure: () => 80 }, undefined, 24)
+  assert.equal(metric.rows, 1)
+  const page = { x: 0, y: 0, index: 0, width: 260, height: 300 }
+  const image = { x: 60, y: 100, width: 20, height: 40, src: 'first', blockId: 'first', page: 0,
+    noteBodyLabel: metric.place(-10, -metric.height, metric.height), clip: { x: 54, y: 0, width: 170, height: 200 } }
+  const layout = { pages: [page], pageContent: [], pageHeaderFooters: [], auxiliaryContent: [
+    { host, page: 0, lines: [], dividers: [], images: [image] },
+  ] }
+  assert.equal(documentNoteBlockLabels(image)[0].glyph.text, '👩‍🔬XIV')
+  assert.equal(documentNoteBlockLabels(image)[0].glyph.width, 80)
+  assert.deepEqual(documentNoteLabelClip(image, image.clip), { ...image.clip, width: 20 })
+  const y = image.y - metric.height / 2
+  assert.equal(hitTestDocumentNoteGlyph(layout, 60, y)?.rect.width, 20)
+  assert.equal(hitTestDocumentNoteGlyph(layout, 75, y), undefined)
+  assert.equal(hitTestDocumentNoteGlyph(layout, 60, y, id => id !== 'first'), undefined)
+  image.x += 20
+  assert.equal(hitTestDocumentNoteGlyph(layout, 60, y), undefined)
+  assert.equal(hitTestDocumentNoteGlyph(layout, 80, y)?.rect.width, 24)
 })

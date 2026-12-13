@@ -55,7 +55,7 @@ import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageS
 import { detectPdfImageFormat } from '../features/pdf/pdf-image-bytes.ts'
 import { applyPdfSignerPins } from '../features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
-import { clearPdfSessionClipboard, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
+import { clearPdfSessionClipboard, normalizePdfClipboardBatch, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../features/pdf/pdf-content-replacement.ts'
 import { rebasePdfHistorySnapshots } from '../features/collaboration/pdf-history-rebase.ts'
@@ -135,6 +135,9 @@ export const PDF_COMMANDS = Object.freeze({
   clearFormFields: 'pdf.command.clear-form-fields',
   designFormFields: 'pdf.command.design-form-fields',
   addContentObject: 'pdf.command.add-content-object',
+  copyContentObjects: 'pdf.operation.copy-content-objects',
+  pasteContentObjects: 'pdf.command.paste-content-objects',
+  removeContentObjects: 'pdf.command.remove-content-objects',
   copyContentObject: 'pdf.operation.copy-content-object',
   pasteContentObject: 'pdf.command.paste-content-object',
   updateContentObject: 'pdf.command.update-content-object',
@@ -756,6 +759,18 @@ export class FPdf {
     return this.owner.designFormFieldsThroughCommand(this.unit, change, options)
   }
   getContentObjects(pageId: string): readonly PdfContentObject[] { return this.owner.contentObjects(this.unit, pageId) }
+  /** Snapshot a page selection in layer order, including its image resources. */
+  copyContentObjects(pageId: string, ids: readonly string[], options?: NativePdfTaskOptions): Promise<readonly PdfObjectClipboardData[] | null> {
+    return this.owner.copyObjectsThroughCommand(this.unit, pageId, ids, options)
+  }
+  /** Insert all objects as a single undoable edit. Coordinates are relative to the displayed target page. */
+  pasteContentObjects(pageId: string, data: readonly PdfObjectClipboardData[], options?: NativePdfTaskOptions): Promise<readonly string[] | null> {
+    return this.owner.pasteObjectsThroughCommand(this.unit, pageId, data, options)
+  }
+  removeContentObjects(pageId: string, ids: readonly string[]): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeContentObjects, { unitId: this.unit.id, pageId, ids: [...ids] })
+  }
   copyContentObject(pageId: string, id: string, options?: NativePdfTaskOptions): Promise<PdfObjectClipboardData | null> {
     return this.owner.copyObjectThroughCommand(this.unit, pageId, id, options)
   }
@@ -1213,6 +1228,15 @@ export class PdfUnits {
         const unit = this.requireUnit(params.unitId)
         return this.addContentObject(unit, params.pageId, params.input, params.insertion, this.takeRecordedImage(params, unit))
       }),
+      commands.registerCommand(PDF_COMMANDS.copyContentObjects, ({ unitId, pageId, ids, options }:
+        { unitId: string; pageId: string; ids: readonly string[]; options?: NativePdfTaskOptions }) =>
+        this.copyContentObjects(this.requireUnit(unitId), pageId, ids, options), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.pasteContentObjects, ({ unitId, pageId, data, options }:
+        { unitId: string; pageId: string; data: readonly PdfObjectClipboardData[]; options?: NativePdfTaskOptions }) =>
+        this.pasteContentObjects(this.requireUnit(unitId), pageId, data, options), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.removeContentObjects, ({ unitId, pageId, ids }:
+        { unitId: string; pageId: string; ids: readonly string[] }) =>
+        this.removeContentObjects(this.requireUnit(unitId), pageId, ids)),
       commands.registerCommand(PDF_COMMANDS.copyContentObject, ({ unitId, pageId, id, options }:
         { unitId: string; pageId: string; id: string; options?: NativePdfTaskOptions }) =>
         this.copyContentObject(this.requireUnit(unitId), pageId, id, options), { asynchronous: true }),
@@ -2113,6 +2137,33 @@ export class PdfUnits {
     finally { this.asyncTargets.delete(params) }
   }
 
+  async copyObjectsThroughCommand(unit: PdfUnit, pageId: string, ids: readonly string[],
+    options?: NativePdfTaskOptions): Promise<readonly PdfObjectClipboardData[] | null> {
+    this.assert(unit, 'copy')
+    const params = { unitId: unit.id, pageId, ids: [...ids], options }
+    const revision = unit.revision, userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, readonly PdfObjectClipboardData[] | false>(PDF_COMMANDS.copyContentObjects, params)
+      this.assert(unit, 'copy')
+      if (revision !== unit.revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result || null
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async pasteObjectsThroughCommand(unit: PdfUnit, pageId: string, data: readonly PdfObjectClipboardData[],
+    options?: NativePdfTaskOptions): Promise<readonly string[] | null> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, pageId, data: normalizePdfClipboardBatch(data), options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, readonly string[] | false>(PDF_COMMANDS.pasteContentObjects, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result || null
+    } finally { this.asyncTargets.delete(params) }
+  }
+
   async copyObjectThroughCommand(unit: PdfUnit, pageId: string, id: string,
     options?: NativePdfTaskOptions): Promise<PdfObjectClipboardData | null> {
     this.assert(unit, 'copy')
@@ -2335,6 +2386,7 @@ export class PdfUnits {
       || commandId === PDF_COMMANDS.resetFormFields || commandId === PDF_COMMANDS.clearFormFields
       || commandId === PDF_COMMANDS.addAnnotation || commandId === PDF_COMMANDS.updateAnnotation
       || commandId === PDF_COMMANDS.moveElement || commandId === PDF_COMMANDS.moveAnnotation || commandId === PDF_COMMANDS.removeAnnotation || commandId === PDF_COMMANDS.addContentObject
+      || commandId === PDF_COMMANDS.removeContentObjects || commandId === PDF_COMMANDS.copyContentObjects
       || commandId === PDF_COMMANDS.updateContentObject || commandId === PDF_COMMANDS.removeContentObject
       || commandId === PDF_COMMANDS.moveContentObject ? params as Record<string, unknown> : undefined
     const elementKey = elementParams && workbookCommandParamsSignature(elementParams)
@@ -2500,6 +2552,7 @@ export class PdfUnits {
       case PDF_COMMANDS.startRecording:
       case PDF_COMMANDS.stopRecording:
       case PDF_COMMANDS.readText:
+      case PDF_COMMANDS.copyContentObjects:
       case PDF_COMMANDS.copyContentObject: return 'copy'
       case PDF_COMMANDS.cancelRecording:
       case PDF_COMMANDS.runSequence:
@@ -3078,6 +3131,37 @@ export class PdfUnits {
     return { ...this.withSourceContentClaims(unit, page), contentObjects: Object.freeze(objects) }
   }
 
+  private async copyContentObjects(unit: PdfUnit, pageId: string, ids: readonly string[], options: NativePdfTaskOptions = {}): Promise<readonly PdfObjectClipboardData[] | false> {
+    const revision = unit.revision, user = this.commands.currentUserId
+    const check = () => {
+      options.signal?.throwIfAborted()
+      this.assert(unit, 'copy')
+      this.assertCommandAvailable(PDF_COMMANDS.copyContentObjects, unit.id)
+      this.assertCommandAvailable(PDF_COMMANDS.copyContentObject, unit.id)
+      if (revision !== unit.revision || user !== this.commands.currentUserId) throw cancelPdfTask()
+    }
+    check()
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page || !Array.isArray(ids) || !ids.length || ids.length > MAX_PAGE_CONTENT_OBJECTS) return false
+    const wanted = new Set(ids)
+    const selected = visibleContentObjects(page, this.nativeContentObjects(unit, page)).filter(object => wanted.has(object.id))
+    if (selected.length !== wanted.size) return false
+    const result: PdfObjectClipboardData[] = []
+    const images = new Map<string, Blob>()
+    let bytes = 0
+    for (const object of selected) {
+      const payload = await this.snapshotContentObject(unit, page, object, options, images)
+      check()
+      if (object.image && payload.image && !images.has(object.image.assetId)) {
+        bytes += payload.image.size
+        if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF clipboard image budget exceeded.')
+        images.set(object.image.assetId, payload.image)
+      }
+      result.push(payload)
+    }
+    return Object.freeze(result)
+  }
+
   private async copyContentObject(unit: PdfUnit, pageId: string, id: string,
     options: NativePdfTaskOptions = {}): Promise<PdfObjectClipboardData | false> {
     this.assert(unit, 'copy')
@@ -3086,7 +3170,12 @@ export class PdfUnits {
     if (!page) return false
     const object = visibleContentObjects(page, this.nativeContentObjects(unit, page)).find(candidate => candidate.id === id)
     if (!object) return false
-    let image = object.image ? unit.imageAssets.get(object.image.assetId)?.blob : undefined
+    return this.snapshotContentObject(unit, page, object, options)
+  }
+
+  private async snapshotContentObject(unit: PdfUnit, page: PdfPage, object: PdfContentObject, options: NativePdfTaskOptions,
+    images?: ReadonlyMap<string, Blob>): Promise<PdfObjectClipboardData> {
+    let image = object.image ? images?.get(object.image.assetId) ?? unit.imageAssets.get(object.image.assetId)?.blob : undefined
     if (object.image && !image) {
       if (!unit.source || page.sourceIndex === null) throw new Error('The PDF clipboard image resource is missing.')
       const original = this.nativeContentObjects(unit, page).find(candidate => candidate.image?.assetId === object.image?.assetId)
@@ -3108,6 +3197,64 @@ export class PdfUnits {
     }
     const flipX = object.kind === 'line' && Math.abs(page.rotation - object.basisRotation) % 180 === 90 ? !object.flipX : object.flipX
     return normalizePdfObjectClipboard({ object: { ...object, flipX }, ...(image ? { image } : {}) })
+  }
+
+  private async pasteContentObjects(unit: PdfUnit, pageId: string, data: readonly PdfObjectClipboardData[],
+    options: NativePdfTaskOptions = {}): Promise<readonly string[] | false> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const batch = normalizePdfClipboardBatch(data)
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    if (objects.length + batch.length > MAX_PAGE_CONTENT_OBJECTS) throw new RangeError('PDF page object limit exceeded.')
+    const required = new Set<string>([PDF_COMMANDS.pasteContentObjects, PDF_COMMANDS.pasteContentObject])
+    for (const payload of batch) required.add(payload.image ? PDF_COMMANDS.addImage : PDF_COMMANDS.addContentObject)
+    if ([...required].some(id => this.commands.getCommandDisabledReasons(id, unit.id).length)) return false
+    const revision = unit.revision, user = this.commands.currentUserId
+    const controller = new AbortController()
+    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, 'edit')
+      for (const command of required) this.assertCommandAvailable(command, unit.id)
+      if (revision !== unit.revision || user !== this.commands.currentUserId || !unit.pages.includes(page)) throw cancelPdfTask()
+    }
+    const assets = new Map(unit.imageAssets), ids = this.reservedElementIds(unit, page, objects)
+    const resources = new Map<Blob, { assetId: string; width: number; height: number }>()
+    const assetIds = new Set([...unit.contentObjects.values()].flatMap(items => items.flatMap(item => item.image ? [item.image.assetId] : [])))
+    const additions: PdfContentObject[] = []
+    unit.tasks.add(controller)
+    try {
+      check()
+      for (const { object, image } of batch) {
+        let input = object
+        if (image) {
+          let resource = resources.get(image)
+          if (!resource) {
+            const { format, width, height } = await this.inspectImageSource(unit, image, revision, { ...options, signal }, check)
+            check()
+            let assetId: string
+            do { assetId = pdfRecordId('office-image') } while (assetIds.has(assetId) || assets.has(assetId))
+            assets.set(assetId, Object.freeze({ id: assetId, format, blob: image }))
+            resource = { assetId, width, height }
+            resources.set(image, resource)
+          }
+          if (!object.image || resource.width !== object.image.width || resource.height !== object.image.height) {
+            throw new TypeError('The PDF clipboard image does not match its resource dimensions.')
+          }
+          input = { ...object, image: { ...object.image, assetId: resource.assetId } }
+        }
+        let id: string
+        do { id = pdfRecordId('office-object') } while (ids.has(id))
+        ids.add(id)
+        additions.push(Object.freeze({ ...normalizeContentObject(input), id, basisRotation: page.rotation }))
+      }
+      check()
+      unit.tasks.delete(controller)
+      this.commitContentObjects(unit, page, [...objects, ...additions], revision, assets, check)
+      return Object.freeze(additions.map(object => object.id))
+    } finally { unit.tasks.delete(controller) }
   }
 
   private async pasteContentObject(unit: PdfUnit, pageId: string, data: PdfObjectClipboardData,
@@ -3211,6 +3358,23 @@ export class PdfUnits {
     return true
   }
 
+  private removeContentObjects(unit: PdfUnit, pageId: string, ids: readonly string[]): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page || !Array.isArray(ids) || !ids.length || ids.length > MAX_PAGE_CONTENT_OBJECTS
+      || this.commands.getCommandDisabledReasons(PDF_COMMANDS.removeContentObject, unit.id).length) return false
+    const wanted = new Set(ids)
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    const next = objects.filter(object => !wanted.has(object.id) || object.locked)
+    if (objects.length - next.length !== wanted.size) return false
+    this.commitContentObjects(unit, page, next, revision, unit.imageAssets, () => {
+      this.assertCommandAvailable(PDF_COMMANDS.removeContentObject, unit.id)
+      this.assertCommandAvailable(PDF_COMMANDS.removeContentObjects, unit.id)
+    })
+    return true
+  }
+
   private removeContentObject(unit: PdfUnit, pageId: string, id: string): boolean {
     this.assert(unit, 'edit')
     const revision = unit.revision
@@ -3258,6 +3422,17 @@ export class PdfUnits {
         }
       }
     }
+  }
+
+  private async inspectImageSource(unit: PdfUnit, file: Blob, revision: number, options: NativePdfTaskOptions, check: () => void) {
+    const signature = new Uint8Array(await file.slice(0, 256).arrayBuffer())
+    check()
+    const format = detectPdfImageFormat(signature)
+    if (!format) throw new TypeError('PDF image must be AVIF, BMP, GIF, JPEG, PNG or WebP.')
+    const { width, height } = await runNativePdf(this.nativeWorker(unit.id),
+      unit.id, revision, { type: 'inspectImage', source: file, format }, options)
+    check()
+    return { format, width, height }
   }
 
   private async changeImage(unit: PdfUnit, request: PdfImageCommand): Promise<string | boolean> {
@@ -3311,12 +3486,7 @@ export class PdfUnits {
         || pdfImageRequestValues(request).some((value, index) => !Object.is(value, requestValues[index]))) throw cancelPdfTask()
     }
     try {
-      const signature = new Uint8Array(await file.slice(0, 256).arrayBuffer())
-      check()
-      const format = detectPdfImageFormat(signature)
-      if (!format) throw new TypeError('PDF image must be AVIF, BMP, GIF, JPEG, PNG or WebP.')
-      const { width, height } = await runNativePdf(this.nativeWorker(unit.id),
-        unit.id, revision, { type: 'inspectImage', source: file, format }, { ...options, signal })
+      const { format, width, height } = await this.inspectImageSource(unit, file, revision, { ...options, signal }, check)
       check()
       if (clipboardObject && (clipboardObject.image?.width !== width || clipboardObject.image?.height !== height)) {
         throw new TypeError('The PDF clipboard image does not match its resource dimensions.')
@@ -4526,6 +4696,13 @@ export class FPdfPage {
   getFormFields(): readonly PdfFormField[] { return this.pdf.getFormFields(this.id) }
   getFormActions(): readonly PdfFormAction[] { return this.pdf.getFormActions(this.id) }
   getContentObjects(): readonly PdfContentObject[] { return this.pdf.getContentObjects(this.id) }
+  copyContentObjects(ids: readonly string[], options?: NativePdfTaskOptions): Promise<readonly PdfObjectClipboardData[] | null> {
+    return this.pdf.copyContentObjects(this.id, ids, options)
+  }
+  pasteContentObjects(data: readonly PdfObjectClipboardData[], options?: NativePdfTaskOptions): Promise<readonly string[] | null> {
+    return this.pdf.pasteContentObjects(this.id, data, options)
+  }
+  removeContentObjects(ids: readonly string[]): boolean { return this.pdf.removeContentObjects(this.id, ids) }
   copyContentObject(id: string, options?: NativePdfTaskOptions): Promise<PdfObjectClipboardData | null> {
     return this.pdf.copyContentObject(this.id, id, options)
   }

@@ -105,8 +105,12 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   let active = true, disposed = false
   const cache = new SheetImageRenderCache(() => { if (active && !disposed) { imageError.value = cache.errors[0]?.message ?? ''; imageVersion.value++; context.render() } },
     message => { if (active && !disposed) imageError.value = message })
-  const visible = (row: number, column: number) => canViewWorksheetProtection(context.sheet(), context.userId()) && canViewProtectedRanges(context.sheet(),
-    [{ startRow: row, endRow: row, startCol: column, endCol: column }], context.userId())
+  const visible = (row: number, column: number) => {
+    const sheet = context.sheet(), user = context.userId(), merge = context.geometry().mergeAt(row, column)
+    const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+      : { startRow: row, endRow: row, startCol: column, endCol: column }
+    return canViewWorksheetProtection(sheet, user) && canViewProtectedRanges(sheet, [range], user)
+  }
   const floatingVisible = (image: SheetFloatingImage) => image.visible !== false && (context.visible?.(image.id) ?? true) && canViewWorksheetProtection(context.sheet(), context.userId())
     && canViewProtectedRanges(context.sheet(), [sheetImageGeometryRange(context.geometry(), image)], context.userId())
   const selectedIds = computed(() => context.selectedIds?.() ?? (context.selectedId() ? [context.selectedId()!] : []))

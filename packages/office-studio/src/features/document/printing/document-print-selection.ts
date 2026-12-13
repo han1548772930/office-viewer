@@ -19,7 +19,7 @@ function invalid(): never {
   throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的文字、表格单元格或绘图后再打印。')
 }
 
-interface PrintSpan { start: number; end: number; wholeItem?: true }
+interface PrintSpan { start: number; end: number; wholeItem?: true; startsBeforeTarget?: true }
 
 const projected = new WeakSet<DocumentLayout>()
 export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean { return projected.has(layout) }
@@ -84,7 +84,8 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
       }
     }
     for (let i = first; i <= last; i++) {
-      ranges.set(targetKey(targets[i]!), { start: i === first ? start.offset : 0, end: i === last ? end.offset : Infinity })
+      ranges.set(targetKey(targets[i]!), { start: i === first ? start.offset : 0, end: i === last ? end.offset : Infinity,
+        ...(i > first ? { startsBeforeTarget: true } : {}) })
     }
   }
   const whole: PrintSpan = { start: 0, end: Infinity, wholeItem: true }
@@ -113,6 +114,12 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     const range = plan.span(line.target)
     if (!range) return []
     const glyphs = line.glyphs.filter(glyph => {
+      // A caret carries a UTF-16 offset, not a native ordinal among tied
+      // references. Only retain ties strictly inside the source interval or
+      // owned by a complete paragraph/cell. Never include other control glyphs.
+      if (glyph.note && glyph.end === glyph.offset) {
+        return range.wholeItem || (range.startsBeforeTarget || glyph.offset > range.start) && glyph.offset < range.end
+      }
       if (glyph.end <= range.start || glyph.offset >= range.end || glyph.end <= glyph.offset) return false
       if (glyph.offset < range.start || glyph.end > range.end) {
         throw new DocumentPrintError('DOC_PRINT_PARTIAL_GLYPH', '选区边界位于一个组合字形内，请调整后再打印。')
@@ -142,7 +149,16 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     }
     return [result]
   }
-  const projectContent = (content: Pick<LayoutPageContent, 'lines' | 'images' | 'cells'>, page: number) => {
+  type Content = Pick<LayoutPageContent, 'lines' | 'images' | 'cells'> & Partial<Pick<LayoutAuxiliaryContent, 'dividers' | 'sourceBreaks'>>
+  const projectContent = (content: Content, page: number) => {
+    const host = plan.host
+    const selectedLabel = (owner: LayoutAuxiliaryContent['dividers'][number]) => {
+      const label = owner.noteBodyLabel
+      if (!label || host?.kind !== 'note' || !owner.blockId || !plan.blocks.has(owner.blockId) || owner.page !== page
+        || owner.host && !sameDocumentBlockHost(host, owner.host)) return false
+      return [label, ...(label.following ?? [])].every(({ glyph: { note } }) => note?.role === 'bodyLabel'
+        && note.noteId === host.noteId && note.noteKind === host.noteKind)
+    }
     const lines = content.lines.flatMap(projectLine)
     if (plan.drawings && lines.some(line => line.page !== page)) invalid()
     // A logical group may span paragraphs. Its bitmap copies belong to the
@@ -175,9 +191,13 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
       if (!image.anchor) return false
       const range = plan.span(image.anchor.target)
       return range && image.anchor.startOffset >= range.start && image.anchor.endOffset <= range.end && image.anchor.endOffset > image.anchor.startOffset
-    }).map(image => plan.drawings && image.noteBodyLabel ? { ...image, noteBodyLabel: undefined } : image)
+    }).map(image => image.noteBodyLabel && !selectedLabel(image) ? { ...image, noteBodyLabel: undefined } : image)
     const cells = content.cells.filter(cell => cell.cellId && plan.cells.has(cell.cellId) || cell.tableId && plan.blocks.has(cell.tableId))
-    return { lines, cells, images, dividers: [], columnSeparators: [], containers: [], tableFragments: [], structureFragments: [], sourceBreaks: [] }
+    // A cell may own a native marker on a zero-sized carrier, including a
+    // break before the first text fragment. Keep its physical clip and page.
+    const dividers = (content.dividers ?? []).filter(selectedLabel)
+    const sourceBreaks = (content.sourceBreaks ?? []).filter(item => item.side === 'before' && selectedLabel(item))
+    return { lines, cells, images, dividers, columnSeparators: [], containers: [], tableFragments: [], structureFragments: [], sourceBreaks }
   }
   const pageContent = layout.pageContent.map((content, page) => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content, page))
   const matches = (page: number, host: DocumentAuxiliaryBlockHost) => sameDocumentBlockHost(plan.host, host)
@@ -185,7 +205,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   const auxiliaryContent: LayoutAuxiliaryContent[] = (layout.auxiliaryContent ?? []).flatMap(item => {
     if (!matches(item.page, item.host)) return []
     const selected = projectContent(item, item.page)
-    return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
+    return selected.lines.length || selected.images.length || selected.cells.length || selected.dividers.length || selected.sourceBreaks.length ? [{ ...item, ...selected }] : []
   })
   if (plan.host?.kind === 'story' && plan.legacy && !auxiliaryContent.length) {
     const host = plan.host, story = layout.pageHeaderFooters[plan.currentPage! - 1]
@@ -209,7 +229,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   const noteDecorations = (layout.noteDecorations ?? []).flatMap(item => {
     if (!matches(item.page, { kind: 'noteDecoration', noteKind: item.noteKind, decoration: item.kind })) return []
     const selected = projectContent(item, item.page)
-    return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
+    return selected.lines.length || selected.images.length || selected.cells.length || selected.dividers.length || selected.sourceBreaks.length ? [{ ...item, ...selected }] : []
   })
   for (const { group, members } of selectedGroups.values()) {
     if (group.images.some(image => !members.has('image:' + image.id)) || group.shapes.some(shape => !members.has('shape:' + shape.id))

@@ -6,7 +6,7 @@ import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-sourc
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { applySheetPublicCellBody, SheetImageSourceNeedsPreparationError, type UniverSheetImageDrawing } from '../sheet-images/sheet-image-public.ts'
 import { synchronizeSheetCellBodyTextStyles } from '../sheet-images/sheet-cell-body-style.ts'
-import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
+import { isSheetCellImageVisible, sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
 import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentation } from '../formula/formula-presentation.ts'
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from './sheet-clipboard-portable.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
@@ -125,7 +125,8 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
   }
   const hyperlink = effectiveFormulaHyperlink(cell)
   const body = sheetCellBodyContent(cell)
-  const image = body ? undefined : effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
+  const picture = body ? undefined : effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
+  const image = isSheetCellImageVisible(picture) ? picture : undefined
   // Style runs and image slots inheriting one hyperlink share a range id.
   const inheritedId = hyperlink && ((body?.atoms.length ?? 0) > 1 || (cell.richText?.length ?? 0) > 1 || image)
     ? crypto.randomUUID() : undefined
@@ -156,7 +157,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
       }).join('')
     }
     return body.atoms.map(atom => atom.kind === 'text' ? textHtml(atom.text, atom.textOffset)
-      : linkText(`<img src="${escapeHtml(atom.image.resource.source)}" width="${atom.width}" height="${atom.height}" alt="${escapeHtml(atom.image.altText)}" title="${escapeHtml(atom.image.title)}">`, atom.link)).join('')
+      : !isSheetCellImageVisible(atom.image) ? '' : linkText(`<img src="${escapeHtml(atom.image.resource.source)}" width="${atom.width}" height="${atom.height}" alt="${escapeHtml(atom.image.altText)}" title="${escapeHtml(atom.image.title)}">`, atom.link)).join('')
   }
   const runs = cell.richText
   const linked = runs?.length && runs.every(run => typeof run.text === 'string')

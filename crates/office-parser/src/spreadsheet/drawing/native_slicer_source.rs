@@ -219,8 +219,30 @@ struct NativeTimelineState {
 #[derive(Debug, Serialize)]
 struct TimelineComparison {
     operators: Vec<String>,
-    values: Vec<f64>,
+    values: Vec<TimelineOperand>,
     and: bool,
+}
+
+// customFilter.val is a string. Leave ISO operands in the workbook calendar
+// until the consumer has date1904, just like state/selection and cache dates.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(untagged)]
+enum TimelineOperand {
+    Serial(f64),
+    Calendar(String),
+}
+
+fn timeline_operand(value: &str) -> Option<TimelineOperand> {
+    let value = value.trim();
+    if let Ok(number) = value.parse::<f64>() {
+        return number.is_finite().then_some(TimelineOperand::Serial(number));
+    }
+    let bytes = value.as_bytes();
+    if !(10..=35).contains(&bytes.len()) || bytes[4] != b'-' || bytes[7] != b'-'
+        || !bytes[..10].iter().enumerate().all(|(i, digit)| i == 4 || i == 7 || digit.is_ascii_digit())
+        || bytes.len() > 10 && !matches!(bytes[10], b'T' | b't' | b' ')
+    { return None; }
+    Some(TimelineOperand::Calendar(value.to_owned()))
 }
 
 // Absence permits selection-only files. A present predicate that cannot be
@@ -257,8 +279,7 @@ fn timeline_comparison(filter: &Element) -> Option<TimelineComparison> {
     };
     for rule in &custom.children {
         if !rule.is(main, "customFilter") { return None; }
-        let value = number::<f64>(rule, "val")?;
-        if !value.is_finite() { return None; }
+        let value = timeline_operand(attribute(rule, "val")?)?;
         comparison.operators.push(string(rule, "operator").unwrap_or_else(|| "equal".into()));
         comparison.values.push(value);
     }
@@ -752,6 +773,10 @@ fn cache(
     let comparison = filter.and_then(timeline_comparison);
     let invalid_timeline = filters.next().is_some() || filter.is_some_and(|item| {
         state.is_none() || !valid_timeline_filter(item, comparison.as_ref())
+    }) || state.is_some_and(|state| {
+        let mut selections = state.children.iter().filter(|child| child.is(X15, "selection"));
+        let selection = selections.next();
+        selections.next().is_some() || comparison.is_none() && selection.is_some_and(|node| date_bounds(node).is_none())
     });
     let timeline_state = state.map(|state| NativeTimelineState {
         filter_type: string(state, "filterType"),

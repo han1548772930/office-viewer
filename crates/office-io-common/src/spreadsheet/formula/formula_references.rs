@@ -13,7 +13,9 @@ pub struct Reference {
     pub row: u32, pub col: u32, pub absolute_row: bool, pub absolute_col: bool,
 }
 
-fn identifier(character: char) -> bool { character.is_alphanumeric() || matches!(character, '_' | '.' | '\\') }
+pub(crate) fn identifier(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '.' | '\\' | '\u{0300}'..='\u{036f}')
+}
 fn qualifier_end(source: &str, start: usize) -> Option<usize> {
     let first = source[start..].chars().next()?;
     if !first.is_alphabetic() && !matches!(first, '_' | '\\') { return None }

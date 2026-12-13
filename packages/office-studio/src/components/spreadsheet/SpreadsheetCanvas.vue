@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SheetCellImageGallery from './SheetCellImageGallery.vue'
 import { hitSheetCellImage, type SheetCellImageHit } from '../../rendering/spreadsheet/cell-image-hit.ts'
-import { sheetCellBodyContent as cellGalleryBody } from '../../features/sheet-images/sheet-cell-body-content.ts' 
+import { isSheetCellImageVisible, sheetCellBodyContent as cellGalleryBody } from '../../features/sheet-images/sheet-cell-body-content.ts' 
 import { sheetOutlineBlockedDepth, sheetOutlineCanvasCommandLevel } from '../../features/sheet-outline/sheet-outline-view.ts'
 import '../../platform/ribbon/office-menu-popup.css'
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
@@ -1581,8 +1581,8 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
         expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId },
     } : undefined,
     hasCellImages: imageRanges.length > 0, canSaveCellImages: canViewProtectedRanges(props.sheet, imageRanges, userId),
-    contextImage: imagePosition && image && readFormulaPresentation(imageCell)?.kind !== 'image' && canViewProtectedRanges(props.sheet, [{ startRow: imagePosition.row, endRow: imagePosition.row,
-      startCol: imagePosition.column, endCol: imagePosition.column }], userId) ? { id: image.id, ...imagePosition } : undefined,
+    contextImage: imagePosition && isSheetCellImageVisible(image) && readFormulaPresentation(imageCell)?.kind !== 'image'
+      && canReadCellLink(imagePosition) ? { id: image.id, ...imagePosition } : undefined,
     canShiftHorizontally: Boolean(selection && canEditProtectedRanges(props.sheet, [{ startRow: selection.startRow, endRow: selection.endRow,
       startCol: selection.startColumn, endCol: MAX_SHEET_COLUMNS - 1 }], userId)),
     canShiftVertically: Boolean(selection && ![...(props.sheet.autoFilter?.filteredRows ?? []), ...(props.filterTables ?? [])

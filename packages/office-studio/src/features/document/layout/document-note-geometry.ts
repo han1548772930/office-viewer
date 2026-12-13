@@ -31,7 +31,7 @@ function sourceEdges(content: LayoutAuxiliaryContent | LayoutNoteDecoration): un
   // Equal counts are common for image-only notes and repeated header copies.
   // Keep only physical identity and occupied geometry, never bitmap data.
   const labelsOf = (owner: Parameters<typeof documentNoteBlockLabels>[0]) =>
-    owner.noteBodyLabel && documentNoteBlockLabels(owner).map(label => [label.glyph.note?.markerId, rect(label.glyph), number(label.baseline)])
+    owner.noteBodyLabel && documentNoteBlockLabels(owner).map(label => [label.glyph.note?.markerId, rect(label.glyph), number(label.baseline), owner.noteBodyLabel?.clipWidth])
   const images = content.images.map(image => [documentImageInstanceKey(image), image.groupInstanceKey,
     image.listMarkerTarget, rect(image), rect(image.clip), labelsOf(image)])
   const labels = [...content.dividers, ...(content.sourceBreaks ?? [])].flatMap(item => item.noteBodyLabel

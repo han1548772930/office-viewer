@@ -582,11 +582,11 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
                 while bytes.get(end).is_some_and(u8::is_ascii_digit) { end += 1; }
             }
             remaining = &remaining[end..];
-        } else if ch.is_ascii_alphabetic() || matches!(ch, '_' | '\\') {
-            let length = remaining.bytes().take_while(|b| b.is_ascii_alphanumeric()
-                || matches!(*b, b'_' | b'.' | b'\\')).count();
+        } else if ch.is_alphabetic() || matches!(ch, '_' | '\\') {
+            let length = remaining.find(|c: char| !formula_references::identifier(c)).unwrap_or(remaining.len());
             let (word, rest) = remaining.split_at(length);
-            let name = word.to_ascii_uppercase();
+            // Match the runtime's lexical key without touching the XML spelling.
+            let name = word.to_uppercase();
             let next = rest.trim_start();
             if let Some(body) = next.strip_prefix('(') {
                 let kind = match name.strip_prefix("_XLFN.").unwrap_or(&name) {
@@ -607,7 +607,8 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
                 && (frame.kind == FrameKind::Lambda || frame.kind == FrameKind::Let && frame.argument % 2 == 0)
                 && next.starts_with([',', ';']) && formula[frame.start..cursor].trim().is_empty() {
                 let local = name.strip_prefix("_XLPM.").unwrap_or(&name);
-                if local.is_empty() || local.as_bytes()[0].is_ascii_digit() || local.contains('.')
+                if !local.chars().next().is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '\\'))
+                    || local.contains('.')
                     || matches!(local, "R" | "C" | "TRUE" | "FALSE" | "LET" | "LAMBDA" | "INDIRECT" | "OFFSET") || frame.names.contains(&name) {
                     return false;
                 }

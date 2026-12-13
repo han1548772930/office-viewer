@@ -488,6 +488,40 @@ mod tests {
     }
 
     #[test]
+    fn exact_relocation_precedes_same_cell_fallback_regardless_of_scan_order() {
+        use super::{CellNote, CellThread, ThreadBudget, reconcile_legacy};
+        use std::collections::BTreeMap;
+        let root = "{10000000-0000-4000-8000-000000000002}";
+        let thread: CellThread = serde_json::from_value(json!({"row":3,"col":1,"root":{
+            "id":root,"text":"discussion","author":{"id":"{10000000-0000-4000-8000-000000000001}","displayName":"Li"}
+        },"replies":[],"resolved":true})).unwrap();
+        let old = CellNote { row: 3, col: 1, author: "tc={20000000-0000-4000-8000-000000000009}".into(),
+            text: "private note".into(), visible: true, ..Default::default() };
+        for (row, renamed) in [(0, false), (7, false), (0, true), (7, true)] {
+            let mut ids = BTreeMap::new();
+            let author = if renamed {
+                ids.insert((row, 1), root.to_owned());
+                "Changed".to_owned()
+            } else { format!("tc={root}") };
+            let carrier = CellNote { row, col: 1, author, ..Default::default() };
+            let mut notes = BTreeMap::from([((3, 1), old.clone()), ((row, 1), carrier)]);
+            let result = reconcile_legacy(BTreeMap::from([((3, 1), thread.clone())]),
+                &mut notes, &ids, "sheet1", &mut ThreadBudget::default()).unwrap();
+            assert_eq!(result.len(), 1);
+            assert_eq!((result[0].row, result[0].col), (row, 1));
+            assert_eq!(result[0].root.id, root);
+            assert!(result[0].resolved);
+            assert_eq!(notes, BTreeMap::from([((3, 1), old.clone())]));
+        }
+        // Without the competing relocation retain the original compatibility path.
+        let mut notes = BTreeMap::from([((3, 1), old)]);
+        let result = reconcile_legacy(BTreeMap::from([((3, 1), thread)]), &mut notes,
+            &BTreeMap::new(), "sheet1", &mut ThreadBudget::default()).unwrap();
+        assert_eq!(result[0].root.id, root);
+        assert!(notes.is_empty());
+    }
+
+    #[test]
     fn unbound_tc_authors_do_not_consume_notes_or_suppress_unrelated_threads() {
         use super::{CellNote, CellThread, ThreadBudget, reconcile_legacy};
         use std::collections::BTreeMap;
@@ -609,6 +643,7 @@ fn reconcile_legacy(
         .collect();
     let mut anchors = BTreeMap::<Position, Vec<Position>>::new();
     let mut has_author_directory = false;
+    let mut address_only = Vec::new();
     // A legacy client may rename the generated author but preserve xr:uid.
     // Resolve both identities against this worksheet before consuming any Note.
     for (&cell, note) in legacy.iter() {
@@ -619,15 +654,22 @@ fn reconcile_legacy(
         if by_author.is_some() && by_uid.is_some() && by_author != by_uid {
             return Err("Conflicting XLSX discussion carrier identities".into());
         }
-        let source = by_author.or(by_uid).or_else(|| {
-            (tc.is_some() && uid.is_none_or(|id| id == ZERO_GUID) && threads.contains_key(&cell))
-                .then_some(cell)
-        });
-        let Some(source) = source else { continue };
+        let Some(source) = by_author.or(by_uid) else {
+            if tc.is_some() && uid.is_none_or(|id| id == ZERO_GUID) && threads.contains_key(&cell) {
+                address_only.push(cell);
+            }
+            continue;
+        };
         // A matching revision UID alone identifies this carrier, but says
         // nothing about whether other roots ever had legacy carriers.
         has_author_directory |= by_author.is_some();
         anchors.entry(source).or_default().push(cell);
+    }
+    // A stale tc= author can still identify an unmoved carrier by address.
+    // But a confirmed relocation supersedes that inference. Do not turn an
+    // unrelated Note left at the old address into a second discussion.
+    for cell in address_only {
+        anchors.entry(cell).or_insert_with(|| vec![cell]);
     }
     if !has_author_directory && threads.keys().any(|cell| {
         !anchors.contains_key(cell) && legacy.contains_key(cell)

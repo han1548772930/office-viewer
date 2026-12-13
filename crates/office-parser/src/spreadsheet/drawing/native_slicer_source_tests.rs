@@ -440,7 +440,16 @@ fn timeline_cache_decodes_typed_comparisons_without_calendar_rounding() {
     let rule = read(&source).unwrap();
     assert!(rule.and);
     assert_eq!(rule.operators, ["greaterThanOrEqual", "lessThan"]);
-    assert_eq!(rule.values, [60.5, 61.25]);
+    use super::TimelineOperand::{Calendar, Serial};
+    assert_eq!(rule.values, [Serial(60.5), Serial(61.25)]);
+    for iso in ["1900-02-29", "1904-01-01T00:00:00.000123456+00:00", "2026-01-01T08:00:00Z"] {
+        let mixed = read(&source.replace("60.5", iso)).unwrap();
+        assert_eq!(mixed.values, [Calendar(iso.to_owned()), Serial(61.25)]);
+        assert_eq!(serde_json::to_value(mixed).unwrap()["values"], serde_json::json!([iso, 61.25]));
+    }
+    for invalid in ["1/2/2026", "=A1", "1900-01-01*", "-Inf"] {
+        assert!(read(&source.replace("60.5", invalid)).is_none());
+    }
     assert!(read(&source.replace("60.5", "NaN")).is_none());
     assert!(read(&source.replace("colId=\"0\"", "colId=\"7\"")).is_none());
 }
@@ -505,7 +514,7 @@ fn strict_timeline_comparisons_require_consistent_spreadsheet_namespaces() {
     };
     for auto in [strict, super::X15] {
         let result = read(auto, strict, "").unwrap();
-        assert_eq!(result.values, [60.25]);
+        assert_eq!(serde_json::to_value(&result.values).unwrap(), serde_json::json!([60.25]));
         assert_eq!(result.operators, ["greaterThan"]);
     }
     assert!(read(strict, super::xml::MAIN_NAMESPACE, "").is_none());

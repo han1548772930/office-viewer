@@ -517,3 +517,34 @@ test('detached timeline parts and unnamed anchors stay separate from live slicer
   assert.deepEqual(book.metadata.nativeSlicerUnbound, { parts: [4,5], drawings: [2], extensions: [0,1], styles: [] })
   assert.ok(book.metadata.nativeSlicerDiagnostics.some(message => message.includes('xl/timelines/timeline1.xml')))
 })
+
+
+test('native timeline custom predicates resolve mixed serial and ISO operands in workbook time before the display selection', () => {
+  for (const [date1904, initial, limit, serial] of [
+    [false, '1900-02-29T12:00:00', 61.25, 60.5],
+    [true, '1904-01-02T00:00:00+06:00', 2.25, .75],
+    [true, '1904-01-01T00:00:00.000125Z', 1, .000125 / 86400],
+  ]) {
+    const { book, input } = fixture()
+    book.date1904 = date1904
+    const state = input.caches[2].timelineState
+    Object.assign(state, { useWholeDay: false, comparison: {
+      and: true, operators: ['lessThan', 'greaterThanOrEqual'], values: [limit, initial] } })
+    const preserved = structuredClone(state)
+    importNativeSlicerControls(book, input)
+    const cache = book.slicerCaches.find(cache => cache.type === 'timeline')
+    assert.deepEqual(cache.timelineDateRange, { startDate: serial, endDate: limit, useWholeDay: false })
+    assert.deepEqual(state, preserved)
+  }
+})
+
+test('unreadable timeline clock operands stay unbound even when the calendar selection is valid', () => {
+  for (const invalid of ['01/01/2026', '2026-02-29', '2026-01-01T24:00:01', '1900-02-29T12:00:00+01:00', '60.25', null]) {
+    const { book, input } = fixture()
+    input.caches[2].timelineState.comparison = {
+      and: true, operators: ['greaterThanOrEqual', 'lessThan'], values: [invalid, 50000] }
+    importNativeSlicerControls(book, input)
+    assert.equal(book.slicerCaches.some(cache => cache.type === 'timeline'), false)
+    assert.deepEqual(book.metadata.nativeSlicers, input)
+  }
+})

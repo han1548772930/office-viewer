@@ -18,7 +18,7 @@ import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { appendPdfInkPreview, appendPdfMarkerPreview, createPdfPreviewLayer, type PdfPreviewPath } from './pdf-annotation-preview.ts'
 import { hitPdfAnnotation, type PdfMarkerKind, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { objectFrameCommands, hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -90,6 +90,8 @@ const props = defineProps<{
   editingContentObjectBody?: PdfContentObject['body']
   editingContentObjectBounds?: PdfContentObject['bounds']
   selectedObject?: PdfContentObject
+  objectSelection?: readonly PdfContentObject[]
+  pickObjectGroup?: (ids: readonly string[]) => boolean
   interactionOwner?: unknown
   interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
   selectedCell?: PdfTableCellPosition
@@ -190,6 +192,9 @@ const menuItems = computed<MenuItemType[]>(() => {
 let active = true
 const objectPointer = usePdfObjectPointer({
   placement: () => props.placementSpec,
+  selection: () => props.objectSelection ?? [],
+  selectGroup: ids => props.pickObjectGroup?.(ids) ?? false,
+  marqueeEnabled: () => !!props.pickObjectGroup && !props.paintingFormat && !props.backgroundPage && !props.thumbnail,
   transformLocked: () => !!props.transformLocked || !!props.paintingFormat, tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
   controls: () => objectControls.value, owner: () => props.interactionOwner ?? props.pdf, pageId: () => props.page.id,
   valid: currentInteraction,
@@ -693,7 +698,9 @@ function paint(current: RenderSurface): void {
         width: rectangle.width * width, height: rectangle.height * height, fill: selectionFill, clip: { x: 0, y: 0, width, height } })
     }
   }
-  const region = draggedRegion.value ?? props.selectionRegion
+  const marquee = objectPointer.marquee.value
+  const region = marquee ? { x: marquee.box[0], y: marquee.box[1], width: marquee.box[2] - marquee.box[0], height: marquee.box[3] - marquee.box[1] }
+    : draggedRegion.value ?? props.selectionRegion
   const regionColor = props.drawingRegion === 'redact' ? token.value.colorError : token.value.colorPrimary
   if (region) commands.push({ kind: 'rect', x: region.x * width, y: region.y * height, width: region.width * width,
     height: region.height * height, fill: interactionTint(regionColor, 0.17), stroke: regionColor,
@@ -731,6 +738,13 @@ function paint(current: RenderSurface): void {
     commands.push({ kind: 'rect', x: x * width, y: y * height, width: w * width, height: h * height,
       fill: interactionTint(token.value.colorPrimary, .10), stroke: token.value.colorPrimary, strokeWidth: 1 })
   }
+  if (props.objectTool === 'select-object' && (marquee || (props.objectSelection?.length ?? 0) > 1)) {
+    const hits = new Set(marquee?.ids ?? props.objectSelection?.map(item => item.id))
+    for (const object of props.objects ?? []) {
+      if (hits.has(object.id)) commands.push(...objectFrameCommands(object.bounds, object.angle, width, height,
+        token.value.colorPrimary, token.value.colorBgContainer, width / props.width, false))
+    }
+  }
   const objectPreview = objectPointer.preview.value
   const pageWidth = props.page.rotation % 180 === 0 ? props.page.width : props.page.height
   const pageHeight = props.page.rotation % 180 === 0 ? props.page.height : props.page.width
@@ -754,7 +768,7 @@ function paint(current: RenderSurface): void {
 }
 
 watch([() => geometry.value.width, () => geometry.value.height, () => props.highlights, () => props.viewportRegion, () => token.value.colorWarning, () => token.value.colorBgContainer,
-  draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
+  draggedRegion, objectPointer.marquee, () => props.objectSelection, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationTransformable, () => props.markerKind, () => props.markingText, () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
   raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, annotationRaster.frame, linkRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
@@ -788,7 +802,7 @@ onBeforeUnmount(() => {
   <div class="pdf-page-canvas" :class="{ 'has-link': hoverLink && !followDisabled?.(hoverLink.target), 'is-drawing-link': drawingRegion === 'link', 'is-drawing-form': drawingRegion === 'form', 'is-drawing-redaction': drawingRegion === 'redact', 'is-selecting-text': !!startText, 'is-annotating': !!annotationTool,
     'is-pending-placement': !!placementSpec, 'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
     :data-pdf-find-highlights="highlights?.length || undefined" :data-pdf-text-selection="textSelection?.length || undefined" :data-pdf-annotation-tool="annotationTool"
-    :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
+    :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id" :data-pdf-selection-count="objectSelection?.length"
     :data-pdf-selected-link="linkFrame && selectedLinkId" :data-pdf-link-frame="linkFrame && JSON.stringify(linkFrame.bounds)"
     :data-pdf-annotation-controls="annotationControls ? JSON.stringify(annotationControls) : undefined"
     :data-pdf-object-controls="objectControls ? JSON.stringify(objectControls) : undefined"

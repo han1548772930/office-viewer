@@ -92,6 +92,7 @@ import { contentControlValueCommandState } from '../../features/document/command
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest } from '../../features/document/commands/content-control-command-types'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, prepareDocumentContentControlTextInputSelection } from '../../features/document/services/content-control-editing'
+import { documentDrawingEffectiveProperties } from '../../features/document/shapes/document-drawing-state'
 import { activeDocumentNoteFragment, documentNoteControlAtPoint, documentNoteFragmentAtPoint, hitTestDocumentNoteDecoration, hitTestDocumentNoteGlyph, hitTestDocumentNoteRegion, type DocumentNoteGlyphHit } from '../../features/document/layout/document-note-hit'
 import { documentNoteArrivalCurrent, documentNoteCanvasRequestCurrent, documentNotePreview, type DocumentNoteCanvasNavigationRequest, type DocumentNotePreview } from '../../features/document/controllers/document-note-canvas'
 import { documentImageEntries } from '../../features/document/images/document-image-model'
@@ -151,6 +152,8 @@ import { useDocumentScrollbar } from './use-document-scrollbar'
 const props = defineProps<{ listRangeRequest?: DocumentListRangeRequest; listTextRanges?: readonly DocumentSelection[]; tableInputCleared?: boolean; studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; noteObjectFocus?: DocumentNoteObjectFocus; noteTableFocus?: DocumentNoteTableFocus; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
   tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
+const noteDrawingProperties = computed(() => props.model.drawingState ? documentDrawingEffectiveProperties(props.model) : undefined)
+const visibleNoteImage = (id: string) => noteDrawingProperties.value?.get('image:' + id)?.visible !== false
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
 const emit = defineEmits<{
@@ -2125,7 +2128,7 @@ function clearNoteHover() { keepNoteHover(); noteHover.value = undefined }
 function deferNoteHoverHide() { keepNoteHover(); noteHoverHide = setTimeout(clearNoteHover, 150) }
 function updateNoteHover(coordinates?: { x: number; y: number }) {
   if (!active || disposed || composing.value || storyComposing.value || selectionPointerId.value !== undefined) { clearNoteHover(); return }
-  const glyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
+  const glyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
   if (!glyph || glyph.role !== 'reference') { if (noteHover.value) deferNoteHoverHide(); return }
   keepNoteHover()
   const source = props.model, content = documentNotePreview(source, glyph.noteKind, glyph.noteId, layout.value.noteLabels, props.permissionContext)
@@ -2512,7 +2515,7 @@ function pointerDown(event: PointerEvent) {
     ? hitDocumentListMarker(editingLayout.value, coordinates.x, coordinates.y) : undefined
   if (!markerLine) clearListMarker()
   if (startFreehand(event, coordinates)) return
-  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
+  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
   if (noteGlyph) {
     event.preventDefault()
     navigateCanvasNote({ type: 'note', kind: noteGlyph.noteKind, noteId: noteGlyph.noteId, toReference: noteGlyph.role === 'bodyLabel' })
@@ -2734,7 +2737,7 @@ function contextMenu(event: MouseEvent) {
     }
     requestDraw();return
   }
-  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
+  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
   if (noteGlyph?.role === 'bodyLabel' && noteGlyph.markerId && noteRegion?.point
     && noteGlyph.noteKind === noteRegion.host.noteKind && noteGlyph.noteId === noteRegion.host.noteId) {
     event.preventDefault()
@@ -3097,7 +3100,7 @@ function doubleClick(event: MouseEvent) {
     if (!location || location.page === props.story?.page && location.area === props.story.area) return
     cancelInput(false)
   }
-  if (coordinates && (hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
+  if (coordinates && (hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
     || hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y))) { event.preventDefault(); return }
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (!inspectionActive.value && noteRegion && (props.noteTableFocus || !sameDocumentBlockHost(noteRegion.host, props.host))) {

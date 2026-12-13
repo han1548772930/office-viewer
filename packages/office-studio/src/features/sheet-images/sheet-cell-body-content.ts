@@ -66,6 +66,11 @@ export function sheetCellBodyContent(cell: CellBodySource | undefined): SheetCel
   return content
 }
 
+/** Visibility belongs to an occurrence, even when several pictures share a decoded resource. */
+export function isSheetCellImageVisible(image: SheetCellImage | null | undefined): image is SheetCellImage {
+  return !!image && record(image.metadata?.publicDrawing).visible !== false
+}
+
 /** Resource consumers include every authored body picture; formula presentations retain their own single-image contract. */
 export function authoredSheetCellImages(cell: CellBodySource | undefined): SheetCellImage[] {
   const content = sheetCellBodyContent(cell)

@@ -19,7 +19,12 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   add([...new Set([page.sectionId, ...page.sections.map(section => section.sectionId)])].map(id => ({ scope: 'section', id })))
   const content = layout.pageContent[page.index], auxiliary = [...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(item => item.page === page.index)
   const lines = [...(content?.lines ?? []), ...auxiliary.flatMap(item => item.lines)]
-  for (const line of lines) add(permissionTargetsForBlock(model, line.target.cellBlockId ?? line.target.blockId))
+  for (const line of lines) {
+    add(permissionTargetsForBlock(model, line.target.cellBlockId ?? line.target.blockId))
+    // The label itself reveals the reference even on a page which does not
+    // print the note body. Body descendants are checked on their own page.
+    for (const { note } of line.glyphs) if (note) add([{ scope: 'entity', id: `${note.noteKind}:${note.noteId}` }])
+  }
   for (const cell of [...(content?.cells ?? []), ...auxiliary.flatMap(item => item.cells)]) {
     if (cell.tableId) add(permissionTargetsForBlock(model, cell.tableId))
     if (cell.cellId) add([{ scope: 'entity', id: cell.cellId }])

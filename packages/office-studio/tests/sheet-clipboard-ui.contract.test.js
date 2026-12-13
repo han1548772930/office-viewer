@@ -1836,3 +1836,18 @@ test('zero span is bounded by its own tbody and absent or empty spans stay one r
   assert.equal(snapshot.cells['2:2'].value, 'F')
   assert.equal(snapshot.cells['3:1'].value, 'H')
 })
+
+
+test('external HTML omits hidden picture links while portable copy retains the author body', () => {
+  const img = `<img src="${sheetImagePng}">`
+  const snapshot = clipboardContent.parseSheetClipboardHtml(`<table><tr><td>a<a href="#A1">${img}</a>b<a href="#B1">${img}</a></td></tr></table>`)
+  const body = snapshot.cells['0:0'].metadata.publicBody, id = body.body.customBlocks[0].blockId
+  body.drawings[id].visible = false
+  const { html } = clipboardContent.sheetClipboardContent(snapshot)
+  const td = new DOMParser().parseFromString(html, 'text/html').querySelector('td')
+  assert.equal(td.textContent, 'ab')
+  assert.deepEqual([...td.querySelectorAll('img')].map(item => item.closest('a')?.getAttribute('href')), ['#B1'])
+  const saved = clipboardContent.parseSheetClipboardHtml(html).cells['0:0'].metadata.publicBody
+  assert.equal(saved.body.customBlocks.length, 2)
+  assert.equal(saved.drawings[id].visible, false)
+})

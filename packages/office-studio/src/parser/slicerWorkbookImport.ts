@@ -231,6 +231,16 @@ function wholeDayComparison(model: SlicerCacheModel, outside: boolean, operators
   return true
 }
 
+// Native operands are serials or calendar dates, never locale-dependent
+// text. Do not let a malformed comparison fall through to the UI selection.
+function timelineOperand(value: unknown, date1904: boolean): number | undefined {
+  if (typeof value === 'number') return parseTimelineDate(value, date1904)?.serial
+  if (typeof value !== 'string') return undefined
+  const iso = value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}(?:[Tt ]|$)/.test(iso)) return undefined
+  return parseTimelineDate(iso, date1904)?.serial
+}
+
 function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boolean, fieldIndex: number): boolean {
   if (state.field !== undefined && state.field !== fieldIndex
     || state.useWholeDay !== undefined && typeof state.useWholeDay !== 'boolean') return false
@@ -240,23 +250,28 @@ function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boo
   if (!rule) return false
   const [operator, lower, upper] = rule
   const selection = record(state.selection)
-  let start = typeof selection.start === 'string' ? parseTimelineDate(selection.start, date1904)?.serial : undefined
-  let end = typeof selection.end === 'string' ? parseTimelineDate(selection.end, date1904)?.serial : undefined
+  let start = timelineOperand(selection.start, date1904), end = timelineOperand(selection.end, date1904)
   let exclusive = false
   if (state.comparison !== undefined) {
-    const comparison = record(state.comparison), operators = array(comparison.operators), values = array(comparison.values)
-    if (values.some(value => typeof value !== 'number' || !parseTimelineDate(value, date1904))) return false
+    const comparison = record(state.comparison), operators = array(comparison.operators), raw = array(comparison.values)
+    if (operators.length !== (upper ? 2 : 1) || raw.length !== operators.length) return false
+    const values: number[] = []
+    for (const operand of raw) {
+      const value = timelineOperand(operand, date1904)
+      if (value === undefined) return false
+      values.push(value)
+    }
     if (state.useWholeDay === true && upper && operators.length === 2 && values.length === 2) {
       return comparison.and === (operator === 'between')
-        && wholeDayComparison(model, operator === 'notBetween', operators, values as number[], date1904)
+        && wholeDayComparison(model, operator === 'notBetween', operators, values, date1904)
     }
     // Both AND and OR commute. Keep each value attached to its operator.
     const lo = upper && operators[1] === lower ? 1 : 0, hi = 1 - lo
     exclusive = operator === 'between' && operators[hi] === 'lessThan'
-    if (operators.length !== (upper ? 2 : 1) || values.length !== operators.length || operators[lo] !== lower
+    if (operators[lo] !== lower
       || upper && (comparison.and !== (operator === 'between') || (!exclusive && operators[hi] !== upper))) return false
-    start = values[lo] as number
-    end = values[hi] as number | undefined
+    start = values[lo]
+    end = values[hi]
   }
   if (start === undefined || (upper && (end === undefined || end < start))) return false
   const whole = state.useWholeDay === true
