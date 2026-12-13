@@ -511,3 +511,125 @@ fn strict_timeline_comparisons_require_consistent_spreadsheet_namespaces() {
     assert!(read(strict, super::xml::MAIN_NAMESPACE, "").is_none());
     assert!(read(strict, strict, r#"<filterColumn xmlns="urn:other"/>"#).is_none());
 }
+
+#[test]
+fn absent_timeline_parts_keep_the_actual_relationship_and_surviving_anchors() {
+    use std::io::{Cursor, Read, Write};
+    use serde_json::json;
+    let original = super::read(EXCEL_SAMPLE).unwrap().0.unwrap();
+    let cache = original.caches.iter().find(|c| c.kind == Kind::Timeline).unwrap();
+    let view = original.views.iter().find(|v| v.kind == Kind::Timeline).unwrap();
+    for absent in [&cache.part_path, &view.part_path] {
+        let mut zip = zip::ZipArchive::new(Cursor::new(EXCEL_SAMPLE)).unwrap();
+        let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            if name == *absent { continue; }
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            output.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            output.write_all(&bytes).unwrap();
+        }
+        let bytes = output.finish().unwrap().into_inner();
+        let source = super::read(&bytes).unwrap().0.unwrap();
+        assert_eq!(source.drawings.len(), original.drawings.len());
+        assert_eq!(source.caches.len() + source.views.len(), 5);
+        assert_eq!(source.views.iter().filter(|v| v.kind == Kind::Slicer).count(), 2);
+        let index = source.parts.iter().position(|part| part.missing_target.as_ref() == Some(absent)).unwrap();
+        let part = &source.parts[index];
+        assert_eq!(part.path, super::xlsx_parts::relationship_part_path(&part.owner));
+        let fragment = super::xml::parse(&part.xml).unwrap();
+        assert_eq!(fragment.name, "Relationship");
+        assert_eq!(super::attribute(&fragment, "Id"), Some(part.relationship_id.as_str()));
+        assert_eq!(super::xlsx_parts::resolve_target(&part.owner, super::attribute(&fragment, "Target").unwrap()).as_ref(), Some(absent));
+        let mut model = json!({"kind":"workbook","sheets":[{"id":"one","name":"Reports","cells":{}}],
+            "metadata":{"nativeSlicers":source,"nativeSlicerUnbound":{"parts":[index]}}});
+        for _ in 0..2 {
+            let (written, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+            let (active, retained) = super::read(&written).unwrap();
+            assert!(active.is_none());
+            let retained = serde_json::to_value(retained).unwrap();
+            assert_eq!(retained[0]["fragments"]["parts"][0]["xml"], part.xml);
+            model["metadata"] = json!({"unboundSlicerSources":retained});
+        }
+    }
+}
+
+#[test]
+fn hierarchy_and_damaged_table_cache_do_not_acquire_flat_filter_semantics() {
+    let read = |body: &str| {
+        let mut archive = super::Archive::new(std::io::Cursor::new(EXCEL_SAMPLE)).unwrap();
+        let text = format!(r#"<slicerCacheDefinition xmlns="{}" xmlns:x="{}" xmlns:x15="{}"
+            name="Cache" sourceName="Region">{body}</slicerCacheDefinition>"#,
+            super::xml::X14_NAMESPACE, super::xml::STRICT_MAIN_NAMESPACE, super::X15);
+        super::cache(&mut archive, Kind::Slicer, "xl/slicerCaches/one.xml",
+            &super::xml::parse(&text).unwrap(), &Default::default()).unwrap()
+    };
+    let flat = r#"<extLst><x:ext uri="{470722E0-AACD-4C17-9CDC-17EF765DBC7E}">
+        <x15:slicerCacheHideItemsWithNoData count="0"/></x:ext></extLst>"#;
+    assert_eq!(read(flat).settings["hideItemsWithNoData"], "1");
+    assert_eq!(read(flat).unsupported_filter, None);
+    assert_eq!(read(&flat.replace("count=\"0\"", "count=\"1\"")).unsupported_filter, Some(true));
+    for source in [r#"<data><olap pivotCacheId="7"><levels count="2"/></olap></data>"#,
+        r#"<extLst><x:ext><x15:tableSlicerCache tableId="1"/></x:ext></extLst>"#] {
+        assert_eq!(read(source).unsupported_filter, Some(true));
+    }
+}
+
+#[test]
+fn broken_timeline_reference_never_guesses_the_remaining_cache_by_position() {
+    use serde_json::json;
+    let original = super::read(EXCEL_SAMPLE).unwrap().0.unwrap();
+    let cache = original.caches.iter().find(|c| c.kind == Kind::Timeline).unwrap();
+    let part = original.parts.iter().find(|p| p.path == cache.part_path).unwrap();
+    for id in ["", r#" r:id="noSuchLink""#] {
+        let mut archive = super::Archive::new(std::io::Cursor::new(EXCEL_SAMPLE)).unwrap();
+        let parts = super::xlsx_parts::workbook_parts(&mut archive).unwrap();
+        let mut native = super::NativeSlicerSource::default();
+        let mut budget = super::Budget { remaining: super::MAX_SOURCE_BYTES };
+        let fragment = super::xml::parse(&format!(r#"<ext xmlns="{}" xmlns:x="{}" xmlns:r="{}">
+            <x:timelineCacheRefs><x:timelineCacheRef{id}/></x:timelineCacheRefs></ext>"#,
+            super::xml::MAIN_NAMESPACE, super::X15, super::REL)).unwrap();
+        super::collect_related(&mut archive, &mut budget, &mut native, &parts.workbook_path,
+            &parts.relationships, &[fragment], None, &Default::default()).unwrap();
+        assert!(native.caches.is_empty());
+        assert_eq!(native.parts.len(), 1);
+        assert_eq!(native.parts[0].detached, Some(true));
+        assert_eq!(native.parts[0].relationship_id, part.relationship_id);
+        assert_eq!(native.parts[0].xml, part.xml);
+        let model = json!({"kind":"workbook","sheets":[{"id":"one","name":"Reports","cells":{}}],
+            "metadata":{"nativeSlicers":native,"nativeSlicerUnbound":{"parts":[0],"extensions":[0]}}});
+        let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+        let (active, retained) = super::read(&bytes).unwrap();
+        assert!(active.is_none());
+        let retained = serde_json::to_value(retained).unwrap();
+        assert_eq!(retained[0]["fragments"]["parts"][0]["xml"], part.xml);
+        assert_eq!(retained[0]["fragments"]["extensions"][0]["xml"], native.extensions[0].xml);
+    }
+}
+
+#[test]
+fn invalid_report_edges_and_unresolved_cache_ids_remain_inert() {
+    let mut archive = super::Archive::new(std::io::Cursor::new(EXCEL_SAMPLE)).unwrap();
+    let original = super::read(EXCEL_SAMPLE).unwrap().0.unwrap();
+    let linked = original.caches.iter().find(|c| c.kind == Kind::Slicer && c.table.is_none()).unwrap();
+    let path = linked.pivot_cache_path.clone().unwrap();
+    let paths = std::collections::BTreeMap::from([(7, path)]);
+    let mut read = |reports: &str, id: u32, members: &str| {
+        let text = format!(r#"<slicerCacheDefinition xmlns="{}" name="Cache" sourceName="{}">
+            <pivotTables><pivotTable tabId="2" name="SlicerReport"/>{reports}</pivotTables>
+            <data><tabular pivotCacheId="{id}">{members}</tabular></data></slicerCacheDefinition>"#,
+            super::xml::X14_NAMESPACE, linked.source_name);
+        super::cache(&mut archive, Kind::Slicer, "xl/slicerCaches/one.xml",
+            &super::xml::parse(&text).unwrap(), &paths).unwrap()
+    };
+    assert_eq!(read("", 7, "").unsupported_filter, None);
+    assert_eq!(read("", 8, "").unsupported_filter, Some(true));
+    for report in [r#"<pivotTable name="Reports"/>"#, r#"<pivotTable tabId="2"/>"#] {
+        assert_eq!(read(report, 7, "").unsupported_filter, Some(true));
+    }
+    for members in [r#"<items count="2"><i x="0"/></items>"#, "<items/><items/>", "<items><unknown/></items>"] {
+        assert_eq!(read("", 7, members).unsupported_filter, Some(true));
+    }
+}

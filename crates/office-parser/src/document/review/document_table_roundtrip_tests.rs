@@ -1638,6 +1638,15 @@ fn row_default_margins_are_sparse_and_do_not_become_direct_cell_margins() {
 
 #[test]
 fn archived_row_reopens_embedded_picture_at_utf16_offset_in_body_and_header() {
+    archived_picture_roundtrip(false);
+}
+
+#[test]
+fn archived_row_reopens_text_revisions_on_both_sides_of_picture() {
+    archived_picture_roundtrip(true);
+}
+
+fn archived_picture_roundtrip(with_revisions: bool) {
     let src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
     for story in [false, true] {
         let mut document = model();
@@ -1656,6 +1665,14 @@ fn archived_row_reopens_embedded_picture_at_utf16_offset_in_body_and_header() {
             "changes":[],"unresolved":[],"tableRows":[{"kind":"deletion","id":"review-picture",
                 "tableId":"stable-table","rowId":"removed","author":"Editor","beforeRowId":"live-row",
                 "header":false,"row":{"id":"removed","cells":[removed]}}]});
+        if with_revisions {
+            document["metadata"]["documentRevisions"]["tableRows"][0]["children"] = json!([
+                {"id":"prior","kind":"deletion","blockId":"retired-cell-paragraph","author":"Earlier",
+                 "startOffset":3,"endOffset":3,"runs":[{"text":"old"}]},
+                {"id":"later","kind":"insertion","blockId":"retired-cell-paragraph","author":"Later",
+                 "startOffset":4,"endOffset":5}
+            ]);
+        }
         if story {
             let table = document["blocks"][0].take();
             document["blocks"] = json!([{"id":"body","type":"paragraph","runs":[{"text":"Body"}]}]);
@@ -1676,6 +1693,16 @@ fn archived_row_reopens_embedded_picture_at_utf16_offset_in_body_and_header() {
         assert_eq!(run["documentImageRef"]["image"]["src"], src);
         assert_eq!(run["documentImageRef"]["imageId"], "picture");
         assert!(paragraph["details"].get("archivedDrawingTokens").is_none());
+        if with_revisions {
+            let edits = &paragraph["details"]["tableRowTextRevisions"];
+            assert_eq!(edits[0]["startOffset"], 3);
+            assert_eq!(edits[0]["endOffset"], 3);
+            assert_eq!(edits[0]["text"], "old");
+            assert_eq!(edits[1]["startOffset"], 4);
+            assert_eq!(edits[1]["endOffset"], 5);
+            assert_eq!(edits[1]["text"], "B");
+            assert_eq!(row["cellRevisions"][0][0][1]["startOffset"], 4);
+        }
     }
 }
 

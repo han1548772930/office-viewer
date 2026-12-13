@@ -9,8 +9,27 @@ use crate::ExportError;
 
 #[derive(Default)]
 pub(super) struct RetainedSection {
-    pub grid: String,
+    grid: Option<source_xml::Element>,
     pub title_value: Option<&'static str>,
+}
+
+impl RetainedSection {
+    /// Public gridType is an enum. The dimensions are still owned by the
+    /// native source, so editing the kind must not convert or reset either.
+    pub(super) fn into_grid_xml(mut self, section: &Value) -> Result<String, ExportError> {
+        if let Some(value) = section.get("gridType") {
+            let kind = match value.as_u64() {
+                Some(0) => "default",
+                Some(1) => "lines",
+                Some(2) => "linesAndChars",
+                Some(3) => "snapToChars",
+                _ => return Err(invalid("invalid section grid type")),
+            };
+            self.grid.get_or_insert_with(|| source_xml::Element::word("docGrid"))
+                .set_word_attribute("type", kind);
+        }
+        Ok(self.grid.map(|grid| grid.opening(None, true)).unwrap_or_default())
+    }
 }
 
 // Preserve an explicit standard on/off spelling only for an unambiguous
@@ -89,7 +108,7 @@ fn current_section(xml: &str) -> Result<RetainedSection, ExportError> {
         }
         output.set_word_attribute(key, value);
     }
-    retained.grid = output.opening(None, true);
+    retained.grid = Some(output);
     Ok(retained)
 }
 
@@ -108,6 +127,29 @@ fn legacy_owners(model: &Value) -> HashMap<&str, Option<&str>> {
     result
 }
 
+// Older snapshots used arbitrary reader IDs. Only the original body sequence
+// can bind those IDs to layout records. Never use the live order as a fallback.
+fn original_markers(source: &Value, expected: usize) -> Option<Vec<&str>> {
+    let mut ids = Vec::new();
+    let mut unique = HashSet::new();
+    for block in source["blocks"].as_array()? {
+        if block["sourceRefs"][0]["story"].as_str().unwrap_or("body") != "body" {
+            continue;
+        }
+        let kind = block["details"]["sectionBreak"]["type"].as_str()
+            .or_else(|| block["sectionBreak"]["type"].as_str());
+        if kind.is_none_or(str::is_empty) {
+            continue;
+        }
+        let id = block["id"].as_str().filter(|id| !id.trim().is_empty())?;
+        if !unique.insert(id) || ids.len() >= expected {
+            return None;
+        }
+        ids.push(id);
+    }
+    (ids.len() == expected).then_some(ids)
+}
+
 pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>, ExportError> {
     let mut result = HashMap::new();
     let metadata = &model["metadata"];
@@ -120,11 +162,24 @@ pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>
     });
     let legacy = if owners.is_null() && layout.len() > 1 { legacy_owners(model) } else { HashMap::new() };
     let document_id = metadata["source"]["documentId"].as_str().filter(|id| !id.is_empty());
+    let native_ids = document_id.is_some_and(|doc| {
+        let prefix = format!("{doc}-section-break-");
+        legacy.keys().any(|id| id.strip_prefix(prefix.as_str()).is_some_and(|node| {
+            !node.is_empty() && node.bytes().all(|byte| byte.is_ascii_digit())
+        }))
+    });
+    let original = if !legacy.is_empty() && !native_ids {
+        original_markers(&metadata["source"], layout.len() - 1)
+    } else {
+        None
+    };
     let mut seen = HashSet::new();
     for (index, source) in layout.iter().enumerate() {
         let owner = match ids {
             Some(ids) => ids[index].as_str(),
             None if owners.is_null() && index == 0 => Some("first"),
+            None if owners.is_null() && !native_ids => original.as_ref()
+                .and_then(|ids| legacy.get(ids[index - 1])).copied().flatten(),
             None if owners.is_null() => document_id.zip(source["startNodeIndex"].as_u64())
                 .filter(|(_, node)| *node > 0)
                 .and_then(|(doc, node)| legacy.get(format!("{doc}-section-break-{node}").as_str()))
@@ -146,7 +201,7 @@ pub(super) fn retained(model: &Value) -> Result<HashMap<String, RetainedSection>
             Err(_) if !xml.contains("docGrid") => RetainedSection::default(),
             result => result?,
         };
-        if !retained.grid.is_empty() && owner.is_none() {
+        if retained.grid.is_some() && owner.is_none() {
             return Err(invalid("native document grid has no stable owner"));
         }
         if let Some(id) = owner {

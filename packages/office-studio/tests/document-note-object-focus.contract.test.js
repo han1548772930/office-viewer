@@ -1,3 +1,4 @@
+import { documentInsetFrame } from '../src/features/document/model/document-structural-geometry.ts'
 import { createDocumentTableRibbon, documentTableExtraContextItems } from '../src/components/document/document-table-ribbon.ts'
 import { navigateDocumentTableView } from '../src/features/document/model/document-table-navigation.ts'
 import { documentTableMobileActions } from '../src/components/document/document-table-mobile-tools.ts'
@@ -1165,4 +1166,73 @@ test('a floating table portal cannot transfer its command to a namesake, a diffe
   assert.notEqual(first, key(focus, session, { ...permission, userId: 'other' }))
   assert.notEqual(first, key(focus, session, permission, 'other'))
   assert.notEqual(first, key(focus, session, permission, 'touch', 'desktop'))
+})
+
+for (const kind of ['footnote', 'endnote']) test(`${kind} Canvas checks the exact image again on arrival and rejects ambiguous requests`, () => {
+  const { source, note, store, host, focus, selection } = fixture(kind)
+  const request = { source, kind, noteId: host.noteId, type: 'note', toReference: false, imageId: focus.imageId }
+  const context = { source, permission }
+  assert.equal(documentNoteCanvasRequestCurrent(request, context), true)
+  assert.equal(documentNoteCanvasRequestCurrent({ ...request, toReference: true }, context), false)
+  assert.equal(documentNoteCanvasRequestCurrent({ ...request, point: selection.focus }, context), false)
+  for (const imageId of ['missing', '', '   ', null, 1]) assert.equal(documentNoteCanvasRequestCurrent({ ...request, imageId }, context), false)
+  const before = store.get(source.id)
+  store.selectNoteObject(source.id, focus, 4)
+  const after = store.get(source.id)
+  assert.equal(documentNoteArrivalCurrent(host, before, after, focus.imageId), true)
+  const changed = structuredClone(after)
+  changed.location.selection.focus.offset++
+  assert.equal(documentNoteArrivalCurrent(host, before, changed, focus.imageId), false)
+  const arrival = { ...request, inputSession: after, originHost: host }, current = { ...context, host, session: after, requireSession: true }
+  assert.equal(documentNoteCanvasRequestCurrent(arrival, current), true)
+  assert.equal(documentNoteCanvasRequestCurrent(arrival, { ...current, permission: { ...permission, defaultAllow: false } }), false)
+  note.content.blocks.pop()
+  assert.equal(documentNoteCanvasRequestCurrent(arrival, current), false)
+  const paragraph = createParagraph('real')
+  note.content.blocks.push(paragraph)
+  assert.equal(documentNoteCanvasRequestCurrent({ ...request, imageId: 'first', point: { blockId: paragraph.id, offset: 1 } }, context), true)
+})
+
+test('a hidden endnote prefix measures the first actual nested picture at the inset width', () => {
+  const { source, note } = fixture('endnote'), image = note.content.blocks[0]
+  image.style.spaceBefore = 5
+  Object.assign(image.metadata.image, { width: 120, height: 60 })
+  const quote = child => ({ ...createParagraph(), type: 'quote', runs: [], children: [child] })
+  const inner = quote(image), outer = quote(inner)
+  inner.style.spaceBefore = 3; outer.style.spaceBefore = 7
+  note.showBodyReference = false
+  note.content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [outer] }).content
+  const label = { reference: { kind: 'endnote', note, sectionId: 'first' }, label: '1' }
+  const display = documentNoteBodyDisplay(source, label, {}), snapshot = structuredClone(source)
+  // Two quotes subtract 30px each. The 120x60 picture fits 60x30.
+  assert.equal(documentNoteFirstHeight(source, label, 120, 180, { measure: () => 6 }, display), 7 + 8 + 3 + 8 + 5 + 30)
+  assert.deepEqual(source, snapshot)
+})
+
+test('parallel endnote columns reserve the taller opening, stacked columns reserve only the first', () => {
+  const { source, note } = fixture('endnote'), [a, b] = note.content.blocks
+  for (const [i, image] of [a, b].entries()) {
+    image.style.spaceBefore = 0
+    Object.assign(image.metadata.image, { width: 32, height: i ? 110 : 20 })
+  }
+  const columns = { ...createParagraph(), type: 'columns', runs: [], columns: { version: 1, gap: 20, horizontalPadding: 8,
+    minHeight: 72, layout: 'fixed', responsive: 'stack', columns: [a, b].map((block, index) => ({
+      id: `column-${index}`, widthRatio: 1, minWidth: 80, blocks: [block],
+    })) } }
+  columns.style.spaceBefore = 3
+  note.showBodyReference = false
+  note.content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [columns] }).content
+  const label = { reference: { kind: 'endnote', note, sectionId: 'first' }, label: '1' }
+  const measure = width => documentNoteFirstHeight(source, label, width, 180, { measure: () => 6 }, documentNoteBodyDisplay(source, label, {}))
+  assert.equal(measure(220), 113)
+  assert.equal(measure(150), 75)
+})
+
+
+test('narrow continuation frames scale both column and callout insets around the available width', () => {
+  const column = documentInsetFrame(52, 7, 14, 14)
+  assert.deepEqual(column, { x: 55, width: 1 })
+  assert.deepEqual(documentInsetFrame(column.x, column.width, 44, 12), column)
+  assert.deepEqual(documentInsetFrame(11, 31, 40, 20), { x: 31, width: 1 })
+  assert.deepEqual(documentInsetFrame(11, 100, 40, 20), { x: 51, width: 40 })
 })

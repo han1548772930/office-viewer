@@ -5,6 +5,7 @@ import { collapsedSelection, runText, runsForTarget, sameTarget, tableForBlock, 
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentStructuredChildContainers, isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import { documentNoteImageTarget } from '../services/document-note-image-target'
 import { documentNoteTablePosition } from './document-note-navigation'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
@@ -47,7 +48,9 @@ export function documentNoteArrivalCurrent(host: Extract<DocumentAuxiliaryBlockH
   before: DocumentInputSession | undefined, current: DocumentInputSession | undefined, imageId?: string): boolean {
   if (!before) return !current
   if (!current || before.modelRevision !== current.modelRevision || !before.valid && !before.noteObject && !before.noteTable && !before.noteFocusCleared) return false
+  if (current.noteTable || current.noteFocusCleared) return false
   if (current.noteObject) return !current.valid && !!imageId && current.generation === before.generation + 1
+    && sameDocumentInputLocation(before.location, current.location)
     && sameDocumentNoteObjectFocus(current.noteObject, { host, imageId })
   return current.valid && current.generation === before.generation + 1
     && current.location.kind === 'body' && !current.location.stored && sameDocumentBlockHost(host, current.location.host)
@@ -91,11 +94,13 @@ export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavi
   if (request.type === 'body') return validPoint(context.source, request.point)
     && resolveDocumentPermission(context.source.permissionRules ?? [], permission, 'view',
       permissionTargetsForSelection(context.source, collapsedSelection(request.point))).allowed
+  if (request.kind !== 'footnote' && request.kind !== 'endnote' || typeof request.noteId !== 'string' || !request.noteId.trim()) return false
   const note = (request.kind === 'footnote' ? context.source.footnotes : context.source.endnotes)?.[request.noteId]
-  if (!note) return false
+  if (!note || note.id !== request.noteId) return false
   if (request.tableSelection !== undefined) return !!request.tableSelection && !request.toReference && !request.point && request.imageId === undefined
     && !!documentNoteTablePosition(context.source, { kind: 'note', noteKind: request.kind, noteId: request.noteId }, permission, request.tableSelection)
   if (request.toReference) {
+    if (request.imageId !== undefined || request.point !== undefined) return false
     const location = documentNoteReferenceLocation(context.source, request.kind, request.noteId)
     if (!location) return false
     const scoped = location.host ? documentModelForBlockHost(context.source, location.host) : context.source
@@ -103,8 +108,11 @@ export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavi
       permissionTargetsForSelection(scoped, collapsedSelection(location.point))).allowed
   }
   if (!resolveDocumentPermission(context.source.permissionRules ?? [], permission, 'view', documentNotePermissionTargets(context.source, request.kind, request.noteId)).allowed) return false
-  return !request.point || validPoint(documentModelForBlockHost(context.source,
-    { kind: 'note', noteKind: request.kind, noteId: request.noteId }), request.point)
+  if (request.imageId === undefined && !request.point) return true
+  const scoped = documentModelForBlockHost(context.source, { kind: 'note', noteKind: request.kind, noteId: request.noteId })
+  if (request.imageId !== undefined && (typeof request.imageId !== 'string' || !request.imageId.trim()
+    || documentNoteImageTarget(scoped, permission, request.imageId, textTargets(scoped).length > 0) !== request.imageId)) return false
+  return !request.point || validPoint(scoped, request.point)
 }
 
 export interface DocumentNotePreview { kind: DocumentNoteKind; noteId: string; label: string; text: string; truncated: boolean }

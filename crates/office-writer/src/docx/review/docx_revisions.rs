@@ -60,6 +60,13 @@ pub(super) struct Revision {
     runs: Option<Vec<Value>>,
 }
 
+impl Revision {
+    pub(super) fn excludes_archived_objects(&self, positions: &[usize]) -> bool {
+        let first = positions.partition_point(|offset| *offset < self.start_offset);
+        positions.get(first).is_none_or(|offset| *offset >= self.end_offset)
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Kind {

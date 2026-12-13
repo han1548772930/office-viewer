@@ -34,3 +34,9 @@ export function documentInsetContentWidth(available: number, left: number, right
   if (!Number.isFinite(available) || available < 0 || ![left, right].every(value => Number.isFinite(value) && value >= 0)) throw new RangeError('内容区与容器内边距必须为有效尺寸。')
   return Math.max(1, available - left - right)
 }
+
+/** Keep the same physical origin when padding has to shrink in a narrow frame. */
+export function documentInsetFrame(x: number, width: number, left: number, right: number) {
+  const sum = left + right, scale = sum > width - 1 ? Math.max(0, width - 1) / Math.max(1, sum) : 1
+  return { x: x + left * scale, width: Math.max(1, width - sum * scale) }
+}

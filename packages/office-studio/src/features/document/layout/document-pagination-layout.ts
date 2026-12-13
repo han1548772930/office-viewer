@@ -5,7 +5,7 @@ import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, Doc
 import type { DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutLine, LayoutMeasurer } from './document-layout-types'
 import type { RawLine } from './document-text-layout'
 import { measureDocumentImageTextRowSteps, measureDocumentParagraphSteps } from './document-paragraph-layout'
-import { documentDecoratedBlockInsets } from './document-structural-layout'
+import { documentDecoratedBlockInsets, documentInsetFrame } from '../model/document-structural-geometry'
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { measureDocumentTable, measureDocumentTableSteps } from './document-table-measurement'
 import { documentTableOpeningHeight } from './document-table-opening'
@@ -129,8 +129,8 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
     if (!first) return
     if (flow.paginationEnabled && textParagraph(first) && flow.paragraphPagination(first.style).pageBreakBefore) flow.paragraphPageBreakBefore()
     while (true) {
-      const column = flow.column, available = column.width, inset = documentDecoratedBlockInsets(block), sum = inset.left + inset.right
-      const scale = sum > available - 1 ? Math.max(0, available - 1) / Math.max(1, sum) : 1, width = Math.max(1, available - sum * scale)
+      const column = flow.column, available = column.width, inset = documentDecoratedBlockInsets(block)
+      const { x, width } = documentInsetFrame(column.x, available, inset.left, inset.right)
       if (textParagraph(first)) {
         const innerContext = { ...context, code: block.code ?? context.code }
         const border = documentParagraphBorderPlan(block.children!, 0, flow.paginationEnabled)
@@ -141,7 +141,7 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
         const opening = measured.heights.slice(0, flow.paginationEnabled && rules.widowControl ? 2 : 1).reduce((height, value) => height + value, 0)
         if (flow.paginationEnabled && (rules.keepLines || rules.keepNext)) {
           const chain = yield* measureKeepChainSteps(block.children!, 0, width, flow, innerContext,
-            { x: column.x + inset.left * scale, y: flow.cursor + prefix + before() - border.spaceBefore })
+            { x, y: flow.cursor + prefix + before() - border.spaceBefore })
           const tail = chain.count === block.children!.length ? inset.bottom + block.style.spaceAfter : 0
           const requested = () => prefix + chain.height - border.spaceBefore + before() + tail
           if (requested() <= flow.fullPageContentHeight + EPSILON

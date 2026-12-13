@@ -1,4 +1,4 @@
-import { assertDocumentArchivedTableContent } from '../src/features/document/model/document-table-row-revisions.ts'
+import { assertDocumentArchivedTableContent, validateArchivedTableTextChildren } from '../src/features/document/model/document-table-row-revisions.ts'
 import { documentImageAtom, setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -838,4 +838,57 @@ test('archived pictures may border field results but cannot belong to local or m
   assert.throws(() => assertDocumentArchivedTableContent([left, right], true), /图片不能位于字段结果内/)
   left.metadata.documentTextFields.fields[0].startOffset = 4
   assert.doesNotThrow(() => assertDocumentArchivedTableContent([left, right], true))
+})
+
+
+for (const story of [false, true]) for (const whole of [false, true]) {
+  test(`archived text revisions border an independent picture (story=${story}, whole=${whole})`, () => {
+    const { model } = fixture(story)
+    const blocks = blocksIn(model, story)
+    blocks.push({ ...createParagraph('Next'), id: 'after-table' })
+    const picture = archivedTablePicture('bordered')
+    const paragraph = value => tableForBlock(blocksIn(value, story)[0]).rows[1].cells[0].blocks[0]
+    const block = paragraph(model)
+    block.runs = [createRun('A😀'), picture, createRun('B')]
+    const prior = { id: 'prior', kind: 'deletion', blockId: block.id, author: 'Earlier', startOffset: 3, endOffset: 3,
+      runs: [createRun('old')] }
+    const later = { id: 'later', kind: 'insertion', blockId: block.id, author: 'Later', startOffset: 4, endOffset: 5 }
+    setDocumentRevisionState(model, { version: 1, tracking: true, changes: [prior, later], unresolved: [] })
+    const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+    studio.activateDocument(model.id)
+    const api = new FDocument(studio, model.id)
+    try {
+      const point = { blockId: 'table', row: 1, col: 0, cellBlockId: block.id, offset: 0 }
+      const command = { id: 'doc.command.table-delete-rows', tableId: 'table', ...(story ? { host } : {}),
+        range: { startRow: whole ? 0 : 1, endRow: whole ? 2 : 1, startColumn: 0, endColumn: 0 } }
+      assert.equal(api.executeCommand(command, { anchor: point, focus: point }).changed, true)
+      const candidate = cloneModel(api.getModel()), state = documentRevisionState(candidate)
+      const archive = whole ? state.tableDeletions[0] : state.tableRows[0]
+      assert.deepEqual((whole ? archive.changes : archive.children).map(child => child.id), ['prior', 'later'])
+      const inspect = (value, expected) => {
+        const runs = paragraph(value).runs
+        assert.equal(runText(runs), expected)
+        assert.deepEqual(runs.map(documentImageAtom).filter(Boolean), [documentImageAtom(picture)])
+      }
+      inspect(createDocumentRevisionPreview(candidate, 'original'), 'A😀old\uFFFC')
+      inspect(createDocumentRevisionPreview(candidate, 'markup'), 'A😀old\uFFFCB')
+      resolveDocumentRevisions(candidate, 'reject', { id: prior.id }, actor)
+      resolveDocumentRevisions(candidate, 'reject', { id: archive.id }, actor)
+      inspect(candidate, 'A😀old\uFFFCB')
+      assert.equal(documentRevisionState(candidate).changes.find(item => item.id === later.id).startOffset, 7)
+      resolveDocumentRevisions(candidate, 'reject', { id: later.id }, actor)
+      inspect(candidate, 'A😀old\uFFFC')
+    } finally { studio.dispose() }
+  })
+}
+
+test('a text child cannot absorb a retained drawing, restore a second drawing or split a surrogate', () => {
+  const picture = archivedTablePicture('retained')
+  const block = { ...createParagraph(''), runs: [createRun('😀'), picture, createRun('!')] }
+  const validate = child => validateArchivedTableTextChildren({ id: 'archive', kind: 'deletion', author: '', block,
+    beforeBlockId: '', children: [{ id: 'edit', author: '', blockId: block.id, ...child }] })
+  assert.throws(() => validate({ kind: 'insertion', startOffset: 2, endOffset: 4 }))
+  assert.throws(() => validate({ kind: 'insertion', startOffset: 1, endOffset: 2 }))
+  assert.throws(() => validate({ kind: 'deletion', startOffset: 2, endOffset: 2, runs: [picture] }))
+  validate({ kind: 'insertion', startOffset: 3, endOffset: 4 })
 })

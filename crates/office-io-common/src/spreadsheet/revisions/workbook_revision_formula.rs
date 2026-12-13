@@ -520,10 +520,40 @@ fn scoped_for_owner(
 // A change of worksheet must not implicitly rebind names or the unqualified
 // parts of a formula. Ordinary transport still validates every qualified
 // operand against the caption timeline, cuts, and axis changes.
-fn independent_expression(fragment: &str, followed_by_reference: bool) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind { Let, Lambda, Group, Array }
+
+struct Frame {
+    kind: FrameKind,
+    start: usize,
+    argument: usize,
+    pending: Option<String>,
+    names: BTreeSet<String>,
+}
+
+impl Frame {
+    fn new(kind: FrameKind, start: usize) -> Self {
+        Self { kind, start, argument: 0, pending: None, names: BTreeSet::new() }
+    }
+}
+
+// Mirror workbook-revision-formula.ts. Keep references and lexical scopes in
+// one pass so an address in a LET value cannot leak a name into its initializer.
+fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
     let operator = |ch: char| ch.is_whitespace() || "=+-*/^%&<>(),;{}".contains(ch);
-    let mut remaining = fragment;
+    let mut endpoints = formula_references::references(formula).into_iter().peekable();
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut visible = BTreeMap::<String, usize>::new();
+    let mut remaining = formula;
     while let Some(ch) = remaining.chars().next() {
+        let cursor = formula.len() - remaining.len();
+        if endpoints.peek().is_some_and(|point| point.start < cursor) { return false; }
+        if let Some(first) = endpoints.next_if(|point| point.start == cursor) {
+            if first.prefix.is_empty() && !has_local_binding { return false; }
+            let last = endpoints.next_if(|point| formula[first.end..point.start].trim() == ":");
+            remaining = &formula[last.map_or(first.end, |point| point.end)..];
+            continue;
+        }
         if ch == '"' {
             let Some(end) = remaining[1..].find('"') else { return false };
             remaining = &remaining[end + 2..];
@@ -533,9 +563,8 @@ fn independent_expression(fragment: &str, followed_by_reference: bool) -> bool {
                     remaining.get(..error.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(error))
                 }) else { return false };
             remaining = &remaining[error.len()..];
-            // A split before a parsed address is not the end of the formula.
             // A binding cannot make a damaged #NAME?B2 operand transportable.
-            if remaining.chars().next().map_or(followed_by_reference, |next| !operator(next)) {
+            if remaining.chars().next().is_some_and(|next| !operator(next)) {
                 return false;
             }
         } else if ch.is_ascii_digit() || ch == '.' {
@@ -553,42 +582,81 @@ fn independent_expression(fragment: &str, followed_by_reference: bool) -> bool {
                 while bytes.get(end).is_some_and(u8::is_ascii_digit) { end += 1; }
             }
             remaining = &remaining[end..];
-        } else if ch.is_ascii_alphabetic() {
-            let length = remaining.bytes().take_while(u8::is_ascii_alphabetic).count();
+        } else if ch.is_ascii_alphabetic() || matches!(ch, '_' | '\\') {
+            let length = remaining.bytes().take_while(|b| b.is_ascii_alphanumeric()
+                || matches!(*b, b'_' | b'.' | b'\\')).count();
             let (word, rest) = remaining.split_at(length);
-            let upper = word.to_ascii_uppercase();
-            if matches!(upper.as_str(), "TRUE" | "FALSE") {
-                if rest.chars().next().is_some_and(|next| !operator(next)) { return false; }
-            } else if !rest.trim_start().starts_with('(') || !matches!(upper.as_str(),
-                "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "ABS" | "ROUND" | "LEN" | "IF"
-                | "IFERROR" | "IFNA" | "AND" | "OR" | "NOT" | "ISERROR" | "ISNA" | "ISNUMBER" | "ISTEXT") {
+            let name = word.to_ascii_uppercase();
+            let next = rest.trim_start();
+            if let Some(body) = next.strip_prefix('(') {
+                let kind = match name.strip_prefix("_XLFN.").unwrap_or(&name) {
+                    "LET" => FrameKind::Let,
+                    "LAMBDA" => FrameKind::Lambda,
+                    "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "ABS" | "ROUND" | "LEN" | "IF"
+                    | "IFERROR" | "IFNA" | "AND" | "OR" | "NOT" | "ISERROR" | "ISNA" | "ISNUMBER" | "ISTEXT"
+                    | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "SUMPRODUCT"
+                    | "ROWS" | "COLUMNS" | "MAP" | "BYROW" | "BYCOL" | "REDUCE" | "SCAN" | "MAKEARRAY" => FrameKind::Group,
+                    _ if visible.contains_key(&name) => FrameKind::Group,
+                    _ => return false,
+                };
+                frames.push(Frame::new(kind, formula.len() - body.len()));
+                remaining = body;
+                continue;
+            }
+            if let Some(frame) = frames.last_mut()
+                && (frame.kind == FrameKind::Lambda || frame.kind == FrameKind::Let && frame.argument % 2 == 0)
+                && next.starts_with([',', ';']) && formula[frame.start..cursor].trim().is_empty() {
+                let local = name.strip_prefix("_XLPM.").unwrap_or(&name);
+                if local.is_empty() || local.as_bytes()[0].is_ascii_digit() || local.contains('.')
+                    || matches!(local, "R" | "C" | "TRUE" | "FALSE" | "LET" | "LAMBDA" | "INDIRECT" | "OFFSET") || frame.names.contains(&name) {
+                    return false;
+                }
+                frame.pending = Some(name);
+            } else if !matches!(name.as_str(), "TRUE" | "FALSE") && !visible.contains_key(&name) {
                 return false;
             }
             remaining = rest;
         } else if operator(ch) {
+            match ch {
+                '(' | '{' => frames.push(Frame::new(if ch == '{' { FrameKind::Array } else { FrameKind::Group }, cursor + 1)),
+                ')' | '}' => {
+                    let Some(frame) = frames.pop() else { return false };
+                    if (frame.kind == FrameKind::Array) != (ch == '}') { return false; }
+                    if frame.kind == FrameKind::Let && (frame.argument < 2 || frame.argument % 2 != 0) { return false; }
+                    if matches!(frame.kind, FrameKind::Let | FrameKind::Lambda)
+                        && formula[frame.start..cursor].trim().is_empty() { return false; }
+                    for name in frame.names {
+                        let Some(count) = visible.get_mut(&name) else { return false };
+                        *count -= 1;
+                        if *count == 0 { visible.remove(&name); }
+                    }
+                }
+                ',' | ';' => {
+                    if let Some(frame) = frames.last_mut() && matches!(frame.kind, FrameKind::Let | FrameKind::Lambda) {
+                        if frame.pending.is_none() || formula[frame.start..cursor].trim().is_empty() { return false; }
+                        if frame.kind == FrameKind::Lambda || frame.argument % 2 == 1 {
+                            let Some(name) = frame.pending.take() else { return false };
+                            *visible.entry(name.clone()).or_default() += 1;
+                            frame.names.insert(name);
+                        }
+                        frame.argument += 1;
+                        frame.start = cursor + 1;
+                    }
+                }
+                _ => {}
+            }
             remaining = &remaining[ch.len_utf8()..];
         } else {
             return false;
         }
     }
-    true
+    frames.is_empty() && endpoints.next().is_none()
 }
 
 fn transportable_expression(entry: &RevisionEntry, has_local_binding: bool) -> bool {
     [&entry.before, &entry.after].into_iter().all(|cell| {
-        let Some(formula) = cell.as_ref().and_then(|cell| cell.formula.as_deref()) else { return true };
-        let mut cursor = 0;
-        let mut endpoints = formula_references::references(formula).into_iter().peekable();
-        while let Some(first) = endpoints.next() {
-            if (first.prefix.is_empty() && !has_local_binding) || !independent_expression(&formula[cursor..first.start], true) {
-                return false;
-            }
-            cursor = first.end;
-            if let Some(last) = endpoints.next_if(|last| formula[cursor..last.start].trim() == ":") {
-                cursor = last.end;
-            }
-        }
-        independent_expression(&formula[cursor..], false)
+        cell.as_ref().and_then(|cell| cell.formula.as_deref())
+            .is_none_or(|formula| independent_expression(formula, has_local_binding))
     })
 }
 

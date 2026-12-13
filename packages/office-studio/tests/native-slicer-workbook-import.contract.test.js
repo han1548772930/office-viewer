@@ -485,3 +485,35 @@ test('native timeline selection retains the fraction below a millisecond when th
   const model = book.slicerCaches.find(cache => cache.type === 'timeline')
   assert.deepEqual(model.timelineDateCondition, { operator: 'between', expected: [.000125 / 86400, .000250 / 86400], useWholeDay: false })
 })
+
+test('missing timeline cache keeps only its surviving relationship, view and drawing while other controls stay bound', () => {
+  const { book, input } = fixture()
+  const absent = input.caches.pop().partPath
+  input.views.forEach((view, index) => { view.partPath = `views/${index}.xml` })
+  input.drawings.forEach(item => { item.xml = '<anchor/>' })
+  input.parts = [...input.views, ...input.caches].map(({ partPath: path }, i) => ({ path, owner: i < 3 ? 'sheet' : 'book', xml: '<part/>' }))
+  const xml = `<Relationship Id="rId9" Target="${absent}" Type="timelineCache"/>`
+  input.parts.push({ owner: 'book', path: '_rels/book.rels', missingTarget: absent, relationshipId: 'rId9', relationshipType: 'timelineCache', xml })
+  input.extensions = ['book', 'sheet', 'other'].map(owner => ({ owner, xml: '<ext/>' }))
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(item => item.name), ['Regions', 'At Table'])
+  assert.deepEqual(book.metadata.nativeSlicerUnbound, { parts: [2,5], drawings: [2], extensions: [0,1], styles: [] })
+  assert.equal(book.metadata.nativeSlicers.parts[5].xml, xml)
+  assert.ok(book.metadata.nativeSlicerDiagnostics.some(message => message.includes(absent)))
+})
+
+test('detached timeline parts and unnamed anchors stay separate from live slicers', () => {
+  const { book, input } = fixture()
+  input.views.pop()
+  input.views.forEach((view, index) => { view.partPath = `views/${index}.xml` })
+  input.drawings[2].name = ''
+  input.drawings.forEach(item => { item.xml = '<anchor/>' })
+  input.parts = [...input.views, ...input.caches].map(({ partPath: path }, i) => ({ path, owner: i < 2 ? 'sheet' : 'book', xml: '<part/>' }))
+  input.parts.push({ owner: 'sheet', path: 'xl/timelines/timeline1.xml', detached: true, relationshipId: 'rId3',
+    relationshipType: 'timeline', xml: '<timelines/>' })
+  input.extensions = ['book', 'sheet'].map(owner => ({ owner, xml: '<ext/>' }))
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(item => item.name), ['Regions', 'At Table'])
+  assert.deepEqual(book.metadata.nativeSlicerUnbound, { parts: [4,5], drawings: [2], extensions: [0,1], styles: [] })
+  assert.ok(book.metadata.nativeSlicerDiagnostics.some(message => message.includes('xl/timelines/timeline1.xml')))
+})

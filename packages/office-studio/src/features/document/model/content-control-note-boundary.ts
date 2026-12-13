@@ -1,9 +1,52 @@
-import type { DocumentContentControl, InlineRun } from '../../../domain/model'
+import type { DocumentContentControl, DocumentModel, DocumentNote, InlineRun } from '../../../domain/model'
 import { documentId, runText } from './document-model'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from './document-note-boundary'
 import { compareDocumentNoteBoundaries } from './document-note-boundary-edit'
-import { documentRunHasNoteReference } from './document-note-reference'
+import { documentRunHasNoteReference, materializeDocumentNoteReferenceMarker, type DocumentNoteReferenceKind } from './document-note-reference'
 import { isDocumentTextBoundary } from './document-story'
+
+/** Read-only projection for a single lookup, never retained across commands.
+ * Scoped stories discard the root note dictionaries; use those dictionaries
+ * only as an identity index, never as additional text targets. */
+export function documentControlNoteReader(resources: DocumentModel) {
+  type Entry = { note: DocumentNote; kind: DocumentNoteReferenceKind }
+  const legacy = new Map<string, Entry[]>(), cache = new Map<readonly InlineRun[], DocumentNoteReferenceOffset[]>()
+  let indexed = false
+  return (runs: readonly InlineRun[]): DocumentNoteReferenceOffset[] => {
+    const known = cache.get(runs)
+    if (known) return known
+    if (!indexed) {
+      for (const kind of ['footnote', 'endnote'] as const) {
+        const notes = kind === 'footnote' ? resources.footnotes : resources.endnotes
+        for (const note of Object.values(notes ?? {})) {
+          if (!note.referenceRunId) continue
+          const entries = legacy.get(note.referenceRunId) ?? []
+          entries.push({ note, kind }); legacy.set(note.referenceRunId, entries)
+        }
+      }
+      indexed = true
+    }
+    const ids = new Set<string>(), claimed = new Set<Entry>()
+    const offsets = documentNoteReferenceOffsets(runs.map(run => {
+      if (ids.has(run.id)) throw new RangeError('内容控件段落包含重复的字符身份。')
+      ids.add(run.id)
+      if (documentRunHasNoteReference(run)) return run
+      const alias = run.metadata?.officeStoryRunSourceId
+      const matches = new Set(legacy.get(run.id))
+      if (typeof alias === 'string') for (const entry of legacy.get(alias) ?? []) matches.add(entry)
+      if (matches.size > 1) throw new RangeError('旧式注释引用无法区分脚注或尾注归属。')
+      for (const entry of matches) {
+        if (claimed.has(entry)) throw new RangeError('旧式注释引用没有唯一的真实字符身份。')
+        claimed.add(entry)
+        const copy = { ...run }
+        if (materializeDocumentNoteReferenceMarker(copy, entry.note, entry.kind)) return copy
+      }
+      return run
+    }))
+    cache.set(runs, offsets)
+    return offsets
+  }
+}
 
 export function documentContentControlNoteBoundaryRanks(control: Pick<DocumentContentControl,
   'startOffset' | 'endOffset' | 'startNoteReferenceCount' | 'endNoteReferenceCount'>,

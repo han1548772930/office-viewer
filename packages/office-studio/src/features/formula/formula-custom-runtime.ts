@@ -3,13 +3,15 @@ import type { FormulaArrayResult, FormulaCellAddress, FormulaNode, FormulaRangeR
 export interface FormulaCustomFunctionDescriptor { id: number; name: string; asynchronous: boolean }
 export type FormulaCustomResult = FormulaValue | FormulaArrayResult
 export type FormulaCustomArgument = FormulaValue | FormulaArrayResult | FormulaCustomLambda
-export interface FormulaCapturedArea { sheetId: string; reference: FormulaRangeReference }
+export interface FormulaCapturedArea { sheetId: string; reference: FormulaRangeReference; externalVersion?: string }
 export type FormulaCustomCapture = FormulaCustomArgument | (FormulaCapturedArea & {
   kind: 'capturedReference'; additionalAreas?: FormulaCapturedArea[]
 })
 /** Bound computation AST and lexical values; no callback source code crosses the Worker boundary. */
 export interface FormulaCustomLambda {
   kind: 'customLambda'
+  externalCatalog?: { scope: string; version: string }
+  externalBindings?: Array<{ slot: number; version: string }>
   sheetId?: string
   parameters: string[]
   body: FormulaNode

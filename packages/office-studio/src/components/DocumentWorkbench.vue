@@ -517,7 +517,7 @@ const activeContentControlPopupMode = ref<DocumentContentControlPopupMode>('valu
 type DocumentPictureReplacementRequest = DocumentContentControlSelectionRequest & { api: FDocument; userId: string }
 const pictureReplacementRequest = shallowRef<DocumentPictureReplacementRequest>()
 let pendingPictureFocus: DocumentContentControlFocusToken | undefined
-const selectedContentControl = computed(() => selectedDocumentContentControlForSelection(editingModel.value, selection.value, activeContentControlId.value))
+const selectedContentControl = computed(() => selectedDocumentContentControlForSelection(editingModel.value, selection.value, activeContentControlId.value, model.value))
 const selectedContentControlId = computed(() => selectedContentControl.value?.id)
 const pageSettingsOpen = ref(false)
 const pageSettingsError = ref('')
@@ -828,11 +828,16 @@ const zoomDisabled = computed(() => !inputStateActive.value || documentInputComp
   || !!(liveDocumentApi.value?.getCommandDisabledReasons('doc.operation.set-zoom-ratio')
     ?? props.studio?.getCommandDisabledReasons('doc.operation.set-zoom-ratio', model.value.id))?.length
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
+// After explicit blur, the last body selection is only a return address.
+// Object focus still supplies a real segment for previous/next navigation.
+const noteNavigationInactive = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value
+  || tableInputCleared.value && !noteTableFocus.value && !noteObjectFocus.value)
 const noteInsertState = computed(() => documentNoteInsertState(model.value, selection.value, {
   permission: permissionContext.value, host: editingHost.value,
-  disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
+  disabled: noteNavigationInactive.value,
 }))
 const noteAdjacent = computed(() => {
+  if (noteNavigationInactive.value) return { footnote: {}, endnote: {} } as Record<DocumentNoteKind, { previous?: string; next?: string }>
   const position = { selection: selection.value, host: editingHost.value }
   return Object.fromEntries((['footnote', 'endnote'] as const).map(kind => [kind, {
     previous: adjacentDocumentNote(model.value, kind, 'previous', position, noteNavigationMemory),
@@ -840,7 +845,7 @@ const noteAdjacent = computed(() => {
   }])) as Record<DocumentNoteKind, { previous?: string; next?: string }>
 })
 watch([model, selection, editingHost], () => {
-  if (!legacyStoryActive.value) noteNavigationMemory.observe(model.value, { selection: selection.value, host: editingHost.value })
+  if (!legacyStoryActive.value && (!tableInputCleared.value || editingHost.value?.kind === 'note')) noteNavigationMemory.observe(model.value, { selection: selection.value, host: editingHost.value })
 }, { immediate: true, flush: 'sync' })
 const canRefreshFields = computed(() => !documentInputComposing.value && canRefreshDocumentStoryFields(model.value, permissionContext.value))
 const fieldCacheState = computed(() => props.fieldCacheAdapter?.getState())
@@ -2651,7 +2656,8 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   const scoped = position.host ? documentModelForBlockHost(source, position.host) : source
   const targets = permissionTargetsForSelection(scoped, position.selection)
   const note = position.host?.kind === 'note' ? position.host : origin
-  if (note?.kind === 'note') targets.push({ scope: 'entity', id: documentBlockHostId(note) })
+  if (position.host?.kind === 'note') targets.push(...documentNotePermissionTargets(source, position.host.noteKind, position.host.noteId))
+  else if (note?.kind === 'note') targets.push({ scope: 'entity', id: documentBlockHostId(note) })
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', targets).allowed) {
     notify('当前内容区没有查看权限。'); return
   }
@@ -2693,7 +2699,7 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   })
 }
 function adjacentNote(kind: DocumentNoteKind, direction: 'previous' | 'next') {
-  const id = adjacentDocumentNote(model.value, kind, direction, { selection: selection.value, host: editingHost.value }, noteNavigationMemory)
+  const id = noteAdjacent.value[kind][direction]
   if (id) openNoteCanvas(kind, id)
 }
 function returnFromNote() {

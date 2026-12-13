@@ -23,12 +23,17 @@ function imageBase64(image: Blob): Promise<string> {
   })
 }
 
-export async function pdfClipboardHtml(data: PdfObjectClipboardData): Promise<string> {
+export function pdfClipboardMarker(html: string): string | undefined {
+  return /\bdata-office-pdf-session="([0-9a-f-]+)"/i.exec(html)?.[1]
+}
+
+export async function pdfClipboardHtml(data: PdfObjectClipboardData, marker?: string): Promise<string> {
   const { object, image } = normalizePdfObjectClipboard(data)
   const metadata = encodeURIComponent(JSON.stringify({ version: 1, object }))
   const binary = image ? ` data-office-pdf-image="${await imageBase64(image)}"` : ''
   const plain = pdfClipboardObjectText(object).replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character]!)
-  return `<div data-office-pdf-object="${metadata}"${binary}>${plain || '&#8203;'}</div>`
+  const session = marker && /^[0-9a-f-]+$/i.test(marker) ? ` data-office-pdf-session="${marker}"` : ''
+  return `<div${session} data-office-pdf-object="${metadata}"${binary}>${plain || '&#8203;'}</div>`
 }
 
 export function pdfObjectFromClipboardHtml(html: string): PdfObjectClipboardData | undefined {
@@ -44,11 +49,11 @@ export function pdfObjectFromClipboardHtml(html: string): PdfObjectClipboardData
   return normalizePdfObjectClipboard({ object: decoded.object, image })
 }
 
-export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData>, plain: string, current: () => boolean): Promise<void> {
+export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData>, plain: string, current: () => boolean, marker?: string): Promise<void> {
   // The browser may reject write immediately or request representations later.
   // Do not release either representation before asynchronous image encoding and
   // the final ownership/permission check have completed.
-  const ready = data.then(pdfClipboardHtml).then(html => {
+  const ready = data.then(payload => pdfClipboardHtml(payload, marker)).then(html => {
     if (!current()) throw new DOMException('PDF clipboard selection changed.', 'AbortError')
     return html
   })

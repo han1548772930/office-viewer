@@ -1141,3 +1141,32 @@ test('recording checkbox edits preserve native on-state names and replay through
     return [current(), studio.executeCommandSync('pdf.ui.replay-recording', { unitId }), current(), pdf.undo(), current()]
   })).toEqual([{ kind: 'button', name: 'Accepted' }, true, { kind: 'button', name: null }, true, { kind: 'button', name: 'Accepted' }])
 })
+
+
+test('PDF reference menu keys target only the active canvas or thumbnail and unmount while open', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    officeAPI.getActivePdf()!.insertPage(1)
+    const canvas = officeAPI.createMenu({ id: 'canvas-next', title: '画布下一页', action: 'pdf.ui.next-page' })
+    const rail = officeAPI.createMenu({ id: 'rail-next', title: '缩略图下一页', action: 'pdf.ui.next-page' })
+    canvas.appendTo(['pdfs.contextMenu.canvas', 'contextMenu.quick'])
+    rail.appendTo(['pdfs.contextMenu.page-thumbnail', 'contextMenu.layout'])
+    officeAPI.updateMenuConfig({ 'pdfs-ui.command.page-thumbnail.copy': { title: '创建页面副本', disabled: true } })
+    Object.assign(window, { removePdfContext: () => { canvas.dispose(); rail.dispose() } })
+  })
+  const thumbnail = workbench.getByLabel('页面缩略图').getByRole('button', { name: '第 1 页', exact: true })
+  const entry = (name: string) => page.getByRole('menuitem', { name, exact: true })
+  await thumbnail.click({ button: 'right' })
+  await expect(entry('创建页面副本')).toBeDisabled()
+  await expect(entry('画布下一页')).toBeHidden()
+  await entry('缩略图下一页').click()
+  await expect(workbench.locator('.pdf-viewport')).toHaveAttribute('aria-label', 'PDF 第 2 页，共 2 页')
+  await workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas').click({ button: 'right' })
+  await expect(entry('画布下一页')).toBeVisible()
+  await expect(entry('缩略图下一页')).toBeHidden()
+  await page.evaluate(() => (window as Window & { removePdfContext: () => void }).removePdfContext())
+  await expect(entry('画布下一页')).toBeHidden()
+  await thumbnail.click({ button: 'right' })
+  await expect(entry('创建页面副本')).toBeVisible()
+  await expect(entry('缩略图下一页')).toBeHidden()
+})

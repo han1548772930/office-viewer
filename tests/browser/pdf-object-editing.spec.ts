@@ -361,6 +361,37 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
   await expect.poll(async () => (await objects(page))[0]?.id).toBe(id)
 })
 
+test('PDF session copy works without browser clipboard and hand mode rejects all six insertion tools and blank pages', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }))
+  const { workbench, canvas, viewport } = await open(page)
+  const { id, width, height } = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!, { width, height } = target.getGeometry()
+    return { id: target.addContentObject({ kind: 'rectangle', bounds: [.1, .2, .4, .45] })!, width, height }
+  })
+  const frame = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: frame.width * .1, y: frame.height * .3 } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await workbench.getByRole('button', { name: '复制', exact: true }).click()
+  await workbench.getByRole('button', { name: '粘贴', exact: true }).click()
+  await expect.poll(async () => (await objects(page)).length).toBe(2)
+  await viewport.press('ControlOrMeta+v')
+  await expect.poll(async () => (await objects(page)).length).toBe(3)
+  const pasted = await objects(page)
+  for (const index of [1, 2]) {
+    expect((pasted[index]!.bounds[0] - .1) * width).toBeCloseTo(index * 7.5)
+    expect((pasted[index]!.bounds[1] - .2) * height).toBeCloseTo(index * 7.5)
+  }
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await objects(page)).length).toBe(2)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(async () => (await objects(page)).length).toBe(3)
+  expect(await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    return ['hand', 'insert-after', 'insert-text-box', 'insert-image', 'insert-paragraph', 'insert-divider', 'insert-table',
+      'insert-content-list', 'select-object', 'insert-after'].map(key => studio.executeCommandSync('pdf.ui.' + key, { unitId }))
+  })).toEqual([true, false, false, false, false, false, false, false, true, true])
+})
+
 test('changing screen density repaints the selected text grips without resizing the CSS page', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Screen emulation requires Chromium')
   const { canvas } = await open(page)

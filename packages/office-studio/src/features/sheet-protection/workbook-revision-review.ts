@@ -1,3 +1,4 @@
+import { transportableRevisionFormula } from './workbook-revision-formula.ts'
 import type { CellRange, CellScalar, CellStyle, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { moveSheetClipboardFormulaReferences, type SheetClipboardMove } from '../sheet-workbench/sheet-clipboard-references.ts'
 import { rewriteWorksheetFormulaReferences } from '../sheet-workbench/sheet-worksheet-references.ts'
@@ -262,33 +263,7 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
 function transportableRevision(entry: WorkbookRevisionEntry): boolean {
   const owner = entry.cellPath?.at(-1)?.nativeSheetId ?? entry.nativeSheetId
   const bound = owner !== undefined && entry.formulaOwnerNativeSheetId === owner
-  // Look ahead in the original expression. Cutting a fragment just before an
-  // A1 span must not turn a damaged #REF!B2 operand into a closed #REF! value.
-  const literal = /"(?:[^"]|"")*"|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|(?:TRUE|FALSE|#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|SPILL!|CALC!|GETTING_DATA))(?=$|[\s=+*/^%&<>(),;{}-])|[\s=+*/^%&<>(),;{}-]/iy
-  const call = /(?:SUM|AVERAGE|MIN|MAX|COUNT|COUNTA|ABS|ROUND|LEN|IFERROR|IFNA|IF|AND|OR|NOT|ISERROR|ISNA|ISNUMBER|ISTEXT)\s*\(/iy
-  return [entry.before, entry.after].every(cell => {
-    const formula = cell?.formula
-    if (!formula) return true
-    const references = scanFormulaReferenceAreas(formula)
-    let cursor = 0, index = 0
-    while (cursor < formula.length) {
-      const span = references[index]
-      if (span?.start === cursor) {
-        const { area } = span
-        if (!area.sheetName && !bound || area.external || area.threeDimensional
-          || area.endSheetName && area.endSheetName.toLowerCase() !== area.sheetName?.toLowerCase()) return false
-        cursor = span.end
-        index++
-        continue
-      }
-      literal.lastIndex = call.lastIndex = cursor
-      if (literal.test(formula)) cursor = literal.lastIndex
-      else if (call.test(formula)) cursor = call.lastIndex
-      else return false
-      if (span && cursor > span.start) return false
-    }
-    return index === references.length
-  })
+  return [entry.before, entry.after].every(cell => !cell?.formula || transportableRevisionFormula(cell.formula, bound))
 }
 
 function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {

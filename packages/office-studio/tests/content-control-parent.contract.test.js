@@ -506,3 +506,42 @@ test('active row permission targets include real objects and reject a mismatched
   paragraph.runs[2].text = 'X'
   assert.throws(() => targets(0), /占位/u)
 })
+
+
+test('explicit SDT selection retains legacy zero-width note ranks across parent navigation and delayed callbacks', () => {
+  const source = fixture()
+  source.blocks[0].runs = [modelUtils.createRun('L'), { ...modelUtils.createRun(''), id: 'first' },
+    { ...modelUtils.createRun(''), id: 'local', metadata: { officeStoryRunSourceId: 'second' } }, modelUtils.createRun('R')]
+  source.footnotes = { n: { id: 'n', referenceRunId: 'first', text: 'A' } }
+  source.endnotes = { n: { id: 'n', referenceRunId: 'second', text: 'B' } }
+  for (const control of source.contentControls) {
+    delete control.metadata
+    Object.assign(control, { startOffset: 1, endOffset: 1, startNoteReferenceCount: control.id === 'm-outer' ? 0 : 1,
+      endNoteReferenceCount: control.id === 'z-inner' ? 1 : 2 })
+  }
+  const before = copy(source), range = selection(1)
+  const request = { source, controlId: 'a-middle', selection: range }
+  assert.deepEqual(parent(source), { controlId: 'a-middle', selection: range })
+  assert.equal(parent(source, 'a-middle').controlId, 'm-outer')
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, range).id, 'm-outer')
+  assert.equal(controls.documentContentControlForHighlight(source, range, 'a-middle').id, 'a-middle')
+  assert.equal(interaction.documentContentControlInteractionCurrent(request, { source }), true)
+  assert.deepEqual(source, before)
+  source.footnotes.bad = { id: 'bad', referenceRunId: 'local', text: '?' }
+  assert.equal(parent(source), undefined)
+  assert.equal(interaction.documentContentControlInteractionCurrent(request, { source }), false)
+  assert.equal(interaction.documentContentControlSelectionForId(source, 'a-middle'), undefined)
+})
+
+test('SDT scope uses the root note index without lending a second host its text or accepting duplicate ids', () => {
+  const source = fixture(), wrapper = source.contentControls[1]
+  source.blocks[0].runs = [modelUtils.createRun('L'), { ...modelUtils.createRun(''), id: 'ref' }]
+  Object.assign(wrapper, { startOffset: 1, endOffset: 1, startNoteReferenceCount: 1, endNoteReferenceCount: 1 })
+  source.contentControls = [wrapper]
+  const resources = { ...source, blocks: [], endnotes: { n: { id: 'n', referenceRunId: 'ref', text: 'C' } } }
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(1), wrapper.id, resources), wrapper)
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(1), wrapper.id), undefined)
+  source.contentControls.push(copy(wrapper))
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(1), wrapper.id, resources), undefined)
+  assert.equal(interaction.documentContentControlInteractionCurrent({ source, controlId: wrapper.id, selection: selection(1) }, { source }), false)
+})

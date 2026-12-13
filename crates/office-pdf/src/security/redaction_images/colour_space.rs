@@ -112,8 +112,7 @@ pub(super) fn resolve(
         let (channels, ranges) = calibrated(document, space)?;
         Ok((space.clone(), channels, ranges))
     } else {
-        let (native, channels) = resolve_profile(document, profile, budget)?;
-        Ok((native, channels, SampleRanges::default()))
+        resolve_profile(document, profile, budget)
     }
 }
 
@@ -121,7 +120,7 @@ fn resolve_profile(
     document: &Document,
     profile: &Object,
     budget: &mut ImageBudget,
-) -> Result<(Object, usize), PdfError> {
+) -> Result<(Object, usize, SampleRanges), PdfError> {
     let id = profile.as_reference()?;
     let stream = document.objects.get(&id).ok_or(UNSUPPORTED)?.as_stream()?;
     if stream.dict.iter().any(|(key, _)| !matches!(key.as_slice(),
@@ -130,10 +129,23 @@ fn resolve_profile(
         return Err(UNSUPPORTED);
     }
     let components = stream.dict.get_deref(b"N", document)?.as_i64()?;
-    let (signature, alternate): (&[u8], &[u8]) = match components {
-        1 => (b"GRAY", b"DeviceGray"),
-        3 => (b"RGB ", b"DeviceRGB"),
-        4 => (b"CMYK", b"DeviceCMYK"),
+    // Header bytes 16..20 describe the input, not the profile connection
+    // space at 20..24. RGB profiles can themselves have a Lab PCS.
+    let signature = validate_profile(stream, budget)?;
+    let mut ranges = SampleRanges::default();
+    let alternate: &[u8] = match (components, &signature) {
+        (1, b"GRAY") => b"DeviceGray",
+        (3, b"RGB ") => b"DeviceRGB",
+        (4, b"CMYK") => b"DeviceCMYK",
+        (3, b"Lab ") => {
+            // ISO 32000-1 Tables 66, 69, 90. An absent Range implies unit
+            // intervals, which cannot describe this Lab source encoding.
+            if !stream.dict.has(b"Range") {
+                return Err(UNSUPPORTED);
+            }
+            ranges.0[..3].copy_from_slice(&[[0.0, 100.0], [-128.0, 127.0], [-128.0, 127.0]]);
+            b"DeviceRGB"
+        }
         _ => return Err(UNSUPPORTED),
     };
     if stream.dict.has(b"Alternate") {
@@ -141,8 +153,8 @@ fn resolve_profile(
         let compatible = match value {
             Object::Name(name) => name.as_slice() == alternate,
             Object::Array(_) => {
-                let (channels, ranges) = calibrated(document, value)?;
-                !ranges.lab() && channels == components as usize
+                let (channels, fallback) = calibrated(document, value)?;
+                channels == components as usize && (!fallback.lab() || ranges.lab())
             }
             _ => false,
         };
@@ -153,24 +165,22 @@ fn resolve_profile(
     if stream.dict.has(b"Range") {
         let range = stream.dict.get_deref(b"Range", document)?.as_array()?;
         if range.len() != 2 * components as usize { return Err(UNSUPPORTED); }
-        for pair in range.chunks_exact(2) {
-            if document.dereference(&pair[0])?.1.as_float_f64()? != 0.0
-                || document.dereference(&pair[1])?.1.as_float_f64()? != 1.0
+        for (pair, [low, high]) in range.chunks_exact(2).zip(ranges.0) {
+            if document.dereference(&pair[0])?.1.as_float_f64()? != low
+                || document.dereference(&pair[1])?.1.as_float_f64()? != high
             {
                 return Err(UNSUPPORTED);
             }
         }
     }
-    validate_profile(stream, signature, budget)?;
     let native = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
-    Ok((native, components as usize))
+    Ok((native, components as usize, ranges))
 }
 
 fn validate_profile(
     stream: &Stream,
-    signature: &[u8],
     budget: &mut ImageBudget,
-) -> Result<(), PdfError> {
+) -> Result<[u8; 4], PdfError> {
     let limit = MAX_PROFILE.min(budget.bytes_left);
     if limit < 132 || stream.content.len() > MAX_PROFILE { return Err(PdfError::Limit); }
     let decoded;
@@ -185,7 +195,8 @@ fn validate_profile(
         stream.content.as_slice()
     };
     budget.bytes_left = budget.bytes_left.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
-    if bytes.len() < 132 || &bytes[36..40] != b"acsp" || &bytes[16..20] != signature
+    if bytes.len() < 132 || &bytes[36..40] != b"acsp"
+        || !matches!(&bytes[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac")
         || !matches!(&bytes[20..24], b"XYZ " | b"Lab ")
     {
         return Err(UNSUPPORTED);
@@ -198,6 +209,7 @@ fn validate_profile(
         return Err(UNSUPPORTED);
     }
     let data_start = 132 + entries * 12;
+    let mut lab_transform = false;
     for at in (132..data_start).step_by(12) {
         let offset = field(at + 4);
         let length = field(at + 8);
@@ -206,8 +218,43 @@ fn validate_profile(
         {
             return Err(UNSUPPORTED);
         }
+        if &bytes[16..20] == b"Lab " && &bytes[at..at + 4] == b"A2B0" {
+            // Limit native Lab sources to the three-channel lut8Type path.
+            // Never reinterpret an ambiguous or 16-bit PCS encoding as lut8.
+            let tag = &bytes[offset..offset + length];
+            if lab_transform || tag.len() < 48 || &tag[..4] != b"mft1" || tag[8..10] != [3, 3] {
+                return Err(UNSUPPORTED);
+            }
+            let grid = usize::from(tag[10]);
+            if grid < 2 || length != 48 + 6 * 256 + 3 * grid.pow(3) {
+                return Err(UNSUPPORTED);
+            }
+            lab_transform = true;
+        }
     }
-    Ok(())
+    if &bytes[16..20] == b"Lab " && !lab_transform {
+        return Err(UNSUPPORTED);
+    }
+    Ok([bytes[16], bytes[17], bytes[18], bytes[19]])
+}
+
+/// Synthetic three-channel structural fixture. It tests retention and sample
+/// removal only, never colour accuracy or conformance of a full profile.
+#[cfg(test)]
+pub(super) fn lab_test_profile() -> Vec<u8> {
+    const TAG_LENGTH: u32 = 48 + 6 * 256 + 3 * 8;
+    const SIZE: u32 = 144 + TAG_LENGTH;
+    let mut bytes = vec![0; SIZE as usize];
+    bytes[..4].copy_from_slice(&SIZE.to_be_bytes());
+    bytes[12..24].copy_from_slice(b"spacLab Lab ");
+    bytes[36..40].copy_from_slice(b"acsp");
+    bytes[128..132].copy_from_slice(&1u32.to_be_bytes());
+    bytes[132..136].copy_from_slice(b"A2B0");
+    bytes[136..140].copy_from_slice(&144u32.to_be_bytes());
+    bytes[140..144].copy_from_slice(&TAG_LENGTH.to_be_bytes());
+    bytes[144..148].copy_from_slice(b"mft1");
+    bytes[152..155].copy_from_slice(&[3, 3, 2]);
+    bytes
 }
 
 #[cfg(test)]
@@ -252,6 +299,40 @@ mod tests {
             params.set(key, values.into_iter().map(Object::Integer).collect::<Vec<_>>());
             let space = Object::Array(vec![Object::Name(b"Lab".to_vec()), Object::Dictionary(params)]);
             assert!(resolve(&document, &space, &mut ImageBudget::new(1 << 20)).is_err());
+        }
+    }
+
+    #[test]
+    fn lab_source_is_not_inferred_from_pcs_or_pdf_ranges() {
+        for case in ["source", "pcs", "range", "missing", "class", "channels", "lut", "grid", "tag"] {
+            let mut document = Document::with_version("1.7");
+            let mut bytes = super::lab_test_profile();
+            match case {
+                "pcs" => bytes[16..20].copy_from_slice(b"RGB "),
+                "class" => bytes[12..16].copy_from_slice(b"link"),
+                "lut" => bytes[144..148].copy_from_slice(b"mft2"),
+                "grid" => bytes[154] = 255,
+                "tag" => bytes[132..136].copy_from_slice(b"B2A0"),
+                _ => {}
+            }
+            let mut dict = dictionary! { "N" => if case == "channels" { 1 } else { 3 } };
+            if case != "missing" {
+                let maximum = if case == "range" { 128 } else { 127 };
+                let values = [0, 100, -128, maximum, -128, 127].map(Object::Integer);
+                dict.set("Range", document.add_object(Object::Array(values.to_vec())));
+            }
+            let id = document.add_object(Stream::new(dict, bytes));
+            let space = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+            let result = resolve(&document, &space, &mut ImageBudget::new(1 << 20));
+            if case != "source" {
+                assert!(result.is_err(), "{case}");
+                continue;
+            }
+            let (native, channels, ranges) = result.unwrap();
+            assert_eq!(native, space);
+            assert_eq!(channels, 3);
+            assert_eq!(ranges.black(3, [false; 4], 255), [0, 128, 128, 0]);
+            assert_eq!(ranges.black(3, [true, false, true, false], 255), [255, 128, 127, 0]);
         }
     }
 

@@ -1,3 +1,4 @@
+import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
 import { transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { assertSheetCellShiftEdit, type SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
@@ -116,8 +117,7 @@ export function scanFormulaReferenceAreas(source: string): FormulaReferenceAreaS
       if (span) { spans.push(span); index = span.end; continue }
     }
     if (source[index] === '[') {
-      let nesting = 1; index += 1
-      while (index < source.length && nesting) { if (source[index] === '[') nesting++; else if (source[index] === ']') nesting--; index++ }
+      index = readFormulaStructuredSpecifier(source, index)?.end ?? source.length
     } else if (source[index] === "'") {
       index += 1
       while (index < source.length) {
@@ -257,12 +257,7 @@ export function mapFormulaSheetQualifiers(formula: string,
       continue
     }
     if (formula[index] === '[') {
-      let nesting = 1; index++
-      while (index < formula.length && nesting) {
-        if (formula[index] === '[') nesting++
-        else if (formula[index] === ']') nesting--
-        index++
-      }
+      index = readFormulaStructuredSpecifier(formula, index)?.end ?? formula.length
     } else if (formula[index] === "'") {
       index++
       while (index < formula.length) {

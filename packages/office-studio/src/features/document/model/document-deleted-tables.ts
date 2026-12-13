@@ -5,7 +5,6 @@ import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHo
   type DocumentAuxiliaryBlockHost } from './document-block-host'
 import { documentBookmarkMetadata } from './document-bookmark-anchors'
 import { createParagraph, documentId, findDocumentBlock, tableForBlock } from './document-model'
-import { validateDeletedParagraphRevisionChildren } from './document-paragraph-revisions'
 import { DOCUMENT_STORY_KEYS } from './document-story'
 import { validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 import type { DocumentRevisionActor, DocumentRevisionState, DocumentTrackedRevision } from './document-revisions'
@@ -13,7 +12,7 @@ import { documentTableCellBlocks } from './document-table-continuations'
 import { documentTableGrid } from './document-table-grid'
 import { deleteDocumentTableRows } from './document-table-row-structure'
 import { assertDocumentArchivedTableContent, documentArchivedTableParagraphs, documentTableRowRevisionBlocks,
-  validateDocumentArchivedTableRow } from './document-table-row-revisions'
+  validateArchivedTableTextChildren, validateDocumentArchivedTableRow } from './document-table-row-revisions'
 import { archiveTrackedDocumentTableRow, type DocumentTableRowEdit } from './document-tracked-table-rows'
 
 export interface DocumentDeletedTableMark {
@@ -105,7 +104,7 @@ export function validateDocumentDeletedTableRevision(change: DocumentDeletedTabl
     list.push(child); nested.set(child.blockId, list)
   }
   for (const [id, children] of nested) {
-    validateDeletedParagraphRevisionChildren({ id: change.id, kind: 'deletion', block: blocks.get(id)!,
+    validateArchivedTableTextChildren({ id: change.id, kind: 'deletion', block: blocks.get(id)!,
       beforeBlockId: '', author: '', children })
   }
   const formatOwners = new Set<string>()

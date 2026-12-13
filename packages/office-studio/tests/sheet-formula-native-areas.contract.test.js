@@ -701,3 +701,147 @@ test('Worker sheet information retains the source slot and rechecks the owner af
   delete book.externalLinks
   assert.deepEqual(run(), error('#REF!'))
 })
+
+async function externalWorkerClosure(expression) {
+  const { book, sheet } = fixture()
+  cachedClosures(book)
+  const link = book.externalLinks.links[0]
+  link.relationshipId = 'rId1'
+  link.relationships.push({ id: 'rId1', kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath', target: 'source.xlsx' })
+  link.definedNames.push({ name: 'FrozenRate', sheetId: 0, refersTo: '=LET(saved,Rate,LAMBDA(item,item+saved))' })
+  let call
+  evaluateFormula(expression, book, sheet.id, {
+    customFunctions: [{ id: 13, name: 'RUNTEST', asynchronous: false }], customKernel(input) { call = input; return 0 },
+  })
+  const transport = [1048576, () => {}, async () => {}]
+  const packet = structuredClone(await encodeCustomCall(call, ...transport))
+  const decoded = await decodeCustomCall(packet, ...transport)
+  const run = () => {
+    const session = createFormulaRecalculationSession(book)
+    const result = session.evaluateLambda(decoded.arguments[0], [5], decoded.sheetId, decoded.formulaCell, 'cached-rate')
+    return result?.kind === 'array' ? result.values[0] : result
+  }
+  return { book, packet, transport, run }
+}
+
+test('Worker callbacks validate cached declarations even after folding to a scalar or nesting in local code', async () => {
+  for (const formula of ['=RUNTEST([1]Data!FrozenRate)', '=LET(fn,[1]Data!FrozenRate,RUNTEST(LAMBDA(arg,fn(arg))))',
+    '=RUNTEST(LAMBDA(arg,[1]Data!FrozenRate(arg)))', '=RUNTEST(LAMBDA(arg,arg+[1]Rate))']) {
+    const { book, run } = await externalWorkerClosure(formula)
+    const original = book.externalLinks
+    assert.equal(run(), 8, formula)
+    book.externalLinks = structuredClone(original)
+    assert.equal(run(), 8, formula)
+    for (const edit of [link => { link.definedNames[0].refersTo = '=4' }, link => { link.relationships[0].target = 'another.xlsx' },
+      link => { link.sheetNames.push('DATA') }, link => { link.opaqueXml = '<externalLink/>' },
+      link => { link.definedNames.push({ name: 'RATE', refersTo: '=3' }) }]) {
+      book.externalLinks = structuredClone(original)
+      edit(book.externalLinks.links[0])
+      assert.deepEqual(run(), error('#REF!'), formula)
+    }
+    book.externalLinks = original
+    book.date1904 = !book.date1904
+    assert.deepEqual(run(), error('#REF!'), formula)
+    book.date1904 = !book.date1904
+    delete book.externalLinks
+    assert.deepEqual(run(), error('#REF!'), formula)
+  }
+  const local = await externalWorkerClosure('=RUNTEST(LAMBDA(arg,arg+3))')
+  delete local.book.externalLinks
+  assert.equal(local.run(), 8)
+})
+
+test('local callbacks re-read refreshed cells but never follow replacement files in a captured area or inline range', async () => {
+  for (const formula of ['=LET(blocks,([1]Data!A1:A2,[1]Data!C1:C2),RUNTEST(LAMBDA(arg,INDEX(blocks,2,1,2)+arg)))',
+    '=RUNTEST(LAMBDA(arg,[1]Data!C2+arg))']) {
+    const { book, run, packet, transport } = await externalWorkerClosure(formula)
+    assert.equal(run(), 15)
+    book.externalLinks = structuredClone(book.externalLinks)
+    book.externalLinks.links[0].sheets[0].cells[3].value = '20'
+    assert.equal(run(), 25)
+    book.externalLinks = structuredClone(book.externalLinks)
+    book.externalLinks.links[0].relationships[0].target = 'replacement.xlsx'
+    assert.deepEqual(run(), error('#REF!'))
+    const lambda = packet.arguments[0]
+    if (formula.startsWith('=LET')) {
+      const areas = lambda.captures[0].value
+      assert.match(areas.externalVersion, /^1900-[0-9a-f]{16}$/u)
+      assert.equal(areas.externalVersion, areas.additionalAreas[0].externalVersion)
+      areas.additionalAreas[0].externalVersion = 'broken'
+    } else lambda.externalBindings.push({ ...lambda.externalBindings[0] })
+    await assert.rejects(decodeCustomCall(packet, ...transport))
+  }
+})
+
+test('Worker codec rejects invalid and non-slot catalog markers inside nested callbacks', async () => {
+  const { packet, transport } = await externalWorkerClosure('=LET(fn,[1]Data!FrozenRate,RUNTEST(LAMBDA(arg,fn(arg))))')
+  const catalog = packet.arguments[0].captures[0].value.externalCatalog
+  assert.equal(catalog.scope, '[1]Data')
+  assert.equal(JSON.stringify(packet.arguments).includes('source.xlsx'), false)
+  for (const scope of ['Data', '[0]Data', '[1][2]Data', '[1]Data\n']) {
+    catalog.scope = scope
+    await assert.rejects(decodeCustomCall(packet, ...transport))
+  }
+  catalog.scope = '[1]Data'
+  catalog.version = '1904-00'
+  await assert.rejects(decodeCustomCall(packet, ...transport))
+})
+
+
+test('R1C1 INDIRECT resolves only native external slots and uses the formula origin, never a same-named local sheet', () => {
+  const { book, sheet, scalar } = fixture()
+  cachedClosures(book)
+  assert.equal(scalar('=INDIRECT("[1]Data!R2C3",FALSE)'), 10)
+  assert.equal(scalar('=SUM(INDIRECT("[1]Data!R2C3:R1C3",0))'), 19)
+  assert.equal(scalar('=ROWS(INDIRECT("[1]Data!R1:R2",FALSE))'), 2)
+  assert.equal(scalar('=COLUMNS(INDIRECT("[1]Data!C1:C3",FALSE))'), 3)
+  const formula = '=INDIRECT("[1]Data!R[-2]C[-1]",FALSE)'
+  assert.equal(evaluateFormula(formula, book, sheet.id, { formulaCell: { row: 3, column: 3 } }), 10)
+  assert.deepEqual(evaluateFormula(formula, book, sheet.id, { formulaCell: { row: 0, column: 0 } }), error('#REF!'))
+  assert.deepEqual(evaluateFormula(formula, book, sheet.id, { formulaCell: { row: 3, column: 3 }, canReadRange: () => false }), error('#REF!'))
+  for (const raw of ['[1]Data!R0C1', '[1]Data!R1C16385', '[0]Data!R1C1', '[2]Data!R1C1',
+    '[1]Data:Data!R1C1', '[book.xlsx]Data!R1C1', '[1]Missing!R1C1', '[1]Data!R1C1:[2]Data!R2C1']) {
+    assert.deepEqual(scalar(`=INDIRECT("${raw}",0)`), error('#REF!'), raw)
+  }
+  book.externalLinks = structuredClone(book.externalLinks)
+  const link = book.externalLinks.links[0]
+  link.sheetNames[0] = "O'Brien"
+  link.definedNames.push({ name: 'NoOriginR', sheetId: 0, refersTo: '=INDIRECT("RC",FALSE)' },
+    { name: 'RC', sheetId: 0, refersTo: '=A1' })
+  assert.equal(scalar(`=INDIRECT("'[1]O''Brien'!R1C1",FALSE)`), 7)
+  assert.deepEqual(scalar(`='[1]O''Brien'!NoOriginR`), error('#REF!'))
+})
+
+test('eager scalar and array lexical slots carry the actual external catalogs across the Worker boundary', async () => {
+  for (const [formula, expected] of [
+    ['=LET(saved,[1]Rate,RUNTEST(LAMBDA(x,x+saved)))', 8],
+    ['=LET(saved,[1]Rate*2,RUNTEST(LAMBDA(x,x+saved)))', 11],
+    ['=LET(saved,SUM([1]Data!C1:C2),RUNTEST(LAMBDA(x,x+saved)))', 24],
+    ['=LET(saved,[1]Data!A1:A2+1,RUNTEST(LAMBDA(x,x+SUM(saved))))', 22],
+    ['=LET(saved,SUM(INDIRECT("[1]Data!"&"A1")),RUNTEST(LAMBDA(x,x+saved)))', 12],
+    ['=LAMBDA(saved,RUNTEST(LAMBDA(x,x+saved)))([1]Rate)', 8],
+    ['=LET(fn,LAMBDA(saved,RUNTEST(LAMBDA(x,x+saved))),fn([1]Rate))', 8],
+    ['=LET(saved,[1]Rate,derived,saved+1,LET(saved,0,RUNTEST(LAMBDA(x,x+derived))))', 9],
+    ['=RUNTEST(LAMBDA(x,x+INDIRECT("[1]Data!R2C3",FALSE)))', 15],
+    ['=RUNTEST(LAMBDA(x,x+INDIRECT(("["&"1]")&"Data!R2C3",FALSE)))', 15],
+  ]) {
+    const { book, packet, run } = await externalWorkerClosure(formula)
+    assert.equal(run(), expected, formula)
+    assert.deepEqual(packet.arguments[0].externalBindings.map(entry => entry.slot), [1], formula)
+    assert.equal(JSON.stringify(packet.arguments).includes('source.xlsx'), false)
+    book.externalLinks = structuredClone(book.externalLinks)
+    book.externalLinks.links[0].relationships[0].target = 'different.xlsx'
+    assert.deepEqual(run(), error('#REF!'), formula)
+  }
+})
+
+test('equal-valued local slots, shadowing and lazy skipped branches do not inherit an external identity', async () => {
+  for (const formula of ['=LET(saved,IF(FALSE,[1]Rate,3),RUNTEST(LAMBDA(x,x+saved)))',
+    '=LET(saved,[1]Rate,LET(saved,3,RUNTEST(LAMBDA(x,x+saved))))',
+    '=LET(saved,[1]Rate,LAMBDA(saved,RUNTEST(LAMBDA(x,x+saved)))(3))']) {
+    const { book, packet, run } = await externalWorkerClosure(formula)
+    assert.equal(packet.arguments[0].externalBindings, undefined, formula)
+    delete book.externalLinks
+    assert.equal(run(), 8, formula)
+  }
+})

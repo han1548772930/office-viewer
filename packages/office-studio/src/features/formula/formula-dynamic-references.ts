@@ -1,3 +1,4 @@
+import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { parseFormula } from './formula-parser'
 import { readFormulaSheetQualifier, mapFormulaSheetQualifiers } from './formula-reference-areas'
 import { mapFormulaIdentifiers } from './formula-identifiers'
@@ -58,7 +59,11 @@ export function parseDynamicFormulaReference(text: string, a1: boolean, cell?: P
     return ['reference', 'range', 'name', 'structured', 'error'].includes(node.kind) ? node : { kind: 'error', code: '#REF!' }
   }
   const qualifier = readFormulaSheetQualifier(text, 0)
-  if (qualifier?.external || qualifier?.threeDimensional) return { kind: 'error', code: '#REF!' }
+  // Native workbook slots use the same sparse cache and read policy as A1.
+  // An arbitrary file path, a missing worksheet or a 3D caption is not a slot.
+  if (qualifier?.threeDimensional || qualifier?.external && !workbookLinkQualifier(qualifier.sheetName)?.sheetName) {
+    return { kind: 'error', code: '#REF!' }
+  }
   const body = text.slice(qualifier?.end ?? 0).trim(), sheetName = qualifier?.sheetName
   const endpoint = (part: string): { row: number; column: number } | undefined => {
     const match = /^R(\d+|\[[+-]?\d+\])?C(\d+|\[[+-]?\d+\])?$/i.exec(part)
@@ -83,6 +88,11 @@ export function parseDynamicFormulaReference(text: string, a1: boolean, cell?: P
       if (!sheetName) { delete reference.sheetName; delete reference.start.sheetName; delete reference.end.sheetName }
       return { kind: 'range', reference }
     }
+  }
+  // Do not interpret a damaged address or a relative coordinate without
+  // an origin as a local or external name with the same spelling.
+  if (axis || parts.some(part => /^R(?:\d+|\[[+-]?\d+\])?C(?:\d+|\[[+-]?\d+\])?$/i.test(part))) {
+    return { kind: 'error', code: '#REF!' }
   }
   // Named ranges are independent of reference notation.
   try { const node = parseFormula(text); if (node.kind === 'name' || node.kind === 'structured') return node } catch { /* invalid R1C1 text */ }

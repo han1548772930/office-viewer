@@ -16,7 +16,7 @@ import type { SheetPasteMode } from './sheet-paste.ts'
 import { rebindExternalWorkbookLinks } from './sheet-external-link-rebind.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
-const hasSlot = /\[[1-9]\d{0,6}\]/u
+const hasSlot = /\[[1-9]\d{0,6}\]|\bINDIRECT\s*\(/iu
 const copyResources = (mode: SheetPasteMode) => mode === 'all' || mode === 'exceptBorders'
 const copyFormulas = (mode: SheetPasteMode) => copyResources(mode) || mode === 'formulas'
 

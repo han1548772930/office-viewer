@@ -383,10 +383,31 @@ test('an implicit deletion gap stays locatable after a return inside its future 
 
 test('a cross-sheet cut preserves self-contained formula snapshots, never unqualified names or implicit references', () => {
   for (const [formula, allowed, formulaOwnerNativeSheetId] of [
+    [`=LET(total,SUM('O''Neil'!B1:B4),total+LEN("x,y"))`, true],
+    ['=LET(total,SUM(B1:B4),total)', false],
     [`=SUM('O''Neil'!B1:B4)+LEN("A1")`, true], ['=2+3', true], ['=IF(1,"A1","x")', true],
     ['=IF(TRUE,IFERROR(#REF!,1.25E-3),FALSE)', true], ['=IFNA(#N/A,.5e+2)+ISERROR(#NAME?)', true],
     ['=AND(TRUE,NOT(FALSE),ISNUMBER(3))', true], ['=IFERROR(#REF!B2,0)', false],
     ['=IFERROR(#REF!$A$1,0)', false, 2], ['=IFERROR(#NAME?B2,0)', false, 2], ['=IFERROR(#NAME?,0)+#N/A', true, 2],
+    ['=LET(rate,2,total,rate*4,TOTAL+rate)', true],
+    ['=LET(rate,2,LET(rate,rate+1,rate)+rate)', true],
+    ['=LET(f,LAMBDA(x,x+1),f(2))', true],
+    ['=_xlfn.LET(_xlpm.x,2,_xlpm.x*3)', true],
+    ['=SUM(MAP({1,2;3,4},LAMBDA(n,n*2)))', true],
+    ['=LET(x,1,IFNA(x,#N/A))', true],
+    ['=LET(x,1,LET(y,x,LET(x,y,x))+x)', true],
+    ['=LET(x,x+1,x)', false],
+    ['=LET(x,y,y,2,x)', false],
+    ['=LET(x,1,x)+x', false],
+    ['=LET(x,1,LET(y,2,y))+y', false],
+    ['=LET(x,1,x,2,x)', false],
+    ['=LET(x,1)', false],
+    ['=LAMBDA(x,x,x)', false],
+    ['=LAMBDA(n,n+Rate)(1)', false],
+    ['=_xlfn.LET(_xlpm.x,2,x)', false],
+    ['=LET(x,2,OFFSET(x,0,0))', false],
+    ['=LET(x,2,Unknown(x))', false],
+    ['=LET(x,2,ROW())', false],
     ['=TRUE_RATE+1', false], ['=IFNA(Rate,1)', false], ['=ISNUMBER(ROW())', false],
     ['=SUM(B1:B4)', false], ['=Rate+1', false], ['=ROW()', false], ['=Custom(1)', false], ['=INDIRECT("A1")', false],
   ]) {
@@ -521,4 +542,32 @@ test('a pending deleted row lifts only the local side when its formula operand r
     assert.equal(band.rowColumn.removedCells[0].cell.formula, expected)
     assert.equal(source.entries[0].rowColumn.removedCells[0].cell.formula, formula)
   }
+})
+
+
+test('lexical bindings and reference ownership survive inverse cuts as a pair', () => {
+  const { workbook, sheet } = fixture({ kind: 'rcc', address: 'A1', currentAddress: 'D5', formulaOwnerNativeSheetId: 2,
+    cellPath: [{ nativeSheetId: 1, address: 'A1' }, { nativeSheetId: 2, address: 'D5' }],
+    before: { value: null, formula: '=LET(rate,E5,add,LAMBDA(n,n+rate),add(K1))' },
+    after: { value: null, formula: '=LET(rate,E5,rate+1)' } })
+  const other = { ...structuredClone(sheet), id: 'other', name: "O'Neil" }
+  workbook.sheets.push(other)
+  const source = workbook.metadata.nativeWorkbookRevisions
+  source.sheets.push({ sheetKey: other.id, nativeId: 2 })
+  source.entries.push({ logId: 'L', revisionId: 2, nativeSheetId: 2, kind: 'rm', canReject: true,
+    cellMove: { sourceNativeSheetId: 1, locationsCurrent: true, sourceAddress: 'A1:B1',
+      source: { startRow: 0, endRow: 0, startCol: 0, endCol: 1 }, destination: { startRow: 4, endRow: 4, startCol: 3, endCol: 4 } } })
+  other.cells['4:3'] = { row: 4, col: 3, formula: '=LET(rate,E5,rate+1)', value: null }
+  const [move, pending] = workbookReviewRows(workbook, reviewAll)
+  assert.equal(pending.canReject, true)
+  assert.equal(move.canReject, true)
+  delete other.cells['4:3']
+  sheet.cells['0:0'] = { row: 0, col: 0, formula: '=LET(rate,B1,rate+1)', value: null }
+  appendWorkbookRevisionDecision(workbook, move, 'reject', 'R')
+  const returned = workbookReviewRows(workbook, reviewAll).at(-1)
+  assert.equal(returned.canReject, true)
+  assert.equal(returned.before.formula, "=LET(rate,B1,add,LAMBDA(n,n+rate),add('O''Neil'!K1))")
+  assert.equal(returned.after.formula, '=LET(rate,B1,rate+1)')
+  assert.equal(returned.formulaOwnerNativeSheetId, 1)
+  assert.equal(workbookReviewRows(workbook, { ...reviewAll, canEdit: host => host !== other }).at(-1).canReject, false)
 })

@@ -1,3 +1,4 @@
+import { documentInsetFrame } from '../model/document-structural-geometry'
 import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
@@ -132,8 +133,9 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           for (const [index, column] of paragraph.columns!.columns.entries()) {
             if (!dimensions.stacked) cursor = top
             else if (index) cursor += dimensions.gap
-            const begin = cursor, width = dimensions.widths[index]!, inset = Math.min(metrics.horizontalPadding, Math.max(0, width - 1) / 2)
-            yield* appendBlocks(column.blocks, (dimensions.stacked ? left : x) + inset, Math.max(1, width - inset * 2), nesting + 1, parentCode)
+            const begin = cursor, width = dimensions.widths[index]!
+            const inner = documentInsetFrame(dimensions.stacked ? left : x, width, metrics.horizontalPadding, metrics.horizontalPadding)
+            yield* appendBlocks(column.blocks, inner.x, inner.width, nesting + 1, parentCode)
             cursor = Math.max(cursor, begin + metrics.minHeight); endings.push(cursor)
             if (!dimensions.stacked) x += width + dimensions.gap
           }
@@ -143,9 +145,9 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             columnGroup: { columnIds: paragraph.columns!.columns.map(column => column.id), ...dimensions, ...metrics } })
         } else {
           const config = paragraph.callout, { left: paddingLeft, right: paddingRight, top: paddingTop, bottom: paddingBottom } = documentDecoratedBlockInsets(paragraph)
-          const sum = paddingLeft + paddingRight, scale = sum > contentWidth - 1 ? Math.max(0, contentWidth - 1) / Math.max(1, sum) : 1
+          const inner = documentInsetFrame(left, contentWidth, paddingLeft, paddingRight)
           if (!started) cursor += paddingTop
-          yield* appendBlocks(paragraph.children!, left + paddingLeft * scale, Math.max(1, contentWidth - sum * scale), nesting + 1, paragraph.code ?? parentCode, [], atCellEnd)
+          yield* appendBlocks(paragraph.children!, inner.x, inner.width, nesting + 1, paragraph.code ?? parentCode, [], atCellEnd)
           cursor += paddingBottom
           output.containers.push({ blockId: paragraph.id, kind: paragraph.type as 'quote' | 'callout' | 'code', x: left, y: top, width: contentWidth,
             height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),

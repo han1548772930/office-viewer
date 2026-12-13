@@ -1,7 +1,7 @@
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { resolveFormulaExternalName } from './formula-external-sources.ts'
-import { mapExternalFormulaSlots } from './formula-external-slots.ts'
+import { mapExternalFormulaSlots, staticIndirectText } from './formula-external-slots.ts'
 import { FORMULA_FUNCTION_REGISTRATIONS } from './formula-function-registry.ts'
 import { parseFormulaBindingExpression } from './formula-parser'
 import { resolveFormulaDefinedName, type FormulaDefinedName } from './formula-defined-names'
@@ -133,9 +133,9 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
         tasks.push({ ...task, node: { kind: 'invocation', callee: { kind: 'name', name: node.name }, arguments: node.arguments } })
         continue
       }
-      const first = node.arguments[0]
-      if (externalSlot && node.name === 'INDIRECT' && first?.kind === 'literal' && typeof first.value === 'string') {
-        mapExternalFormulaSlots(first.value, slot => { externalSlot(slot); return undefined })
+      if (externalSlot && node.name === 'INDIRECT') {
+        const text = staticIndirectText(node.arguments[0])
+        if (text) mapExternalFormulaSlots(text, slot => { externalSlot(slot); return undefined })
       }
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
       if (task.qualify) (next as BoundFunction).declarationSheetId = task.sheet.id

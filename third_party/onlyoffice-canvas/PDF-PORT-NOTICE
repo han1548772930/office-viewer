@@ -138,8 +138,9 @@ ICCBased source colour spaces during image redaction
 Reference: core/PdfFile/lib/xpdf/GfxState.cc GfxICCBasedColorSpace::parse,
 ONLYOFFICE x2t revision 17bd0351dd86be42e98382086938e18969a4e7ab. The Xpdf
 provenance and GPL v3 option above apply. Rust redaction_images/colour_space.rs
-checks component and profile metadata for the supported unit ranges and
-preserves the indirect profile in the same document without conversion.
+checks component and profile metadata for unit ranges and the explicit
+ICC Lab ranges in ISO 32000-1 Tables 66, 68, 69 and 90. It preserves
+the indirect profile in the same document without conversion.
 No C++ dependency. The native round-trip fixture reuses third_party/icc.
 
 Image transport filters during native redaction

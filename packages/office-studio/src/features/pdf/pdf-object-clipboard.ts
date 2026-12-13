@@ -1,4 +1,6 @@
-import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
+import type { PdfPage } from './pdf-page-plan.ts'
+import { pdfCssPxToPoints } from './pdf-unit-controls.ts'
+import type { PdfAnnotationBounds, PdfPoint } from './pdf-annotation-model.ts'
 import { MAX_PDF_IMAGE_BYTES, normalizeContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
 
 export interface PdfObjectClipboardData {
@@ -39,4 +41,53 @@ export function pdfClipboardObjectText(object: Readonly<PdfContentObjectInput>):
     return rows.join('\n')
   }
   return object.text || ''
+}
+
+// A snapshot stores only the displayed physical frame, never a live page or its resources.
+type ClipboardFrame = Pick<PdfPage, 'width' | 'height' | 'rotation'>
+function displaySize(page: ClipboardFrame): readonly [number, number] {
+  return page.rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width]
+}
+
+export function pdfSessionPasteBounds(bounds: PdfAnnotationBounds, source: ClipboardFrame, target: ClipboardFrame,
+  pasted: number, at?: PdfPoint): PdfAnnotationBounds {
+  const [w, h] = displaySize(source), [tw, th] = displaySize(target)
+  const offset = at ? 0 : pdfCssPxToPoints(10 * (pasted + 1))
+  const projected: PdfAnnotationBounds = [(bounds[0] * w + offset) / tw, (bounds[1] * h + offset) / th,
+    (bounds[2] * w + offset) / tw, (bounds[3] * h + offset) / th]
+  return at ? pdfClipboardObjectBounds(projected, ...at) : projected
+}
+
+export interface PdfSessionClipboard {
+  readonly sourceId: string
+  readonly userId: string
+  readonly frame: ClipboardFrame
+  readonly data: PdfObjectClipboardData
+  readonly marker: string
+  readonly valid: () => boolean
+  readonly lifetime: AbortController
+  pasted: number
+  mirrored: boolean
+}
+
+const sessions = new WeakMap<object, PdfSessionClipboard>()
+
+export function clearPdfSessionClipboard(owner: object, sourceId?: string): void {
+  const previous = sessions.get(owner)
+  if (!previous || sourceId !== undefined && previous.sourceId !== sourceId) return
+  sessions.delete(owner)
+  previous.lifetime.abort()
+}
+
+export function replacePdfSessionClipboard(owner: object, entry: PdfSessionClipboard): void {
+  const previous = sessions.get(owner)
+  sessions.set(owner, entry)
+  previous?.lifetime.abort()
+}
+
+export function pdfSessionClipboard(owner: object, userId: string): PdfSessionClipboard | undefined {
+  const entry = sessions.get(owner)
+  if (!entry) return
+  if (entry.userId === userId && entry.valid()) return entry
+  clearPdfSessionClipboard(owner)
 }

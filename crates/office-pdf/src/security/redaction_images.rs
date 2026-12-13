@@ -594,6 +594,56 @@ mod tests {
     }
 
     #[test]
+    fn icc_lab_scrubs_direct_and_indexed_samples_in_source_coordinates() {
+        let mut document = Document::with_version("1.7");
+        let range = [0, 100, -128, 127, -128, 127].map(Object::Integer).to_vec();
+        let mut profile = Stream::new(
+            dictionary! { "N" => 3, "Range" => range },
+            super::colour_space::lab_test_profile(),
+        );
+        profile.compress().unwrap();
+        let id = document.add_object(profile);
+        let icc = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+        let rewrite = |source: &Stream| {
+            rewrite_image(
+                &document,
+                source,
+                [40.0, 0.0, 0.0, 40.0, 0.0, 0.0],
+                &region([12.0, 22.0, 18.0, 28.0]),
+                &mut ImageBudget::new(1_048_576),
+            )
+            .unwrap()
+            .image
+        };
+        let mut direct = image(3);
+        direct.dict.set("ColorSpace", icc.clone());
+        let reverse = [100, 0, -128, 127, 127, -128].map(Object::Integer).to_vec();
+        direct.dict.set("Decode", reverse.clone());
+        let replaced = rewrite(&direct);
+        let mut expected = direct.content.clone();
+        expected[15..18].copy_from_slice(&[255, 128, 127]);
+        assert_eq!(replaced.get_plain_content_with_limit(64).unwrap(), expected);
+        assert_eq!(replaced.dict.get(b"ColorSpace").unwrap(), &icc);
+        assert_eq!(replaced.dict.get(b"Decode").unwrap().as_array().unwrap(), &reverse);
+
+        let mut indexed = image(1);
+        indexed.content.fill(1);
+        indexed.content[5] = 0;
+        let palette = Object::Array(vec![
+            Object::Name(b"Indexed".to_vec()),
+            icc.clone(),
+            Object::Integer(1),
+            Object::string_literal(vec![12, 33, 45, 51, 68, 77]),
+        ]);
+        indexed.dict.set("ColorSpace", palette);
+        let replaced = rewrite(&indexed);
+        let saved = replaced.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+        assert_eq!(saved[1], icc);
+        assert_eq!(saved[3].as_str().unwrap(), &[0, 128, 128, 51, 68, 77]);
+        assert_eq!(replaced.get_plain_content_with_limit(32).unwrap(), indexed.content);
+    }
+
+    #[test]
     fn lab_samples_keep_native_ranges_and_preblended_matte() {
         let mut document = Document::with_version("1.7");
         let range = document.add_object(Object::Array([-20, 60, -90, 10].map(Object::Integer).to_vec()));

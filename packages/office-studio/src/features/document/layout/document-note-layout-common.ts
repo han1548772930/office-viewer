@@ -1,8 +1,9 @@
-import type { DocumentModel, DocumentStoryContent } from '../../../domain/model'
+import type { DocumentBlock, DocumentCodeConfig, DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { imageForBlock, tableForBlock, textTargets } from '../model/document-model'
 import { isDocumentStructuredBlock, isDocumentTextBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
+import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets, documentInsetFrame } from '../model/document-structural-geometry'
 import { documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -74,7 +75,15 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
 export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNoteLabel, width: number, maximum: number, measurer: LayoutMeasurer,
   display: DocumentTextLayoutDisplay, frame?: DocumentParagraphDestinationFrame, flow?: DocumentSectionFlow): number {
   const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id })
-  const block = scoped.blocks[0]
+  return noteOpening(scoped.blocks, width, maximum, measurer, display, frame, flow, paragraphListMarkers(scoped.blocks))
+}
+
+/** With no standalone label paragraph the separator must stay with a real
+ * opening in the first child, not a synthetic empty line of its container. */
+function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: number, measurer: LayoutMeasurer,
+  display: DocumentTextLayoutDisplay, frame: DocumentParagraphDestinationFrame | undefined, flow: DocumentSectionFlow | undefined,
+  markers: ReturnType<typeof paragraphListMarkers>, code?: DocumentCodeConfig): number {
+  const block = blocks[0]
   if (!block) return 1
   const labelHeight = (marker: { width: number; height: number }, before = 0) => frame
     ? documentNoteLabelBand(frame.column.x, frame.cursor + before, width, marker, frame.obstacles).height : marker.height
@@ -84,9 +93,32 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
     const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
     if (prefix) return labelHeight(prefix)
   }
-  const markers = paragraphListMarkers(scoped.blocks), table = tableForBlock(block)
+  if (isDocumentStructuredBlock(block)) {
+    const before = block.style.spaceBefore
+    const opening = (children: readonly DocumentBlock[], x: number, available: number, left: number, right: number, top: number) => {
+      const inner = documentInsetFrame((frame?.column.x ?? 0) + x, available, left, right)
+      const child = frame && { ...frame, column: { ...frame.column, ...inner },
+        cursor: frame.cursor + before + top }
+      return top + noteOpening(children, inner.width, maximum, measurer, display, child, flow, markers, block.code ?? code)
+    }
+    if (block.type === 'columns' && block.columns) {
+      const group = block.columns, { horizontalPadding, minHeight } = documentColumnMetrics(group)
+      const dimensions = documentColumnWidths(group, width)
+      let required = Math.min(minHeight, maximum), x = 0
+      for (const [index, column] of group.columns.entries()) {
+        const available = dimensions.widths[index]!
+        required = Math.max(required, opening(column.blocks, x, available, horizontalPadding, horizontalPadding, 0))
+        if (dimensions.stacked) break
+        x += available + dimensions.gap
+      }
+      return before + required
+    }
+    const { left, right, top } = documentDecoratedBlockInsets(block)
+    return before + opening(block.children ?? [], 0, width, left, right, top)
+  }
+  const table = tableForBlock(block)
   if (table) {
-    const measured = measureDocumentTable(block, width, markers, measurer, 0, maximum, display)
+    const measured = measureDocumentTable(block, width, markers, measurer, 0, maximum, display, code)
     return Math.max(1, documentTableOpeningHeight(block, measured, maximum))
   }
   const image = imageForBlock(block)
@@ -103,13 +135,13 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
     return marker ? labelHeight(marker) : 1
   }
   if (frame && flow && flow.paginationEnabled && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)) {
-    const opening = documentParagraphGroupOpening(scoped.blocks, 0, flow, { markers, measurer, display }, frame)
+    const opening = documentParagraphGroupOpening(blocks, 0, flow, { markers, measurer, display, code }, frame)
     return Math.max(1, opening.height)
   }
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
     { ...display, leading: display.leadingLabels?.get(block.id), bodyLabels: display.positionedNoteLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
-  const border = documentParagraphBorderPlan(scoped.blocks, 0, display.paragraphBorderTraditional !== false)
+  const border = documentParagraphBorderPlan(blocks, 0, display.paragraphBorderTraditional !== false)
   return border.spaceBefore + border.leading + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
 }
 

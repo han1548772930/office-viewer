@@ -304,7 +304,11 @@ impl Plan {
         let blocks = get(model, "blocks")
             .as_array()
             .ok_or_else(|| invalid("document blocks must be an array"))?;
-        let mut setups = vec![("first".to_owned(), get(model, "sectionSetup").clone())];
+        let mut setups = vec![(
+            "first".to_owned(),
+            get(model, "sectionSetup").clone(),
+            &model["metadata"]["univerBodyFirstSectionSource"],
+        )];
         for block in blocks {
             if get(block, "type").as_str() == Some("sectionBreak") {
                 let id = get(block, "id")
@@ -314,6 +318,7 @@ impl Plan {
                 setups.push((
                     id.to_owned(),
                     get(get(block, "sectionBreak"), "setup").clone(),
+                    &block["metadata"]["univerBodySectionSource"],
                 ));
             }
         }
@@ -322,7 +327,7 @@ impl Plan {
         let mut retained = grid::retained(model)?;
         let mut sections = Vec::new();
         let mut index = HashMap::new();
-        for (id, setup) in setups {
+        for (id, setup, public_section) in setups {
             if !setup.is_null() && !setup.is_object() {
                 return Err(invalid("section setup must be an object"));
             }
@@ -446,8 +451,8 @@ impl Plan {
                 gap,
                 columns,
                 column_xml,
-                grid_xml: source.grid,
                 title_value: source.title_value,
+                grid_xml: source.into_grid_xml(public_section)?,
                 header: (number(&setup, "marginHeader", 48.0, 0.0, 200.0)? * 15.0).round() as u32,
                 footer: (number(&setup, "marginFooter", 48.0, 0.0, 200.0)? * 15.0).round() as u32,
                 page_start,

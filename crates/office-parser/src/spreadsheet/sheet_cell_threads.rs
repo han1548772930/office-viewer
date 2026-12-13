@@ -164,8 +164,14 @@ fn message(
 ) -> Result<Message, String> {
     budget.add_message()?;
     let author = person(people, attrs(node, "personId"), budget)?;
-    let text = children(node, "text")
-        .next()
+    let mut texts = children(node, "text");
+    let mut lists = children(node, "mentions");
+    let text_node = texts.next();
+    let list = lists.next();
+    if texts.next().is_some() || lists.next().is_some() {
+        return Err("Duplicate XLSX discussion body or mention list".into());
+    }
+    let text = text_node
         .map(|node| {
             // Excel/ONLYOFFICE append a single sentinel newline, outside the user's text.
             notes::decode_text(node.text.strip_suffix('\n').unwrap_or(&node.text))
@@ -173,7 +179,7 @@ fn message(
         .unwrap_or_default();
     budget.add_bytes(threads::MESSAGE_BYTES + text.len())?;
     let mut mentions = Vec::new();
-    if let Some(list) = children(node, "mentions").next() {
+    if let Some(list) = list {
         for mention in children(list, "mention") {
             if mentions.len() >= threads::MAX_TEXT_UNITS {
                 return Err("Too many XLSX discussion mentions".into());
@@ -181,9 +187,14 @@ fn message(
             let id = attrs(mention, "mentionId")
                 .and_then(threads::normalize_id)
                 .ok_or("Invalid XLSX discussion mention ID")?;
-            let owner =
-                attrs(mention, "mentionpersonId").or_else(|| attrs(mention, "mentionPersonId"));
-            let target = person(people, owner, budget)?;
+            let native = attrs(mention, "mentionpersonId");
+            let alias = attrs(mention, "mentionPersonId");
+            let target = person(people, native.or(alias), budget)?;
+            if native.is_some() && alias.is_some_and(|value| {
+                threads::normalize_id(value).as_deref() != Some(target.id.as_str())
+            }) {
+                return Err("Conflicting XLSX discussion mention identities".into());
+            }
             let numeric = |name| {
                 attrs(mention, name)
                     .and_then(|value| value.parse::<u32>().ok())
@@ -223,13 +234,18 @@ fn read_threads(
     let mut by_cell = BTreeMap::new();
     let mut by_id = BTreeMap::new();
     let mut replies = Vec::new();
+    // Keep the original parent key until every reply has been resolved. Never
+    // pick the first or last of multiple zero roots for an unlocated reply.
+    let mut zero_root = None;
+    let mut ambiguous_zero_root = false;
     for (index, node) in children(root, "threadedComment").enumerate() {
         let position = attrs(node, "ref")
             .map(|value| address(value).ok_or("Invalid XLSX discussion cell reference"))
             .transpose()?;
         let valid_id = |value| threads::normalize_id(value).ok_or("Invalid XLSX discussion GUID");
         let id = valid_id(attrs(node, "id").ok_or("Missing XLSX discussion ID")?)?;
-        let id = if id == ZERO_GUID {
+        let zero = id == ZERO_GUID;
+        let id = if zero {
             derived_id(owner, position.unwrap_or_default(), "zero-id", &id, index)
         } else {
             id
@@ -248,6 +264,9 @@ fn read_threads(
             None | Some("0" | "false" | "off") => false,
             _ => return Err("Invalid XLSX discussion resolved flag".into()),
         };
+        if zero && zero_root.replace(cell).is_some() {
+            ambiguous_zero_root = true;
+        }
         by_id.insert(record.id.clone(), cell);
         if by_cell
             .insert(cell, CellThread::new(cell.0, cell.1, done, record))
@@ -258,7 +277,9 @@ fn read_threads(
     }
     for (parent, position, reply) in replies {
         let cell = if parent == ZERO_GUID {
-            position
+            // Older producers use the reply's explicit cell in preference to
+            // the zero parent key. Without a cell only the raw key can bind.
+            position.or(if ambiguous_zero_root { None } else { zero_root })
         } else {
             by_id.get(&parent).copied()
         };
@@ -309,6 +330,55 @@ mod tests {
     use zip::ZipArchive;
 
     use crate::parse_office_bytes;
+
+    #[test]
+    fn unlocated_zero_parent_requires_one_original_zero_root() {
+        use super::{People, Person, ThreadBudget, ZERO_GUID, read_threads, threads, xml};
+        let person = "{ABCDEFAB-1234-4000-8000-000000000001}";
+        let other = "{ABCDEFAB-1234-4000-8000-000000000002}";
+        let people = People::from([(person.into(), Person::new(person.into(), "Li".into(), None, None))]);
+        let parse = |location: &str, roots: &str| {
+            let raw = format!(r#"<ThreadedComments xmlns="{}">
+                <threadedComment personId="{person}" id="{ZERO_GUID}" parentId="{ZERO_GUID}" {location}><text>early</text></threadedComment>
+                <threadedComment personId="{person}" id="{other}" ref="C3"><text>other</text></threadedComment>
+                {roots}</ThreadedComments>"#, threads::NAMESPACE);
+            read_threads(&xml::parse(&raw).unwrap(), "sheet1", &people, &mut ThreadBudget::default())
+        };
+        let first = format!(r#"<threadedComment personId="{person}" id="{ZERO_GUID}" ref="B2"/>"#);
+        let both = format!(r#"{first}<threadedComment personId="{person}" id="{ZERO_GUID}" ref="A1"/>"#);
+        let threads = parse("", &first).unwrap();
+        let thread = &threads[&(1, 1)];
+        assert_eq!(thread.replies[0].text, "early");
+        assert_ne!(thread.root.id, ZERO_GUID);
+        assert_ne!(thread.root.id, thread.replies[0].id);
+        assert!(threads[&(2, 2)].replies.is_empty());
+        assert_eq!(parse("", &first).unwrap()[&(1, 1)].root.id, thread.root.id);
+        assert!(parse("", "").is_err());
+        assert!(parse("", &both).is_err());
+        assert!(parse(r#"ref="D4""#, &both).is_err());
+        assert_eq!(parse(r#"ref="A1""#, &both).unwrap()[&(0, 0)].replies.len(), 1);
+    }
+
+    #[test]
+    fn mention_aliases_must_name_the_same_person_and_bodies_are_singletons() {
+        use super::{People, Person, ThreadBudget, message, threads, xml};
+        let id = "{ABCDEFAB-1234-4000-8000-000000000001}";
+        let other = "{ABCDEFAB-1234-4000-8000-000000000002}";
+        let people = People::from([(id.into(), Person::new(id.into(), "Li".into(), None, None)),
+            (other.into(), Person::new(other.into(), "Li".into(), None, None))]);
+        let parse = |alias: &str, extra: &str| {
+            let raw = format!(r#"<threadedComment xmlns="{}" personId="{id}"><text>@Li</text>
+                <mentions><mention mentionId="{other}" mentionpersonId="{id}" mentionPersonId="{alias}" startIndex="0" length="3"/></mentions>
+                {extra}</threadedComment>"#, threads::NAMESPACE);
+            message(&xml::parse(&raw).unwrap(), id.into(), &people, &mut ThreadBudget::default())
+        };
+        let record = parse("abcdefab-1234-4000-8000-000000000001", "").unwrap();
+        assert_eq!(record.mentions[0].person.id, id);
+        assert!(parse(other, "").is_err());
+        assert!(parse("", "").is_err());
+        assert!(parse(id, "<mentions/>").is_err());
+        assert!(parse(id, "<text>unrelated</text>").is_err());
+    }
 
     #[test]
     fn projected_budget_counts_directory_once_and_every_author_and_mention() {

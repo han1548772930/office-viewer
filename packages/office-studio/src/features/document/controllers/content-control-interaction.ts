@@ -1,3 +1,4 @@
+import { documentContentControlNoteBoundaryRanks, documentControlNoteReader } from '../model/content-control-note-boundary'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest, DocumentContentControlValueCommand } from '../commands/content-control-command-types'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -35,7 +36,7 @@ export interface DocumentContentControlFocusContext extends DocumentContentContr
 export function documentContentControlSelectionForId(model: DocumentModel, controlId: string,
   host?: DocumentAuxiliaryBlockHost): DocumentSelection | undefined {
   const scoped = contentControlScopedModel(model, host)
-  return scoped && contentControlSelectionInModel(scoped, controlId)
+  return scoped && contentControlSelectionInModel(scoped, controlId, documentControlNoteReader(model))
 }
 
 /** Explicit parents are authoritative. Equal imported ranges use their original customRanges order. */
@@ -48,14 +49,15 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
   const controls = scoped.contentControls?.filter(control => !control.metadata?.officeStoryLockSource && targetIds.has(control.blockId))
   const byId = new Map<string, DocumentContentControl | undefined>()
   for (const control of controls ?? []) byId.set(control.id, byId.has(control.id) ? undefined : control)
+  const read = documentControlNoteReader(model)
   const child = byId.get(controlId)
-  if (!child || !contentControlSelectionInModel(scoped, child.id)) return undefined
-  const contains = (parent: DocumentContentControl) => documentContentControlContains(scoped, parent, child)
+  if (!child || !contentControlSelectionInModel(scoped, child.id, read)) return undefined
+  const contains = (parent: DocumentContentControl) => documentContentControlContains(scoped, parent, child, read)
   const sourceOrders = documentContentControlSourceOrders(controls ?? [])
   const childOrder = sourceOrders.get(child.id)
   const eligible = (parent: DocumentContentControl) => {
     if (parent.id === child.id || !contains(parent)) return false
-    if (!documentContentControlContains(scoped, child, parent)) return true
+    if (!documentContentControlContains(scoped, child, parent, read)) return true
     const order = sourceOrders.get(parent.id)
     return childOrder !== undefined && order !== undefined && order > childOrder
   }
@@ -70,7 +72,7 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
     if (child.parentId === undefined && controls?.some(control => !byId.get(control.id) && contains(control))) return undefined
     const parent = child.parentId !== undefined ? byId.get(child.parentId)
       : controls?.filter(eligible).sort((left, right) => {
-        const leftContains = documentContentControlContains(scoped, left, right), rightContains = documentContentControlContains(scoped, right, left)
+        const leftContains = documentContentControlContains(scoped, left, right, read), rightContains = documentContentControlContains(scoped, right, left, read)
         if (leftContains !== rightContains) return leftContains ? 1 : -1
         return span(left) - span(right)
           || (sourceOrders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (sourceOrders.get(right.id) ?? Number.MAX_SAFE_INTEGER)
@@ -84,10 +86,10 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
       visited.add(ancestor.id)
       if (ancestor.parentId === undefined) break
       const next = byId.get(ancestor.parentId)
-      if (!next || !documentContentControlContains(scoped, next, ancestor)) return undefined
+      if (!next || !documentContentControlContains(scoped, next, ancestor, read)) return undefined
       ancestor = next
     }
-    const selection = contentControlSelectionInModel(scoped, parent.id)
+    const selection = contentControlSelectionInModel(scoped, parent.id, read)
     if (selection && pageAffinity !== undefined) {
       selection.anchor.pageAffinity = pageAffinity; selection.focus.pageAffinity = pageAffinity
       if (selection.tableSelection) selection.tableSelection.pageAffinity = pageAffinity
@@ -118,7 +120,7 @@ export function documentContentControlInHost(model: DocumentModel, controlId: st
   return matches?.length === 1 && !matches[0]!.metadata?.officeStoryLockSource ? matches[0] : undefined
 }
 
-function contentControlSelectionInModel(model: DocumentModel, controlId: string): DocumentSelection | undefined {
+function contentControlSelectionInModel(model: DocumentModel, controlId: string, read?: ReturnType<typeof documentControlNoteReader>): DocumentSelection | undefined {
   const matches = model.contentControls?.filter(control => control.id === controlId)
   const control = matches?.length === 1 ? matches[0] : undefined
   const target = control && textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === control.blockId)
@@ -133,6 +135,10 @@ function contentControlSelectionInModel(model: DocumentModel, controlId: string)
   if (control.blockRange) {
     try { return documentContentControlBlocksSelection(model, control.blockRange) }
     catch (error) { if (error instanceof TypeError || error instanceof RangeError) return undefined; throw error }
+  }
+  if (read) {
+    try { documentContentControlNoteBoundaryRanks(control, read(runsForTarget(model, target))) }
+    catch (error) { if (error instanceof RangeError || error instanceof TypeError) return undefined; throw error }
   }
   return { anchor: { ...target, offset: control.startOffset }, focus: { ...target, offset: control.endOffset } }
 }
@@ -278,17 +284,12 @@ export function documentContentControlInteractionCurrent(request: DocumentConten
   context: DocumentContentControlInteractionContext): boolean {
   if (context.disabled || request.source !== context.source || !sameDocumentBlockHost(request.host, context.host)) return false
   const { selection } = request
-  let scoped = context.source
-  if (context.host) {
-    try { scoped = documentModelForBlockHost(context.source, context.host) }
-    catch (error) {
-      // A delayed overlay can outlive a deleted section, note or invalidated tree.
-      if (error instanceof RangeError || error instanceof TypeError) return false
-      throw error
-    }
-  }
-  const control = scoped.contentControls?.find(control => control.id === request.controlId)
-  if (!control || !documentContentControlContainsSelection(scoped, control, selection)) return false
+  const scoped = contentControlScopedModel(context.source, context.host)
+  if (!scoped) return false
+  const matches = scoped.contentControls?.filter(item => item.id === request.controlId)
+  const control = matches?.length === 1 ? matches[0] : undefined
+  if (!control || control.metadata?.officeStoryLockSource || !documentContentControlContainsSelection(scoped, control, selection,
+    { read: documentControlNoteReader(context.source), explicit: true })) return false
   const session = request.inputSession, current = context.session
   if (context.requireSession && !session) return false
   if (session && (!session.valid || !current?.valid || session.modelRevision !== current.modelRevision

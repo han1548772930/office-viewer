@@ -96,16 +96,19 @@ impl WholeDeletion {
         if self.changes.is_empty() && self.paragraph_formats.is_empty() {
             return Ok(());
         }
-        let mut blocks = HashSet::new();
-        collect_paragraph_ids(std::slice::from_ref(&self.block), &mut blocks, 0)?;
+        let mut blocks = HashMap::new();
+        collect_archived_objects(std::slice::from_ref(&self.block), &mut blocks, 0)?;
         if self
             .changes
             .iter()
-            .any(|change| !blocks.contains(change.block_id.as_str()))
+            .any(|change| {
+                !blocks.get(change.block_id.as_str())
+                    .is_some_and(|positions| change.excludes_archived_objects(positions))
+            })
             || self
                 .paragraph_formats
                 .iter()
-                .any(|change| !blocks.contains(change.block_id.as_str()))
+                .any(|change| !blocks.contains_key(change.block_id.as_str()))
         {
             return Err(invalid());
         }
@@ -127,13 +130,13 @@ impl Revision {
         if !matches!(self.kind, Kind::Deletion) {
             return Err(invalid());
         }
-        let mut blocks = HashSet::new();
+        let mut blocks = HashMap::new();
         for cell in get(self.row.as_ref().ok_or_else(invalid)?, "cells")
             .as_array()
             .ok_or_else(invalid)?
         {
             if let Some(content) = get(cell, "blocks").as_array() {
-                collect_paragraph_ids(content, &mut blocks, 0)?;
+                collect_archived_objects(content, &mut blocks, 0)?;
             }
         }
         for entry in self.continuations.iter().flatten() {
@@ -142,17 +145,20 @@ impl Revision {
                 .as_ref()
                 .and_then(|source| get(source, "blocks").as_array())
             {
-                collect_paragraph_ids(content, &mut blocks, 0)?;
+                collect_archived_objects(content, &mut blocks, 0)?;
             }
         }
         if self
             .children
             .iter()
-            .any(|child| !blocks.contains(child.block_id.as_str()))
+            .any(|child| {
+                !blocks.get(child.block_id.as_str())
+                    .is_some_and(|positions| child.excludes_archived_objects(positions))
+            })
             || self
                 .paragraph_formats
                 .iter()
-                .any(|format| !blocks.contains(format.block_id.as_str()))
+                .any(|format| !blocks.contains_key(format.block_id.as_str()))
         {
             return Err(invalid());
         }
@@ -162,9 +168,9 @@ impl Revision {
     }
 }
 
-fn collect_paragraph_ids<'a>(
+fn collect_archived_objects<'a>(
     content: &'a [Value],
-    ids: &mut HashSet<&'a str>,
+    ids: &mut HashMap<&'a str, Vec<usize>>,
     depth: usize,
 ) -> Result<(), ExportError> {
     if depth >= 64 {
@@ -174,10 +180,28 @@ fn collect_paragraph_ids<'a>(
         if get(block, "type").as_str() == Some("table") {
             let table = get(get(block, "metadata"), "table");
             for group in table_writer::content_groups(table)? {
-                collect_paragraph_ids(group.blocks, ids, depth + 1)?;
+                collect_archived_objects(group.blocks, ids, depth + 1)?;
             }
         } else if let Some(id) = get(block, "id").as_str() {
-            ids.insert(id);
+            // Hidden rows are restored only after the revision plan is built.
+            // Validate ranges against their own retained UTF-16 stream now.
+            let mut positions = Vec::new();
+            let mut offset = 0;
+            for run in get(block, "runs").as_array().into_iter().flatten() {
+                let text = get(run, "text").as_str().unwrap_or_default();
+                if !get(get(run, "metadata"), "imageAtom").is_null() && text != "\u{fffc}" {
+                    return Err(invalid());
+                }
+                for unit in text.encode_utf16() {
+                    if unit == 0xfffc {
+                        positions.push(offset);
+                    }
+                    offset += 1;
+                }
+            }
+            if ids.insert(id, positions).is_some() {
+                return Err(invalid());
+            }
         }
     }
     Ok(())

@@ -55,7 +55,7 @@ import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageS
 import { detectPdfImageFormat } from '../features/pdf/pdf-image-bytes.ts'
 import { applyPdfSignerPins } from '../features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
-import { normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
+import { clearPdfSessionClipboard, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../features/pdf/pdf-content-replacement.ts'
 import { rebasePdfHistorySnapshots } from '../features/collaboration/pdf-history-rebase.ts'
@@ -2544,6 +2544,7 @@ export class PdfUnits {
     unit.recording.value = undefined
     this.recordedImages.delete(unit)
     this.units.delete(id)
+    clearPdfSessionClipboard(this.commands, id)
     this.workbench.close(id)
     for (const listener of unit.closeListeners) {
       try { listener() } catch (reason) { this.commands.reportObserverError('CommandExecuted', reason) }
@@ -2575,6 +2576,7 @@ export class PdfUnits {
   refreshPermission(id: string): void { this.permissionChanged(this.requireUnit(id)) }
 
   private permissionChanged(unit: PdfUnit): void {
+    clearPdfSessionClipboard(this.commands, unit.id)
     unit.recording.value = undefined
     this.recordedImages.delete(unit)
     this.cancelTasks(unit)
@@ -3304,6 +3306,7 @@ export class PdfUnits {
       this.assert(unit, stamp ? 'annotate' : 'edit')
       if (stamp) this.assertCommandAvailable(PDF_COMMANDS.addAnnotation, unit.id)
       this.assertCommandAvailable(command, unit.id)
+      if (clipboardObject) this.assertCommandAvailable(PDF_COMMANDS.pasteContentObject, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== user
         || pdfImageRequestValues(request).some((value, index) => !Object.is(value, requestValues[index]))) throw cancelPdfTask()
     }

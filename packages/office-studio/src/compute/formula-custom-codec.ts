@@ -1,4 +1,5 @@
-import type { FormulaCustomArgument, FormulaCustomCall, FormulaCustomCapture, FormulaCustomEvaluationState, FormulaCustomResult } from '../features/formula/formula-custom-runtime.ts'
+import { WORKBOOK_EXTERNAL_LINK_LIMIT } from '../domain/sheet-external-links.ts'
+import type { FormulaCapturedArea, FormulaCustomArgument, FormulaCustomCall, FormulaCustomCapture, FormulaCustomEvaluationState, FormulaCustomResult } from '../features/formula/formula-custom-runtime.ts'
 import type { FormulaNode, FormulaRangeReference, FormulaReference, FormulaValue } from '../features/formula/formula-types.ts'
 import type { FormulaCustomCallPacket, FormulaCustomCapturePacket, FormulaCustomLambdaPacket, FormulaCustomResultPacket, FormulaCustomValueSlice } from './formula-custom-protocol.ts'
 import { decodeFormulaValues, encodeFormulaValues, formulaValueBufferBytes, formulaValueBufferViews, readFormulaValueBuffer, type FormulaCodecYield } from './formula-value-buffer.ts'
@@ -26,10 +27,13 @@ function pushValue(value: FormulaCustomResult, values: FormulaValue[]): FormulaC
 function encodeCapture(value: FormulaCustomCapture, values: FormulaValue[], depth = 0): FormulaCustomCapturePacket {
   if (value !== null && typeof value === 'object' && value.kind === 'customLambda') {
     if (depth > 64 || value.captures.length > 4096) invalid()
-    return { kind: 'lambda', ...(value.sheetId !== undefined ? { sheetId: value.sheetId } : {}), parameters: [...value.parameters], body: value.body, depth: value.depth,
+    return { kind: 'lambda', ...(value.externalCatalog ? { externalCatalog: value.externalCatalog } : {}),
+      ...(value.externalBindings ? { externalBindings: value.externalBindings } : {}),
+      ...(value.sheetId !== undefined ? { sheetId: value.sheetId } : {}), parameters: [...value.parameters], body: value.body, depth: value.depth,
       captures: value.captures.map(entry => ({ name: entry.name, value: encodeCapture(entry.value, values, depth + 1) })) }
   }
   if (value !== null && typeof value === 'object' && value.kind === 'capturedReference') return { kind: 'reference', sheetId: value.sheetId, reference: value.reference,
+    ...(value.externalVersion ? { externalVersion: value.externalVersion } : {}),
     ...(value.additionalAreas ? { additionalAreas: value.additionalAreas } : {}) }
   return pushValue(value, values)
 }
@@ -71,6 +75,7 @@ async function validateAst(root: unknown, check: () => void, yieldWork: FormulaC
   while (stack.length) {
     const { node, depth } = stack.pop()!
     if (!isRecord(node) || depth > 256 || ++work > 100_000) invalid()
+    if (node.externalDeclarationSlot !== undefined && (!count(node.externalDeclarationSlot, WORKBOOK_EXTERNAL_LINK_LIMIT) || !node.externalDeclarationSlot)) invalid()
     const child = (value: unknown) => stack.push({ node: value, depth: depth + 1 })
     switch (node.kind) {
       case 'literal': if (node.value !== null && typeof node.value !== 'string' && typeof node.value !== 'boolean' && !(typeof node.value === 'number' && Number.isFinite(node.value))) invalid(); break
@@ -93,7 +98,7 @@ async function validateAst(root: unknown, check: () => void, yieldWork: FormulaC
         if (!Array.isArray(node.arguments) || node.arguments.length > 255 || node.kind === 'function' && !identifier(node.name)) invalid()
         if (node.kind === 'function' && node.externalCache !== undefined && node.externalCache !== true) invalid()
         if (node.kind === 'function' && node.externalLocals !== undefined && (node.externalCache !== true || node.externalLocals !== true)) invalid()
-        if (node.kind === 'function' && node.externalScope !== undefined && (node.externalCache !== true || !['INDIRECT', 'SHEET', 'SHEETS'].includes(String(node.name))
+        if (node.kind === 'function' && node.externalScope !== undefined && (node.externalCache !== true || !['INDIRECT', 'SHEET', 'SHEETS', 'LAMBDA'].includes(String(node.name))
           || !identifier(node.externalScope) || !/^\[[1-9]\d{0,6}\][^\[\]\u0000-\u001f]*$/u.test(node.externalScope))) invalid()
         if (node.kind === 'function' && node.declarationSheetId !== undefined && !identifier(node.declarationSheetId)) invalid()
         if (node.kind === 'invocation') child(node.callee)
@@ -109,28 +114,50 @@ async function validateAst(root: unknown, check: () => void, yieldWork: FormulaC
   // Every discriminant, payload, child, bound reference and depth was checked.
   return root as FormulaNode
 }
+function catalogVersion(value: unknown): string {
+  if (typeof value !== 'string' || !/^190[04]-[0-9a-f]{16}$/u.test(value)) invalid()
+  return value
+}
+function readArea(area: unknown): FormulaCapturedArea {
+  if (!isRecord(area) || !identifier(area.sheetId)) invalid()
+  return { sheetId: area.sheetId, reference: readRange(area.reference),
+    ...(area.externalVersion === undefined ? {} : { externalVersion: catalogVersion(area.externalVersion) }) }
+}
 async function readCapture(value: unknown, size: number, check: () => void, yieldWork: FormulaCodecYield, depth = 0): Promise<FormulaCustomCapturePacket> {
   if (!isRecord(value) || depth > 64) invalid()
   if (value.kind === 'value') return readSlice(value, size)
   if (value.kind === 'reference') {
-    if (!identifier(value.sheetId)) invalid()
     const extras = value.additionalAreas
     if (extras !== undefined && (!Array.isArray(extras) || extras.length > 254)) invalid()
-    const additionalAreas = Array.isArray(extras) ? Array.from(extras, area => {
-      if (!isRecord(area) || !identifier(area.sheetId)) invalid()
-      return { sheetId: area.sheetId, reference: readRange(area.reference) }
-    }) : undefined
-    return { kind: 'reference', sheetId: value.sheetId, reference: readRange(value.reference), ...(additionalAreas ? { additionalAreas } : {}) }
+    const additionalAreas = Array.isArray(extras) ? Array.from(extras, readArea) : undefined
+    return { kind: 'reference', ...readArea(value), ...(additionalAreas ? { additionalAreas } : {}) }
   }
   if (value.sheetId !== undefined && !identifier(value.sheetId)) invalid()
   if (value.kind !== 'lambda' || !Array.isArray(value.parameters) || value.parameters.length > 253 || !value.parameters.every(identifier)
     || new Set(value.parameters).size !== value.parameters.length || !count(value.depth, 256) || !Array.isArray(value.captures) || value.captures.length > 4096) invalid()
+  let externalCatalog: FormulaCustomLambdaPacket['externalCatalog']
+  if (value.externalCatalog !== undefined) {
+    const source = value.externalCatalog
+    if (!isRecord(source) || !identifier(source.scope) || !/^\[[1-9]\d{0,6}\][^\[\]\u0000-\u001f]{0,255}$/u.test(source.scope)) invalid()
+    externalCatalog = { scope: source.scope, version: catalogVersion(source.version) }
+  }
+  let externalBindings: FormulaCustomLambdaPacket['externalBindings']
+  if (value.externalBindings !== undefined) {
+    const bindings = value.externalBindings, slots = new Set<number>()
+    if (!Array.isArray(bindings) || bindings.length > WORKBOOK_EXTERNAL_LINK_LIMIT) invalid()
+    externalBindings = Array.from(bindings, entry => {
+      if (!isRecord(entry) || !count(entry.slot, WORKBOOK_EXTERNAL_LINK_LIMIT) || !entry.slot || slots.has(entry.slot)) invalid()
+      slots.add(entry.slot)
+      return { slot: entry.slot, version: catalogVersion(entry.version) }
+    })
+  }
   const captures: FormulaCustomLambdaPacket['captures'] = [], names = new Set<string>()
   for (const entry of value.captures) {
     if (!isRecord(entry) || !identifier(entry.name) || names.has(entry.name)) invalid()
     names.add(entry.name); captures.push({ name: entry.name, value: await readCapture(entry.value, size, check, yieldWork, depth + 1) })
   }
-  return { kind: 'lambda', ...(value.sheetId ? { sheetId: value.sheetId } : {}), parameters: value.parameters, depth: value.depth, body: await validateAst(value.body, check, yieldWork), captures }
+  return { kind: 'lambda', ...(externalCatalog ? { externalCatalog } : {}), ...(externalBindings ? { externalBindings } : {}),
+    ...(value.sheetId ? { sheetId: value.sheetId } : {}), parameters: value.parameters, depth: value.depth, body: await validateAst(value.body, check, yieldWork), captures }
 }
 function unpackSlice(slice: FormulaCustomValueSlice, values: FormulaValue[]): FormulaCustomResult {
   return slice.array ? { kind: 'array', rows: slice.rows, columns: slice.columns, values: values.slice(slice.start, slice.start + slice.rows * slice.columns) } : values[slice.start]!
@@ -139,9 +166,12 @@ function unpackCapture(packet: FormulaCustomValueSlice | FormulaCustomLambdaPack
 function unpackCapture(packet: FormulaCustomCapturePacket, values: FormulaValue[]): FormulaCustomCapture
 function unpackCapture(packet: FormulaCustomCapturePacket, values: FormulaValue[]): FormulaCustomCapture {
   if (packet.kind === 'reference') return { kind: 'capturedReference', sheetId: packet.sheetId, reference: packet.reference,
+    ...(packet.externalVersion ? { externalVersion: packet.externalVersion } : {}),
     ...(packet.additionalAreas ? { additionalAreas: packet.additionalAreas } : {}) }
   if (packet.kind === 'value') return unpackSlice(packet, values)
-  return { kind: 'customLambda', ...(packet.sheetId ? { sheetId: packet.sheetId } : {}), parameters: packet.parameters, body: packet.body, depth: packet.depth,
+  return { kind: 'customLambda', ...(packet.externalCatalog ? { externalCatalog: packet.externalCatalog } : {}),
+    ...(packet.externalBindings ? { externalBindings: packet.externalBindings } : {}),
+    ...(packet.sheetId ? { sheetId: packet.sheetId } : {}), parameters: packet.parameters, body: packet.body, depth: packet.depth,
     captures: packet.captures.map(entry => ({ name: entry.name, value: unpackCapture(entry.value, values) })) }
 }
 export async function decodeCustomCall(value: unknown, maxBytes: number, check: () => void, yieldWork: FormulaCodecYield): Promise<FormulaCustomCall> {

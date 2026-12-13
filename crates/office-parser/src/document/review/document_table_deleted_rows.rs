@@ -369,11 +369,9 @@ fn paragraph_source(
         }
     }
     if !markers.is_empty() {
-        // Refuse ambiguous literal U+FFFC and nested inline edits. This also
-        // prevents a hidden revision from shifting an image to another run.
-        if block.content.matches('\u{fffc}').count() != markers.len()
-            || details.get("tableRowTextRevisions").is_some()
-        {
+        // Inline edits may border an image, but cannot own it. After removing
+        // deleted text each retained marker must still have exactly one token.
+        if block.content.matches('\u{fffc}').count() != markers.len() {
             return None;
         }
         details["archivedDrawingTokens"] = json!(markers);
@@ -560,7 +558,7 @@ fn restore_inline_revisions(
             for run in &child.children {
                 append_run_text(run, &mut text);
             }
-            if text.is_empty() {
+            if text.is_empty() || text.contains('\u{fffc}') {
                 return None;
             }
         } else {

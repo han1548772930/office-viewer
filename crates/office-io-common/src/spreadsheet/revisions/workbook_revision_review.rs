@@ -1532,6 +1532,26 @@ mod moved_cell_tests {
     }
 
     #[test]
+    fn let_and_lambda_capture_rebased_operands_without_rebinding_names() {
+        let mut revisions = history(r#"
+            <rcc rId="1" sId="37"><oc r="A1"><f>LET(rate,B1,add,LAMBDA(n,n+rate),add(K1))</f></oc>
+              <nc r="A1"><f>LET(rate,B1,rate+1)</f></nc></rcc>
+            <rm rId="2" sourceSheetId="37" sheetId="42" source="A1:B1" destination="D5:E5"/>"#);
+        assert!(!revisions.entries[0].can_reject);
+        bind_operand_sheets(&mut revisions);
+        let row = &revisions.entries[0];
+        assert!(row.can_reject);
+        assert_eq!(row.before.as_ref().unwrap().formula.as_deref(), Some("=LET(rate,E5,add,LAMBDA(n,n+rate),add(Data!K1))"));
+        assert_eq!(row.after.as_ref().unwrap().formula.as_deref(), Some("=LET(rate,E5,rate+1)"));
+        reject_in_order(&mut revisions, &[2, 1]);
+        revisions.apply_review_decisions(&[37, 42, 50]).unwrap();
+        revisions.populate_review_entries().unwrap();
+        let inverse = revisions.entries.last().unwrap();
+        assert_eq!(inverse.after.as_ref().unwrap().formula.as_deref(), Some("=LET(rate,B1,add,LAMBDA(n,n+rate),add(Data!K1))"));
+        assert_eq!(inverse.before.as_ref().unwrap().formula.as_deref(), Some("=LET(rate,B1,rate+1)"));
+    }
+
+    #[test]
     fn separate_cross_sheet_legs_keep_the_qualification_even_after_reunion() {
         let mut revisions = history(r#"
             <rcc rId="1" sId="37"><oc r="A1"><f>B1+C1</f></oc><nc r="A1"><f>B1+2</f></nc></rcc>
@@ -1647,6 +1667,25 @@ mod moved_cell_tests {
             ("AND(TRUE,NOT(FALSE),ISNUMBER(3))", true),
             ("IFERROR(#REF!B2,0)", false), ("IFERROR(#NAME?B2,0)", false),
             ("IFERROR(#REF!$A$1,0)", false), ("IFERROR(#NAME?,0)+#N/A", true),
+            ("LET(rate,2,total,rate*4,TOTAL+rate)", true),
+            ("LET(rate,2,LET(rate,rate+1,rate)+rate)", true),
+            ("LET(f,LAMBDA(x,x+1),f(2))", true),
+            ("_xlfn.LET(_xlpm.x,2,_xlpm.x*3)", true),
+            ("SUM(MAP({1,2;3,4},LAMBDA(n,n*2)))", true),
+            ("LET(x,1,IFNA(x,#N/A))", true),
+            ("LET(x,1,LET(y,x,LET(x,y,x))+x)", true),
+            ("LET(x,x+1,x)", false),
+            ("LET(x,y,y,2,x)", false),
+            ("LET(x,1,x)+x", false),
+            ("LET(x,1,LET(y,2,y))+y", false),
+            ("LET(x,1,x,2,x)", false),
+            ("LET(x,1)", false),
+            ("LAMBDA(x,x,x)", false),
+            ("LAMBDA(n,n+Rate)(1)", false),
+            ("_xlfn.LET(_xlpm.x,2,x)", false),
+            ("LET(x,2,OFFSET(x,0,0))", false),
+            ("LET(x,2,Unknown(x))", false),
+            ("LET(x,2,ROW())", false),
             ("TRUE_RATE+1", false), ("IFNA(Rate,1)", false), ("ISNUMBER(ROW())", false),
         ] {
             let mut revisions = history(&format!(r#"

@@ -190,10 +190,25 @@ export class WorkbenchMenuRegistry {
     return this.matching(paths).filter(mount => !nested || mount.path.length > 1 || !mount.path[0]?.startsWith('ribbon.'))
       .flatMap(mount => sorted(mount.items.map(item => this.itemOverride(item))).map(item => this.item(item, mount.path, [], depth, unitId)))
   }
-  private overrideItem(item: RibbonItem, path: string[] = [], unitId?: string): RibbonItem {
-    const config = this.overrides.get(item.id)
-    const childPath = [...path, item.id], mounted = path.length ? this.items([childPath], true, 0, unitId) : []
-    const children = item.children?.map(child => this.overrideItem(child, childPath, unitId))
+  // Local aliases and reference keys describe the same control. A cosmetic
+  // override must not undo a restriction supplied through the other key.
+  private aliasConfig(...keys: Array<string | undefined>): WorkbenchMenuOverride | undefined {
+    let result: WorkbenchMenuOverride | undefined
+    for (const key of keys) {
+      const value = key && this.overrides.get(key)
+      if (!value) continue
+      const restricted = result?.disabled || value.disabled, hidden = result?.hidden || value.hidden
+      result = { ...result, ...value }
+      if (restricted) result.disabled = true
+      if (hidden) result.hidden = true
+    }
+    return result
+  }
+  private overrideItem(item: RibbonItem, path: string[] = [], unitId?: string, publicPath = path): RibbonItem {
+    const config = this.aliasConfig(item.id, item.menuId)
+    const childPath = [...path, item.id], publicChild = [...publicPath, item.menuId ?? item.id]
+    const mounted = path.length ? this.items([childPath, publicChild], true, 0, unitId) : []
+    const children = item.children?.map(child => this.overrideItem(child, childPath, unitId, publicChild))
     const reasons = [...item.disabledReasons ?? []]
     if (item.disabled) reasons.push({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
     if (config?.disabled) reasons.push({ id: 'menu-configuration', message: config.description ?? '菜单配置已禁用此操作' })
@@ -206,21 +221,25 @@ export class WorkbenchMenuRegistry {
     void this.version.value
     const result = tabs.map(tab => {
       const canonicalTab = `ribbon.${tabAliases[tab.id] ?? tab.id}`
-      const tabConfig = this.overrides.get(canonicalTab) ?? this.overrides.get(tab.id)
+      const publicTab = tab.menuId ?? canonicalTab
+      const tabConfig = tab.menuId ? this.aliasConfig(tab.id, canonicalTab, publicTab) : this.overrides.get(canonicalTab) ?? this.overrides.get(tab.id)
       const injectedGroups = new Set<string>()
       const groups: RibbonGroup[] = tab.groups.map(group => {
         const canonical = `${canonicalTab}.${groupAliases[group.id] ?? group.id}`
-        const groupConfig = this.overrides.get(canonical) ?? this.overrides.get(group.id)
-        const extensions = injectedGroups.has(canonical) ? [] : this.items([[canonicalTab, canonical], ['ribbon', canonicalTab, canonical]], false, 0, unitId)
+        const publicGroup = group.menuId ?? canonical
+        const groupConfig = group.menuId ? this.aliasConfig(group.id, canonical, publicGroup) : this.overrides.get(canonical) ?? this.overrides.get(group.id)
+        const path = ['ribbon', canonicalTab, canonical], publicPath = ['ribbon', publicTab, publicGroup]
+        const extensions = injectedGroups.has(canonical) ? [] : this.items([path, publicPath], false, 0, unitId)
         injectedGroups.add(canonical)
+        injectedGroups.add(publicGroup)
         return { ...group, ...(groupConfig ? { hidden: groupConfig.hidden ?? group.hidden, order: groupConfig.order ?? group.order, title: groupConfig.title ?? group.title } : {}),
-          items: [...group.items.map(item => this.overrideItem(item, ['ribbon', canonicalTab, canonical], unitId)), ...extensions] }
+          items: [...group.items.map(item => this.overrideItem(item, path, unitId, publicPath)), ...extensions] }
       })
       // Public groups may be added before an editor has an item in that group.
       for (const mount of this.mounts) {
         const end = mount.path.at(-1)!
         if (!/^ribbon\.[^.]+\.[^.]+$/.test(end)) continue
-        if (!end.startsWith(`${canonicalTab}.`) || groups.some(group => group.id === end || `${canonicalTab}.${groupAliases[group.id] ?? group.id}` === end)) continue
+        if (!end.startsWith(`${canonicalTab}.`) || injectedGroups.has(end) || groups.some(group => group.id === end || `${canonicalTab}.${groupAliases[group.id] ?? group.id}` === end)) continue
         const config = this.overrides.get(end)
         groups.push({ id: end, title: config?.title ?? '扩展', hidden: config?.hidden, order: config?.order ?? 100,
           items: this.items([[canonicalTab, end], ['ribbon', canonicalTab, end]], false, 0, unitId) })
@@ -238,15 +257,22 @@ export class WorkbenchMenuRegistry {
     }
     return result
   }
-  contextGroups(position: string, unitId?: string): RibbonGroup[] {
+  contextGroups(position: string, unitId?: string, aliases: readonly string[] = []): RibbonGroup[] {
     void this.version.value
     const positionsOnly = new Set(['contextMenu.mainArea', 'contextMenu.colHeader', 'contextMenu.rowHeader', 'contextMenu.footerTabs', 'contextMenu.footerMenu', 'contextMenu.paragraph', 'contextMenu.drawing'])
-    const mounts = this.matching(this.mounts.filter(mount => mount.path.at(-1)?.startsWith('contextMenu.')
-      && (!positionsOnly.has(mount.path.at(-1)!) || mount.path.at(-1) === position))
-      .map(mount => ['contextMenu', position, mount.path.at(-1)!]))
-    const positions = [...new Set(mounts.map(mount => mount.path.at(-1)!))]
-    return positions.map(id => ({ id, title: this.overrides.get(id)?.title, hidden: this.overrides.get(id)?.hidden,
-      order: this.overrides.get(id)?.order, items: this.items([[position, id], ['contextMenu', position, id]], false, 0, unitId) }))
+    const roots = [position, ...aliases]
+    const candidates = this.mounts.map(mount => mount.path.at(-1)!).filter(id => id.startsWith('contextMenu.')
+      && (!positionsOnly.has(id) || roots.includes(id)))
+    const groups: RibbonGroup[] = []
+    for (const id of new Set(candidates)) {
+      const paths = roots.map(root => ['contextMenu', root, id])
+      const items = this.items(paths, false, 0, unitId)
+      if (!items.length) continue
+      const config = this.overrides.get(id)
+      groups.push({ id, title: config?.title, hidden: config?.hidden, order: config?.order,
+        items: config?.disabled ? items.map(item => ({ ...item, disabled: true })) : items })
+    }
+    return sorted(groups)
   }
   execute(params: unknown, unitId?: string): Promise<unknown> {
     this.alive()

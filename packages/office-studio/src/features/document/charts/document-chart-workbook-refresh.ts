@@ -5,7 +5,7 @@ import { assertChartPreparationCurrent, assertChartPreparationMemory, consumeCha
 import { chartColumnName } from '../../charts/chart-settings-draft'
 import { createFormulaExpressionSession } from '../../formula/formula-engine'
 import { FormulaIterationPending } from '../../formula/formula-iteration'
-import { formatFormulaSheetQualifier, mapFormulaSheetQualifiers, readFormulaSheetQualifier } from '../../formula/formula-reference-areas'
+import { formatFormulaSheetQualifier, mapFormulaSheetQualifiers, readFormulaSheetQualifier, scanFormulaReferenceAreas } from '../../formula/formula-reference-areas'
 import type { FormulaResolvedReference } from '../../formula/formula-types'
 import { formatSheetValue } from '../../sheet-workbench/sheet-number-format'
 import { DOCUMENT_CHART_MAX_CELLS, DOCUMENT_CHART_MAX_ROWS, normalizeDocumentChartData } from './document-chart-model'
@@ -28,7 +28,7 @@ function chartReferences(chart: DocumentDrawingChartDTO): ChartReference[] {
   const identities = new Set<string>()
   for (const input of references) {
     const entry = record(input)
-    if (!entry || typeof entry.formula !== 'string' || !entry.formula.trim() || entry.formula.length > 32_768
+    if (!entry || typeof entry.formula !== 'string' || !entry.formula.trim() || entry.formula.length > 32_768 || /[\0\u0001]/u.test(entry.formula)
       || !field(entry.seriesField) || !Array.isArray(entry.fields) || !entry.fields.length || !entry.fields.every(field)
       || entry.kind !== 'header' && entry.kind !== 'points' && entry.kind !== 'levels'
       || entry.kind !== 'levels' && entry.fields.length !== 1) return []
@@ -359,24 +359,75 @@ export function documentChartSheetNames(model: WorkbookModel): SheetNames {
   return names
 }
 
+/** Replay captions over the exact native text, including its original quoting.
+ * A second edit may undo a rename while another operand is still renamed. */
+function replayChartCaptions(owner: string, expression: string, fileName: string): string {
+  const invalid = () => new RangeError('图表公式包含无法独立重定位的工作表引用。')
+  if (owner.length > 32_768 || expression.length > 32_768 || /[\0\u0001]/u.test(owner + expression)) throw invalid()
+  const book = workbookName(fileName)
+  const unpack = (caption: string) => {
+    const external = /^\[([^\]]+)\](.+)$/u.exec(caption)
+    const name = external?.[2] ?? caption
+    if (external && external[1]!.toLowerCase() !== book || !name || name.length > 31
+      || /[\[\]:\\/?*\p{Cc}]|^'|'$/u.test(name)) throw invalid()
+    return { prefix: caption.slice(0, caption.length - name.length), name }
+  }
+  const collect = (formula: string, names: string[]) => {
+    const external: string[] = []
+    const normalized = mapFormulaSheetQualifiers(formula, qualifier => {
+      if (qualifier.threeDimensional) throw invalid()
+      if (qualifier.external) external.push(qualifier.sheetName)
+      names.push(qualifier.sheetName)
+      return '\0'
+    })
+    // The native writer has A1 spans for external operands, not external
+    // defined names. Keep the existing single direct-name path separate.
+    if (external.length && !(names.length === 1 && readFormulaSheetQualifier(formula, 0)?.external)) {
+      const spans = scanFormulaReferenceAreas(formula).flatMap(({ area }) => [area.sheetName, area.endSheetName])
+        .filter(name => name?.startsWith('['))
+      if (spans.length !== external.length || external.some((value, index) => value !== spans[index])) throw invalid()
+    }
+    return normalized
+  }
+  const captions: string[] = [], targets: string[] = []
+  if (collect(owner, captions) !== collect(expression, targets) || !captions.length || captions.length !== targets.length) throw invalid()
+  const bindings = new Map<string, string>(), owners = new Map<string, string>()
+  let index = 0
+  return mapFormulaSheetQualifiers(owner, ({ sheetName }) => {
+    const target = targets[index++]!, from = unpack(sheetName), to = unpack(target)
+    const key = from.name.toLowerCase(), next = to.name.toLowerCase()
+    if (from.prefix !== to.prefix || bindings.has(key) && bindings.get(key) !== next || owners.has(next) && owners.get(next) !== key
+      || !from.prefix && sheetName !== target && (key === book || next === book)) throw invalid()
+    bindings.set(key, next)
+    owners.set(next, key)
+    return target
+  })
+}
+
 function rebindSheetNames(chart: DocumentDrawingChartDTO, original: SheetNames | undefined,
   workbook: WorkbookModel, source: Record<string, unknown>, fileName: string) {
   const current = documentChartSheetNames(workbook)
   const ids = new Map(Array.from(original ?? current, ([id, name]) => [name.toLowerCase(), id] as const))
   const previous = record(source.embeddedWorkbookEdit)?.formulaRenames
+  const inputs = chartReferences(chart)
+  const live = new Set(inputs.map(reference => reference.formula))
   const native = new Map<string, string>()
   if (previous !== undefined) {
-    if (!Array.isArray(previous)) throw new RangeError('嵌入图表缺少原始公式。')
+    if (!Array.isArray(previous) || !previous.length || previous.length > live.size) throw new RangeError('嵌入图表缺少原始公式。')
+    const originals = new Set<string>()
     for (const input of previous) {
       const entry = record(input)
       if (typeof entry?.original !== 'string' || typeof entry.formula !== 'string') throw new RangeError('嵌入图表原始公式无效。')
+      if (!live.has(entry.formula) || native.has(entry.formula) || originals.has(entry.original) || entry.original === entry.formula
+        || replayChartCaptions(entry.original, entry.formula, fileName) !== entry.formula) throw new RangeError('嵌入图表原始公式冲突。')
+      originals.add(entry.original)
       native.set(entry.formula, entry.original)
     }
   }
   const renamed = new Map<string, string>()
-  const references = chartReferences(chart).map(reference => {
+  const references = inputs.map(reference => {
     const before = reference.formula
-    const formula = mapFormulaSheetQualifiers(before, qualifier => {
+    const candidate = mapFormulaSheetQualifiers(before, qualifier => {
       const raw = qualifier.sheetName
       if (qualifier.threeDimensional) throw new RangeError('图表三维引用需要独立的工作表映射。')
       if (workbookName(raw) === workbookName(fileName)) return raw
@@ -390,16 +441,8 @@ function rebindSheetNames(chart: DocumentDrawingChartDTO, original: SheetNames |
       return raw.slice(0, raw.length - sheet.length) + next
     })
     const owner = native.get(before) ?? before
-    if (owner !== formula) {
-      // Only standalone sheet-qualified references have an unambiguous native
-      // owner. Complex expressions remain protected until all operands map.
-      const from = readFormulaSheetQualifier(owner, 0), to = readFormulaSheetQualifier(formula, 0)
-      if (!from || !to || owner.slice(from.end) !== formula.slice(to.end) || formula.length > 32_768) {
-        throw new RangeError('图表公式包含无法独立重定位的工作表引用。')
-      }
-      if (from.sheetName === to.sheetName) return { ...reference, formula: owner }
-      renamed.set(owner, formula)
-    }
+    const formula = owner === candidate ? owner : replayChartCaptions(owner, candidate, fileName)
+    if (formula !== owner) renamed.set(owner, formula)
     return { ...reference, formula }
   })
   const formulaRenames = Array.from(renamed, ([original, formula]) => ({ original, formula }))

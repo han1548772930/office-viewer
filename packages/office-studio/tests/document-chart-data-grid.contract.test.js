@@ -455,8 +455,9 @@ test('workbook editing rejects shared bindings, abort, warnings and loss of edit
   assert.equal(book.dataBase64, 'AQIDBA==')
 })
 
-function embeddedEditSession({ shared = false, beforeExport } = {}) {
+function embeddedEditSession({ shared = false, beforeExport, pointsFormula } = {}) {
   const { model, chart, workbook, root } = editableEmbeddedBook()
+  if (pointsFormula) chart.metadata.officeDocumentChartSource.dataReferences[1].formula = pointsFormula
   if (shared) root.relationships.push({ ...root.relationships[0], id: 'other' })
   const calls = { reads: [], writes: [], disposed: [] }
   let exported
@@ -657,4 +658,85 @@ test('an identically named replacement cannot take ownership of native chart ref
     assert.equal(session.history(), 0)
     assert.equal(session.bytes(), 'AQIDBA==')
   } finally { session.dispose() }
+})
+
+
+test('embedded chart replays every OFFSET operand and recovers native spelling on a second rename', async () => {
+  const pointsFormula = 'OFFSET(Data!$B$2,0,0,COUNTA(Data!$A$2:$A$4),1)'
+  const renamed = "OFFSET('Q1 O''Brien'!$B$2,0,0,COUNTA('Q1 O''Brien'!$A$2:$A$4),1)"
+  const session = embeddedEditSession({ pointsFormula })
+  const { native, current, document, history } = session
+  const source = () => current().metadata.officeDocumentChartSource
+  const edit = (name, formula) => native.editEmbeddedWorkbook(workbook => {
+    workbook.sheets[0].name = name
+    workbook.metadata.definedNames[0].refersTo = '=' + formula
+  })
+  try {
+    assert.equal(await edit("Q1 O'Brien", renamed), true)
+    assert.equal(history(), 1)
+    assert.equal(source().dataReferences[1].formula, renamed)
+    assert.deepEqual(source().embeddedWorkbookEdit.formulaRenames[1], { original: pointsFormula, formula: renamed })
+    assert.equal(current().data.records[0][1], 0.75)
+    assert.equal(await edit('Data', pointsFormula), true)
+    assert.equal(history(), 2)
+    assert.equal(source().dataReferences[1].formula, pointsFormula)
+    assert.equal(source().embeddedWorkbookEdit.formulaRenames, undefined)
+    document.undo()
+    assert.equal(source().dataReferences[1].formula, renamed)
+    document.redo()
+    assert.equal(source().dataReferences[1].formula, pointsFormula)
+  } finally { session.dispose() }
+})
+
+test('a forged compound rename cannot redirect an operand before XLSX export', async () => {
+  const { chart, source, workbook } = editableEmbeddedBook()
+  const formula = 'OFFSET(Data!$B$2,0,0,COUNTA(Data!$A$2:$A$4),1)'
+  source.dataReferences[1].formula = formula
+  source.embeddedWorkbookEdit = { version: 1, partName: source.embeddedWorkbookPartName,
+    formulaRenames: [{ original: formula.replace('$B$2', '$B$9'), formula }] }
+  const unexpected = () => assert.fail('no worker for an invalid binding')
+  await assert.rejects(applyDocumentChartEmbeddedWorkbook(chart, workbook, unexpected, unexpected, 'en-US'), /图表公式/)
+})
+
+
+for (const head of ['[Metrics.xlsx]Data', 'Data']) test(`compound embedded references retain their exact file qualifiers: ${head}`, async () => {
+  const pointsFormula = `OFFSET(${head}!$B$2,0,0,COUNTA('[Metrics.xlsx]Data'!$A$2:$A$4),1)`
+  const session = embeddedEditSession({ pointsFormula })
+  const source = () => session.current().metadata.officeDocumentChartSource
+  const rename = name => session.native.editEmbeddedWorkbook(workbook => {
+    workbook.sheets[0].name = name
+    workbook.metadata.definedNames[0].refersTo = `='${name.replaceAll("'", "''")}'!$B$2:$B$3`
+  })
+  try {
+    assert.equal(await rename("Q1 O'Brien"), true)
+    const target = "'[Metrics.xlsx]Q1 O''Brien'"
+    const first = head === 'Data' ? "'Q1 O''Brien'" : target
+    const formula = `OFFSET(${first}!$B$2,0,0,COUNTA(${target}!$A$2:$A$4),1)`
+    assert.equal(source().dataReferences[1].formula, formula)
+    assert.deepEqual(source().embeddedWorkbookEdit.formulaRenames[1], { original: pointsFormula, formula })
+    assert.equal(session.current().data.records[0][1], 0.75)
+    assert.equal(await rename('Data'), true)
+    assert.equal(source().dataReferences[1].formula, pointsFormula)
+    assert.equal(source().embeddedWorkbookEdit.formulaRenames, undefined)
+    assert.equal(session.history(), 2)
+    session.document.undo()
+    assert.equal(source().dataReferences[1].formula, formula)
+  } finally { session.dispose() }
+})
+
+test('stale, redirected, conflicting or oversized caption evidence is rejected before creating a worker', async () => {
+  const { chart, source, workbook } = editableEmbeddedBook()
+  const formula = "OFFSET(Data!$B$2,0,0,COUNTA('[Metrics.xlsx]Data'!$A$2:$A$4),1)"
+  source.dataReferences[1].formula = formula
+  const unexpected = () => assert.fail('invalid evidence cannot create a worker')
+  for (const formulaRenames of [
+    [{ original: 'Old!A1', formula: "'West'!A1" }],
+    [{ original: formula.replace('Metrics', 'Foreign'), formula }],
+    [{ original: formula.replace('[Metrics.xlsx]Data', '[Metrics.xlsx]Other'), formula }],
+    [{ original: formula + '\0', formula }],
+    Array.from({ length: source.dataReferences.length + 1 }, () => ({ original: 'Old!A1', formula })),
+  ]) {
+    source.embeddedWorkbookEdit = { version: 1, partName: source.embeddedWorkbookPartName, formulaRenames }
+    await assert.rejects(applyDocumentChartEmbeddedWorkbook(chart, workbook, unexpected, unexpected, 'en-US'), /公式/)
+  }
 })

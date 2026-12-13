@@ -58,6 +58,7 @@ import PdfImageDialog from './PdfImageDialog.vue'
 import PdfAnnotationDialog from './PdfAnnotationDialog.vue'
 import PdfAnnotationPanel from './PdfAnnotationPanel.vue'
 import type { PdfPanelAnnotation } from '../../features/pdf/pdf-comment-threads.ts'
+import { PDF_MENU_KEYS, PDF_CANVAS_CONTEXT, PDF_THUMBNAIL_CONTEXT } from '../../features/pdf/pdf-menu-keys.ts'
 import { pdfObjectMenuItems } from './pdf-object-menu.ts'
 import PdfImageCropper from './PdfImageCropper.vue'
 import { pdfImageFrameAspect } from '../../features/pdf/pdf-image-crop.ts'
@@ -106,6 +107,7 @@ import { usePdfFormFill } from './use-pdf-form-fill.ts'
 import { usePdfFormDesign } from './use-pdf-form-design.ts'
 import { usePdfAnnotations } from './use-pdf-annotations.ts'
 import { usePdfContentObjects } from './use-pdf-content-objects.ts'
+import { pdfRibbonMenuKeys } from './pdf-ribbon-menu-keys.ts'
 import { usePdfClipboard } from './use-pdf-clipboard.ts'
 import { usePdfInlineText } from './use-pdf-inline-text.ts'
 import { pdfClipboardEventContent, type PdfBrowserClipboardContent } from './pdf-browser-clipboard.ts'
@@ -315,6 +317,11 @@ const zoom = ref<PdfZoom>(props.studio.pdfEditorEnabled ? 'fit-page' : 'fit-widt
 const layout = ref<PdfPageLayout>('continuous')
 const editingMode = ref(props.studio.pdfEditorEnabled)
 const readingTool = ref<'select' | 'hand'>('select')
+// The PDF insertion service rejects VIEW (hand mode), including insertion
+// from the organizer. Keep the same predicate for the menu, drag and command.
+const viewBlockedInserts = new Set<string>([actions.insertBefore, actions.insertAfter, actions.insertTextBox,
+  actions.insertImage, actions.insertParagraph, actions.insertDivider, actions.insertTable, actions.insertContentList])
+
 const annotationMode = ref<PdfAnnotationKind | null>(null)
 const textWritingMode = ref<'vertical-rl' | 'horizontal-tb'>('horizontal-tb')
 const objectMode = ref<PdfObjectTool | null>(null)
@@ -396,7 +403,7 @@ const content = usePdfContentObjects({
   pdf: () => props.pdf, studio: () => props.studio, revision, page: () => selected.value, editable: canEditContent, mode: objectMode,
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
   focus, report, queue,
-  stopOtherTools: () => { redactions.stopDrawing(); formDesign.stop(); cancelLink(false); annotation.stop(); annotationPanelOpen.value = false; findOpen.value = false; text.clear() },
+  stopOtherTools: () => { readingTool.value = 'select'; redactions.stopDrawing(); formDesign.stop(); cancelLink(false); annotation.stop(); annotationPanelOpen.value = false; findOpen.value = false; text.clear() },
 })
 const { objects: contentObjects, selected: selectedObject, panelOpen: contentPanelOpen, focusText: contentFocusText,
   imageRequest, imageBusy, imageError } = content
@@ -573,22 +580,25 @@ const stampMovable = computed(() => canEditAnnotations.value && showAnnotations.
 const annotationTool = computed(() => annotationMode.value === 'ink' || annotationMode.value === 'text' ? annotationMode.value : undefined)
 const clipboardVisible = () => !!viewport.value?.isConnected && canView.value && !modalOpen.value
   && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false)
-const canCopyObject = () => canCopy.value && !actionLocked(actions.copy) && !actionLocked(PDF_COMMANDS.copyContentObject)
+const objectClipboardReady = () => !inlineDraft.value && !inlineText.busy.value
+const canCopyObject = () => objectClipboardReady() && canCopy.value && !actionLocked(actions.copy) && !actionLocked(PDF_COMMANDS.copyContentObject)
 const canCopySelection = () => selectedObject.value ? canCopyObject()
   : canCopy.value && !actionLocked(actions.copy) && !actionLocked(actions.copyText) && !!textRectangles.value.length
-const canCutObject = () => !!selectedObject.value && canEditContent.value && canCopyObject() && !actionLocked(actions.cut)
+const canCutObject = () => readingTool.value !== 'hand' && !!selectedObject.value && !selectedObject.value.locked && canEditContent.value && canCopyObject() && !actionLocked(actions.cut)
 const selectionMode = computed(() => objectMode.value === 'select-object' ? 'object' : readingTool.value)
 function selectionModeAvailable(command: PdfWorkbenchAction): boolean {
   return !!selected.value && canView.value && !modalOpen.value && extensions.value?.isUIVisible('content') !== false
     && (command !== actions.selectObject || canEditContent.value) && !actionLocked(command)
 }
-const canPasteIntoPage = () => !!selected.value && canEditContent.value && !actionLocked(actions.paste) && !formatPainter.value
+const canPasteIntoPage = () => objectClipboardReady() && !!selected.value && canEditContent.value && !actionLocked(actions.paste) && !formatPainter.value
   && (objectMode.value === null || objectMode.value === 'select-object')
   && selectionMode.value !== 'hand' && !annotationMode.value && !drawingLink.value && !redactionDrawing.value && !formDesignActive.value
 const clipboard = usePdfClipboard({
   pdf: () => props.pdf, studio: () => props.studio, page: () => selected.value, selection: () => selectedObject.value,
   editable: () => canEditContent.value, visible: clipboardVisible, browser: () => root.value?.ownerDocument.defaultView,
   canCopy: () => clipboardVisible() && canCopySelection(),
+  sourceAllowed: (pdf, studio) => pdf.can('copy') && !studio.getCommandDisabledReasons(actions.copy, pdf.getId()).length
+    && !studio.getCommandDisabledReasons(PDF_COMMANDS.copyContentObject, pdf.getId()).length,
   canCut: () => clipboardVisible() && canCutObject(), canPaste: () => clipboardVisible() && canPasteIntoPage(),
   removed: () => { content.select('', false) }, select: id => { text.clear(); content.select(id, false) }, report,
 })
@@ -798,7 +808,15 @@ watch(() => mountedPages.value.filter(pageVisible).flatMap(frame => pages.value[
   if (visible.length !== previous.length || visible.some((page, index) => page !== previous[index])) visibleTextPages.value = visible
 }, { immediate: true })
 const canvasContextPosition = computed(() => objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea')
-const canvasContextItems = computed(() => extensions.value?.contextGroups(canvasContextPosition.value, unitId.value)
+const canvasContextAliases = [PDF_CANVAS_CONTEXT]
+const pasteMenu = computed(() => extensions.value?.decorateItems([{ id: 'paste-object', menuId: PDF_MENU_KEYS.canvas[actions.paste],
+  title: '粘贴', type: 'button', commandId: actions.paste }], unitId.value)[0])
+const thumbnailContextItems = computed(() => extensions.value?.contextGroups(PDF_THUMBNAIL_CONTEXT, unitId.value)
+  .flatMap(group => group.hidden ? [] : group.items) ?? [])
+function decorateThumbnailItems(items: RibbonItem[]): RibbonItem[] {
+  return extensions.value?.decorateItems(items, unitId.value) ?? items
+}
+const canvasContextItems = computed(() => extensions.value?.contextGroups(canvasContextPosition.value, unitId.value, canvasContextAliases)
   .flatMap(group => group.hidden ? [] : group.items) ?? [])
 function objectContextItems(hit: PdfContentObject): RibbonItem[] {
   if (objectMode.value !== 'select-object' || !clipboardVisible()) return []
@@ -892,7 +910,7 @@ const activeCanvasTools = computed(() => ({
     ? { ...inlineDraft.value!.object, body: inlineDraft.value!.body } : object) : contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
   selectedCell: inlineTableCell.value ?? content.selectedCell.value,
-  objectContextItems: visibleObjectMenu, pasteObject: canPasteIntoPage(),
+  objectContextItems: visibleObjectMenu, pasteObject: canPasteIntoPage() && !pasteMenu.value?.hidden, pasteMenu: pasteMenu.value,
   contextItems: modalOpen.value ? undefined : canvasContextItems.value,
 }))
 function canvasTools(pageId: string) {
@@ -2235,7 +2253,9 @@ function objectMenu(id: string, action: string): void {
 
 function copyText(event?: ClipboardEvent): boolean {
   if ((event && !event.isTrusted) || actionLocked(actions.copyText)) return false
-  return text.copy(root.value?.ownerDocument.defaultView, event)
+  const copied = text.copy(root.value?.ownerDocument.defaultView, event)
+  if (copied) clipboard.clear()
+  return copied
 }
 
 function onNativeCopy(event: ClipboardEvent): void {
@@ -2316,7 +2336,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     const gesture = hostInputs.get(params)
     if (command === actions.copyText || command === actions.copy && !objectId) return copyText(command === actions.copy && gesture?.kind === 'copy' ? gesture.event : undefined)
     if (command !== actions.copy && (!prepareCurrentInput() || !available())) return false
-    if (command === actions.paste) void clipboard.paste(params.at ?? visiblePageCenter() ?? [.5, .5], gesture?.kind === 'paste' ? gesture.content : undefined)
+    if (command === actions.paste) void clipboard.paste(params.at ?? visiblePageCenter() ?? [.5, .5], gesture?.kind === 'paste' ? gesture.content : undefined, params.at !== undefined)
     else void clipboard.copy(command === actions.cut)
     return true // Admitted; browser clipboard I/O is asynchronous.
   }
@@ -3065,6 +3085,7 @@ const nativeCopyEnabled = computed(() => canOrganizePages.value && canCopy.value
   && !actionLocked(actions.copyPage))
 
 function actionLocked(id: string): boolean {
+  if (readingTool.value === 'hand' && viewBlockedInserts.has(id)) return true
   const dependency = id === actions.save && remotePdf.value?.session ? undefined : isPdfWorkbenchAction(id) ? actionDependencies[id] : undefined
   return props.studio.getCommandDisabledReasons(id, unitId.value).length > 0
     || !!dependency && props.studio.getCommandDisabledReasons(dependency, unitId.value).length > 0
@@ -3222,17 +3243,17 @@ const tabs = computed<RibbonTab[]>(() => {
     ] },
     { id: 'home', title: '开始', order: 1, groups: [
       { id: 'pdf-history', title: '历史', items: [
-        placed(item(PDF_COMMANDS.undo, '撤销', direction.value === 'rtl' ? Redo2 : Undo2, !canUndo.value), 1, 1),
-        placed(item(PDF_COMMANDS.redo, '重做', direction.value === 'rtl' ? Undo2 : Redo2, !canRedo.value), 2, 1),
+        placed(item(PDF_COMMANDS.undo, '撤销', direction.value === 'rtl' ? Redo2 : Undo2, !canUndo.value || selectionMode.value === 'hand' || inlineText.busy.value), 1, 1),
+        placed(item(PDF_COMMANDS.redo, '重做', direction.value === 'rtl' ? Undo2 : Redo2, !canRedo.value || selectionMode.value === 'hand' || inlineText.busy.value || inlineText.dirty.value), 2, 1),
         placed({ ...item(actions.formatPainter, '格式刷', Brush, !canFormatSelection.value && !formatPainter.value),
           subId: actions.formatPainterContinuous, tooltip: formatPainter.value?.task ? '正在读取表格格式…' : '格式刷（双击连续使用，Esc 退出）', activated: !!formatPainter.value }, 1, 2),
         placed(item(actions.clearFormatting, '清除格式', RemoveFormatting, !canFormatSelection.value), 2, 2),
         placed(item(actions.paste, '粘贴', ClipboardPaste, !canPasteIntoPage(), true), 1, 3, 2),
-        placed(item(actions.copy, '复制', Copy, !canCopySelection()), 1, 4),
-        placed(item(actions.cut, '剪切', Scissors, !canCutObject()), 2, 4),
+        placed(item(actions.copy, '复制', Copy, !canCopySelection(), true), 1, 4),
+        placed(item(actions.cut, '剪切', Scissors, !canCutObject(), true), 2, 4),
       ] },
       { id: 'pdf-reading', title: '选择模式', items: [
-        placed({ id: 'pdf-selection-mode', title: '选择模式', type: 'select', width: 112,
+        placed({ id: 'pdf-selection-mode', title: '选择模式', type: 'select', width: 112, disabled: !canView.value || organizerOpen.value,
           value: selectionMode.value,
           options: [
             { value: 'object', label: '选择对象', commandId: actions.selectObject, params: { unitId: unitId.value }, disabled: !selectionModeAvailable(actions.selectObject) },
@@ -3241,7 +3262,7 @@ const tabs = computed<RibbonTab[]>(() => {
           ] }, 1, 1, 2),
       ] },
       { id: 'pdf-page-organization', title: '页面', items: [
-        placed(item(actions.organizePages, '组织页面', Files, !canView.value, true), 1, 1, 2),
+        placed({ ...item(actions.organizePages, '组织页面', Files, !canView.value, true), activated: organizerOpen.value }, 1, 1, 2),
         placed({ ...afterPage, id: 'pdf-insert-blank-page', title: '插入空白页' }, 1, 2, 2),
       ] },
       { id: 'pdf-print-tools', items: [
@@ -3268,11 +3289,11 @@ const tabs = computed<RibbonTab[]>(() => {
     { id: 'insert', title: '插入', order: 2, hidden: !props.studio.pdfEditorEnabled, groups: [
       { id: 'pdf-insert-objects', items: [
         placed(textBox, 1, 1, 2), placed(image, 1, 2, 2),
-        placed({ ...item(actions.insertParagraph, '段落', AlignCenter, !editing, true), activated: objectMode.value === 'paragraph' }, 1, 3),
-        placed({ ...item(actions.insertTable, '表格', Table2, !editing, true), type: 'menu',
-          popupComponent: PdfTablePicker, activated: objectMode.value === 'table' }, 1, 4),
+        placed({ ...item(actions.insertParagraph, '段落', AlignCenter, !editing), activated: objectMode.value === 'paragraph' }, 1, 3),
         placed(item(actions.insertDivider, '分割线', Minus, !editing), 2, 3),
-        placed({ ...item(actions.insertContentList, '列表', List, !editing, true), type: 'menu', activated: objectMode.value === 'list',
+        placed({ ...item(actions.insertTable, '表格', Table2, !editing), type: 'menu',
+          popupComponent: PdfTablePicker, activated: objectMode.value === 'table' }, 1, 4),
+        placed({ ...item(actions.insertContentList, '列表', List, !editing), type: 'menu', activated: objectMode.value === 'list',
           children: PDF_LIST_PRESETS.map((value, index) => ({
             ...item(actions.insertContentList, ['项目符号', '空心圆点', '方块', '菱形', '对勾', '箭头',
               '1. 2. 3.', '1) 2) 3)', '1.1. 1.2.', 'A. B. C.', '1. a. 2. b.', '01. 02. 03.'][index]!, List),
@@ -3417,6 +3438,8 @@ const tabs = computed<RibbonTab[]>(() => {
   ]
 })
 
+const ribbonTabs = computed(() => pdfRibbonMenuKeys(tabs.value))
+
 const shortcuts = [
   { title: '保存 PDF', shortcut: 'Ctrl+S' }, { title: '打印 PDF', shortcut: 'Ctrl+P' },
   { title: '撤销', shortcut: 'Ctrl+Z' }, { title: '重做', shortcut: 'Ctrl+Y' },
@@ -3530,6 +3553,7 @@ function onKeydown(event: KeyboardEvent): void {
     if (target === viewport.value && !event.shiftKey && key === 'a' && textReady.value) command = actions.selectAllText
     if (target === viewport.value && !event.shiftKey && key === 'c' && (selectedObject.value || textRectangles.value.length)) command = actions.copy
     if (target === viewport.value && !event.shiftKey && key === 'x' && selectedObject.value) command = actions.cut
+    if (target === viewport.value && !event.shiftKey && key === 'v' && canPasteIntoPage() && clipboard.hasLocalOnly()) command = actions.paste
   } else if (target === viewport.value && !event.altKey && !event.shiftKey) {
     if (key === 'pageup') command = pageKey(-1)
     if (key === 'pagedown') command = pageKey(1)
@@ -3602,8 +3626,8 @@ defineExpose({ save, saveCopy, focus })
       </header>
       <WorkbenchUIPart part="header-menu" :unit-id="unitId" />
       <WorkbenchUIPart part="toolbar" :unit-id="unitId" />
-      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :variant="ribbonVariant" :direction="direction" :data-ribbon-editor-owner="ribbonEditorOwner"
-        :feature-search-scope="root" :feature-search-context="pdfSearchContext" :context-position="canvasContextPosition" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
+      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="ribbonTabs" :variant="ribbonVariant" :direction="direction" :data-ribbon-editor-owner="ribbonEditorOwner"
+        :feature-search-scope="root" :feature-search-context="pdfSearchContext" :context-position="canvasContextPosition" :context-aliases="canvasContextAliases" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
         :index="findIndex" :count="findOutcome?.matches.length ?? 0" :truncated="findOutcome?.truncated" :searched="!!findOutcome"
@@ -3630,7 +3654,7 @@ defineExpose({ save, saveCopy, focus })
           <PdfThumbnailHost v-if="sidebar === 'thumbnails' && !organizerOpen" :mobile="studio.pdfMobilePagePanel"
             :locked="actionLocked(actions.thumbnails)" @close="execute(actions.thumbnails)">
             <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" :mobile="studio.pdfMobilePagePanel" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
-              :viewport-regions="visiblePageRegions"
+              :viewport-regions="visiblePageRegions" :context-items="thumbnailContextItems" :decorate-items="decorateThumbnailItems" @context-command="execute"
               :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :downloadable="nativeDownloadEnabled" :printable="printEnabled && !printBlocked" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
               :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
               :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"

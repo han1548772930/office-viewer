@@ -445,3 +445,57 @@ fn legacy_unbound_siblings_do_not_block_live_title_setting() {
         json!("<w:sectPr><x:extension/><w:docGrid w:charSpace='-10'/></w:sectPr>");
     assert!(Plan::new(&input).is_err());
 }
+
+#[test]
+fn public_section_grid_kind_replaces_only_the_current_type_and_preserves_exact_pitch_and_spacing() {
+    let mut input = model();
+    input["metadata"] = json!({
+        "officeSectionLayoutOwners":{"version":1,"ids":["first","original"]},
+        "univerBodyFirstSectionSource":{"gridType":0},
+        "source":{"sectionLayout":[{}, {"sectionPropertiesXml":
+            "<w:sectPr><w:docGrid w:type='linesAndChars' w:linePitch='0360' w:charSpace='-4096'/></w:sectPr>"}]}
+    });
+    input["blocks"] = json!([paragraph(), {"id":"before","type":"sectionBreak"},
+        {"id":"original","type":"sectionBreak","metadata":{"univerBodySectionSource":{"gridType":3}}}]);
+    for (kind, literal) in ["default", "lines", "linesAndChars", "snapToChars"].iter().enumerate() {
+        input["blocks"][2]["metadata"]["univerBodySectionSource"]["gridType"] = json!(kind);
+        let plan = Plan::new(&input).unwrap();
+        assert!(plan.sections[0].grid_xml.contains("w:type=\"default\""));
+        assert!(plan.sections[1].grid_xml.is_empty());
+        let xml = &plan.sections[2].grid_xml;
+        assert_eq!(xml.matches("w:type=").count(), 1);
+        assert!(xml.contains(&format!("w:type=\"{literal}\"")));
+        assert!(xml.contains("w:linePitch=\"0360\"") && xml.contains("w:charSpace=\"-4096\""));
+    }
+    for invalid in [json!(4), json!(-1), json!(1.25), json!("1"), json!(false)] {
+        input["metadata"]["univerBodyFirstSectionSource"]["gridType"] = invalid;
+        assert!(Plan::new(&input).is_err());
+    }
+}
+
+#[test]
+fn arbitrary_legacy_ids_resolve_only_from_a_complete_original_body_marker_sequence() {
+    let mut input = model();
+    input["metadata"] = json!({"source":{"documentId":"doc","sectionLayout":[{},
+        {"sectionPropertiesXml":"<w:sectPr><w:docGrid w:linePitch='110'/></w:sectPr>"},
+        {"sectionPropertiesXml":"<w:sectPr><w:docGrid w:linePitch='220'/></w:sectPr>"}],
+        "blocks":[{"id":"old-a","details":{"sectionBreak":{"type":"nextPage"}}},
+                  {"id":"story","sourceRefs":[{"story":"header"}],"sectionBreak":{"type":"continuous"}},
+                  {"id":"old-b","sectionBreak":{"type":"continuous"}}]}});
+    input["blocks"] = json!([paragraph(),
+        {"id":"current-b","type":"sectionBreak","metadata":{"source":{"id":"old-b"}}},
+        {"id":"inserted","type":"sectionBreak"},
+        {"id":"current-a","type":"sectionBreak","metadata":{"source":{"id":"old-a"}}}]);
+    let plan = Plan::new(&input).unwrap();
+    assert!(plan.sections[1].grid_xml.contains("220"));
+    assert!(plan.sections[2].grid_xml.is_empty());
+    assert!(plan.sections[3].grid_xml.contains("110"));
+    let mut incomplete = input.clone();
+    incomplete["metadata"]["source"]["blocks"].as_array_mut().unwrap().pop();
+    assert!(Plan::new(&incomplete).is_err());
+    let mut duplicate = input.clone();
+    duplicate["metadata"]["source"]["blocks"][2]["id"] = json!("old-a");
+    assert!(Plan::new(&duplicate).is_err());
+    input["blocks"][2]["id"] = json!("doc-section-break-12");
+    assert!(Plan::new(&input).is_err());
+}

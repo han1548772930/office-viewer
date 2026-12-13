@@ -1,5 +1,6 @@
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
-import { bindCachedIndirect, cachedSheetDirectory, resolveCapturedSheet, resolveFormulaExternalName, resolveFormulaExternalSheet } from './formula-external-sources.ts'
+import { bindCachedIndirect, cachedSheetDirectory, externalLambdaCatalog, resolveCapturedSheet, resolveFormulaExternalName, resolveFormulaExternalSheet } from './formula-external-sources.ts'
+import { mapExternalFormulaSlots, staticIndirectText } from './formula-external-slots.ts'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { createCell } from '../../domain/model.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
@@ -53,9 +54,65 @@ import { FormulaIterationController, FormulaIterationPending } from './formula-i
 interface RangeValue { kind: 'rangeValue'; sheet: SpreadsheetSheet; reference: FormulaRangeReference }
 type RuntimeValue = FormulaValue | RangeValue
 type FormulaLexicalScope = ReadonlyMap<string, RuntimeValue>
-interface FormulaLambda { sheet?: SpreadsheetSheet; parameters: string[]; body: FormulaNode; scope: FormulaLexicalScope; depth: number }
+interface FormulaLambda { sheet?: SpreadsheetSheet; externalScope?: string; parameters: string[]; body: FormulaNode; scope: FormulaLexicalScope; depth: number }
 const lambdaValues = new WeakMap<RangeValue, FormulaLambda>()
 const multiAreaValues = new WeakMap<RangeValue, RangeValue[]>()
+// A primitive cannot own its source. Keep provenance on the lexical slot,
+// never on the numeric/string value (different books can return equal values).
+const lexicalSources = new WeakMap<FormulaLexicalScope, Map<string, ReadonlySet<number>>>()
+const argumentSources = new WeakMap<RuntimeValue[], Map<number, ReadonlySet<number>>>()
+const tracingSources = new WeakMap<FormulaValueResolver, Set<number>>()
+function copyLexicalScope(parent: FormulaLexicalScope) {
+  const copy = new Map(parent), sources = lexicalSources.get(parent)
+  if (sources?.size) lexicalSources.set(copy, new Map(sources))
+  return copy
+}
+function setLexicalValue(scope: Map<string, RuntimeValue>, key: string, value: RuntimeValue, slots?: ReadonlySet<number>) {
+  scope.set(key, value)
+  if (!slots?.size) { lexicalSources.get(scope)?.delete(key); return }
+  const sources = lexicalSources.get(scope) ?? new Map<string, ReadonlySet<number>>()
+  sources.set(key, slots)
+  lexicalSources.set(scope, sources)
+}
+function traceBinding(resolve: FormulaValueResolver, workbook: WorkbookModel, evaluate: () => RuntimeValue,
+  save: (slots: ReadonlySet<number>) => void): RuntimeValue {
+  if (!resolve.customKernel || !workbook.externalLinks?.links.length) return evaluate()
+  const parent = tracingSources.get(resolve), slots = new Set<number>()
+  tracingSources.set(resolve, slots)
+  try {
+    const value = evaluate()
+    if (slots.size) save(slots)
+    return value
+  } finally {
+    if (parent) {
+      for (const slot of slots) parent.add(slot)
+      tracingSources.set(resolve, parent)
+    } else tracingSources.delete(resolve)
+  }
+}
+function externalOperandSlot(node: FormulaNode) {
+  return 'externalDeclarationSlot' in node && typeof node.externalDeclarationSlot === 'number'
+    ? node.externalDeclarationSlot : node.kind === 'reference' || node.kind === 'range'
+      ? workbookLinkQualifier(node.reference.sheetName)?.slot : undefined
+}
+function recordOperand(resolve: FormulaValueResolver, node: FormulaNode, lexical: FormulaLexicalScope) {
+  const trace = tracingSources.get(resolve)
+  if (!trace) return
+  const slot = externalOperandSlot(node)
+  if (slot) trace.add(slot)
+  if (node.kind === 'name' && !node.sheetName || node.kind === 'function') {
+    const sources = lexicalSources.get(lexical)?.get(node.name.toUpperCase())
+    if (sources) for (const source of sources) trace.add(source)
+  }
+}
+function lambdaArguments(args: FormulaNode[], evaluate: (node: FormulaNode) => RuntimeValue,
+  resolve: FormulaValueResolver, workbook: WorkbookModel): RuntimeValue[] {
+  if (!resolve.customKernel || !workbook.externalLinks?.links.length) return args.map(evaluate)
+  const sources = new Map<number, ReadonlySet<number>>()
+  const values = args.map((arg, i) => traceBinding(resolve, workbook, () => evaluate(arg), slots => sources.set(i, slots)))
+  if (sources.size) argumentSources.set(values, sources)
+  return values
+}
 interface FormulaArgumentObservation {
   arguments: FormulaNode[]
   indices: Map<FormulaNode, number>
@@ -916,6 +973,7 @@ function evaluateNode(
   depth = 0,
 ): RuntimeValue {
   if (depth > 256) return formulaError('#NUM!')
+  if (workbook.externalLinks && resolveCell.customKernel) recordOperand(resolveCell, node, lexical)
   const evaluate = (child: FormulaNode) => evaluateNode(child, currentSheet, resolveCell, workbook, sheetsByName, formulaCell, evaluationTime, aliases, lexical, depth + 1)
   switch (node.kind) {
     case 'literal': return node.value
@@ -1001,8 +1059,8 @@ function evaluateNode(
     case 'invocation': {
       const callee = evaluate(node.callee)
       if (isFormulaError(callee) && node.callee.kind === 'name' && 'externalLambda' in node.callee && node.callee.externalLambda === true) return callee
-      const values = node.arguments.map(argument => evaluateBindingValue(argument, currentSheet, resolveCell, workbook,
-        sheetsByName, formulaCell, evaluationTime, aliases, lexical, depth + 1))
+      const values = lambdaArguments(node.arguments, argument => evaluateBindingValue(argument, currentSheet, resolveCell, workbook,
+        sheetsByName, formulaCell, evaluationTime, aliases, lexical, depth + 1), resolveCell, workbook)
       return invokeLambda(callee, values, currentSheet, resolveCell, workbook, sheetsByName, formulaCell, evaluationTime, aliases, depth + 1)
     }
     case 'spill': {
@@ -1047,6 +1105,7 @@ function evaluateReferenceOperand(
   depth = 0,
 ): RangeValue | FormulaErrorValue {
   if (node.kind === 'reference') {
+    if (workbook.externalLinks && resolve.customKernel) recordOperand(resolve, node, lexical)
     const target = resolveSheet(workbook, node.reference.sheetName, sheet, byName)
     return target ? checkedReference({ kind: 'rangeValue', sheet: target, reference: { kind: 'range', sheetName: node.reference.sheetName,
       start: { ...node.reference }, end: { ...node.reference } } }, resolve) : formulaError('#REF!')
@@ -1089,7 +1148,7 @@ function evaluateFunction(
     : evaluateArgument(argument)
   const custom = !externalCache && !lexical.has(name) ? resolve.customFunctions?.find(entry => entry.name === name) : undefined
   if (custom && resolve.customKernel) {
-    const values = args.map(argument => exportCustomArgument(evaluateArrayArgument(argument), resolve))
+    const values = args.map(argument => exportCustomArgument(evaluateArrayArgument(argument), resolve, workbook))
     return runtimeFunctionResult(resolve.customKernel({ functionId: custom.id, name, sheetId: sheet.id,
       callKey: resolve.customCallKey?.(name) ?? `${sheet.id}!@custom/${name}`,
       ...(formulaCell ? { formulaCell: { ...formulaCell } } : {}), arguments: values,
@@ -1112,7 +1171,7 @@ function evaluateFunction(
       if (rows * columns > MAX_FORMULA_ARRAY_CELLS) return formulaError('#NUM!')
       const output: FormulaValue[] = [], presentations: Record<number, FormulaPresentation> = {}
       for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
-        const scope = new Map(lexical), children: FormulaNode[] = []
+        const scope = copyLexicalScope(lexical), children: FormulaNode[] = []
         for (let index = 0; index < args.length; index++) {
           const matrix = matrices.get(index), token = `_BROADCAST_ARG${index}`
           if (matrix) {
@@ -1136,13 +1195,17 @@ function evaluateFunction(
   }
   if (name === 'LET') {
     if (args.length < 3 || args.length > 253 || args.length % 2 !== 1) return formulaError('#VALUE!')
-    const scope = new Map(lexical)
+    const scope = copyLexicalScope(lexical)
     for (let index = 0; index < args.length - 1; index += 2) {
       const parameter = args[index]!
       if (parameter.kind !== 'name' || parameter.sheetName || !validLambdaParameter(parameter.name)) return formulaError('#NAME?')
       observation?.bindings.set(index, parameter.name)
-      const value = evaluateBindingValue(args[index + 1]!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1)
-      observeArgument(args[index + 1]!, value); scope.set(parameter.name.toUpperCase(), value)
+      const argument = args[index + 1]!
+      let sources: ReadonlySet<number> | undefined
+      const value = traceBinding(resolve, workbook, () => evaluateBindingValue(argument, sheet, resolve, workbook, byName,
+        formulaCell, evaluationTime, aliases, scope, depth + 1), slots => { sources = slots })
+      observeArgument(argument, value)
+      setLexicalValue(scope, parameter.name.toUpperCase(), value, sources)
     }
     return observeArgument(args.at(-1)!, evaluateBindingValue(args.at(-1)!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1))
   }
@@ -1155,11 +1218,11 @@ function evaluateFunction(
       observation?.bindings.set(index, parameter.name)
     }
     const lambda = runtimeFunctionResult(formulaArray(1, 1, [null])) as RangeValue
-    lambdaValues.set(lambda, { sheet, parameters, body: args.at(-1)!, scope: new Map(lexical), depth })
+    lambdaValues.set(lambda, { sheet, externalScope, parameters, body: args.at(-1)!, scope: copyLexicalScope(lexical), depth })
     return lambda
   }
   const namedLambda = lexical.get(name)
-  if (namedLambda) return invokeLambda(namedLambda, args.map(evaluateArrayArgument), sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1)
+  if (namedLambda) return invokeLambda(namedLambda, lambdaArguments(args, evaluateArrayArgument, resolve, workbook), sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1)
   if (name === 'MATCH' || name === 'VLOOKUP' || name === 'HLOOKUP') {
     const values = args.map(evaluateArrayArgument)
     return name === 'MATCH' ? evaluateMatch(values, resolve) : evaluateTableLookup(values, resolve, name === 'VLOOKUP')
@@ -1198,7 +1261,7 @@ function evaluateFunction(
   }
   const context = createFunctionContext(args, evaluateArrayArgument, resolve, workbook, sheet, evaluationTime, (callee, values) => invokeLambda(callee, values,
     sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1), (aggregator, values) => {
-      const scope = new Map(lexical), arguments_: FormulaNode[] = []
+      const scope = copyLexicalScope(lexical), arguments_: FormulaNode[] = []
       for (let index = 0; index < values.length; index++) { const name = `_ARG${index}`; scope.set(name, values[index]!); arguments_.push({ kind: 'name', name }) }
       return evaluateFunction(aggregator, arguments_, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1, externalCache, externalScope)
     })
@@ -2624,7 +2687,7 @@ function evaluateFunction(
     const owner = defined.owner ? workbook.sheets.find(candidate => candidate.id === defined.owner) ?? sheet : sheet
     const body = bindFormulaReferences(parseFormulaBindingExpression(defined.expression), workbook, owner, indexFormulaDefinedNames(workbook), formulaCell)
     const callee = evaluateNode(body, owner, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1)
-    return invokeLambda(callee, args.map(evaluateArrayArgument), sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1)
+    return invokeLambda(callee, lambdaArguments(args, evaluateArrayArgument, resolve, workbook), sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, depth + 1)
   }
   return formulaError('#NAME?')
 }
@@ -3568,19 +3631,25 @@ function compare(left: FormulaValue, right: FormulaValue, operator: string): boo
   }
 }
 
-function collectReferences(node: FormulaNode): Array<FormulaReference | FormulaRangeReference> {
-  const result: Array<FormulaReference | FormulaRangeReference> = [], queue = [node], visited = new Set<FormulaNode>()
+function visitBoundFormula(node: FormulaNode, visit: (current: FormulaNode) => void) {
+  const queue = [node], visited = new Set<FormulaNode>()
   while (queue.length) {
     const current = queue.pop()!
     if (visited.has(current)) continue
     visited.add(current)
-    if (current.kind === 'reference' || current.kind === 'range') result.push(current.reference)
-    else if (current.kind === 'unary' || current.kind === 'spill') queue.push(current.operand)
+    visit(current)
+    if (current.kind === 'unary' || current.kind === 'spill') queue.push(current.operand)
     else if (current.kind === 'binary') queue.push(current.left, current.right)
     else if (current.kind === 'function') queue.push(...current.arguments)
     else if (current.kind === 'array') for (const row of current.rows) queue.push(...row)
     else if (current.kind === 'invocation') queue.push(current.callee, ...current.arguments)
   }
+}
+function collectReferences(node: FormulaNode): Array<FormulaReference | FormulaRangeReference> {
+  const result: Array<FormulaReference | FormulaRangeReference> = []
+  visitBoundFormula(node, current => {
+    if (current.kind === 'reference' || current.kind === 'range') result.push(current.reference)
+  })
   return result
 }
 function containsDynamicReference(node: FormulaNode): boolean {
@@ -3797,8 +3866,8 @@ function invokeLambda(callee: RuntimeValue, values: RuntimeValue[], sheet: Sprea
   const lambda = isRangeValue(callee) ? lambdaValues.get(callee) : undefined
   if (!lambda || values.length !== lambda.parameters.length) return formulaError('#VALUE!')
   if (depth > 256) return formulaError('#NUM!')
-  const scope = new Map(lambda.scope)
-  lambda.parameters.forEach((parameter, index) => scope.set(parameter, values[index]!))
+  const scope = copyLexicalScope(lambda.scope), sources = argumentSources.get(values)
+  lambda.parameters.forEach((parameter, index) => setLexicalValue(scope, parameter, values[index]!, sources?.get(index)))
   const recursive = isRangeValue(callee) && recursiveExternalClosures.has(callee)
   const active = recursive ? externalLambdaWork.get(resolve) : undefined
   if (active && --active.remaining < 0) return formulaError('#NUM!')
@@ -3905,22 +3974,48 @@ function exportArgumentPreview(value: RuntimeValue, resolve: FormulaValueResolve
   return { kind: 'value', value: { kind: 'array', rows: count > sampled ? 1 : matrix.rows,
     columns: count > sampled ? sampled : matrix.columns, values }, rows: matrix.rows, columns: matrix.columns, truncated: count > sampled }
 }
-function exportCustomArgument(value: RuntimeValue, resolve: FormulaValueResolver, depth = 0): FormulaCustomArgument {
+function exportCustomArgument(value: RuntimeValue, resolve: FormulaValueResolver, workbook: WorkbookModel, depth = 0): FormulaCustomArgument {
   if (!isRangeValue(value)) return value
   const lambda = lambdaValues.get(value)
   if (!lambda) return runtimeArrayResult(value, resolve)
   if (depth > 64) throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '自定义函数词法闭包超过传输深度预算')
   const capture = (captured: RuntimeValue): FormulaCustomCapture => {
     if (!isRangeValue(captured) || lambdaValues.has(captured) || formulaCalculatedArray(captured.sheet)) {
-      return exportCustomArgument(captured, resolve, depth + 1)
+      return exportCustomArgument(captured, resolve, workbook, depth + 1)
     }
     const areas = multiAreaValues.get(captured)
-    const captureArea = (area: RangeValue) => ({ sheetId: area.sheet.id,
-      reference: area.reference.sheetName || !workbookLinkQualifier(area.sheet.name) ? area.reference : { ...area.reference, sheetName: area.sheet.name } })
+    const captureArea = (area: RangeValue) => {
+      const scope = area.sheet.name
+      if (!workbookLinkQualifier(scope)) return { sheetId: area.sheet.id, reference: area.reference }
+      return { sheetId: area.sheet.id, externalVersion: externalLambdaCatalog(workbook, scope),
+        reference: area.reference.sheetName ? area.reference : { ...area.reference, sheetName: scope } }
+    }
     return { kind: 'capturedReference', ...captureArea(captured),
       ...(areas ? { additionalAreas: areas.slice(1).map(captureArea) } : {}) }
   }
-  return { kind: 'customLambda', ...(lambda.sheet ? { sheetId: lambda.sheet.id } : {}),
+  const scope = lambda.externalScope
+  const version = scope && externalLambdaCatalog(workbook, scope)
+  if (scope && !version) return formulaError('#REF!')
+  // Local callbacks can inline external declarations (including constants)
+  // or read direct references without creating a lexical capture.
+  const bindings = new Map<number, string>()
+  const bind = (slot: number | undefined) => {
+    if (!slot || bindings.has(slot)) return
+    const stamp = externalLambdaCatalog(workbook, `[${slot}]`)
+    if (stamp) bindings.set(slot, stamp)
+  }
+  const sources = lexicalSources.get(lambda.scope)
+  if (sources) for (const slots of sources.values()) for (const slot of slots) bind(slot)
+  if (!scope && workbook.externalLinks?.links.length) visitBoundFormula(lambda.body, node => {
+    bind(externalOperandSlot(node))
+    if (node.kind === 'function' && node.name === 'INDIRECT') {
+      const text = staticIndirectText(node.arguments[0])
+      if (text) mapExternalFormulaSlots(text, slot => { bind(slot); return undefined })
+    }
+  })
+  return { kind: 'customLambda', ...(scope && version ? { externalCatalog: { scope, version } } : {}),
+    ...(bindings.size ? { externalBindings: Array.from(bindings, ([slot, version]) => ({ slot, version })) } : {}),
+    ...(lambda.sheet ? { sheetId: lambda.sheet.id } : {}),
     parameters: [...lambda.parameters], body: lambda.body, depth: lambda.depth,
     captures: [...lambda.scope].map(([name, captured]) => ({ name, value: capture(captured) })) }
 }
@@ -3932,6 +4027,8 @@ function importCustomCapture(value: FormulaCustomCapture, workbook: WorkbookMode
     if ((value.additionalAreas?.length ?? 0) > 254) return formulaError('#N/A')
     const areas: RangeValue[] = []
     for (const area of [value, ...value.additionalAreas ?? []]) {
+      if (area.externalVersion !== undefined && (!area.reference.sheetName ||
+        externalLambdaCatalog(workbook, area.reference.sheetName) !== area.externalVersion)) return formulaError('#REF!')
       const target = resolveCapturedSheet(workbook, area.sheetId, area.reference)
       if (!target || [area.reference.start, area.reference.end].some(point => !Number.isSafeInteger(point.row)
         || point.row < 0 || point.row >= 1_048_576 || !Number.isSafeInteger(point.column) || point.column < 0 || point.column >= 16_384)) return formulaError('#REF!')
@@ -3948,7 +4045,10 @@ function importCustomCapture(value: FormulaCustomCapture, workbook: WorkbookMode
   const carrier = runtimeFunctionResult(formulaArray(1, 1, [null])) as RangeValue
   const owner = value.sheetId === undefined ? sheet : workbook.sheets.find(item => item.id === value.sheetId)
   if (!owner) return formulaError('#REF!')
-  lambdaValues.set(carrier, { sheet: owner, parameters: value.parameters, body: value.body, depth: value.depth,
+  const catalog = value.externalCatalog
+  if (catalog && externalLambdaCatalog(workbook, catalog.scope) !== catalog.version) return formulaError('#REF!')
+  if (value.externalBindings?.some(({ slot, version }) => externalLambdaCatalog(workbook, `[${slot}]`) !== version)) return formulaError('#REF!')
+  lambdaValues.set(carrier, { sheet: owner, externalScope: catalog?.scope, parameters: value.parameters, body: value.body, depth: value.depth,
     scope: new Map(value.captures.map(entry => [entry.name, importCustomCapture(entry.value, workbook, owner, resolve, depth + 1)])) })
   return carrier
 }

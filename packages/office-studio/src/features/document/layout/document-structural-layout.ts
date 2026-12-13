@@ -2,7 +2,7 @@ import type { DocumentBlock } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
-import { documentDecoratedBlockInsets, documentColumnMetrics, documentColumnWidths } from '../model/document-structural-geometry'
+import { documentDecoratedBlockInsets, documentColumnMetrics, documentColumnWidths, documentInsetFrame } from '../model/document-structural-geometry'
 import type { DocumentParagraphDestinationFrame, DocumentSectionFlow } from './document-section-flow'
 import { documentKeepContentRequirement } from './document-pagination-rules'
 import type { DocumentLayout, LayoutColumn, LayoutFlowLocation, LayoutPage, LayoutRect } from './document-layout-types'
@@ -201,9 +201,10 @@ function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, resu
       const prepared = childFrame({ page: parent.page, column: parent.column, location: parent.location, top: parent.cursor,
         x: parent.column.x, width: parent.column.width, height: Math.max(0, parent.column.y + parent.column.height - parent.cursor),
         fullContentHeight: parent.fullContentHeight })
-      const width = Math.max(1, prepared.content.width - 2 * metrics.horizontalPadding), mapped: DocumentParagraphDestinationFrame = {
-        page: { ...prepared, sections: [] }, column: { ...target.column, x: prepared.content.x + metrics.horizontalPadding,
-          y: prepared.content.y, width, height: prepared.content.height, usedHeight: 0, full: false },
+      const inner = documentInsetFrame(prepared.content.x, prepared.content.width, metrics.horizontalPadding, metrics.horizontalPadding)
+      const mapped: DocumentParagraphDestinationFrame = {
+        page: { ...prepared, sections: [] }, column: { ...target.column, ...inner,
+          y: prepared.content.y, height: prepared.content.height, usedHeight: 0, full: false },
         location: { ...target.location, sectionFragment: fragment, column: 0 },
         cursor: parent.cursor, fullContentHeight: parent.fullContentHeight, obstacles: parent.obstacles }
       const mapNext = (next: DocumentParagraphDestinationFrame | undefined) => next ? mappedDestination(next, target,

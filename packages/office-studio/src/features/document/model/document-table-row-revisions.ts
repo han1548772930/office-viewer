@@ -4,7 +4,7 @@ import { normalizeDocumentImage } from '../images/document-image-model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentEditingBlockHost, documentStoredBlockHosts } from './document-block-host'
 import { createParagraph, findDocumentBlock, tableForBlock, type DocumentCell, type DocumentTable, type DocumentTableContinuationContent, type DocumentTableRow } from './document-model'
-import { supportedRevisionParagraph, validateDeletedParagraphRevisionChildren } from './document-paragraph-revisions'
+import { supportedRevisionParagraph, validateArchivedTextRanges, type DocumentDeletedParagraphRevision } from './document-paragraph-revisions'
 import { validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 import type { DocumentDeletedTableRevision } from './document-deleted-tables'
 import type { DocumentTrackedRevision } from './document-revisions'
@@ -139,6 +139,18 @@ export function assertArchivedRowPictureOwners(model: DocumentModel, rows: reado
   }
 }
 
+function assertArchivedRevisionHost(block: DocumentBlock): void {
+  if (supportedRevisionParagraph(block)) return
+  // Fields have their own source offsets and cannot be rebased as plain text.
+  if (block.metadata.documentTextFields) throw new TypeError('归档文字修订不能与字段共用段落。')
+  assertDocumentArchivedTableContent([block], true)
+}
+
+export function validateArchivedTableTextChildren(revision: DocumentDeletedParagraphRevision): void {
+  assertArchivedRevisionHost(revision.block)
+  validateArchivedTextRanges(revision)
+}
+
 export function validateDocumentArchivedTableRevisions(change: DocumentDeletedTableRowRevision, ids?: Set<string>,
   activeText?: ReadonlySet<string>, activeFormats?: ReadonlySet<string>): void {
   if (change.children === undefined && change.paragraphFormats === undefined) return
@@ -160,16 +172,17 @@ export function validateDocumentArchivedTableRevisions(change: DocumentDeletedTa
   for (const [id, children] of grouped) {
     const block = blocks.get(id)
     if (!block) throw new RangeError('归档行内文字修订缺少真实段落。')
-    validateDeletedParagraphRevisionChildren({ ...change, block, children, beforeBlockId: '' })
+    validateArchivedTableTextChildren({ ...change, block, children, beforeBlockId: '' })
   }
   const formatted = new Set<string>()
   for (const format of change.paragraphFormats ?? []) {
     validateDocumentParagraphFormatRevision(format)
     const block = blocks.get(format.blockId)
     if (format.id === change.id || owned.has(format.id) || ids?.has(format.id)
-      || formatted.has(format.blockId) || activeFormats?.has(format.blockId) || !block || !supportedRevisionParagraph(block)) {
+      || formatted.has(format.blockId) || activeFormats?.has(format.blockId) || !block) {
       throw new TypeError('归档表格行的段落格式修订身份或宿主无效。')
     }
+    assertArchivedRevisionHost(block)
     formatted.add(format.blockId); owned.add(format.id); ids?.add(format.id)
   }
 }

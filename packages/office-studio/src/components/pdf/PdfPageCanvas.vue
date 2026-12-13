@@ -12,7 +12,8 @@ import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structur
 import type { DrawCommand, RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
-import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import { pdfContextExtensions } from './pdf-context-menu.ts'
+import { ribbonInvocation, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { appendPdfInkPreview, appendPdfMarkerPreview, createPdfPreviewLayer, type PdfPreviewPath } from './pdf-annotation-preview.ts'
@@ -95,6 +96,7 @@ const props = defineProps<{
   pickObject?: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean
   applyObjectTransform?: (id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown) => boolean
   objectContextItems?: (object: PdfContentObject) => RibbonItem[]
+  pasteMenu?: RibbonItem
   pasteObject?: boolean
   contextItems?: readonly RibbonItem[]
 }>()
@@ -163,17 +165,7 @@ const menuPosition = computed(() => {
   const point = pageMenu.value?.point
   return point && { left: `${point.x * 100}%`, top: `${point.y * 100}%` }
 })
-const contextMenu = computed(() => {
-  const actions = new Map<string, RibbonItem>()
-  const build = (entries: readonly RibbonItem[], prefix: string): MenuItemType[] => visibleRibbonItems(entries).map((item, index) => {
-    const key = `${prefix}-${index}`
-    if (item.separator) return { type: 'divider', key }
-    if (item.children?.length) return { key, label: item.title, disabled: item.disabled, children: build(item.children, key) }
-    actions.set(key, item)
-    return { key, label: item.title, disabled: item.disabled }
-  })
-  return { actions, items: build(props.contextItems ?? [], 'pdf-extension') }
-})
+const contextMenu = computed(() => pdfContextExtensions(props.contextItems ?? []))
 const menuItems = computed<MenuItemType[]>(() => {
   const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
@@ -183,7 +175,7 @@ const menuItems = computed<MenuItemType[]>(() => {
   const addObject = (item: RibbonItem) => items.push({ key: item.id, label: item.title, disabled: item.disabled, danger: item.commandId === PDF_WORKBENCH_ACTIONS.removeObject })
   const split = objectEntries.findIndex(item => item.commandId === PDF_WORKBENCH_ACTIONS.objectProperties)
   objectEntries.slice(0, split < 0 ? objectEntries.length : split).forEach(addObject)
-  if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
+  if (props.pasteObject && !props.pasteMenu?.hidden) items.push({ key: 'paste-object', label: props.pasteMenu?.title ?? '粘贴', disabled: props.pasteMenu?.disabled })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接', disabled: !props.updateLink },
     { key: 'remove', label: '删除链接', danger: true, disabled: !props.removeLink })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注', disabled: !props.updateAnnotation },
@@ -527,7 +519,7 @@ function runPageMenu(action: string | number): void {
     if (menu && invocation) emit('contextCommand', invocation.commandId, invocation.params)
     return
   }
-  if (action === 'paste-object' && menu && props.pasteObject) {
+  if (action === 'paste-object' && menu && props.pasteObject && !props.pasteMenu?.disabled && !props.pasteMenu?.hidden) {
     emit('contextCommand', PDF_WORKBENCH_ACTIONS.paste, { pageId: props.page.id, at: [menu.point.x, menu.point.y] })
     return
   }

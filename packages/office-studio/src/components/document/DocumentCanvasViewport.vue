@@ -92,7 +92,6 @@ import { contentControlValueCommandState } from '../../features/document/command
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest } from '../../features/document/commands/content-control-command-types'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, prepareDocumentContentControlTextInputSelection } from '../../features/document/services/content-control-editing'
-import { documentContentControlContainsSelection } from '../../features/document/model/content-control-table-rows'
 import { activeDocumentNoteFragment, documentNoteControlAtPoint, documentNoteFragmentAtPoint, hitTestDocumentNoteDecoration, hitTestDocumentNoteGlyph, hitTestDocumentNoteRegion, type DocumentNoteGlyphHit } from '../../features/document/layout/document-note-hit'
 import { documentNoteArrivalCurrent, documentNoteCanvasRequestCurrent, documentNotePreview, type DocumentNoteCanvasNavigationRequest, type DocumentNotePreview } from '../../features/document/controllers/document-note-canvas'
 import { documentImageEntries } from '../../features/document/images/document-image-model'
@@ -879,12 +878,19 @@ function selectCanvasImage(imageId: string, page: number, after?: (target: Docum
     if (ids.length !== 1 || !sameDocumentBlockHost(activeNote.host, host)) return
     if (imageId !== props.noteObjectFocus?.imageId) {
       const note = activeNote.host, before = props.captureInputSession?.(source), user = props.permissionContext?.userId
+      const intent = ++notePointerNavigation, zoom = viewZoom.value
+      const snapshot = props.captureInputSession ? undefined : JSON.stringify(source)
       if (!navigateCanvasNote({ type: 'note', kind: note.noteKind, noteId: note.noteId, toReference: false, imageId })) return
       void nextTick(() => {
-        if (!active || disposed || props.model !== source || props.noteObjectFocus?.imageId !== imageId
+        if (!active || disposed || composing.value || storyComposing.value || props.model !== source || props.noteObjectFocus?.imageId !== imageId
+          || intent !== notePointerNavigation || zoom !== viewZoom.value || snapshot !== undefined && snapshot !== JSON.stringify(source)
           || user !== props.permissionContext?.userId || !documentNoteArrivalCurrent(note, before, props.captureInputSession?.(source), imageId)
           || !sameDocumentBlockHost(props.host, host) || !editingLayout.value.images.some(item => item.blockId === imageId && item.page === page
             && (!occurrence || documentImageInstanceKey(item) === occurrence.key))) return
+        const session = props.captureInputSession?.()
+        if (!documentNoteCanvasRequestCurrent({ type: 'note', kind: note.noteKind, noteId: note.noteId, toReference: false,
+          imageId, source, originHost: note, inputSession: session }, { source, host: props.host, session,
+          requireSession: !!props.captureInputSession, permission: props.permissionContext })) return
         selectCanvasImage(imageId, page, after, ids, true, occurrence)
       })
       return
@@ -1036,12 +1042,12 @@ const desktopTableSlice = computed(() => {
 const desktopTableSliceKey = computed(() => desktopTableSlice.value && documentTableTouchKey(desktopTableSlice.value))
 watch(desktopTableSliceKey, () => requestDraw())
 const activeContentControl = computed(() => {
-  return selectedDocumentContentControlForSelection(displayEditingModel.value, displaySelection.value, props.activeContentControlId)
+  return selectedDocumentContentControlForSelection(displayEditingModel.value, displaySelection.value, props.activeContentControlId, props.model)
 })
 const selectedContentControlHighlight = computed<DocumentContentControlHighlightTarget | undefined>(() => {
   const model = displayEditingModel.value, selection = displaySelection.value
   if (!model.contentControls?.length) return
-  const control = documentContentControlForHighlight(model, selection, props.activeContentControlId)
+  const control = documentContentControlForHighlight(model, selection, props.activeContentControlId, props.model)
   if (!control) return
   const page = selection.focus.pageAffinity ?? selection.anchor.pageAffinity ?? (props.host?.kind === 'story' ? props.story?.page : undefined)
   return { controlId: control.id, page }
@@ -1112,15 +1118,13 @@ watch(contentControlInteractionBlocked, blocked => { if (blocked) clearContentCo
 function explicitInputControlId(): string | undefined {
   const selection = props.selection
   if (selection.tableSelection || !sameTarget(selection.anchor, selection.focus)) return undefined
-  const control = editingModel.value.contentControls?.find(control => control.id === props.activeContentControlId)
-  if (!control || !documentContentControlContainsSelection(editingModel.value, control, selection)) return undefined
-  return control.id
+  const id = props.activeContentControlId
+  return id && selectedDocumentContentControlForSelection(editingModel.value, selection, id, props.model)?.id === id ? id : undefined
 }
 function contentControlRequestCurrent(request: DocumentContentControlSelectionRequest): boolean {
   if (!active || disposed || composing.value || storyComposing.value || legacyStoryActive.value
     || contentControlReadOnly.value || request.source !== props.model || !sameDocumentBlockHost(request.host, props.host)) return false
-  const control = editingModel.value.contentControls?.find(control => control.id === request.controlId)
-  if (!control || !documentContentControlContainsSelection(editingModel.value, control, request.selection)) return false
+  if (selectedDocumentContentControlForSelection(editingModel.value, request.selection, request.controlId, props.model)?.id !== request.controlId) return false
   const captured = request.inputSession, current = captured && props.captureInputSession?.(request.source)
   return !captured || !!current && current.valid && captured.valid && captured.generation === current.generation
     && captured.modelRevision === current.modelRevision && sameDocumentInputLocation(captured.location, current.location)
@@ -2072,7 +2076,7 @@ function select(selection: DocumentSelection, activateControl = true, skipUnchan
   if (selectionPointerId.value !== undefined) lastDragSelection = selection
   emit('update:selection', selection)
   if (activateControl && !legacyStoryActive.value) {
-    const control = selectedDocumentContentControlForSelection(editingModel.value, selection)
+    const control = selectedDocumentContentControlForSelection(editingModel.value, selection, undefined, props.model)
     if (control && !control.metadata?.officeStoryLockSource) emit('content-control-selection', { controlId: control.id, selection, source: props.model,
       host: props.host ? { ...props.host } : undefined, inputSession: props.captureInputSession?.(props.model) })
   }
@@ -2153,7 +2157,7 @@ function onNotePointerArrival(host: Parameters<typeof documentNoteArrivalCurrent
       || !documentNoteArrivalCurrent(host, before, props.captureInputSession?.(source), imageId)
       || props.noteObjectFocus && props.noteObjectFocus.imageId !== imageId) return
     const requestNow: DocumentNoteCanvasNavigationRequest = { type: 'note', kind: host.noteKind, noteId: host.noteId,
-      toReference: false, point, source, originHost: host, inputSession: props.captureInputSession?.(source) }
+      toReference: false, point, imageId, source, originHost: host, inputSession: props.captureInputSession?.(source) }
     if (!documentNoteCanvasRequestCurrent(requestNow, { source, host: props.host, session: props.captureInputSession?.(),
       requireSession: !!props.captureInputSession, permission: props.permissionContext })) return
     arrive()

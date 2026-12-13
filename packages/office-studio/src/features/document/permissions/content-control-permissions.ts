@@ -3,9 +3,8 @@ import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlock
 import { documentContentControlTableRowBlockIds, resolveDocumentContentControlTableRows } from '../model/content-control-table-rows'
 import { documentTableDescendantIds } from '../model/document-table-selection'
 import { documentDefaultStyle } from '../model/document-default-style'
-import { documentContentControlNoteBoundaryRanks } from '../model/content-control-note-boundary'
-import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
-import { documentRunHasNoteReference, documentNoteReferenceRunMatches, materializeDocumentNoteReferenceMarker } from '../model/document-note-reference'
+import { documentContentControlNoteBoundaryRanks, documentControlNoteReader } from '../model/content-control-note-boundary'
+import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
 import { createRun } from '../model/document-model'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs } from '../model/document-story'
@@ -35,32 +34,7 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
       inline ? control.endOffset : Number.POSITIVE_INFINITY, result)
   }
   const inlineRuns = inline && hosts.get(control.blockId)?.block.runs
-  // Preview the same legacy markers as renumberDocumentNotes without changing
-  // the source model or its history just to resolve a permission target.
-  const legacy = new Map<string, typeof notes>()
-  if (inlineRuns) for (const entry of notes) {
-    const id = entry.note.referenceRunId
-    if (!id) continue
-    const owners = legacy.get(id) ?? []
-    owners.push(entry)
-    legacy.set(id, owners)
-  }
-  const seenRuns = new Set<string>()
-  const rankedRuns = inlineRuns && inlineRuns.map(run => {
-    if (seenRuns.has(run.id)) throw new RangeError('内容控件段落包含重复的字符身份。')
-    seenRuns.add(run.id)
-    if (documentRunHasNoteReference(run)) return run
-    const alias = run.metadata?.officeStoryRunSourceId
-    const matches = new Set(legacy.get(run.id))
-    if (typeof alias === 'string') for (const entry of legacy.get(alias) ?? []) matches.add(entry)
-    if (matches.size > 1) throw new RangeError('旧式注释引用无法区分脚注或尾注归属。')
-    for (const { note, kind } of matches) {
-      const copy = { ...run }
-      if (materializeDocumentNoteReferenceMarker(copy, note, kind === 'footnotes' ? 'footnote' : 'endnote')) return copy
-    }
-    return run
-  })
-  const references = rankedRuns ? documentNoteReferenceOffsets(rankedRuns) : []
+  const references = inlineRuns ? documentControlNoteReader(resources)(inlineRuns) : []
   const bounds = inlineRuns ? documentContentControlNoteBoundaryRanks(control, references) : undefined
   const ownedReferences = bounds && new Set(references.slice(bounds.start, bounds.end).map(reference => reference.runId))
   const defaults = documentDefaultStyle(resources)

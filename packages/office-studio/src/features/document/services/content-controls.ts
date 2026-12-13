@@ -34,7 +34,7 @@ import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, 
 import { assertDocumentNoteReferenceOffsets, compareDocumentNoteBoundaries, documentNoteReferenceOffsetsAfterTextEdit, remapDocumentNoteBoundaryParagraph, type DocumentNoteBoundaryParagraph, type DocumentNoteEditRanks } from '../model/document-note-boundary-edit'
 import { assertDocumentNoteReferenceParagraphIds, documentNoteEmptyReplacementBoundary, documentNoteInsertionBoundary,
   documentNoteReferenceEmptyRemovalRange, documentNoteReferenceEmptyReplacementAffinity, documentNoteReferenceInsertionAffinity } from '../model/document-note-insertion-affinity'
-import { assignDocumentContentControlNoteBoundaries, documentContentControlNoteBoundaryRanks, documentContentControlNoteRangeContains,
+import { assignDocumentContentControlNoteBoundaries, documentControlNoteReader, documentContentControlNoteBoundaryRanks, documentContentControlNoteRangeContains,
   documentContentControlNoteRangesOverlap, documentContentControlPointBeforeInsertion, partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentBlockHostForId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -239,7 +239,8 @@ export function selectedDocumentContentControl(model: DocumentModel, blockId: st
   return target && selectedDocumentContentControlForSelection(model, { anchor: { ...target, offset: startOffset }, focus: { ...target, offset: endOffset } })
 }
 
-export function selectedDocumentContentControlForSelection(model: DocumentModel, selection: DocumentSelection, activeId?: string): DocumentContentControl | undefined {
+export function selectedDocumentContentControlForSelection(model: DocumentModel, selection: DocumentSelection, activeId?: string,
+  resources: DocumentModel = model): DocumentContentControl | undefined {
   const targetIds = new Set(textTargets(model).map(target => target.cellBlockId ?? target.blockId))
   const controls = (model.contentControls ?? []).filter(control => targetIds.has(control.blockId))
   const seen = new Set<string>(), ambiguous = new Set<string>()
@@ -248,14 +249,15 @@ export function selectedDocumentContentControlForSelection(model: DocumentModel,
     seen.add(control.id)
   }
   if (activeId && ambiguous.has(activeId)) return undefined
+  const read = documentControlNoteReader(resources)
   const sourceOrders = documentContentControlSourceOrders(controls)
   const explicit = controls.find(control => control.id === activeId && !control.metadata?.officeStoryLockSource
-    && documentContentControlContainsSelection(model, control, selection))
-  const selected = explicit ?? controls.filter(control => !control.metadata?.officeStoryLockSource && documentContentControlContainsSelection(model, control, selection))
+    && documentContentControlContainsSelection(model, control, selection, { read, explicit: true }))
+  const selected = explicit ?? controls.filter(control => !control.metadata?.officeStoryLockSource && documentContentControlContainsSelection(model, control, selection, { read }))
     .sort((left, right) => {
       if (hasAncestor(controls, left, right.id)) return -1
       if (hasAncestor(controls, right, left.id)) return 1
-      const leftContains = documentContentControlContains(model, left, right), rightContains = documentContentControlContains(model, right, left)
+      const leftContains = documentContentControlContains(model, left, right, read), rightContains = documentContentControlContains(model, right, left, read)
       if (leftContains !== rightContains) return leftContains ? 1 : -1
       if (leftContains && rightContains) {
         const leftOrder = sourceOrders.get(left.id), rightOrder = sourceOrders.get(right.id)
@@ -270,11 +272,14 @@ export function selectedDocumentContentControlForSelection(model: DocumentModel,
 
 /** The hint follows the range start unless an explicitly picked ancestor still contains
  * the whole selection. This is deliberately not an editable-target lookup. */
-export function documentContentControlForHighlight(model: DocumentModel, selection: DocumentSelection, activeId?: string): DocumentContentControl | undefined {
-  if (selectionCollapsed(selection)) return selectedDocumentContentControlForSelection(model, selection, activeId)
-  const explicit = activeId && model.contentControls?.find(control => control.id === activeId && !control.metadata?.officeStoryLockSource)
-  if (explicit && documentContentControlContainsSelection(model, explicit, selection)) return explicit
-  return selectedDocumentContentControlForSelection(model, collapsedSelection(orderedSelection(model, selection).start))
+export function documentContentControlForHighlight(model: DocumentModel, selection: DocumentSelection, activeId?: string,
+  resources: DocumentModel = model): DocumentContentControl | undefined {
+  if (selectionCollapsed(selection)) return selectedDocumentContentControlForSelection(model, selection, activeId, resources)
+  if (activeId) {
+    const active = selectedDocumentContentControlForSelection(model, selection, activeId, resources)
+    if (active?.id === activeId) return active
+  }
+  return selectedDocumentContentControlForSelection(model, collapsedSelection(orderedSelection(model, selection).start), undefined, resources)
 }
 
 export function createDocumentContentControl(

@@ -382,6 +382,11 @@ export function importNativeSlicerControls(workbook: WorkbookModel, value: unkno
   if (value === undefined || !unitId) return
   const native = record(value), sheetNames = record(native.sheets), caches = new Map<string, SlicerCacheModel>()
   const diagnostics: string[] = []
+  for (const part of array(native.parts).map(record)) {
+    if (part.detached === true) diagnostics.push('Office 控件引用失效，已单独保留未绑定部件 ' + text(part.path))
+    const missing = text(part.missingTarget)
+    if (missing) diagnostics.push('Office 控件缺少内部部件，已保留原始关系 ' + missing)
+  }
   workbook.metadata ??= {}
   // The same OPC source follows snapshots for preserving unprojected elements in later writeout.
   workbook.metadata.nativeSlicers = native

@@ -1,5 +1,5 @@
 import { createBlankSheet, createCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
-import { workbookLinkQualifier, type WorkbookExternalCell, type WorkbookExternalLink, type WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
+import { workbookExternalLinkTarget, workbookLinkQualifier, type WorkbookExternalCell, type WorkbookExternalLink, type WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
 import { DateSystem } from '../sheet-workbench/number-format-engine/date-system.ts'
 import { excelDateTimePartsToSerial } from '../sheet-workbench/number-format-engine/serial-date.ts'
 import { parseFormulaBindingExpression } from './formula-parser.ts'
@@ -123,6 +123,40 @@ function externalCatalog(link: WorkbookExternalLink) {
   return catalog
 }
 
+// Compare the immutable declaration catalog across a Worker round trip. This
+// is a change detector only. The host still checks every referenced range.
+const catalogVersions = new WeakMap<WorkbookExternalLink, string>()
+export function externalLambdaCatalog(book: WorkbookModel, scope: string): string | undefined {
+  const source = workbookLinkQualifier(scope), link = source && book.externalLinks?.links[source.slot - 1]
+  if (!source || !link || link.opaqueXml !== undefined) return
+  if (source.sheetName && (externalCatalog(link).sheets.get(source.sheetName.toLowerCase()) ?? -1) < 0) return
+  let version = catalogVersions.get(link)
+  if (version === undefined) {
+    // Length-prefix the individual strings to avoid allocating a second copy
+    // of the external book or sending external file paths to custom functions.
+    let low = 0x84222325, high = 0xcbf29ce4
+    const feed = (byte: number) => {
+      low = (low ^ byte) >>> 0
+      high = (Math.imul(high, 0x1b3) + Math.floor(low * 0x1b3 / 0x1_0000_0000) + Math.imul(low, 0x100)) >>> 0
+      low = Math.imul(low, 0x1b3) >>> 0
+    }
+    const field = (text: string) => {
+      for (let i = 0; i < 32; i += 8) feed((text.length >>> i) & 255)
+      for (let i = 0; i < text.length; i++) { const unit = text.charCodeAt(i); feed(unit & 255); feed(unit >>> 8) }
+    }
+    field(link.relationshipId ?? '')
+    field(workbookExternalLinkTarget(link) ?? '')
+    field(String(link.sheetNames.length))
+    for (const caption of link.sheetNames) field(caption)
+    for (const entry of link.definedNames) {
+      field(String(entry.sheetId ?? '*')); field(entry.name); field(entry.refersTo ?? '')
+    }
+    version = high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0')
+    catalogVersions.set(link, version)
+  }
+  return (book.date1904 ? '1904-' : '1900-') + version
+}
+
 /** The native directory can include sheets without any cached cells. Resolve
  * captions without projecting those cells or falling back to the caller. */
 export function cachedSheetDirectory(book: WorkbookModel, scope: string | undefined) {
@@ -230,7 +264,7 @@ export function resolveFormulaExternalName(book: WorkbookModel, scope: string, n
       if ((node.name === 'ROW' || node.name === 'COLUMN') && !node.arguments.length) return invalid
       const next = { ...node, externalCache: true, arguments: [...node.arguments],
         ...(locals?.size ? { externalLocals: true } : {}),
-        ...(['INDIRECT', 'SHEET', 'SHEETS'].includes(node.name) ? { externalScope: `[${source.slot}]${owner === undefined ? '' : link.sheetNames[owner]}` } : {}) }
+        ...(['INDIRECT', 'SHEET', 'SHEETS', 'LAMBDA'].includes(node.name) ? { externalScope: `[${source.slot}]${owner === undefined ? '' : link.sheetNames[owner]}` } : {}) }
       assign(next)
       const last = node.arguments.length - 1
       if (node.name === 'LET' || node.name === 'LAMBDA') {
@@ -265,7 +299,9 @@ export function resolveFormulaExternalName(book: WorkbookModel, scope: string, n
     } else if (node.kind === 'error' || node.kind === 'literal') assign(node)
     else assign(missing)
   }
-  return result
+  // Even a literal can be the expanded body of a cached declaration inside
+  // a local LAMBDA. Mark a fresh root, never the parser's shared node.
+  return Object.assign({}, result, { externalDeclarationSlot: source.slot })
 }
 
 /** Bind dynamically parsed references in exactly the cached declaration slot.

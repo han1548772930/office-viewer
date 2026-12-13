@@ -279,6 +279,10 @@ struct RelatedPart {
     owner: String,
     relationship_id: String,
     relationship_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missing_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detached: Option<bool>,
     xml: String,
 }
 
@@ -378,12 +382,6 @@ fn attributes(node: &Element) -> BTreeMap<String, String> {
         .filter(|(name, _)| !name.contains(':') && name.as_str() != "xmlns")
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-fn required_attribute(node: &Element, key: &str) -> Result<String, String> {
-    string(node, key)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("XLSX_SLICER_INVALID: {} lacks {key}", node.name))
 }
 
 fn relationship_id(node: &Element) -> Option<&str> {
@@ -488,9 +486,46 @@ fn related(
     budget: &mut Budget,
     owner: &str,
     link: &Relationship,
-) -> Result<(RelatedPart, Element), String> {
+    missing: &mut Option<BTreeMap<String, Element>>,
+) -> Result<(RelatedPart, Option<Element>), String> {
     let path = xlsx_parts::resolve_target(owner, &link.target)
         .ok_or("XLSX_SLICER_INVALID: relationship target escapes the package")?;
+    if archive.index_for_name(&path).is_none() {
+        // Keep the real OPC relationship under its own path. A missing part
+        // has no XML, and must never result in an editable synthetic control.
+        let rel_path = xlsx_parts::relationship_part_path(owner);
+        if missing.is_none() {
+            let fragments = extract(archive, &rel_path, |nodes, node| {
+                Ok(nodes.len() == 2 && node.name == "Relationship"
+                    && matches!(node.namespace.as_str(),
+                        "http://schemas.openxmlformats.org/package/2006/relationships"
+                        | "http://purl.oclc.org/ooxml/package/relationships")
+                    && attribute(node, "Type").is_some_and(|uri| {
+                        [Kind::Timeline, Kind::Slicer].iter().any(|kind| {
+                            uri == kind.relationship(true) || uri == kind.relationship(false)
+                        })
+                    }))
+            })?;
+            *missing = Some(fragments.into_iter().filter_map(|node| {
+                Some((string(&node, "Id")?, node))
+            }).collect());
+        }
+        let fragment = missing.as_mut().and_then(|items| items.remove(&link.id))
+            .filter(|node| attribute(node, "Target") == Some(link.target.as_str())
+                && attribute(node, "Type") == Some(link.type_uri.as_str()))
+            .ok_or("XLSX_SLICER_INVALID: missing relationship source")?;
+        let xml = fragment.render();
+        budget.include(xml.len())?;
+        return Ok((RelatedPart {
+            path: rel_path,
+            owner: owner.to_owned(),
+            relationship_id: link.id.clone(),
+            relationship_type: link.type_uri.clone(),
+            missing_target: Some(path),
+            detached: None,
+            xml,
+        }, None));
+    }
     let source = xlsx_parts::required_xml_part_bounded(
         archive,
         &path,
@@ -504,9 +539,11 @@ fn related(
             owner: owner.to_owned(),
             relationship_id: link.id.clone(),
             relationship_type: link.type_uri.clone(),
+            missing_target: None,
+            detached: None,
             xml: source,
         },
-        root,
+        Some(root),
     ))
 }
 
@@ -532,7 +569,11 @@ fn collect_related(
     pivot_cache_paths: &BTreeMap<u32, String>,
 ) -> Result<(), String> {
     let workbook = sheet.is_none();
+    let mut missing = None;
+    let views_before = source.views.len();
+    let parts_before = source.parts.len();
     let mut loaded_targets = BTreeSet::new();
+    let mut unresolved_types = BTreeSet::new();
     let mut retained = BTreeSet::new();
     for (fragment, kind, list) in records(fragments, workbook) {
         for reference in &list.children {
@@ -545,7 +586,14 @@ fn collect_related(
             if !kind.accepts(reference, reference_name) {
                 continue;
             }
-            let id = relationship_id(reference).ok_or("XLSX_SLICER_INVALID: missing r:id")?;
+            let Some(id) = relationship_id(reference)
+                .filter(|id| !id.is_empty() && relations.contains_key(*id))
+            else {
+                // A remaining typed relationship is evidence, not permission
+                // to attach a view or cache by matching its name or position.
+                unresolved_types.insert(kind.relationship(workbook));
+                continue;
+            };
             let link = relation(relations, id, kind, workbook)?;
             if !loaded_targets.insert(id) {
                 continue;
@@ -553,7 +601,11 @@ fn collect_related(
             if source.parts.len() >= MAX_CONTROL_PARTS {
                 return Err("XLSX_SLICER_LIMIT: too many control parts".into());
             }
-            let (part, node) = related(archive, budget, owner, link)?;
+            let (part, node) = related(archive, budget, owner, link, &mut missing)?;
+            let Some(node) = node else {
+                source.parts.push(part);
+                continue;
+            };
             if let Some((office_sheet_id, sheet_name)) = sheet {
                 if !kind.accepts(&node, kind.collection_name()) {
                     return Err(format!(
@@ -571,8 +623,8 @@ fn collect_related(
                         office_sheet_id,
                         sheet_name: sheet_name.to_owned(),
                         part_path: part.path.clone(),
-                        name: required_attribute(view, "name")?,
-                        cache_name: required_attribute(view, "cache")?,
+                        name: string(view, "name").unwrap_or_default(),
+                        cache_name: string(view, "cache").unwrap_or_default(),
                         uid: view
                             .attribute_ns(
                                 "http://schemas.microsoft.com/office/spreadsheetml/2016/revision10",
@@ -599,22 +651,54 @@ fn collect_related(
             });
         }
     }
+    for expected in unresolved_types {
+        let mut retained_part = false;
+        for link in relations.values().filter(|link| {
+            link.type_uri == expected && !link.external && !loaded_targets.contains(link.id.as_str())
+        }) {
+            if source.parts.len() >= MAX_CONTROL_PARTS {
+                return Err("XLSX_SLICER_LIMIT: too many control parts".into());
+            }
+            let (mut part, _) = related(archive, budget, owner, link, &mut missing)?;
+            part.detached = Some(true);
+            source.parts.push(part);
+            retained_part = true;
+        }
+        // An extension alone cannot be represented as a related part. Never
+        // fabricate a relationship, a target path, or an empty source body.
+        if !retained_part {
+            return Err(format!("XLSX_SLICER_INVALID: no unclaimed internal relationship for {expected}"));
+        }
+    }
+    // The regular drawing pass only runs for sheets with parsed views.
+    // Retain surviving anchors once if the last view part is missing or empty.
+    if source.views.len() == views_before && source.parts.len() > parts_before
+        && let Some((office_sheet_id, _)) = sheet
+        && let Some(path) = crate::sheet_chart_source::drawing_path(archive, owner)?
+    {
+        drawing_anchors(archive, budget, &path, office_sheet_id, &mut source.drawings)?;
+    }
     Ok(())
 }
 
 // OOXML/XlsxFormat/Slicer/SlicerCache{,Ext}.cpp at the fixed x2t revision.
 // Only a flat cache maps to a single switch. An OLAP level list is retained
 // in the original part and cannot be projected as a global filter.
+fn hide_settings(root: &Element) -> impl Iterator<Item = &Element> {
+    root.children.iter().filter(move |node| node.is(&root.namespace, "extLst"))
+        .flat_map(|list| &list.children)
+        .filter(|ext| (ext.is(xml::MAIN_NAMESPACE, "ext") || ext.is(xml::STRICT_MAIN_NAMESPACE, "ext"))
+            && attribute(ext, "uri").is_some_and(|uri| {
+            uri.eq_ignore_ascii_case("{470722E0-AACD-4C17-9CDC-17EF765DBC7E}")
+        }))
+        .flat_map(|ext| &ext.children)
+        .filter(|flag| flag.is(X15, "slicerCacheHideItemsWithNoData"))
+}
+
 fn hides_empty_items(root: &Element) -> bool {
-    child(root, &root.namespace, "extLst").is_some_and(|list| {
-        list.children.iter().any(|ext| {
-            ext.is(xml::MAIN_NAMESPACE, "ext") && ext.attrs.get("uri").is_some_and(|uri| {
-                uri.eq_ignore_ascii_case("{470722E0-AACD-4C17-9CDC-17EF765DBC7E}")
-            }) && child(ext, X15, "slicerCacheHideItemsWithNoData").is_some_and(|flag| {
-                flag.children.is_empty() && flag.attrs.get("count").is_none_or(|count| count == "0")
-            })
-        })
-    })
+    let mut flags = hide_settings(root);
+    flags.next().is_some_and(|flag| flag.children.is_empty()
+        && attribute(flag, "count").is_none_or(|count| count == "0")) && flags.next().is_none()
 }
 
 fn cache(
@@ -645,11 +729,22 @@ fn cache(
         .or(state)
         .and_then(|node| number(node, "pivotCacheId"));
     let pivot_cache_path = pivot_cache_id.and_then(|id| pivots.get(&id).cloned());
-    let source_name = required_attribute(node, "sourceName")?;
+    let source_name = string(node, "sourceName").unwrap_or_default();
+    let name = string(node, "name").unwrap_or_default();
+    let mut invalid_source = name.is_empty() || source_name.is_empty() || olap.is_some()
+        || (tabular.is_some() || state.is_some()) && pivot_cache_path.is_none()
+        || (kind == Kind::Timeline && (data.is_some() || table_node.is_some()))
+        || (kind == Kind::Slicer && state.is_some())
+        || node.children.iter().filter(|item| item.is(X15, "state")).count() > 1
+        || node.children.iter().filter(|item| item.is(xml::X14_NAMESPACE, "data")).count() > 1
+        || data.is_some_and(|data| data.children.iter().filter(|item| item.is(xml::X14_NAMESPACE, "tabular")).count() > 1)
+        || (table_node.is_some() && (table.is_none() || tabular.is_some() || state.is_some()))
+        || (hide_settings(node).next().is_some() && !hides_empty_items(node));
     let (field_index, shared_items) = match &pivot_cache_path {
-        Some(path) => pivot_field(archive, path, &source_name)?,
-        None => (None, Vec::new()),
+        Some(path) if !invalid_source => pivot_field(archive, path, &source_name)?,
+        _ => (None, Vec::new()),
     };
+    invalid_source |= pivot_cache_path.is_some() && field_index.is_none();
     let mut filters = node.children.iter().filter(|item| {
         item.is(X15, "pivotFilter") || item.is(X15, "timelinePivotFilter")
     });
@@ -666,24 +761,28 @@ fn cache(
         field: filter.and_then(|node| number(node, "fld")),
         comparison,
     });
-    let reports = node
-        .children
-        .iter()
-        .find(|node| kind.accepts(node, "pivotTables"))
-        .into_iter()
-        .flat_map(|list| &list.children)
-        .filter(|node| kind.accepts(node, "pivotTable"))
-        .map(|report| {
-            let office_sheet_id =
-                number(report, "tabId").ok_or("XLSX_SLICER_INVALID: pivot table lacks tabId")?;
-            Ok(NativeReport {
-                office_sheet_id,
-                name: required_attribute(report, "name")?,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut report_lists = node.children.iter().filter(|item| kind.accepts(item, "pivotTables"));
+    let report_list = report_lists.next();
+    invalid_source |= report_lists.next().is_some();
+    let mut reports = Vec::new();
+    for report in report_list.into_iter().flat_map(|list| &list.children) {
+        let id = number::<u32>(report, "tabId").filter(|id| *id > 0);
+        let name = string(report, "name").filter(|name| !name.is_empty());
+        if kind.accepts(report, "pivotTable") && let (Some(office_sheet_id), Some(name)) = (id, name) {
+            reports.push(NativeReport { office_sheet_id, name });
+        } else {
+            // Do not bind only the remaining reports and silently narrow the filter.
+            invalid_source = true;
+        }
+    }
+    invalid_source |= table_node.is_some() && !reports.is_empty();
     let items = tabular.and_then(|node| child(node, xml::X14_NAMESPACE, "items"));
-    let mut invalid_members = false;
+    let mut invalid_members = tabular.is_some_and(|data| {
+        data.children.iter().filter(|item| item.is(xml::X14_NAMESPACE, "items")).count() > 1
+    }) || items.is_some_and(|list| {
+        list.children.iter().any(|item| !item.is(xml::X14_NAMESPACE, "i"))
+            || (attribute(list, "count").is_some() && number::<usize>(list, "count") != Some(list.children.len()))
+    });
     let member_states = items
         .into_iter()
         .flat_map(|node| &node.children)
@@ -722,14 +821,14 @@ fn cache(
         uid: node.attribute_ns("http://schemas.microsoft.com/office/spreadsheetml/2016/revision10", "uid").map(str::to_owned),
         kind,
         part_path: path.to_owned(),
-        name: required_attribute(node, "name")?,
+        name,
         source_name,
         pivot_cache_path,
         field_index,
         reports,
         table,
         member_states,
-        unsupported_filter: (invalid_timeline || invalid_members).then_some(true),
+        unsupported_filter: (invalid_source || invalid_timeline || invalid_members).then_some(true),
         timeline_state,
         settings,
     })
@@ -741,6 +840,7 @@ fn pivot_field(
     name: &str,
 ) -> Result<(Option<usize>, Vec<Element>), String> {
     let mut field_index = None;
+    let mut ambiguous = false;
     let mut index = 0;
     let fragments = extract(archive, path, |nodes, node| {
         if nodes.len() != 3
@@ -755,11 +855,12 @@ fn pivot_field(
         if attribute(node, "name") != Some(name) {
             return Ok(false);
         }
-        if field_index.replace(current).is_some() {
-            return Err("XLSX_SLICER_INVALID: ambiguous pivot cache field name".into());
-        }
-        Ok(true)
+        // One missing or ambiguous field invalidates this cache only. Do not
+        // materialize every duplicate's sharedItems or pick the first match.
+        ambiguous |= field_index.replace(current).is_some();
+        Ok(!ambiguous)
     })?;
+    if ambiguous { return Ok((None, Vec::new())); }
     let items = fragments
         .into_iter()
         .flat_map(|field| field.children)
@@ -1329,7 +1430,7 @@ fn drawing_anchors(
                 keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
                 kind,
                 office_sheet_id,
-                name: required_attribute(control, "name")?,
+                name: string(control, "name").unwrap_or_default(),
                 owner: path.to_owned(),
                 order,
                 anchor_type,

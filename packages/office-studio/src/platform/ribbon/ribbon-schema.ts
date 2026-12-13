@@ -9,6 +9,8 @@ export function isRibbonVariant(value: unknown): value is RibbonVariant {
 /** State is supplied by the active editor selection, never stored by a toolbar item. */
 export interface RibbonItem {
   id: string
+  /** Optional public menu key; the local id remains stable for bindings and existing plugins. */
+  menuId?: string
   type: 'button' | 'select' | 'menu' | 'split'
   title: string
   /** Menu-only group separator; never an executable toolbar control. */
@@ -68,6 +70,8 @@ export interface RibbonOption {
 
 export interface RibbonGroup {
   id: string
+  /** Optional public menu key; the local id remains stable for bindings and existing plugins. */
+  menuId?: string
   title?: string
   order?: number
   hidden?: boolean
@@ -76,6 +80,8 @@ export interface RibbonGroup {
 
 export interface RibbonTab {
   id: string
+  /** Optional public menu key; the local id remains stable for bindings and existing plugins. */
+  menuId?: string
   title: string
   order?: number
   hidden?: boolean

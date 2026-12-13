@@ -805,6 +805,19 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
       ? '使用当前原生节、纸张和逐栏几何；未映射属性保留来源，尚待完整验收。'
       : 'StructuredDocument 尚未提供可核实的原生节几何；使用默认页面并保留原数据。',
   }
+  // Only project a typed kind. Word's signed spacing stays in the native
+  // source until its conversion to a character width is known.
+  array(data.sectionLayout).forEach((value, index) => {
+    const geometry = record(record(value).geometry), gridType = geometry.gridType
+    if (geometry.version !== 1 || gridType === undefined) return
+    if (gridType !== 0 && gridType !== 1 && gridType !== 2 && gridType !== 3) throw new TypeError('原生文档节网格类型无效。')
+    const descriptor = { gridType, officeStudio: { nativeGridType: gridType } }
+    if (index === 0) result.metadata!.univerBodyFirstSectionSource = descriptor
+    else {
+      const marker = breaks[index - 1]
+      if (marker) marker.metadata.univerBodySectionSource = descriptor
+    }
+  })
   const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls, {
     shapes: new Set(array(data.documentShapes).map(value => text(record(value).id)).filter(Boolean)),
     charts: new Set(array(data.documentCharts).map(value => text(record(value).id)).filter(Boolean)),

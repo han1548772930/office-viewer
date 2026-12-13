@@ -283,6 +283,7 @@ import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-te
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
+import { clearPdfSessionClipboard } from '../features/pdf/pdf-object-clipboard.ts'
 import { activePdfUnitId, pdfUnitsFor, captureQueuedPdfOutput, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
@@ -1001,6 +1002,7 @@ export class OfficeStudio {
     this.assertAlive()
     if (!userId.trim()) return false
     if (this.needsServerIdentity) {
+      clearPdfSessionClipboard(this.authority)
       this.authenticatedUserId.value = userId
       this.nativeEditableRangeSessions.setPrincipal(userId)
     }

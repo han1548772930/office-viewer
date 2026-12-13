@@ -93,6 +93,7 @@ export { PDF_FONT_SIZE_PRESETS, pdfFontFamilyOptions, pdfSignatureFontFamilyOpti
 export { PDF_CSS_PIXELS_PER_POINT, pdfPointsToCssPx, pdfCssPxToPoints } from './features/pdf/pdf-unit-controls.ts'
 export { pdfDefaultElementInsertionFrame, pdfDefaultElementInsertionPlacement,
   type PdfElementInsertionPreset } from './features/pdf/pdf-content-placement.ts'
+export { PDF_MENU_KEYS } from './features/pdf/pdf-menu-keys.ts'
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfImageTransform, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'

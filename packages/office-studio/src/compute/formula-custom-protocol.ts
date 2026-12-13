@@ -1,9 +1,11 @@
-import type { FormulaCapturedArea } from '../features/formula/formula-custom-runtime.ts'
+import type { FormulaCapturedArea, FormulaCustomLambda } from '../features/formula/formula-custom-runtime.ts'
 import type { FormulaNode } from '../features/formula/formula-types.ts'
 import type { FormulaValueBuffer } from './formula-value-buffer.ts'
 
 export interface FormulaCustomValueSlice { kind: 'value'; start: number; rows: number; columns: number; array: boolean }
 export interface FormulaCustomLambdaPacket {
+  externalCatalog?: FormulaCustomLambda['externalCatalog']
+  externalBindings?: FormulaCustomLambda['externalBindings']
   kind: 'lambda'; sheetId?: string; parameters: string[]; body: FormulaNode; depth: number
   captures: Array<{ name: string; value: FormulaCustomCapturePacket }>
 }

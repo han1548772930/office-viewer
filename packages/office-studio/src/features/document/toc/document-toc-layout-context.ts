@@ -21,6 +21,9 @@ export function documentTocDefaultTabStop(model: Pick<DocumentModel, 'metadata'>
 
 function characterGrid(style: Record<string, unknown>): number | undefined {
   if (style.gridType !== 2 && style.gridType !== 3) return undefined
+  // A retained Word grid kind without a mapped character width must not
+  // collapse every tab. Public grids still follow the engine's zero fallback.
+  if (style.charSpace === undefined && record(style.officeStudio).nativeGridType === style.gridType) return undefined
   const width = style.charSpace ?? 0
   return typeof width === 'number' && Number.isFinite(width) && width >= 0 ? width : undefined
 }

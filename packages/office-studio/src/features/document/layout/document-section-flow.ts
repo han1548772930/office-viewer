@@ -1,3 +1,4 @@
+import { documentInsetFrame } from '../model/document-structural-geometry'
 import type { DocumentModel, DocumentParagraphStyle, DocumentSectionBreakType } from '../../../domain/model'
 import { documentParagraphPagination, documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 import { documentEffectiveSectionSetup, type EffectiveDocumentSectionSetup } from '../services/document-settings'
@@ -664,12 +665,9 @@ export class DocumentSectionFlow {
   }
 
   private insetGeometry(base: { x: number; width: number }): { x: number; width: number } {
-    let x = base.x, width = base.width
-    for (const inset of this.columnInsets) {
-      const sum = inset.left + inset.right, scale = sum > width - 1 ? Math.max(0, width - 1) / Math.max(1, sum) : 1
-      x += inset.left * scale; width = Math.max(1, width - sum * scale)
-    }
-    return { x, width }
+    let frame = { x: base.x, width: base.width }
+    for (const inset of this.columnInsets) frame = documentInsetFrame(frame.x, frame.width, inset.left, inset.right)
+    return frame
   }
 
   get fullPageContentHeight(): number {

@@ -439,6 +439,11 @@ export function usePdfInlineText(host: {
     else if (draft.value) scheduleReflow()
   })
   onScopeDispose(clear)
+  const dirty = computed(() => {
+    const editing = draft.value
+    return !!editing && (editing.composing || (editing.body ? editing.body !== editing.initialBody : editing.value !== editing.object.text)
+      || editing.initialBounds.some((value, index) => Math.abs(value - editing.object.bounds[index]!) > 1e-10))
+  })
   const recordLayout = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId))
   const layoutCurrent = computed(() => !!draft.value?.body && draft.value.body === draft.value.layoutBody)
   const appearance = computed(() => {
@@ -461,6 +466,6 @@ export function usePdfInlineText(host: {
   })
   const bounds = computed(() => recordLayout.value?.editorBounds ?? recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)
-  return { draft, busy, locked, appearance, bounds, textBounds, layout: recordLayout, layoutCurrent, selection, insertionStyle,
+  return { draft, busy, dirty, locked, appearance, bounds, textBounds, layout: recordLayout, layoutCurrent, selection, insertionStyle,
     start, commit, cancel, change, select, formatText, formatParagraph, formatList, formatTable, clearCellFormatting, composition, split, navigate, deleteBoundary }
 }

@@ -41,6 +41,14 @@ function supportedParagraphRuns(runs: DocumentBlock['runs']): boolean {
 export function validateDeletedParagraphRevisionChildren(revision: DocumentDeletedParagraphRevision): void {
   if (revision.children === undefined) return
   if (!Array.isArray(revision.children) || !supportedRevisionParagraph(revision.block)) throw new TypeError('归档段落修订无效。')
+  validateArchivedTextRanges(revision)
+}
+
+/** The caller validates the host. An independent text insertion may border,
+ * but never absorb, an inline object retained by a table archive. */
+export function validateArchivedTextRanges(revision: DocumentDeletedParagraphRevision): void {
+  if (revision.children === undefined) return
+  if (!Array.isArray(revision.children)) throw new TypeError('归档文字修订无效。')
   const text = runText(revision.block.runs)
   let end = 0
   for (const change of revision.children) {
@@ -50,6 +58,7 @@ export function validateDeletedParagraphRevisionChildren(revision: DocumentDelet
       || [change.startNoteReferenceCount, change.endNoteReferenceCount, change.startBodyMarkerCount, change.endBodyMarkerCount]
         .some(count => count !== undefined && count !== 0)
       || (change.kind === 'insertion' ? change.startOffset === change.endOffset || change.runs !== undefined
+          || text.slice(change.startOffset, change.endOffset).includes('\uFFFC')
         : change.kind !== 'deletion' || change.startOffset !== change.endOffset || !Array.isArray(change.runs)
           || !supportedParagraphRuns(change.runs) || !runText(change.runs))) {
       throw new TypeError('归档段落的独立文字修订无效。')

@@ -59,7 +59,8 @@ export function documentContentControlOwnedRowBlockIds(rows: DocumentContentCont
   return documentTableDescendantIds(blocks)
 }
 
-export function documentContentControlContains(model: DocumentModel, parent: DocumentContentControl, child: DocumentContentControl): boolean {
+export function documentContentControlContains(model: DocumentModel, parent: DocumentContentControl, child: DocumentContentControl,
+  read: (runs: DocumentBlock['runs']) => ReturnType<typeof documentNoteReferenceOffsets> = documentNoteReferenceOffsets): boolean {
   if (parent.id === child.id) return false
   if (parent.blockRange) {
     if (parent.tableRowRange || !findDocumentBlock(model, parent.blockRange.blockIds[0]!)) return false
@@ -70,7 +71,7 @@ export function documentContentControlContains(model: DocumentModel, parent: Doc
     if (child.tableRowRange || child.blockRange || parent.blockId !== child.blockId) return false
     const block = findDocumentBlock(model, parent.blockId)
     if (!block) return false
-    const references = documentNoteReferenceOffsets(block.runs), outer = documentContentControlNoteBoundaryRanks(parent, references), inner = documentContentControlNoteBoundaryRanks(child, references)
+    const references = read(block.runs), outer = documentContentControlNoteBoundaryRanks(parent, references), inner = documentContentControlNoteBoundaryRanks(child, references)
     return compareDocumentNoteBoundaries(parent.startOffset, outer.start, child.startOffset, inner.start) <= 0
       && compareDocumentNoteBoundaries(parent.endOffset, outer.end, child.endOffset, inner.end) >= 0
   }
@@ -88,7 +89,8 @@ export function documentContentControlContains(model: DocumentModel, parent: Doc
 
 /** The paragraph range is local input; a row wrapper owns every physical content container in its rows. */
 export function documentContentControlContainsBlockRange(model: DocumentModel, control: DocumentContentControl, blockId: string,
-  startOffset: number, endOffset: number, startRank?: number, endRank?: number): boolean {
+  startOffset: number, endOffset: number, startRank?: number, endRank?: number,
+  read: (runs: DocumentBlock['runs']) => ReturnType<typeof documentNoteReferenceOffsets> = documentNoteReferenceOffsets): boolean {
   if (!Number.isSafeInteger(startOffset) || !Number.isSafeInteger(endOffset) || startOffset < 0 || endOffset < startOffset) return false
   const block = findDocumentBlock(model, blockId)
   if (!block || !isDocumentTextBoundary(runText(block.runs), startOffset) || !isDocumentTextBoundary(runText(block.runs), endOffset)) return false
@@ -98,7 +100,7 @@ export function documentContentControlContainsBlockRange(model: DocumentModel, c
   }
   if (!control.tableRowRange) {
     if (control.blockId !== blockId) return false
-    const references = documentNoteReferenceOffsets(block.runs), outer = documentContentControlNoteBoundaryRanks(control, references)
+    const references = read(block.runs), outer = documentContentControlNoteBoundaryRanks(control, references)
     const from = assertDocumentNoteReferenceBoundaryRank(references, startOffset, startRank), to = assertDocumentNoteReferenceBoundaryRank(references, endOffset, endRank)
     return compareDocumentNoteBoundaries(control.startOffset, outer.start, startOffset, from) <= 0
       && compareDocumentNoteBoundaries(endOffset, to, control.endOffset, outer.end) <= 0
@@ -137,7 +139,8 @@ export function documentContentControlTableRowSelection(model: DocumentModel, ra
 }
 
 /** Capability checks accept real text inside the physical row scope or its canonical structural selection. */
-export function documentContentControlContainsSelection(model: DocumentModel, control: DocumentContentControl, selection: DocumentSelection): boolean {
+export function documentContentControlContainsSelection(model: DocumentModel, control: DocumentContentControl, selection: DocumentSelection,
+  options: { read?: (runs: DocumentBlock['runs']) => ReturnType<typeof documentNoteReferenceOffsets>; explicit?: boolean } = {}): boolean {
   try {
     const targets = textTargets(model), points = [selection.anchor, selection.focus]
     if (!points.every(point => {
@@ -157,9 +160,15 @@ export function documentContentControlContainsSelection(model: DocumentModel, co
       return first >= 0 && last >= 0 && targets.slice(Math.min(first, last), Math.max(first, last) + 1)
         .every(target => owned.has(target.cellBlockId ?? target.blockId))
     }
-    if (!control.tableRowRange) return !selection.tableSelection && sameTarget(selection.anchor, selection.focus)
-      && documentContentControlContainsBlockRange(model, control, selection.focus.cellBlockId ?? selection.focus.blockId,
-        Math.min(selection.anchor.offset, selection.focus.offset), Math.max(selection.anchor.offset, selection.focus.offset))
+    if (!control.tableRowRange) {
+      if (selection.tableSelection || !sameTarget(selection.anchor, selection.focus)) return false
+      const start = Math.min(selection.anchor.offset, selection.focus.offset), end = Math.max(selection.anchor.offset, selection.focus.offset)
+      // Only an explicitly selected complete wrapper carries the otherwise
+      // invisible native endpoints. A plain caret must not acquire these ranks.
+      const exact = options.explicit && start === control.startOffset && end === control.endOffset
+      return documentContentControlContainsBlockRange(model, control, selection.focus.cellBlockId ?? selection.focus.blockId,
+        start, end, exact ? control.startNoteReferenceCount : undefined, exact ? control.endNoteReferenceCount : undefined, options.read)
+    }
     if (selection.tableSelection) {
       const expected = documentContentControlTableRowSelection(model, control.tableRowRange), view = resolveDocumentTableViewSelection(model, selection.tableSelection)
       const canonical = createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, selection)

@@ -224,3 +224,32 @@ test('DOCX positioned tabs retain one UTF-16 slot without changing the next regu
     assert.throws(() => open({ ...tab, ...invalid }), /定位制表符/)
   }
 })
+
+test('native grid DTO binds to current section identities without treating signed spacing as Canvas pixels', () => {
+  const section = (startNodeIndex, gridType) => ({ startNodeIndex, geometry: { version: 1, gridType },
+    sectionPropertiesXml: '<w:sectPr><w:docGrid w:charSpace="-4096"/></w:sectPr>' })
+  const data = { documentId: 'grid-doc', defaultTabStopTwips: 480,
+    sectionLayout: [section(0, 0), section(5, 1), section(9, 3)], blocks: [
+      { id: 'a', type: 'text', content: 'before' },
+      { id: 'grid-doc-section-break-9', type: 'text', details: { sectionBreak: { type: 'continuous' } } },
+      { id: 'b', type: 'text', content: 'a\tb' },
+    ] }
+  const envelope = { schemaVersion: 1, parserVersion: 'contract', format: 'docx', fileName: 'grid.docx', size: 1,
+    model: 'document', payload: { modelType: 'document', data }, diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } }
+  const model = normalizeDocument(envelope), marker = model.blocks.find(block => block.type === 'sectionBreak')
+  assert.equal(model.metadata.univerBodyFirstSectionSource.gridType, 0)
+  assert.deepEqual(model.metadata.officeSectionLayoutOwners.ids, ['first', null, marker.id])
+  const descriptor = marker.metadata.univerBodySectionSource
+  assert.equal(descriptor.gridType, 3)
+  assert.equal(descriptor.charSpace, undefined)
+  const step = () => documentParagraphTextTabs(model.blocks.at(-1), documentSectionTabDisplay(documentTocLayoutContext(model), marker.id)).grid.defaultStepPx
+  assert.equal(step(), 32)
+  descriptor.charSpace = 6
+  assert.equal(step(), 192)
+  descriptor.gridType = 1
+  assert.equal(step(), 32)
+  for (const invalid of [-1, 4, 1.5, '2', null]) {
+    data.sectionLayout[2].geometry.gridType = invalid
+    assert.throws(() => normalizeDocument(envelope), /网格类型/)
+  }
+})

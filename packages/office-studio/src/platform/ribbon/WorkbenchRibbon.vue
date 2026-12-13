@@ -17,7 +17,7 @@ import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, OPEN_OFFICE_SIGNATURES, wo
 import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
-  featureSearchScope?: HTMLElement | null; contextPosition?: string; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
+  featureSearchScope?: HTMLElement | null; contextPosition?: string; contextAliases?: readonly string[]; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
   shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
 const emit = defineEmits<{
   'update:modelValue': [id: string]; execute: [commandId: string, params?: unknown]; contextCommand: [key: string, commandId: string, params?: unknown]; shortcutPanel: [open: boolean]
@@ -69,7 +69,7 @@ watch(shortcutPanelOpen, open => emit('shortcutPanel', open))
 function searchContextGroups() {
   const extensions = props.uiHost?.extensions, groups = props.featureSearchContext?.() ?? []
   return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items, props.uiHost?.menuUnitId) ?? group.items })),
-    ...(extensions?.contextGroups(props.contextPosition ?? props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId) ?? [])]
+    ...(extensions?.contextGroups(props.contextPosition ?? props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId, props.contextAliases) ?? [])]
 }
 const contextGroups = computed(() => featureSearchOpen.value ? searchContextGroups() : undefined)
 let boundUi: ReturnType<WorkbenchUiHost['bind']> | undefined
