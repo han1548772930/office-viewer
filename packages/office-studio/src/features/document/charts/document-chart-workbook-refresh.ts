@@ -5,17 +5,13 @@ import { assertChartPreparationCurrent, assertChartPreparationMemory, consumeCha
 import { chartColumnName } from '../../charts/chart-settings-draft'
 import { createFormulaExpressionSession } from '../../formula/formula-engine'
 import { FormulaIterationPending } from '../../formula/formula-iteration'
-import { formatFormulaSheetQualifier, mapFormulaSheetQualifiers, readFormulaSheetQualifier, scanFormulaReferenceAreas } from '../../formula/formula-reference-areas'
+import { formatFormulaSheetQualifier, mapFormulaSheetQualifiers } from '../../formula/formula-reference-areas'
+import { hasFormulaExternalSheetId } from '../../formula/formula-external-sources'
+import { chartCaption, chartWorkbookFormula, workbookName } from './document-chart-reference-binding'
+import { alignBubbleRows, bubbleReferenceGroups, type ChartReference } from './document-chart-bubble-refresh'
 import type { FormulaResolvedReference } from '../../formula/formula-types'
 import { formatSheetValue } from '../../sheet-workbench/sheet-number-format'
 import { DOCUMENT_CHART_MAX_CELLS, DOCUMENT_CHART_MAX_ROWS, normalizeDocumentChartData } from './document-chart-model'
-
-interface ChartReference {
-  formula: string
-  fields: number[]
-  seriesField: number
-  kind: 'header' | 'points' | 'levels'
-}
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -23,45 +19,28 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 function chartReferences(chart: DocumentDrawingChartDTO): ChartReference[] {
   const source = record(chart.metadata?.officeDocumentChartSource)
   const references = source?.dataReferences
-  if (!Array.isArray(references) || references.length > 3 * chart.data.fields.length) return []
+  const grouped = chart.type === 'bubble' && chart.options?.mapping?.bubble?.seriesIndex != null
+  if (!Array.isArray(references) || references.length > (grouped ? 4 : 3) * chart.data.fields.length) return []
   const field = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) < chart.data.fields.length
   const identities = new Set<string>()
   for (const input of references) {
     const entry = record(input)
     if (!entry || typeof entry.formula !== 'string' || !entry.formula.trim() || entry.formula.length > 32_768 || /[\0\u0001]/u.test(entry.formula)
+      || grouped && typeof entry.seriesName !== 'string'
       || !field(entry.seriesField) || !Array.isArray(entry.fields) || !entry.fields.length || !entry.fields.every(field)
       || entry.kind !== 'header' && entry.kind !== 'points' && entry.kind !== 'levels'
       || entry.kind !== 'levels' && entry.fields.length !== 1) return []
     for (const index of entry.fields) {
-      const identity = (entry.kind === 'header' ? 'name:' : 'point:') + index
+      const identity = (entry.kind === 'header' ? 'name:' : 'point:') + index + (grouped ? ':' + entry.seriesName : '')
       if (identities.has(identity)) return []
       identities.add(identity)
     }
   }
-  return references as ChartReference[]
+  return bubbleReferenceGroups(chart, references) === null ? [] : references as ChartReference[]
 }
 
 export function canRefreshDocumentChartFromWorkbook(chart: DocumentDrawingChartDTO): boolean {
   return chartReferences(chart).some(reference => reference.kind !== 'header')
-}
-
-function workbookName(value: string): string {
-  return value.split(/[\\/]/u).at(-1)!.toLowerCase()
-}
-
-/** Chart formulas may name the selected file rather than an XLSX link slot. */
-function chartWorkbookFormula(input: string, fileName: string): string {
-  let formula = input.trim().replace(/^=/u, '').trimStart()
-  const owner = readFormulaSheetQualifier(formula, 0)
-  const source = workbookName(fileName)
-  if (owner && !owner.external && workbookName(owner.sheetName) === source) formula = formula.slice(owner.end)
-  if (owner?.external && /^\[[^\]]+\]$/u.test(owner.sheetName)
-    && workbookName(owner.sheetName.slice(1, -1)) === source) formula = formula.slice(owner.end)
-  return '=' + mapFormulaSheetQualifiers(formula, qualifier => {
-    if (!qualifier.external) return qualifier.sheetName
-    const link = /^(?:[^[]*[\\/])?\[([^\]]+)\](.+)$/u.exec(qualifier.sheetName)
-    return link && workbookName(link[1]!) === source ? link[2]! : null
-  })
 }
 
 function dimensions(range: CellRange) {
@@ -91,12 +70,13 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
   const sources: ReferenceSource[] = []
   const lengths = new Map<number, number>(), horizontal = new Set<number>()
   for (const reference of references) {
-    const formula = chartWorkbookFormula(reference.formula, fileName)
+    const formula = chartWorkbookFormula(reference.formula, fileName, workbook)
     for (;;) {
       try {
         const resolved = session.readExpressionReference(formula, active.id)
         if (footprintError !== undefined) throw footprintError
-        if (resolved.kind !== 'reference' || !workbook.sheets.some(sheet => sheet.id === resolved.sheetId)) {
+        if (resolved.kind !== 'reference' || !workbook.sheets.some(sheet => sheet.id === resolved.sheetId)
+          && !hasFormulaExternalSheetId(workbook, resolved.sheetId)) {
           throw new RangeError('所选工作簿无法解析原生图表引用。')
         }
         const { rows, columns } = dimensions(resolved.range)
@@ -116,7 +96,15 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
     assertChartPreparationMemory(spent + session.calculatedCells * 48, context)
     yield
   }
-  const rowCount = Math.max(0, ...sources.map(({ reference, resolved }) => {
+  const bubbles = bubbleReferenceGroups(chart, references)
+  if (bubbles) {
+    spent += chart.data.records.length * 24
+    assertChartPreparationMemory(spent + session.calculatedCells * 48, context)
+  }
+  const rowCount = bubbles ? yield* alignBubbleRows(chart, bubbles, sources.map(({ reference, resolved }) => {
+    const { rows, columns } = dimensions(resolved.range)
+    return { reference, length: Math.max(rows, columns) }
+  })) : Math.max(0, ...sources.map(({ reference, resolved }) => {
     const { rows, columns } = dimensions(resolved.range)
     if (reference.kind === 'header') return 0
     if (reference.kind === 'points') return Math.max(rows, columns)
@@ -138,19 +126,38 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
   const records: CellScalar[][] = [], displays: Array<Array<string | null>> = []
   const cells: Record<string, DocumentChartDataCell> = {}
   let hasDisplay = false
-  for (let row = 0; row < rowCount; row++) {
-    records.push(fields.map((_, field) => bound.has(field) ? null : chart.data.records[row]?.[field] ?? null))
-    const formatted = fields.map((_, field) => bound.has(field) || chart.data.date1904 !== workbook.date1904
-      ? null : chart.data.formattedRecords?.[row]?.[field] ?? null)
-    displays.push(formatted)
-    hasDisplay ||= formatted.some(value => value !== null)
-    if ((row + 1) % Math.max(1, Math.floor(4096 / width)) === 0) yield
+  const remapped = bubbles ? new Int32Array(chart.data.records.length) : undefined
+  for (const group of bubbles?.groups.values() ?? [undefined]) {
+    const replaced = group?.bound ?? bound
+    for (let local = 0; local < (group?.length ?? rowCount); local++) {
+      const previous = group ? group.oldRows[local] : local
+      if (remapped && previous !== undefined) remapped[previous] = records.length + 1
+      const row = fields.map((_, field) => replaced.has(field) || previous === undefined
+        ? null : chart.data.records[previous]?.[field] ?? null)
+      if (group && bubbles) {
+        row[bubbles.seriesIndex] = group.name
+        if (group.implicitSize && previous === undefined) row[bubbles.sizeIndex] = 1
+      }
+      records.push(row)
+      const formatted = fields.map((_, field) => replaced.has(field) || previous === undefined || chart.data.date1904 !== workbook.date1904
+        ? null : chart.data.formattedRecords?.[previous]?.[field] ?? null)
+      displays.push(formatted)
+      hasDisplay ||= formatted.some(value => value !== null)
+      if (records.length % Math.max(1, Math.floor(4096 / width)) === 0) yield
+    }
   }
-  for (const [key, cell] of Object.entries(chart.data.cells ?? {})) {
+  const oldCells = chart.data.cells ?? {}
+  for (const key in oldCells) {
     const [row, field] = key.split(':').map(Number) as [number, number]
-    if (row <= rowCount && !(row === 0 ? headers : bound).has(field)) cells[key] = cell
+    const dest = row && remapped ? remapped[row - 1] : row
+    const group = row && bubbles ? bubbles.groups.get(chart.data.records[row - 1]?.[bubbles.seriesIndex] as string) : undefined
+    if ((row === 0 || dest && dest <= rowCount) && !(row === 0 ? headers : group?.bound ?? bound).has(field)) {
+      cells[dest + ':' + field] = oldCells[key]!
+    }
+    if (++work % 4096 === 0) yield
   }
   for (const { reference, resolved } of sources) {
+    const group = bubbles?.groups.get(reference.seriesName!)
     const { range } = resolved
     const { rows, columns } = dimensions(range)
     const levels = reference.fields.length
@@ -170,9 +177,11 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
               if (!sheet || sheet.id !== resolved.sheetId) throw new RangeError('图表来源引用在求值期间已改变。')
               const field = reference.fields[reference.kind === 'levels'
                 ? vertical ? column - range.startCol : row - range.startRow : 0]!
-              const output = vertical ? row - range.startRow : column - range.startCol
+              const local = vertical ? row - range.startRow : column - range.startCol
               const scalar = typeof value === 'object' && value !== null ? value.code : value
               if (reference.kind === 'header') { fields[field] = scalar === null ? '' : String(scalar); return }
+              if (group && local >= group.length) return
+              const output = local + (group?.offset ?? 0)
               records[output]![field] = scalar
               spent += typeof scalar === 'string' ? scalar.length * 2 : 0
               const pattern = sheet.cells[`${row}:${column}`]?.style.numberFormat
@@ -203,9 +212,7 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
     ...(hasDisplay ? { formattedRecords: displays } : {}), ...(Object.keys(cells).length ? { cells } : {}) })
 }
 
-// ONLYOFFICE web-apps f79972a4 apps/documenteditor/main/app/view/ChartSettings.js
-// onUpdateData routes to data:updatereferences. The selected local workbook is
-// resolved through the ordinary formula session before the host chart command.
+// The selected workbook and its linked caches use the same formula session.
 export function refreshDocumentChartFromWorkbook(chart: DocumentDrawingChartDTO, workbook: WorkbookModel,
   fileName: string, region: string, context: ChartComputePreparationContext = {}): Promise<DocumentChartData> {
   return consumeChartPreparation(refreshChartSteps(chart, workbook, fileName, region, context), context)
@@ -365,41 +372,31 @@ function replayChartCaptions(owner: string, expression: string, fileName: string
   const invalid = () => new RangeError('图表公式包含无法独立重定位的工作表引用。')
   if (owner.length > 32_768 || expression.length > 32_768 || /[\0\u0001]/u.test(owner + expression)) throw invalid()
   const book = workbookName(fileName)
-  const unpack = (caption: string) => {
-    const external = /^\[([^\]]+)\](.+)$/u.exec(caption)
-    const name = external?.[2] ?? caption
-    if (external && external[1]!.toLowerCase() !== book || !name || name.length > 31
-      || /[\[\]:\\/?*\p{Cc}]|^'|'$/u.test(name)) throw invalid()
-    return { prefix: caption.slice(0, caption.length - name.length), name }
-  }
-  const collect = (formula: string, names: string[]) => {
-    const external: string[] = []
-    const normalized = mapFormulaSheetQualifiers(formula, qualifier => {
-      if (qualifier.threeDimensional) throw invalid()
-      if (qualifier.external) external.push(qualifier.sheetName)
-      names.push(qualifier.sheetName)
-      return '\0'
-    })
-    // The native writer has A1 spans for external operands, not external
-    // defined names. Keep the existing single direct-name path separate.
-    if (external.length && !(names.length === 1 && readFormulaSheetQualifier(formula, 0)?.external)) {
-      const spans = scanFormulaReferenceAreas(formula).flatMap(({ area }) => [area.sheetName, area.endSheetName])
-        .filter(name => name?.startsWith('['))
-      if (spans.length !== external.length || external.some((value, index) => value !== spans[index])) throw invalid()
-    }
-    return normalized
-  }
+  const collect = (formula: string, names: string[]) => mapFormulaSheetQualifiers(formula, qualifier => {
+    names.push(qualifier.sheetName)
+    return '\0'
+  })
   const captions: string[] = [], targets: string[] = []
   if (collect(owner, captions) !== collect(expression, targets) || !captions.length || captions.length !== targets.length) throw invalid()
   const bindings = new Map<string, string>(), owners = new Map<string, string>()
   let index = 0
   return mapFormulaSheetQualifiers(owner, ({ sheetName }) => {
-    const target = targets[index++]!, from = unpack(sheetName), to = unpack(target)
-    const key = from.name.toLowerCase(), next = to.name.toLowerCase()
-    if (from.prefix !== to.prefix || bindings.has(key) && bindings.get(key) !== next || owners.has(next) && owners.get(next) !== key
-      || !from.prefix && sheetName !== target && (key === book || next === book)) throw invalid()
-    bindings.set(key, next)
-    owners.set(next, key)
+    const target = targets[index++]!, from = chartCaption(sheetName, book), to = chartCaption(target, book)
+    if (from.prefix !== to.prefix || from.sheets.length !== to.sheets.length || from.sheets.length > 2) throw invalid()
+    if (from.external || !from.sheets[0] || !to.sheets[0]) {
+      if (sheetName !== target) throw invalid()
+      return target
+    }
+    for (const [i, name] of from.sheets.entries()) {
+      const other = to.sheets[i]!
+      for (const endpoint of [name, other]) if (!endpoint || endpoint.length > 31
+        || /[\[\]:\\/?*\p{Cc}]|^'|'$/u.test(endpoint)) throw invalid()
+      const key = name.toLowerCase(), next = other.toLowerCase()
+      if (bindings.has(key) && bindings.get(key) !== next || owners.has(next) && owners.get(next) !== key
+        || !from.prefix && name !== other && (key === book || next === book)) throw invalid()
+      bindings.set(key, next)
+      owners.set(next, key)
+    }
     return target
   })
 }
@@ -429,16 +426,16 @@ function rebindSheetNames(chart: DocumentDrawingChartDTO, original: SheetNames |
     const before = reference.formula
     const candidate = mapFormulaSheetQualifiers(before, qualifier => {
       const raw = qualifier.sheetName
-      if (qualifier.threeDimensional) throw new RangeError('图表三维引用需要独立的工作表映射。')
-      if (workbookName(raw) === workbookName(fileName)) return raw
-      const external = qualifier.external ? /^\[([^\]]+)\](.+)$/u.exec(raw) : undefined
-      if (qualifier.external && (!external || workbookName(external[1]!) !== workbookName(fileName))) return raw
-      const sheet = external?.[2] ?? raw, id = ids.get(sheet.toLowerCase())
-      if (!id) return raw
-      const next = current.get(id)
-      if (!next) throw new RangeError('图表引用的工作表已删除，不能自动绑定同名工作表。')
-      if (!original || original.get(id) === next) return raw
-      return raw.slice(0, raw.length - sheet.length) + next
+      const book = workbookName(fileName), caption = chartCaption(raw, book)
+      if (caption.external || !caption.sheets[0] || workbookName(raw) === book) return raw
+      if (caption.sheets.length > 2) throw new RangeError('图表三维引用的工作表区间无效。')
+      return caption.prefix + caption.sheets.map(sheet => {
+        const id = ids.get(sheet.toLowerCase())
+        if (!id) return sheet
+        const next = current.get(id)
+        if (!next) throw new RangeError('图表引用的工作表已删除，不能自动绑定同名工作表。')
+        return !original || original.get(id) === next ? sheet : next
+      }).join(':')
     })
     const owner = native.get(before) ?? before
     const formula = owner === candidate ? owner : replayChartCaptions(owner, candidate, fileName)

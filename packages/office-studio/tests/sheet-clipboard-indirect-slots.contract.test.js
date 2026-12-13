@@ -96,3 +96,28 @@ test('dynamic suffix copy transports the catalog once and portable paste does no
   applyExternalWorkbookLinkChange(target, { kind: 'break', slots: [1] }, 'local-user')
   assert.equal(target.sheets[0].cells['0:0'].formula, formula)
 })
+
+test('LET operands resolve only within their own lexical scope and preserve unrelated display text', () => {
+  const source = book('src', 11), target = book('dst', 99)
+  for (const formula of [
+    '=LET(slot,1,INDIRECT("["&slot&"]Source!A1"))',
+    '=LET(prefix,"[1]",tail,"Source!",INDIRECT(prefix&tail&"A1"))',
+    '=LET(prefix,"[1]Source!",INDIRECT(prefix&ADDRESS(1,1)))',
+    '=LET(addr,"[1]Source!A1",LET(addr,addr,INDIRECT(addr)))',
+    '=LET(addr,"[1]Source!A1",IF(LEN(addr)>0,INDIRECT(addr),0))',
+  ]) {
+    source.sheets[0].cells['0:0'] = cell(0, formula, 11)
+    const snapshot = captureSheetClipboard(source, location(source), { id: 'local-link' })
+    assert.deepEqual(snapshot.externalFormulaLinks.map(item => item.slot), [1])
+    const plan = createSheetClipboardPastePlan(target, location(target), snapshot, 'formulas', { userId: 'local-user' })
+    applySheetClipboardPastePlan(target, plan)
+    const rebound = target.sheets[0].cells['0:0'].formula
+    assert.equal(evaluateFormula(rebound, target, target.sheets[0].id), 11, rebound)
+    assert.equal(rebound.slice(0, rebound.indexOf('INDIRECT')), formula.slice(0, formula.indexOf('INDIRECT')))
+    assert.equal(target.externalLinks.links.length, 2)
+  }
+  for (const formula of ['=LET(addr,"[1]Source!A1",LET(addr,"A1",INDIRECT(addr)))',
+    '=LET(addr,"[1]Source!A1",LAMBDA(addr,INDIRECT(addr)))', '=LET(addr,"[1]Source",INDIRECT(addr&B1))']) {
+    assert.equal(mapExternalFormulaSlots(formula, () => assert.fail(formula)), formula)
+  }
+})

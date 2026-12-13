@@ -220,7 +220,7 @@ export function readBareFormulaExternalName(formula: string, start: number): { q
   const match = /^(\[[1-9]\d{0,6}\])([\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*)/u.exec(formula.slice(start))
   if (!match) return undefined
   const end = start + match[0].length
-  return formula[end] === '!' || formula[end] === '[' ? undefined : { qualifier: match[1]!, name: match[2]!, end }
+  return formula[end] === '!' ? undefined : { qualifier: match[1]!, name: match[2]!, end }
 }
 
 /** The same lexical boundary also covers sheet-local names, which are not A1 reference areas. */
@@ -243,9 +243,10 @@ export function mapFormulaSheetQualifiers(formula: string,
     const bareExternal = !qualifier && readBareFormulaExternalName(formula, index)
     if (bareExternal) {
       const name = transform({ sheetName: bareExternal.qualifier, external: true, threeDimensional: false })
-      if (name !== bareExternal.qualifier) patches.push({ start: index, end: bareExternal.end,
+      const end = name === null ? readFormulaStructuredSpecifier(formula, bareExternal.end)?.end ?? bareExternal.end : bareExternal.end
+      if (name !== bareExternal.qualifier) patches.push({ start: index, end,
         text: name === null ? '#REF!' : `${name}${bareExternal.name}` })
-      index = bareExternal.end; continue
+      index = end; continue
     }
     if (qualifier) {
       const name = transform({ sheetName: qualifier.sheetName, external: qualifier.external,
@@ -253,7 +254,8 @@ export function mapFormulaSheetQualifiers(formula: string,
       if (name === null) {
         const area = readArea(formula, index)
         const named = /^(?:#REF!|[\p{L}_\\][\p{L}\p{N}_.\\]*)/u.exec(formula.slice(qualifier.end))
-        const end = area?.end ?? qualifier.end + (named?.[0].length ?? 0)
+        const nameEnd = qualifier.end + (named?.[0].length ?? 0)
+        const end = area?.end ?? readFormulaStructuredSpecifier(formula, nameEnd)?.end ?? nameEnd
         patches.push({ start: index, end, text: '#REF!' })
         index = end
       } else {

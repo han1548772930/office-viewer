@@ -15,6 +15,9 @@ pub struct DrawingGraph {
     pub missing_ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub missing_targets: BTreeMap<String, Vec<native::Relationship>>,
+    /// Original bytes had neither an override nor a default OPC content type.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_content_types: BTreeSet<String>,
 }
 
 impl DrawingGraph {
@@ -23,24 +26,31 @@ impl DrawingGraph {
             return Self::deserialize(value).map_err(|error| error.to_string());
         }
         let graph = native::Package::deserialize(value).map_err(|error| error.to_string())?;
-        Ok(Self { graph, missing_ids: Default::default(), missing_targets: Default::default() })
+        Ok(Self { graph, missing_ids: Default::default(), missing_targets: Default::default(),
+            missing_content_types: Default::default() })
     }
 
     fn into_value(self) -> Result<Value, String> {
-        if self.missing_ids.is_empty() && self.missing_targets.is_empty() {
+        if self.missing_ids.is_empty() && self.missing_targets.is_empty() && self.missing_content_types.is_empty() {
             serde_json::to_value(self.graph)
         } else { serde_json::to_value(self) }.map_err(|error| error.to_string())
     }
 
-    fn lengths(&self) -> (usize, usize, usize, usize, usize) {
+    fn lengths(&self) -> (usize, usize, usize, usize, usize, usize) {
         (self.graph.parts.len(), self.graph.relationships.len(), self.missing_ids.len(),
-            self.missing_targets.len(), self.missing_targets.values().map(Vec::len).sum())
+            self.missing_targets.len(), self.missing_targets.values().map(Vec::len).sum(),
+            self.missing_content_types.len())
     }
 
     fn validate_missing(&self) -> Result<(), String> {
         let owner = &self.graph.owner_part;
         let mut names = BTreeSet::new();
-        for part in &self.graph.parts { names.insert(opc::part_name_key(&part.part_name)?); }
+        for part in &self.graph.parts {
+            if self.missing_content_types.contains(&part.part_name) && part.content_type != "application/octet-stream" {
+                return Err("Untyped drawing resource must remain inert".into());
+            }
+            names.insert(opc::part_name_key(&part.part_name)?);
+        }
         let mut count = self.missing_ids.len();
         let owners = std::iter::once((owner, &self.graph.relationships))
             .chain(self.graph.parts.iter().map(|part| (&part.part_name, &part.relationships)));
@@ -114,6 +124,7 @@ fn selected(mut source: DrawingGraph, owner: &str, ids: &BTreeSet<String>) -> Re
     graph.parts.sort_by(|left, right| left.part_name.cmp(&right.part_name));
     let owners: BTreeSet<_> = graph.parts.iter().map(|part| part.part_name.as_str()).collect();
     source.missing_targets.retain(|path, _| path == owner || owners.contains(path.as_str()));
+    source.missing_content_types.retain(|path| owners.contains(path.as_str()));
     source.validate_missing()?;
     Ok(source)
 }

@@ -3,7 +3,8 @@ import { workbookExternalLinkTarget, workbookLinkQualifier, type WorkbookExterna
 import { DateSystem } from '../sheet-workbench/number-format-engine/date-system.ts'
 import { excelDateTimePartsToSerial } from '../sheet-workbench/number-format-engine/serial-date.ts'
 import { parseFormulaBindingExpression } from './formula-parser.ts'
-import type { FormulaNode } from './formula-types.ts'
+import type { FormulaNode, FormulaStructuredReferenceNode } from './formula-types.ts'
+import { resolveFormulaStructuredRange } from './formula-structured-references.ts'
 
 // These sheets exist only inside the formula resolver: never insert them into a
 // model, Canvas, worksheet tabs, collaboration snapshot or formula writeback.
@@ -103,7 +104,10 @@ export function resolveCapturedSheet(book: WorkbookModel, id: string, reference:
 }
 
 type ExternalName = WorkbookExternalLink['definedNames'][number]
-const catalogs = new WeakMap<WorkbookExternalLink, { sheets: Map<string, number>; names: Map<string, ExternalName | null> }>()
+type ExternalTable = NonNullable<WorkbookExternalLink['tables']>[number]
+const catalogs = new WeakMap<WorkbookExternalLink, {
+  sheets: Map<string, number>; names: Map<string, ExternalName | null>; tables: Map<string, ExternalTable | null>
+}>()
 const externalKey = (sheet: number | undefined, name: string) => `${sheet ?? '*'}:${name.toLowerCase()}`
 function externalCatalog(link: WorkbookExternalLink) {
   let catalog = catalogs.get(link)
@@ -118,9 +122,40 @@ function externalCatalog(link: WorkbookExternalLink) {
     const key = name.toLowerCase()
     sheets.set(key, sheets.has(key) ? -1 : index)
   })
-  catalog = { sheets, names }
+  const tables = new Map<string, ExternalTable | null>()
+  for (const table of link.tables ?? []) {
+    const key = table.name.toLowerCase()
+    tables.set(key, tables.has(key) ? null : table)
+  }
+  catalog = { sheets, names, tables }
   catalogs.set(link, catalog)
   return catalog
+}
+
+/** Excel's external cache has no table schema. Resolve only explicitly captured tables. */
+export function resolveFormulaExternalTable(book: WorkbookModel, scope: string, node: FormulaStructuredReferenceNode): FormulaNode {
+  const invalid: FormulaNode = { kind: 'error', code: '#REF!' }
+  const source = workbookLinkQualifier(scope), link = source && book.externalLinks?.links[source.slot - 1]
+  if (!source || !link || link.opaqueXml !== undefined || !node.tableName) return invalid
+  const directory = externalCatalog(link), table = directory.tables.get(node.tableName.toLowerCase())
+  if (!table || source.sheetName && directory.sheets.get(source.sheetName.toLowerCase()) !== table.sheetId
+    || !readableExternalSheetCache(link, table.sheetId)) return invalid
+  const caption = link.sheetNames[table.sheetId]
+  if (!caption || directory.sheets.get(caption.toLowerCase()) !== table.sheetId) return invalid
+  const sheetName = `[${source.slot}]${caption}`
+  const { startRow, endRow, startCol } = table
+  const range = resolveFormulaStructuredRange({ sheets: [{ id: sheetName }] }, {
+    sheetId: sheetName, showHeaderRow: table.showHeaderRow, showTotalsRow: table.showTotalsRow,
+    range: { startRow, endRow, startCol, endCol: startCol + table.columns.length - 1 },
+    columns: table.columns.map(name => ({ name })),
+  }, node.specifier)
+  if (!range) return invalid
+  const point = (row: number, column: number) => ({ kind: 'cell' as const, row, column, sheetName, absoluteRow: true, absoluteColumn: true })
+  const start = point(range.startRow, range.startCol)
+  const bound: FormulaNode = range.startRow === range.endRow && range.startCol === range.endCol
+    ? { kind: 'reference', reference: start }
+    : { kind: 'range', reference: { kind: 'range', sheetName, start, end: point(range.endRow, range.endCol) } }
+  return Object.assign(bound, { externalDeclarationSlot: source.slot })
 }
 
 // Compare the immutable declaration catalog across a Worker round trip. This
@@ -150,6 +185,11 @@ export function externalLambdaCatalog(book: WorkbookModel, scope: string): strin
     for (const caption of link.sheetNames) field(caption)
     for (const entry of link.definedNames) {
       field(String(entry.sheetId ?? '*')); field(entry.name); field(entry.refersTo ?? '')
+    }
+    for (const table of link.tables ?? []) {
+      field('table'); field(table.name)
+      field([table.sheetId, table.startRow, table.startCol, table.endRow, table.showHeaderRow, table.showTotalsRow, table.columns.length].join(','))
+      for (const name of table.columns) field(name)
     }
     version = high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0')
     catalogVersions.set(link, version)
@@ -219,7 +259,13 @@ export function resolveFormulaExternalName(book: WorkbookModel, scope: string, n
       if (node.sheetName !== undefined && (sheet === undefined || sheet < 0 || workbookLinkQualifier(node.sheetName))) return invalid
       const key = externalKey(sheet, node.name)
       const definition = names.has(key) ? names.get(key) : names.get(externalKey(undefined, node.name))
-      if (!definition?.refersTo) { assign(missing); continue }
+      if (!definition?.refersTo) {
+        if (definition === undefined && externalCatalog(link).tables.has(node.name.toLowerCase())) {
+          const caption = node.sheetName ?? ''
+          assign(resolveFormulaExternalTable(book, `[${source.slot}]${caption}`, { kind: 'structured', tableName: node.name, specifier: '[#Data]' }))
+        } else assign(missing)
+        continue
+      }
       const target = definition.sheetId ?? sheet
       const identity = externalKey(target, definition.name)
       const depth = active.get(identity)
@@ -236,6 +282,9 @@ export function resolveFormulaExternalName(book: WorkbookModel, scope: string, n
       try { parsed = parseFormulaBindingExpression(definition.refersTo) } catch { return invalid }
       active.set(identity, lambdaDepth)
       tasks.push({ exit: identity }, { node: parsed, owner: target, assign })
+    } else if (node.kind === 'structured') {
+      if (workbookLinkQualifier(node.sheetName)) return invalid
+      assign(resolveFormulaExternalTable(book, `[${source.slot}]${node.sheetName ?? ''}`, node))
     } else if (node.kind === 'reference' || node.kind === 'range') {
       const qualifier = node.reference.sheetName
       const id = qualifier === undefined ? owner : sheets.get(qualifier.toLowerCase())
@@ -310,6 +359,8 @@ export function bindCachedIndirect(book: WorkbookModel, scope: string, node: For
   const source = workbookLinkQualifier(scope), link = source && book.externalLinks?.links[source.slot - 1]
   const invalid: FormulaNode = { kind: 'error', code: '#REF!' }
   if (!source || !link || link.opaqueXml !== undefined || (source.sheetName && !cachedSheetDirectory(book, scope))) return invalid
+  if (node.kind === 'structured') return workbookLinkQualifier(node.sheetName) ? invalid
+    : resolveFormulaExternalTable(book, `[${source.slot}]${node.sheetName ?? ''}`, node)
   if (node.kind !== 'reference' && node.kind !== 'range' && node.kind !== 'name') return invalid
   const caption = (node.kind === 'name' ? node.sheetName : node.reference.sheetName) ?? source.sheetName
   if (workbookLinkQualifier(caption)) return invalid

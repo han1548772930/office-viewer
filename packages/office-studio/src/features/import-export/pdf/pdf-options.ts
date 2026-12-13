@@ -9,6 +9,8 @@ import { assertDocumentWatermarkJson } from '../../document/watermark/document-w
 import { normalizeSheetPrintRange, normalizeSheetPrintSettings } from '../../sheet-print/sheet-print-model.ts'
 import { isPdfPlainRecord } from './pdf-protocol.ts'
 import { WasmProtocolError } from '../../../platform/wasm/task-protocol.ts'
+import type { PdfFormDesignField } from '../../pdf/pdf-form-model.ts'
+import type { PdfDestination } from '../../pdf/pdf-destination.ts'
 
 /** A repeated header/footer drawing can be restricted to one physical page (zero-based). */
 export type OfficePdfDrawingSelection = DocumentDrawingRef & {
@@ -21,6 +23,12 @@ export interface OfficePdfOptions {
   searchableText?: boolean
   /** Preserve external links on printed text runs. */
   hyperlinks?: boolean
+  /** PDF/A-2b appearance archive. Interactive objects cannot survive this operation. */
+  archive?: boolean
+  /** Targets are one-based physical page numbers after selection, copies and reordering. */
+  bookmarks?: readonly { readonly page: number; readonly title: string; readonly destination?: PdfDestination }[]
+  /** Use decimal one-based output page numbers as widget pageIds. */
+  formFields?: readonly PdfFormDesignField[]
   sheetSettings?: SheetPrintSettings
   selections?: readonly SheetPrintSelection[]
   documentSettings?: Partial<DocumentPrintSettings>
@@ -86,14 +94,27 @@ function drawingSelection(value: unknown): OfficePdfDrawingSelection[] {
 export function normalizeOfficePdfOptions(value: unknown, kind: 'workbook' | 'document'): OfficePdfOptions {
   try {
     assertDocumentWatermarkJson(value, true, 32 * 1024 * 1024)
-    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'searchableText', 'hyperlinks', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'listSelectionRanges', 'drawingSelection', 'selectionHost'].includes(key))
+    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'searchableText', 'hyperlinks', 'archive', 'bookmarks', 'formFields', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'listSelectionRanges', 'drawingSelection', 'selectionHost'].includes(key))
       || kind === 'workbook' && value.documentSettings !== undefined
       || kind === 'document' && (value.sheetSettings !== undefined || value.selections !== undefined)) throw new TypeError('PDF 设置字段与文档类型不匹配。')
     const result: OfficePdfOptions = {}
-    for (const key of ['searchableText', 'hyperlinks'] as const) {
+    for (const key of ['searchableText', 'hyperlinks', 'archive'] as const) {
       if (value[key] === undefined) continue
       if (typeof value[key] !== 'boolean') throw new TypeError('PDF 搜索与链接选项需要布尔值。')
       result[key] = value[key]
+    }
+    if (result.archive && (result.hyperlinks || value.bookmarks !== undefined || value.formFields !== undefined)) {
+      throw new TypeError('归档影像不保留交互式链接、目录或表单，请单独导出。')
+    }
+    if (value.bookmarks !== undefined) {
+      if (!Array.isArray(value.bookmarks) || !value.bookmarks.length || value.bookmarks.length > 4000
+        || value.bookmarks.some(entry => !isPdfPlainRecord(entry) || typeof entry.page !== 'number' || !Number.isSafeInteger(entry.page)
+          || entry.page < 1 || entry.page > 4000 || typeof entry.title !== 'string' || !entry.title.trim())) throw new TypeError('PDF 目录项无效。')
+      result.bookmarks = structuredClone(value.bookmarks)
+    }
+    if (value.formFields !== undefined) {
+      if (!Array.isArray(value.formFields) || !value.formFields.length || value.formFields.length > 1024) throw new TypeError('PDF 表单字段无效。')
+      result.formFields = structuredClone(value.formFields)
     }
     if (value.dpr !== undefined) {
       if (value.dpr !== 1 && value.dpr !== 2 && value.dpr !== 3 && value.dpr !== 4) throw new TypeError('PDF DPR 无效。')

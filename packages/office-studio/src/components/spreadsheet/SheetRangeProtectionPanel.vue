@@ -289,7 +289,7 @@ function removeRule(entry?: SheetProtectionListItem) {
           <Input v-model:value="description" :aria-label="t('sheet.protection.description', '保护说明')" :maxlength="255" :disabled="busy || !canEditDraft" />
         </FormItem>
         <SheetProtectionMemberFields v-if="open && host" v-model:edit-state="editState" v-model:view-state="viewState" v-model:users="allowedUsers"
-          :user-id="host.userId" :disabled="busy || !canEditDraft" @picking="picking = $event" />
+          :directory="host.directory" :user-id="host.userId" :disabled="busy || !canEditDraft" @picking="picking = $event" />
         <p v-if="selectedRule && !isOwner" class="protection-readonly">{{ t('sheet.protection.created-by', `此规则由 ${selectedRule.ownerUserId} 创建，你只能查看。`).replace('{id}', selectedRule.ownerUserId) }}</p>
         <Button v-if="selectedRule" type="text" danger :disabled="!canApply" @click="removeRule()">{{ t('sheet.protection.remove', '移除所选保护规则') }}</Button>
       </Form>

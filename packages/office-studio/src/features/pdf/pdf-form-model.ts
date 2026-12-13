@@ -37,6 +37,7 @@ export interface PdfFormField {
   readonly doNotSpellCheck?: boolean
   readonly multiline: boolean
   readonly password: boolean
+  readonly commitOnSelection?: boolean
   readonly comb?: boolean
   readonly maxLength: number | null
   readonly editable: boolean
@@ -82,6 +83,8 @@ export interface PdfFormDesignField {
   /** Native DoNotSpellCheck for text or editable combo boxes. */
   readonly doNotSpellCheck?: boolean
   readonly readOnly?: boolean
+  readonly password?: boolean
+  readonly commitOnSelection?: boolean
   readonly multiline?: boolean
   readonly comb?: boolean
   readonly maxLength?: number
@@ -188,7 +191,8 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field
-    if (![required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
+    const { password = false, commitOnSelection = false } = field
+    if (![password, commitOnSelection, required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
       || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
@@ -199,6 +203,8 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       throw new TypeError('Invalid PDF form field text alignment.')
     }
     if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
+      || password && (kind !== 'text' || multiline || comb || defaultValue !== undefined)
+      || commitOnSelection && kind !== 'dropdown' && kind !== 'list'
       || (noToggleToOff || radiosInUnison) && kind !== 'radio'
       || doNotSpellCheck && kind !== 'text' && !(kind === 'dropdown' && editable)
       || choices.length && kind !== 'dropdown' && kind !== 'list') {
@@ -219,6 +225,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     return { id, name, label, ...(field.mappingName === undefined ? {} : { mappingName: field.mappingName }), kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
       ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
       widgets: placements, ...(radiosInUnison && { radiosInUnison }), ...(doNotSpellCheck && { doNotSpellCheck }),
+      ...(password && { password }), ...(commitOnSelection && { commitOnSelection }),
       ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })

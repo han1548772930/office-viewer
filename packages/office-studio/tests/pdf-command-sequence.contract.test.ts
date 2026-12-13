@@ -313,6 +313,26 @@ test('recorded choices, native button names and plain text preserve identities a
 })
 
 
+test('an existing link needs an explicit, current cross-document target', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
+  onTestFinished(() => studio.dispose())
+  const a = source.addLink('page-1', link.params.rectangle, { kind: 'page', pageId: 'page-1' })!
+  const b = target.addLink('page-1', link.params.rectangle, { kind: 'page', pageId: 'page-1' })!
+  source.startRecording()
+  source.moveLink('page-1', a, .4, .5)
+  source.stopRecording()
+  const take = target.getRecordingSources()[0]!, pages = { 'page-1': 'page-1' }
+  expect(take.objects[0]).toMatchObject({ layer: 'link', id: a })
+  const key = take.objects[0]!.key
+  await expect(target.replayRecordingFrom(take, { pages })).rejects.toThrow()
+  await expect(target.replayRecordingFrom(take, { pages, objects: { [key]: 'missing' } })).rejects.toThrow()
+  const mapping = { pages, objects: { [key]: b } }
+  expect(await target.replayRecordingFrom(take, mapping)).toEqual({ result: true, index: -1 })
+  expect(target.getLinks('page-1')[0]).toMatchObject({ id: b, rectangle: { x: .4, y: .5 } })
+  expect(target.undo()).toBe(true)
+  await expect(target.replayRecordingFrom(take, mapping)).rejects.toThrow()
+})
+
 test('cross-PDF replay maps insertions, links and page identities before publishing', async ({ onTestFinished }) => {
   const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
   onTestFinished(() => studio.dispose())

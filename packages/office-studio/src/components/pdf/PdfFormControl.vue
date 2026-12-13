@@ -47,7 +47,7 @@ function updateChoice(value: unknown, immediate = true): void {
   if (!control.current()) return
   const emptyOption = value === '' && props.field.options.some(option => option.value === '')
   const values = Array.isArray(value) ? value.map(String) : value == null || (value === '' && !emptyOption) ? [] : [String(value)]
-  emit('change', { kind: 'choice', values }, immediate)
+  emit('change', { kind: 'choice', values }, immediate || !!props.field.commitOnSelection && props.field.options.some(option => option.value === values[0]))
 }
 
 function updateButton(checked: boolean): void {

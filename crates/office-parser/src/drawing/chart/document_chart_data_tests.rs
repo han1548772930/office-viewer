@@ -317,6 +317,27 @@ fn grouped_bubble_names_and_vectors_bind_to_current_embedded_workbook_cells() {
         .unwrap()
         .payload;
     let root = chart_xml::parse(&source).unwrap();
+    let refresh = serde_json::to_value(reference_plan(&root, &payload, &value).unwrap()).unwrap();
+    assert_eq!(
+        refresh.as_array().unwrap().len(),
+        8,
+        "each group has four source vectors"
+    );
+    for index in 0..2 {
+        let series = format!("native-series-{}", index + 1);
+        for (slot, field) in [index + 4, 1, 0, 2].into_iter().enumerate() {
+            let reference = &refresh[index * 4 + slot];
+            assert_eq!(
+                reference["seriesName"], series,
+                "a refresh must keep the group owner"
+            );
+            assert_eq!(
+                reference["fields"],
+                json!([field]),
+                "wrong grouped chart destination"
+            );
+        }
+    }
     let links =
         serde_json::to_value(bindings::project(&root, &workbook, &payload, &value).unwrap())
             .unwrap();

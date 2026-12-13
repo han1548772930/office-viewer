@@ -51,7 +51,7 @@ export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHo
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
 export type { PdfRecordingParameter } from './features/pdf/pdf-recording-parameters.ts'
-export type { PdfRecordingMapping, PdfRecordingSource } from './features/pdf/pdf-cross-recording.ts'
+export type { PdfRecordingMapping, PdfRecordingSource, PdfRecordingObject, PdfRecordingCandidate } from './features/pdf/pdf-cross-recording.ts'
 export { editPdfRecording, PDF_SEQUENCE_COMMANDS, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceStep, type PdfSequenceResult } from './features/pdf/pdf-command-sequence.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type PdfSubmitFormOptions, type PdfElementLayer, type PdfElementSlot, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
@@ -110,7 +110,7 @@ export type { PdfArchiveTags, PdfDownloadSettings } from './features/pdf/pdf-dow
 export type { PdfDownloadFormat, PdfDownloadOptions } from './api/pdf-facade.ts'
 export type { PdfFilePermissions, PdfFilePermissionSettings, PdfProtectionOptions, PdfProtectionOutputOptions, PdfRedactionSelection } from './api/pdf-facade.ts'
 export type { PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection, PdfOcrService, PdfOcrServiceFactory, PdfOcrSpan } from './features/pdf/pdf-ocr-model.ts'
-export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from './api/pdf-facade.ts'
+export type { PdfFormFieldPermissionProvider, PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from './api/pdf-facade.ts'
 export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionField, PdfFormSubmissionFormat, PdfFormSubmissionOptions,
   PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'
 export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browser-form-submission.ts'
@@ -822,7 +822,7 @@ export { WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL } from './features/sheet-workbe
 export type { ExternalLinkRefreshState } from './features/sheet-workbench/sheet-external-link-refresh.ts'
 export type { ExternalWorkbookLinkChange, ExternalWorkbookLinkSource, WorkbookExternalLinkSummary } from './features/sheet-workbench/sheet-external-link-service.ts'
 export { normalizeWorkbookExternalLinks } from './domain/sheet-external-links.ts'
-export type { WorkbookExternalLinksInput, WorkbookExternalNameInput, WorkbookExternalName, WorkbookExternalLinks, WorkbookExternalLink, WorkbookLinkUpdateMode } from './domain/sheet-external-links.ts'
+export type { WorkbookExternalLinksInput, WorkbookExternalNameInput, WorkbookExternalName, WorkbookExternalTable, WorkbookExternalLinks, WorkbookExternalLink, WorkbookLinkUpdateMode } from './domain/sheet-external-links.ts'
 export type { ImportedOfficeModel, ParseEnvelope, ParseProgress, NativeCellFormulaDto, NativeCellStyleDto } from './parser/contracts.ts'
 export { WASM_PROTOCOL_VERSION, createWasmTaskControl, WasmProtocolError } from './platform/wasm/task-protocol.ts'
 export type { WasmTaskKind, WasmTaskControl, WasmTaskBudget, WasmTaskMetrics, BoundaryCopyStats, WorkerTransportStats } from './platform/wasm/task-protocol.ts'

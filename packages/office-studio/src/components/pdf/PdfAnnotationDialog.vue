@@ -87,8 +87,11 @@ watch([lookup, () => search.value?.search, composing, () => props.request], ([di
         nextCursor.value = undefined
         throw new Error('请在 @ 后输入更具体的成员名称。')
       }
-      const added = page.members.filter(m => m.available && !users.has(m.userId))
-      added.forEach(m => users.add(m.userId))
+      const added = page.members.filter(m => {
+        if (!m.available || users.has(m.userId)) return false
+        users.add(m.userId)
+        return true
+      })
       candidates.value = [...candidates.value, ...added]
       if (page.nextAfter) seen.add(page.nextAfter)
       nextCursor.value = page.nextAfter ?? undefined

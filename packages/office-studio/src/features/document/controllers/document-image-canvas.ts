@@ -7,9 +7,9 @@ import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model
 import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
 import type { DocumentImageCommand } from '../commands/document-image-commands'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
-import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
+import { documentImageContainsPoint, documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
 import { assertDocumentImageBatchMembers, documentImageBatchBounds, transformDocumentImageBatch, type DocumentImageBatchMember, type DocumentImageBatchTransform, type DocumentImageBatchUpdate } from '../images/document-image-batch'
-import {drawingAffinePoint,invertDrawingAffine,drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
+import {drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
 import {documentImageRelativeGeometry} from '../images/document-image-geometry'
 import {documentDrawingGestureGeometry} from './document-drawing-canvas'
 import { documentShapeCanvasControlAt, documentShapeCanvasTransformer, documentShapePointerGeometry, type DocumentShapeCanvasControlView, type DocumentShapeHandle } from './document-shape-canvas'
@@ -81,16 +81,10 @@ export function documentImageCanvasTargetCurrent(target: DocumentImageCanvasTarg
 export function documentImageAtPoint(model: DocumentModel, layout: DocumentLayout, x: number, y: number, includeBehindText = false): LayoutImage | undefined {
   const ids = new Set(documentImageEntries(model).map(entry => entry.imageId)), properties=documentDrawingEffectiveProperties(model)
   const overText = !includeBehindText && layout.lines.some(line => x >= line.x && x <= line.x + line.width && y >= line.y && y <= line.y + line.height)
-  const candidates = layout.images.filter(image => image.objectImage && !image.drawingGroupId && properties.get('image:'+image.blockId)?.visible!==false && properties.get('image:'+image.blockId)?.selectable!==false && ids.has(image.blockId) && x >= image.x && x <= image.x + image.width
-    && y >= image.y && y <= image.y + image.height && (!overText || image.wrappingStyle !== 'behindText')
-    && (!image.clip || x >= image.clip.x && x <= image.clip.x + image.clip.width && y >= image.clip.y && y <= image.clip.y + image.clip.height))
+  const candidates = layout.images.filter(image => image.objectImage && !image.drawingGroupId && properties.get('image:'+image.blockId)?.visible!==false && properties.get('image:'+image.blockId)?.selectable!==false && ids.has(image.blockId)
+    && (!overText || image.wrappingStyle !== 'behindText') && documentImageContainsPoint(image, x, y))
     .sort((a, b) => Number(b.wrappingStyle === 'inFrontOfText') - Number(a.wrappingStyle === 'inFrontOfText') || (b.layer ?? 0) - (a.layer ?? 0))
-  return candidates.find(image => {
-    if(image.localGeometry){const point=drawingAffinePoint(invertDrawingAffine(image.localGeometry.matrix),x-image.x,y-image.y);return point.x>=0&&point.x<=image.localGeometry.width&&point.y>=0&&point.y<=image.localGeometry.height}
-    const angle = -(image.angle ?? 0) * Math.PI / 180, dx = x - image.x - image.width / 2, dy = y - image.y - image.height / 2
-    const localX = dx * Math.cos(angle) - dy * Math.sin(angle), localY = dx * Math.sin(angle) + dy * Math.cos(angle)
-    return Math.abs(localX) <= (image.paintWidth ?? image.width) / 2 && Math.abs(localY) <= (image.paintHeight ?? image.height) / 2
-  })
+  return candidates[0]
 }
 export function documentImageCanvasHandleAt(rectangle: DocumentImageFrame, x: number, y: number, zoom: number, view?: DocumentShapeCanvasControlView, pointerType = 'mouse'): DocumentShapeHandle | undefined {
   return documentShapeCanvasControlAt(documentShapeCanvasTransformer({geometry:documentImageFrameGeometry(rectangle)},zoom,view).controls,x,y,zoom,pointerType)?.kind

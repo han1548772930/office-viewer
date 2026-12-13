@@ -184,6 +184,25 @@ test('Docs PDF selection projects the requested paragraphs without the interveni
 
 import { PdfPrintSemantics } from '../src/features/import-export/pdf/pdf-print-semantics.ts'
 
+test('Office PDF targets the physical output order and rejects lossy archive combinations', () => {
+  const output = new PdfPrintSemantics()
+  const fields = [{ id: 'answer', name: 'answer', kind: 'text', widgets: [{ pageId: '1', bounds: [.1, .2, .3, .4] }] }]
+  const options = normalizeOfficePdfOptions({ bookmarks: [{ page: 2, title: '第二页' }], formFields: fields }, 'document')
+  fields[0].widgets[0].pageId = '3'
+  output.collect({ commands: [] }, 100, 200, options)
+  assert.throws(() => output.outputPlan(options), /target/)
+  output.collect({ commands: [] }, 200, 100, options)
+  const { edits, design, plan } = output.outputPlan(options)
+  assert.equal(edits[0].pageIndex, 1)
+  assert.equal(design.fields[0].widgets[0].pageIndex, 0)
+  assert.deepEqual(plan.map(page => page.width), [75, 150])
+  assert.throws(() => normalizeOfficePdfOptions({ archive: true, formFields: fields }, 'document'))
+  assert.throws(() => normalizeOfficePdfOptions({ archive: true, hyperlinks: true }, 'workbook'))
+  const archive = output.outputPlan(normalizeOfficePdfOptions({ archive: true, searchableText: true }, 'workbook'))
+  assert.equal(archive.archive.format, 'pdfa')
+  assert.deepEqual(archive.archive.pages.map(page => page.pageNumber), [1, 2])
+})
+
 test('print semantics only includes complete printed fragments after pane projection', () => {
   const options = normalizeOfficePdfOptions({ searchableText: true, hyperlinks: true }, 'workbook')
   const run = { kind: 'text', printedRun: { x: 5, y: 10, width: 20, height: 10, text: '可见', href: 'https://example.org/' },

@@ -165,7 +165,7 @@ function remove() {
         <Input v-model:value="description" :maxlength="255" :disabled="busy || !canManage" aria-label="工作表保护说明" />
       </FormItem>
       <SheetProtectionMemberFields v-if="open && host" v-model:edit-state="editState" v-model:view-state="viewState" v-model:users="allowedUsers"
-        sheet :user-id="host.userId" :disabled="busy || !canManage" @picking="picking = $event" />
+        sheet :directory="host.directory" :user-id="host.userId" :disabled="busy || !canManage" @picking="picking = $event" />
       <Alert v-if="original && !canManage" type="info" :message="`该工作表由 ${original.ownerUserId} 保护，当前权限不能修改设置。`" />
       <Alert v-if="error" type="error" :message="error" role="alert" />
       <Button v-if="editingExisting" type="text" danger :disabled="!canApply" @click="remove">移除工作表保护</Button>

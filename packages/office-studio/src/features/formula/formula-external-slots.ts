@@ -2,6 +2,7 @@ import type { FormulaNode } from './formula-types.ts'
 import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { mapFormulaSheetQualifiers, readFormulaSheetQualifier } from './formula-reference-areas.ts'
+import { parseFormulaBindingExpression, readFormulaNodeSourceSpan } from './formula-parser.ts'
 
 function quotedEnd(source: string, start: number, delimiter: string): number {
   let end = start + 1
@@ -34,6 +35,8 @@ export function staticIndirectText(node: FormulaNode | undefined, captured?: (na
     const part = stack.pop()!
     charge?.(1)
     if (part.kind === 'literal' && typeof part.value === 'string') pieces.push(part.value)
+    else if (part.kind === 'literal' && typeof part.value === 'number' && Number.isSafeInteger(part.value)
+      && part.value > 0 && part.value < 10_000_000) pieces.push(String(part.value))
     else if (part.kind === 'binary' && part.operator === '&') stack.push(part.right, part.left)
     else {
       const value = part.kind === 'name' && !part.sheetName ? captured?.(part.name.toUpperCase()) : undefined
@@ -48,8 +51,10 @@ export function staticIndirectText(node: FormulaNode | undefined, captured?: (na
 // A captured string can be shadowed in just one LET initializer or LAMBDA
 // body. Walk the bound tree with persistent frames, including shared subtrees
 // once per environment. An unknown local hides its outer value too.
-export function visitIndirectSlots(body: FormulaNode, parameters: readonly string[],
-  capture: (name: string) => string | undefined, bind: (slot: number) => void, exhausted: () => never) {
+type VisitAddress = (address: FormulaNode, read: (name: string) => string | undefined, charge: (size: number) => void) => void
+
+function walkIndirectAddresses(body: FormulaNode, parameters: readonly string[],
+  capture: (name: string) => string | undefined, visit: VisitAddress, exhausted: () => never) {
   interface Frame { parent?: Frame; name: string; text?: string }
   type Task = { node: FormulaNode; frame?: Frame }
   const visited = new Map<FormulaNode, Set<Frame | undefined>>()
@@ -80,10 +85,7 @@ export function visitIndirectSlots(body: FormulaNode, parameters: readonly strin
     else if (node.kind === 'invocation') { push(node.callee); node.arguments.forEach(push) }
     else if (node.kind === 'function') {
       const args = node.arguments, last = args.length - 1
-      if (node.name === 'INDIRECT') {
-        const text = staticIndirectText(args[0], read(frame), false, charge)
-        if (text) mapExternalFormulaSlots(text, slot => { bind(slot); return undefined })
-      }
+      if (node.name === 'INDIRECT' && args[0]) visit(args[0], read(frame), charge)
       const sequential = node.name === 'LET'
       if (sequential && last >= 2 && last % 2 === 0 || node.name === 'LAMBDA' && last >= 0) {
         let scope = frame
@@ -101,7 +103,54 @@ export function visitIndirectSlots(body: FormulaNode, parameters: readonly strin
   }
 }
 
+export function visitIndirectSlots(body: FormulaNode, parameters: readonly string[],
+  capture: (name: string) => string | undefined, bind: (slot: number) => void, exhausted: () => never) {
+  walkIndirectAddresses(body, parameters, capture, (address, read, charge) => {
+    const text = staticIndirectText(address, read, false, charge)
+    if (text) mapExternalFormulaSlots(text, slot => { bind(slot); return undefined })
+  }, exhausted)
+}
+
 interface Piece { start: number; end: number; text: string }
+
+// Rebind a LET constant only at its INDIRECT use. The same name may also
+// supply display text or refer to a different slot in an inner declaration.
+function mappedLocalAddresses(source: string, transform: (input: string) => string): Piece[] {
+  const patches: Piece[] = []
+  if (!/\bLET\s*\(|&\s*\d/iu.test(source)) return patches
+  let root: FormulaNode
+  try { root = parseFormulaBindingExpression(source) } catch { return patches }
+  const offset = source.length - source.trimStart().length + Number(source.trimStart().startsWith('='))
+  walkIndirectAddresses(root, [], () => undefined, (address, read, charge) => {
+    const parts = [address], pieces: Piece[] = []
+    let local = false, incomplete = false
+    while (parts.length) {
+      const part = parts.pop()!
+      charge(1)
+      if (part.kind === 'binary' && part.operator === '&') { parts.push(part.right, part.left); continue }
+      if (part.kind !== 'name' && part.kind !== 'literal') { incomplete = true; break }
+      const text = staticIndirectText(part, read, true, charge), span = readFormulaNodeSourceSpan(part)
+      if (text === undefined || !span) { incomplete = true; break }
+      if (part.kind === 'name' || typeof part.value === 'number') {
+        // A preceding fully literal qualifier is already covered by the lexer.
+        if (!local && indirectQualifier(pieces.map(piece => piece.text).join(''))) return
+        local = true
+      }
+      pieces.push({ start: offset + span.start, end: offset + span.end, text })
+    }
+    if (!local || !pieces.length) return
+    const text = pieces.map(piece => piece.text).join('')
+    const qualifier = incomplete ? indirectQualifier(text) : text
+    if (!qualifier) return
+    const mapped = transform(qualifier)
+    const result = mapped === '#REF!' ? mapped : mapped + text.slice(qualifier.length)
+    if (result === text) return
+    for (const [i, piece] of pieces.entries()) {
+      patches.push({ ...piece, text: i === 0 ? `"${result.replace(/"/gu, '""')}"` : '""' })
+    }
+  }, () => { throw new RangeError('公式间接引用重排超出预算。') })
+  return patches
+}
 function indirectPieces(source: string, index: number): { pieces: Piece[]; qualifier?: string } | undefined {
   const pieces: Piece[] = []
   let depth = 0, operand = true
@@ -129,7 +178,7 @@ function indirectPieces(source: string, index: number): { pieces: Piece[]; quali
 // numbers can be split across several literals or change their digit count.
 function mapIndirectLiterals(source: string, transform: (input: string) => string): string {
   const candidates = /(?:_xlfn\.)?INDIRECT\s*\(\s*/iyu
-  const patches: Piece[] = []
+  const patches = mappedLocalAddresses(source, transform)
   for (let index = 0; index < source.length;) {
     const character = source[index]!
     if (character === '"' || character === "'") { index = quotedEnd(source, index, character); continue }
@@ -168,6 +217,7 @@ function mapIndirectLiterals(source: string, transform: (input: string) => strin
     }
     index++
   }
+  patches.sort((left, right) => left.start - right.start)
   let cursor = 0, output = ''
   for (const patch of patches) { output += source.slice(cursor, patch.start) + patch.text; cursor = patch.end }
   return output + source.slice(cursor)

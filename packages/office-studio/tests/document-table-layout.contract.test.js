@@ -27,6 +27,9 @@ import { documentTablePanelScroll, documentTablePanelSpace, documentTablePanelVi
 import { createDocumentTableTouchController } from '../src/components/document/document-table-touch-controller.ts'
 import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
 import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
+import { documentListMarkerBounds, hitDocumentListMarker } from '../src/features/document/layout/document-list-marker-hit.ts'
+import { translateDocumentLine } from '../src/features/document/layout/document-block-measurement.ts'
+import { logicalTableLine, verticalTableLine } from '../src/features/document/layout/document-table-vertical.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
 const measurer = { measure: text => Array.from(text).length * 8 }
@@ -2603,6 +2606,34 @@ test('tbRlV uses the explicit row height for advances and the right edge for the
     assert.equal(line.verticalBaseline, undefined)
     assert.deepEqual(line.glyphs.map(glyph => glyph.x), [4, 12, 20, 28, 36])
   }
+})
+
+test('vertical table numbering preserves its logical inset and paints above the first glyph', () => {
+  const block = verticalTextBlock('tbRlV', 'ab')
+  const marker = { marker: '1.', inset: 20, markerIndent: 0, gap: 4, rightIndent: 0, fontFamily: 'Arial',
+    fontSize: 10, bold: false, italic: false, color: '#000000' }
+  const [first] = measureDocumentTable(block, 260, new Map([['rotated-text', marker]]), measurer).lines
+  assert.equal(first.marker, '1.')
+  assert.ok(first.verticalBaseline != null)
+  const line = translateDocumentLine(first, 26, 104)
+  const bounds = documentListMarkerBounds(line)
+  assert.equal(bounds.y, line.y - 20)
+  assert.equal(bounds.x, line.x)
+  assert.equal(bounds.width, line.width)
+  assert.equal(hitDocumentListMarker({ lines: [line] }, bounds.x + 4, bounds.y + 2), line)
+  assert.equal(hitDocumentListMarker({ lines: [line] }, bounds.x - 4, bounds.y + 2), undefined)
+  assert.equal(hitDocumentListMarker({ lines: [{ ...line, repeatedHeader: true }] }, bounds.x + 4, bounds.y + 2), undefined)
+  const clipped = { ...line, clip: { ...line.clip, y: line.y + 30 } }
+  assert.equal(documentListMarkerBounds(clipped), undefined)
+})
+
+test('a translated vertical table bar keeps its distance from the first glyph', () => {
+  const [line] = measureDocumentTable(verticalTextBlock('lrTb', 'ab'), 260, new Map(), measurer).lines
+  line.tabBars = [line.x + 7, line.x + 17]
+  const vertical = verticalTableLine(line, 150, 30, { x: 50, y: 30, width: 100, height: 100 })
+  const projected = logicalTableLine(translateDocumentLine(vertical, -24, 27))
+  assert.deepEqual(projected.tabBars.map(position => position - projected.x), [7, 17])
+  assert.equal(projected.glyphs[0].x, projected.x)
 })
 
 test('vertical cell pointer, touch, selection and scene caret use one physical axis', () => {

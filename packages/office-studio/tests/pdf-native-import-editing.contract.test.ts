@@ -109,15 +109,36 @@ async function fixtureFile() {
   return new File([bytes], 'native-import.pdf', { type: 'application/pdf' })
 }
 
-async function setup(cleanup: (callback: () => void) => void, information: Partial<PdfInspection['information']> = {}) {
+async function setup(cleanup: (callback: () => void) => void, information: Partial<PdfInspection['information']> = {}, fields: PdfInspection['fields'] = []) {
   const studio = new OfficeStudio({ currentUserId: 'native-import-author' }), units = pdfUnitsFor(studio), h = workerHarness()
   const spy = vi.spyOn(studio, 'createAuxiliaryWorker').mockImplementation(h.create)
   cleanup(() => { studio.dispose(); spy.mockRestore() })
   const file = await fixtureFile(), operation = units.open(file, { id: 'ordinary-native-import' }), reading = await h.next()
   expect(reading.request.type).toBe('inspect')
-  h.reply(reading, inspection(file, information))
+  h.reply(reading, { ...inspection(file, information), fields })
   return { studio, units, h, file, reading, pdf: await operation }
 }
+
+test('field permission changes recheck previously authorized history and release independently', async context => {
+  const { pdf } = await setup(context.onTestFinished, {}, [{
+    id: 'widget-1-0', fieldId: 'field-2-0', designId: null, sourceIndex: 0, ordinal: 0, rotation: 0,
+    bounds: [.1, .1, .5, .5], kind: 'text', name: 'name', label: 'Name', value: { kind: 'text', text: '' },
+    defaultValue: null, readOnly: false, required: false, multiline: false, password: false, maxLength: 12,
+    editable: false, multiSelect: false, noToggleToOff: false, options: [], onValue: null,
+  }])
+  let role = 'editor'
+  const lease = pdf.registerFormFieldPermissionProvider(({ userId, fieldId, pageIds }) =>
+    role === 'editor' && userId === 'native-import-author' && fieldId === 'field-2-0' && pageIds[0] === pdf.getPages()[0]?.id)
+  expect(pdf.setFormFieldValue('field-2-0', { kind: 'text', text: 'Alice' })).toBe(true)
+  role = 'reader'
+  pdf.refreshFormFieldPermissions()
+  expect(pdf.getFormFields()[0]?.readOnly).toBe(true)
+  expect(() => pdf.undo()).toThrow()
+  expect(pdf.getFormFields()[0]?.value).toEqual({ kind: 'text', text: 'Alice' })
+  lease.dispose()
+  expect(pdf.undo()).toBe(true)
+  expect(pdf.getFormFields()[0]?.value).toEqual({ kind: 'text', text: '' })
+})
 
 test('ordinary native inspection exposes text and real-image targets without authoring content or history', async context => {
   const { pdf, file, h, reading } = await setup(context.onTestFinished)

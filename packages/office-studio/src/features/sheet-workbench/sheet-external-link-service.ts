@@ -92,6 +92,19 @@ export function* iterateExternalWorkbookCache(source: WorkbookModel, userId: str
   }
   book.definedNames = readFormulaDefinedNames(source).flatMap(name => name.expression !== undefined && (!name.owner || sourceIds.has(name.owner))
     ? [{ name: name.name, refersTo: name.expression, ...(name.owner ? { sheetId: sourceIds.get(name.owner)! } : {}) }] : [])
+  for (const table of source.tables ?? []) {
+    const sheetId = sourceIds.get(table.sheetId)
+    if (sheetId === undefined || !canViewProtectedRanges(readable[sheetId]!, [table.range], userId)) continue
+    const { startRow, endRow, startCol, endCol } = table.range
+    if (endCol - startCol + 1 !== table.columns.length) throw new RangeError('外部表格列数与区域不匹配。')
+    const columns: string[] = []
+    for (const column of table.columns) {
+      if (++visited % 4096 === 0) yield visited
+      columns.push(column.name)
+    }
+    ;(book.tables ??= []).push({ name: table.name, sheetId, startRow, endRow, startCol,
+      showHeaderRow: table.showHeaderRow, showTotalsRow: table.showTotalsRow, columns })
+  }
   return normalizeWorkbookExternalLinks({ links: [book] }).links[0]!
 }
 

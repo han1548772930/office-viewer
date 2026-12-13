@@ -470,6 +470,10 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.mappingName !== undefined && !charge(field.mappingName, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
       || field.comb !== undefined && typeof field.comb !== 'boolean'
+      || field.commitOnSelection !== undefined && (typeof field.commitOnSelection !== 'boolean'
+        || field.commitOnSelection && field.kind !== 'dropdown' && field.kind !== 'list')
+      || field.doNotSpellCheck !== undefined && typeof field.doNotSpellCheck !== 'boolean'
+      || field.radiosInUnison !== undefined && typeof field.radiosInUnison !== 'boolean'
       || field.noExport !== undefined && typeof field.noExport !== 'boolean'
       || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)
       || field.onValue !== null && !charge(field.onValue, 1024)
@@ -882,10 +886,17 @@ function requestNativePdf(
               } else if (entry.sourceContentObjects !== undefined) return false
               const sources = new Map(page.objects?.map(object => [object.id, object.text]))
               const ids = new Set(sources.keys())
-              return entry.objects.every(object => {
+              const last = page.edits.at(-1)!
+              const objectCount = entry.objects.length
+              const joined = last.occurrence !== undefined && objectCount > 1
+              if (joined && (entry.count !== 0 || !last.joinAdjacentShows)) return false
+              const mapped = joined && new Set(page.objects?.filter(target => target.sourceObjectId).map(target => target.id))
+              let matched = ''
+              const valid = entry.objects.every((object, position) => {
                 if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
                   || !validCount(object.count) || !object.count || typeof object.text !== 'string') return false
                 if (object.text.length > 65_536 || new TextEncoder().encode(object.text).length > 65_536) return false
+                if (mapped && (!mapped.has(object.id) || object.count !== 1 || !object.edits)) return false
                 if (object.edits !== undefined) {
                   if (!Array.isArray(object.edits) || object.edits.length !== object.count) return false
                   const source = sources.get(object.id)!
@@ -899,7 +910,12 @@ function requestNativePdf(
                       || !Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end)
                       || edit.start < end || edit.start >= edit.end || edit.end > source.length
                       || !boundary(edit.start) || !boundary(edit.end) || typeof edit.text !== 'string'
-                      || edit.text !== page.edits.at(-1)!.replacement) return false
+                      || edit.text !== (joined && position ? '' : last.replacement)) return false
+                    if (joined) {
+                      if (position && edit.start !== 0 || position + 1 < objectCount && edit.end !== source.length) return false
+                      matched += source.slice(edit.start, edit.end)
+                      if (matched.length > 65_536) return false
+                    }
                     length += edit.start - end + edit.text.length
                     if (length > 65_536) return false
                     pieces.push(source.slice(end, edit.start), edit.text)
@@ -910,6 +926,7 @@ function requestNativePdf(
                 }
                 return true
               })
+              return valid && (!joined || (last.matchCase ? matched === last.query : matched.toLowerCase() === last.query.toLowerCase()))
             })) {
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text replacement counts.')
           }

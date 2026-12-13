@@ -15,6 +15,7 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const STRICT_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const TABLE_NS: &str = "urn:office-studio:spreadsheet:external-tables:1";
 pub const MAX_LINKS: usize = 1024;
 const MAX_CELLS: usize = 1_000_000;
 pub const MAX_LINK_PART_BYTES: usize = 32 * 1024 * 1024;
@@ -40,9 +41,27 @@ pub struct ExternalLink {
     pub relationships: Vec<ExternalRelationship>,
     pub sheet_names: Vec<String>,
     pub defined_names: Vec<LinkName>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<LinkedTable>,
     pub sheets: Vec<LinkedSheet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_xml: Option<String>,
+}
+
+/// Optional table footprints from an explicitly refreshed external workbook.
+/// Column titles and row boundaries are independent of sparse cached cell values.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct LinkedTable {
+    name: String,
+    sheet_id: usize,
+    start_row: u32,
+    end_row: u32,
+    start_col: u32,
+    show_header_row: bool,
+    show_totals_row: bool,
+    columns: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -305,6 +324,8 @@ pub fn read_link(xml: &str) -> Result<ExternalLink, String> {
         cell: Option<LinkCell>,
         row: Option<u32>,
         count: usize,
+        table_extension: bool,
+        tables_seen: bool,
     }
     let state = RefCell::new(State::default());
     const BOOK: &[&str] = &["externalLink", "externalBook"];
@@ -343,6 +364,27 @@ pub fn read_link(xml: &str) -> Result<ExternalLink, String> {
                 }
                 s.typed = true;
                 s.part.relationship_id = relationship_id(reader, element)?;
+            } else if name == "ext" && at(path, &[BOOK[0], "extLst"]) {
+                s.table_extension = attributes(element)?
+                    .get("uri")
+                    .is_some_and(|uri| uri == TABLE_NS);
+            } else if s.table_extension
+                && at(path, &[BOOK[0], "extLst", "ext"])
+                && element.local_name().as_ref() == "tables"
+                && matches!(reader.resolver().resolve_element(element.name()).0,
+                    ResolveResult::Bound(ns) if ns.as_ref() == TABLE_NS)
+            {
+                if s.tables_seen || !empty {
+                    return Err("Invalid external table catalog extension".into());
+                }
+                s.tables_seen = true;
+                let value = attributes(element)?
+                    .remove("data")
+                    .ok_or("Missing external table catalog")?;
+                if value.len() > MAX_LINK_PART_BYTES {
+                    return Err("External table catalog exceeds part limit".into());
+                }
+                s.part.tables = serde_json::from_str(&value).map_err(|error| error.to_string())?;
             } else if name == "sheetName" && at(path, &[BOOK[0], BOOK[1], "sheetNames"]) {
                 s.part.sheet_names.push(
                     attributes(element)?
@@ -517,6 +559,35 @@ fn validate_book(part: &ExternalLink) -> Result<usize, String> {
     {
         return Err("Invalid external workbook name table".into());
     }
+    if part.tables.len() > 65_536 || part.opaque_xml.is_some() && !part.tables.is_empty() {
+        return Err("Invalid external table catalog".into());
+    }
+    let mut table_names = BTreeSet::new();
+    let mut column_count: usize = 0;
+    for table in &part.tables {
+        let mut unique_columns = BTreeSet::new();
+        column_count = column_count.saturating_add(table.columns.len());
+        if table.name.is_empty()
+            || table.name.chars().count() > 1024
+            || !table_names.insert(table.name.to_lowercase())
+            || table.sheet_id >= part.sheet_names.len()
+            || table.end_row >= 1_048_576
+            || table.start_row > table.end_row
+            || table.end_row + 1 - table.start_row
+                < u32::from(table.show_header_row) + u32::from(table.show_totals_row)
+            || table.start_col >= 16_384
+            || table.columns.is_empty()
+            || table.columns.len() > (16_384 - table.start_col) as usize
+            || column_count > MAX_CELLS
+            || table.columns.iter().any(|name| {
+                name.is_empty()
+                    || name.chars().count() > 1024
+                    || !unique_columns.insert(name.to_lowercase())
+            })
+        {
+            return Err("Invalid external table footprint".into());
+        }
+    }
     let mut sheet_ids = BTreeSet::new();
     let mut count: usize = 0;
     for sheet in &part.sheets {
@@ -546,8 +617,15 @@ impl ExternalLinks {
             return Err("Workbook exceeds the external link count budget".into());
         }
         let mut cells: usize = 0;
+        let mut columns: usize = 0;
         for link in &self.links {
             cells = cells.saturating_add(validate_book(link)?);
+            for table in &link.tables {
+                columns = columns.saturating_add(table.columns.len());
+            }
+            if columns > MAX_CELLS {
+                return Err("Workbook exceeds the linked table column budget".into());
+            }
             if cells > MAX_CELLS {
                 return Err("Workbook exceeds the total external cache cell budget".into());
             }
@@ -586,6 +664,9 @@ fn escape(value: &str) -> String {
 /// Serialize a single external link part. Its catalog/workbook relationships are
 /// written by the caller; relationship IDs inside the part are unchanged.
 pub fn write_link(link: &ExternalLink) -> Result<String, String> {
+    if !link.tables.is_empty() {
+        validate_book(link)?;
+    }
     if let Some(raw) = &link.opaque_xml {
         if read_link(raw)?.opaque_xml.is_none() {
             return Err("Opaque external link must not replace a typed workbook link".into());
@@ -667,9 +748,52 @@ pub fn write_link(link: &ExternalLink) -> Result<String, String> {
         }
         out.push_str("</sheetDataSet>");
     }
-    out.push_str("</externalBook></externalLink>");
+    out.push_str("</externalBook>");
+    if !link.tables.is_empty() {
+        let data = serde_json::to_string(&link.tables).map_err(|error| error.to_string())?;
+        let _ = write!(
+            out,
+            r#"<extLst><ext uri="{TABLE_NS}"><os:tables xmlns:os="{TABLE_NS}" data="{}"/></ext></extLst>"#,
+            escape(&data)
+        );
+    }
+    out.push_str("</externalLink>");
     if out.len() > MAX_LINK_PART_BYTES {
         return Err("External link output exceeds the part budget".into());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod linked_table_tests {
+    use super::*;
+
+    #[test]
+    fn typed_catalog_survives_two_rewrites_and_rejects_ambiguous_columns() {
+        let mut link = ExternalLink::default();
+        link.sheet_names.push("Report".into());
+        link.tables.push(LinkedTable {
+            name: "Records".into(),
+            sheet_id: 0,
+            start_row: 1,
+            end_row: 7,
+            start_col: 2,
+            show_header_row: true,
+            show_totals_row: true,
+            columns: vec!["A & B".into(), "Cost \"net\"".into()],
+        });
+        let xml = write_link(&link).expect("write table footprint");
+        let parsed = read_link(&xml).expect("restore typed table extension");
+        assert_eq!(parsed, link, "XML escaping must preserve exact table names");
+        assert_eq!(
+            write_link(&parsed).expect("rewrite link"),
+            xml,
+            "a second save must be stable"
+        );
+        link.tables[0].columns.push("a & b".into());
+        assert!(
+            write_link(&link).is_err(),
+            "case-insensitive duplicate columns are ambiguous"
+        );
+    }
 }

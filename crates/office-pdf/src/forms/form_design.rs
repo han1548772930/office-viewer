@@ -88,6 +88,10 @@ pub struct PdfFormDesignFieldSpec {
     #[serde(default)]
     pub do_not_spell_check: bool,
     #[serde(default)]
+    pub password: bool,
+    #[serde(default)]
+    pub commit_on_selection: bool,
+    #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
     pub multiline: bool,
@@ -296,6 +300,12 @@ fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     if spec.do_not_spell_check {
         flags |= form::FLAG_DO_NOT_SPELL_CHECK;
     }
+    if spec.password {
+        flags |= form::FLAG_PASSWORD;
+    }
+    if spec.commit_on_selection {
+        flags |= form::FLAG_COMMIT_ON_SELECTION;
+    }
     (kind, flags)
 }
 
@@ -342,9 +352,16 @@ fn validate_field(
     if !is_name(&field.id, MAX_ID_BYTES)
         || !is_name(&field.name, MAX_NAME_BYTES)
         || field.name.contains('.')
-        || field.mapping_name.as_deref().is_some_and(|name| !is_name(name, MAX_NAME_BYTES))
+        || field
+            .mapping_name
+            .as_deref()
+            .is_some_and(|name| !is_name(name, MAX_NAME_BYTES))
         || field.quadding.is_some_and(|q| {
-            q > 2 || matches!(field.kind, PdfFormDesignKind::Checkbox | PdfFormDesignKind::Radio)
+            q > 2
+                || matches!(
+                    field.kind,
+                    PdfFormDesignKind::Checkbox | PdfFormDesignKind::Radio
+                )
         })
         || field.label.len() > MAX_NAME_BYTES
         || field.label.chars().any(char::is_control)
@@ -357,13 +374,21 @@ fn validate_field(
     {
         return Err(PdfError::Invalid("Invalid authored PDF field properties"));
     }
-    if (field.max_length.is_some() || field.multiline || field.comb)
+    if (field.max_length.is_some() || field.multiline || field.comb || field.password)
         && field.kind != PdfFormDesignKind::Text
+        || field.password && (field.comb || field.multiline || field.default_value.is_some())
+        || field.commit_on_selection
+            && !matches!(
+                field.kind,
+                PdfFormDesignKind::Dropdown | PdfFormDesignKind::List
+            )
         || field.comb && (field.multiline || field.max_length.is_none())
         || field.editable && field.kind != PdfFormDesignKind::Dropdown
         || field.multi_select && field.kind != PdfFormDesignKind::List
-        || (field.no_toggle_to_off || field.radios_in_unison) && field.kind != PdfFormDesignKind::Radio
-        || field.do_not_spell_check && field.kind != PdfFormDesignKind::Text
+        || (field.no_toggle_to_off || field.radios_in_unison)
+            && field.kind != PdfFormDesignKind::Radio
+        || field.do_not_spell_check
+            && field.kind != PdfFormDesignKind::Text
             && !(field.kind == PdfFormDesignKind::Dropdown && field.editable)
         || !field.options.is_empty()
             && !matches!(
@@ -377,14 +402,19 @@ fn validate_field(
     }
     charge(
         text_bytes,
-        field.id.len() + field.name.len() + field.label.len() + field.mapping_name.as_ref().map_or(0, String::len),
+        field.id.len()
+            + field.name.len()
+            + field.label.len()
+            + field.mapping_name.as_ref().map_or(0, String::len),
     )?;
     charge(widget_count, field.widgets.len())?;
     let mut on_values = BTreeSet::new();
     for widget in &field.widgets {
         let [left, top, right, bottom] = widget.bounds;
         if widget.page_index >= page_count
-            || widget.widget_rotation.is_some_and(|r| !matches!(r, 0 | 90 | 180 | 270))
+            || widget
+                .widget_rotation
+                .is_some_and(|r| !matches!(r, 0 | 90 | 180 | 270))
             || !widget
                 .bounds
                 .iter()
@@ -415,7 +445,10 @@ fn validate_field(
                 let value = widget.on_value.as_deref().ok_or(PdfError::Invalid(
                     "An authored radio button needs an export value",
                 ))?;
-                if !is_name(value, MAX_NAME_BYTES) || value == "Off" || (!on_values.insert(value) && !field.radios_in_unison) {
+                if !is_name(value, MAX_NAME_BYTES)
+                    || value == "Off"
+                    || (!on_values.insert(value) && !field.radios_in_unison)
+                {
                     return Err(PdfError::Invalid(
                         "Duplicate or invalid authored PDF radio export value",
                     ));
@@ -938,7 +971,11 @@ pub(crate) fn write_form_design(
                 .get_dictionary_mut(field.field)?
                 .set("Ff", field.flags);
         }
-        let required = if plan.fields.iter().any(|field| field.radios_in_unison || field.comb) {
+        let required = if plan
+            .fields
+            .iter()
+            .any(|field| field.radios_in_unison || field.comb || field.commit_on_selection)
+        {
             Some("1.5")
         } else if plan.fields.iter().any(|field| field.do_not_spell_check) {
             Some("1.4")
@@ -991,6 +1028,8 @@ mod tests {
             no_export: false,
             radios_in_unison: false,
             do_not_spell_check: false,
+            password: false,
+            commit_on_selection: false,
             read_only: false,
             multiline: false,
             comb: false,
@@ -1054,9 +1093,17 @@ mod tests {
         document.version = "1.3".into();
         let mut radio = field("delivery", PdfFormDesignKind::Radio);
         radio.widgets[0].on_value = Some("North".into());
-        radio.widgets.push(PdfFormDesignWidgetSpec { page_index: 1, ..radio.widgets[0].clone() });
-        radio.default_value = Some(PdfFormValue::Button { name: Some("North".into()) });
-        let mut change = PdfFormDesignPlan { fields: vec![radio], remove_field_ids: Vec::new() };
+        radio.widgets.push(PdfFormDesignWidgetSpec {
+            page_index: 1,
+            ..radio.widgets[0].clone()
+        });
+        radio.default_value = Some(PdfFormValue::Button {
+            name: Some("North".into()),
+        });
+        let mut change = PdfFormDesignPlan {
+            fields: vec![radio],
+            remove_field_ids: Vec::new(),
+        };
         assert!(write_form_design(&mut document, &pages, &change).is_err());
         assert_eq!(document.version, "1.3");
         change.fields[0].radios_in_unison = true;
@@ -1078,13 +1125,49 @@ mod tests {
         let mut combo = field("delivery", PdfFormDesignKind::Dropdown);
         combo.options = choice_options();
         combo.do_not_spell_check = true;
-        let mut change = PdfFormDesignPlan { fields: vec![combo], remove_field_ids: Vec::new() };
+        let mut change = PdfFormDesignPlan {
+            fields: vec![combo],
+            remove_field_ids: Vec::new(),
+        };
         assert!(write_form_design(&mut document, &pages, &change).is_err());
         change.fields[0].editable = true;
         write_form_design(&mut document, &pages, &change).expect("editable choice");
         let saved = roundtrip(&mut document);
         let widgets = form::read_form_fields(&saved, &pages).expect("reopen editable choice");
         assert!(widgets[0].do_not_spell_check && widgets[0].editable);
+    }
+
+    #[test]
+    fn reopen_password_and_commit_on_selection_flags() {
+        let (mut document, pages) = empty_document();
+        let mut input = field("code", PdfFormDesignKind::Text);
+        input.password = true;
+        let mut list = field("list", PdfFormDesignKind::List);
+        list.options = choice_options();
+        list.commit_on_selection = true;
+        let mut change = PdfFormDesignPlan {
+            fields: vec![input, list],
+            remove_field_ids: Vec::new(),
+        };
+        change.fields[0].default_value = Some(PdfFormValue::Text {
+            text: "private".into(),
+        });
+        assert!(
+            write_form_design(&mut document, &pages, &change).is_err(),
+            "reject persisted password defaults"
+        );
+        change.fields[0].default_value = None;
+        write_form_design(&mut document, &pages, &change).expect("write both widget flags");
+        let saved = roundtrip(&mut document);
+        let widgets = form::read_form_fields(&saved, &pages).expect("read authored flags");
+        assert!(
+            widgets.iter().any(|f| f.password && !f.commit_on_selection),
+            "only the text field masks input"
+        );
+        assert!(
+            widgets.iter().any(|f| !f.password && f.commit_on_selection),
+            "list commits on selection"
+        );
     }
 
     #[test]
@@ -1244,8 +1327,13 @@ mod tests {
             .and_then(Object::as_array)
             .expect("rotate the authoring appearance");
         // The explicit 180-degree widget rotation overrides the rotated page basis.
-        assert_eq!(matrix[..4].iter().map(|n| n.as_float_f64().unwrap()).collect::<Vec<_>>(),
-            [-1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(
+            matrix[..4]
+                .iter()
+                .map(|n| n.as_float_f64().unwrap())
+                .collect::<Vec<_>>(),
+            [-1.0, 0.0, 0.0, -1.0]
+        );
 
         let radio: Vec<_> = widgets
             .iter()

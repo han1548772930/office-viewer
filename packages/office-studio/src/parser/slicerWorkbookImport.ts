@@ -245,6 +245,32 @@ function timelineOperand(value: unknown, date1904: boolean): number | undefined 
   return parseTimelineDate(iso, date1904)?.serial
 }
 
+// Both the TS and Rust filter engines operate on binary64 serials. Shift by one
+// representable value when translating a strict edge into an inclusive one.
+function adjacentSerial(value: number, direction: 1 | -1): number {
+  if (value === 0) return direction * Number.MIN_VALUE
+  const serial = new Float64Array([value]), bits = new BigUint64Array(serial.buffer)
+  bits[0] = bits[0]! + ((value > 0) === (direction > 0) ? 1n : -1n)
+  return serial[0]!
+}
+
+function preciseTimelinePair(model: SlicerCacheModel, outside: boolean, operators: unknown[], values: number[], date1904: boolean) {
+  const lower = outside ? 'lessThan' : 'greaterThan', upper = outside ? 'greaterThan' : 'lessThan'
+  const matches = (op: unknown, side: string) => op === side || op === side + 'OrEqual'
+  const lo = matches(operators[0], lower) ? 0 : 1, hi = 1 - lo
+  if (!matches(operators[lo], lower) || !matches(operators[hi], upper)) return false
+  const first = (operators[lo] === lower) !== outside ? adjacentSerial(values[lo]!, 1) : values[lo]!
+  const last = outside && operators[hi] !== upper ? adjacentSerial(values[hi]!, -1) : values[hi]!
+  if (!parseTimelineDate(first, date1904) || !parseTimelineDate(last, date1904) || last < first) return false
+  if (!outside && operators[hi] === upper) {
+    if (first === last) return false
+    model.timelineDateRange = { startDate: first, endDate: last, useWholeDay: false }
+  } else {
+    model.timelineDateCondition = { operator: outside ? 'notBetween' : 'between', expected: [first, last], useWholeDay: false }
+  }
+  return true
+}
+
 function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boolean, fieldIndex: number): boolean {
   if (state.field !== undefined && state.field !== fieldIndex
     || state.useWholeDay !== undefined && typeof state.useWholeDay !== 'boolean') return false
@@ -255,7 +281,6 @@ function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boo
   const [operator, lower, upper] = rule
   const selection = record(state.selection)
   let start = timelineOperand(selection.start, date1904), end = timelineOperand(selection.end, date1904)
-  let exclusive = false
   if (state.comparison !== undefined) {
     const comparison = record(state.comparison), operators = array(comparison.operators), raw = array(comparison.values)
     if (operators.length !== (upper ? 2 : 1) || raw.length !== operators.length) return false
@@ -265,24 +290,17 @@ function bindTimelineState(model: SlicerCacheModel, state: Source, date1904: boo
       if (value === undefined) return false
       values.push(value)
     }
-    if (state.useWholeDay === true && upper && operators.length === 2 && values.length === 2) {
-      return comparison.and === (operator === 'between')
-        && wholeDayComparison(model, operator === 'notBetween', operators, values, date1904)
+    if (upper) {
+      if (comparison.and !== (operator === 'between')) return false
+      const pair = state.useWholeDay === true ? wholeDayComparison : preciseTimelinePair
+      return pair(model, operator === 'notBetween', operators, values, date1904)
     }
-    // Both AND and OR commute. Keep each value attached to its operator.
-    const lo = upper && operators[1] === lower ? 1 : 0, hi = 1 - lo
-    exclusive = operator === 'between' && operators[hi] === 'lessThan'
-    if (operators[lo] !== lower
-      || upper && (comparison.and !== (operator === 'between') || (!exclusive && operators[hi] !== upper))) return false
-    start = values[lo]
-    end = values[hi]
+    if (operators[0] !== lower) return false
+    start = values[0]
   }
   if (start === undefined || (upper && (end === undefined || end < start))) return false
   const whole = state.useWholeDay === true
-  if (exclusive && end !== undefined) {
-    if (end <= start) return false
-    model.timelineDateRange = { startDate: whole ? Math.floor(start) : start, endDate: whole ? Math.ceil(end) : end, useWholeDay: whole }
-  } else if (operator === 'between' && end !== undefined && (whole || state.comparison === undefined && state.useWholeDay !== false)) {
+  if (operator === 'between' && end !== undefined && (whole || state.comparison === undefined && state.useWholeDay !== false)) {
     // Whole-day selections specify the last included calendar day.
     model.timelineDateRange = { startDate: Math.floor(start), endDate: Math.floor(end) + 1, useWholeDay: true }
   } else {
@@ -433,6 +451,13 @@ export function importNativeSlicerControls(workbook: WorkbookModel, value: unkno
   if (value === undefined || !unitId) return
   const native = record(value), sheetNames = record(native.sheets), caches = new Map<string, SlicerCacheModel>()
   const diagnostics: string[] = []
+  if (array(native.detachedExtensions).length) diagnostics.push('Office 控件缺少有效关联，已保留原始扩展。')
+  for (const [owner, item] of Object.entries(record(native.drawingDependencies))) {
+    const graph = record(item)
+    if (array(graph.missingIds).length || array(graph.missingContentTypes).length || Object.keys(record(graph.missingTargets)).length) {
+      diagnostics.push('Office 控件绘图缺少关系、资源或类型，已保留可读取的原始内容 ' + owner)
+    }
+  }
   for (const part of array(native.parts).map(record)) {
     if (part.detached === true) diagnostics.push('Office 控件引用失效，已单独保留未绑定部件 ' + text(part.path))
     const missing = text(part.missingTarget)

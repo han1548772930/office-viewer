@@ -5,6 +5,7 @@ import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
 import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../src/features/pdf/pdf-stamps.ts'
 import { usePdfAnnotations } from '../src/components/pdf/use-pdf-annotations.ts'
+import { insertPdfMention, pdfMentionTargets } from '../src/features/pdf/pdf-annotation-mentions.ts'
 
 function fixture(cleanup: (callback: () => void) => void) {
   const studio = new OfficeStudio({ currentUserId: 'stamp-owner' }), pdf = pdfUnitsFor(studio).create({ width: 240, height: 320 })
@@ -21,6 +22,29 @@ function fixture(cleanup: (callback: () => void) => void) {
   cleanup(() => { scope.stop(); subscription.dispose(); studio.dispose() })
   return { studio, pdf, page, revision, editable, visible, mode, annotation, cleared, restored, report, scope }
 }
+
+test('first mention on a new or existing note survives submit and history with the selected account', context => {
+  const f = fixture(context.onTestFinished)
+  const first = insertPdfMention('😀 @Li', [], 3, 6, { userId: 'one', displayName: 'Li' })
+  f.mode.value = 'text'
+  f.annotation.placeNote([.4, .4])
+  f.annotation.submit(f.annotation.dialog.value!.style, first.content, first.mentions)
+  const note = f.pdf.getAnnotations(f.page.value.id)[0]!
+  expect(note.mentions).toEqual(first.mentions)
+  expect(Array.from(pdfMentionTargets(f.pdf.getPages(), 'one').values())).toEqual([{ pageId: f.page.value.id, annotationId: note.id }])
+  expect(f.annotation.edit(note)).toBe(true)
+  f.annotation.submit(f.annotation.dialog.value!.style, 'plain', [])
+  expect(pdfMentionTargets(f.pdf.getPages(), 'one').size).toBe(0)
+  const second = insertPdfMention('plain', [], 5, 5, { userId: 'two', displayName: 'Li' })
+  expect(f.annotation.edit(f.pdf.getAnnotations(f.page.value.id)[0]!)).toBe(true)
+  f.annotation.submit(f.annotation.dialog.value!.style, second.content, second.mentions)
+  expect(pdfMentionTargets(f.pdf.getPages(), 'two').size).toBe(1)
+  expect(pdfMentionTargets(f.pdf.getPages(), 'one').size).toBe(0)
+  expect(f.pdf.undo()).toBe(true)
+  expect(pdfMentionTargets(f.pdf.getPages(), 'two').size).toBe(0)
+  expect(f.pdf.redo()).toBe(true)
+  expect(f.pdf.getAnnotations(f.page.value.id)[0]?.mentions).toEqual(second.mentions)
+})
 
 test('a valid stamp publishes one native annotation and restores only its current selection', async context => {
   const f = fixture(context.onTestFinished), revision = f.pdf.getRevision()

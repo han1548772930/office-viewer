@@ -28,7 +28,7 @@ const FLAG_READ_ONLY: i64 = 1;
 pub(super) const FLAG_REQUIRED: i64 = 1 << 1;
 pub(super) const FLAG_NO_EXPORT: i64 = 1 << 2;
 const FLAG_MULTILINE: i64 = 1 << 12;
-const FLAG_PASSWORD: i64 = 1 << 13;
+pub(super) const FLAG_PASSWORD: i64 = 1 << 13;
 const FLAG_NO_TOGGLE_TO_OFF: i64 = 1 << 14;
 const FLAG_RADIO: i64 = 1 << 15;
 const FLAG_PUSHBUTTON: i64 = 1 << 16;
@@ -39,6 +39,7 @@ const FLAG_MULTI_SELECT: i64 = 1 << 21;
 pub(crate) const FLAG_COMB: i64 = 1 << 24;
 pub(super) const FLAG_DO_NOT_SPELL_CHECK: i64 = 1 << 22;
 pub(super) const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
+pub(super) const FLAG_COMMIT_ON_SELECTION: i64 = 1 << 26;
 
 /// AcroForm Widget types that share a native terminal field value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -150,6 +151,7 @@ pub struct PdfNativeFormField {
     pub no_export: bool,
     pub radios_in_unison: bool,
     pub do_not_spell_check: bool,
+    pub commit_on_selection: bool,
     pub multiline: bool,
     pub password: bool,
     pub comb: bool,
@@ -575,8 +577,13 @@ impl FieldData {
         };
         let name = tree.full_name(document, owner)?;
         // /TM belongs to this terminal field. A parent's mapping name is not inherited.
-        let mapping_name = document.get_dictionary(owner)?.get_deref(b"TM", document).ok()
-            .map(|value| text(value, MAX_NAME_BYTES)).transpose()?.filter(|value| !value.is_empty());
+        let mapping_name = document
+            .get_dictionary(owner)?
+            .get_deref(b"TM", document)
+            .ok()
+            .map(|value| text(value, MAX_NAME_BYTES))
+            .transpose()?
+            .filter(|value| !value.is_empty());
         let label = tree
             .inherited(document, owner, b"TU")
             .map(|value| text(value, MAX_NAME_BYTES))
@@ -786,7 +793,13 @@ pub(crate) fn inspect_forms(
                     && field.flags & FLAG_RADIOS_IN_UNISON != 0,
                 do_not_spell_check: field.flags & FLAG_DO_NOT_SPELL_CHECK != 0
                     && (field.kind == PdfFormWidgetKind::Text
-                        || field.kind == PdfFormWidgetKind::Dropdown && field.flags & FLAG_EDITABLE != 0),
+                        || field.kind == PdfFormWidgetKind::Dropdown
+                            && field.flags & FLAG_EDITABLE != 0),
+                commit_on_selection: field.flags & FLAG_COMMIT_ON_SELECTION != 0
+                    && matches!(
+                        field.kind,
+                        PdfFormWidgetKind::Dropdown | PdfFormWidgetKind::List
+                    ),
                 multiline: field.flags & FLAG_MULTILINE != 0,
                 password: field.flags & FLAG_PASSWORD != 0,
                 comb: field.comb_cells().is_some(),
@@ -829,7 +842,8 @@ pub(super) fn hidden_reset_value(
     widgets: &[ObjectId],
     field: &FieldData,
 ) -> Option<(PdfFormValue, Vec<ObjectId>)> {
-    if widgets.is_empty() || field.flags & (FLAG_READ_ONLY | FLAG_FILE_SELECT | FLAG_PASSWORD) != 0 {
+    if widgets.is_empty() || field.flags & (FLAG_READ_ONLY | FLAG_FILE_SELECT | FLAG_PASSWORD) != 0
+    {
         return None;
     }
     let mut matching_buttons = Vec::new();
@@ -846,10 +860,16 @@ pub(super) fn hidden_reset_value(
             } else {
                 states.iter().any(|state| name_bytes(state) == *name)
             };
-            if matches_default { matching_buttons.push(id); }
+            if matches_default {
+                matching_buttons.push(id);
+            }
         }
     }
-    if matches!(&field.default_value, Some(PdfFormValue::Button { name: Some(_) })) && matching_buttons.is_empty() {
+    if matches!(
+        &field.default_value,
+        Some(PdfFormValue::Button { name: Some(_) })
+    ) && matching_buttons.is_empty()
+    {
         return None;
     }
     let value = match &field.default_value {
@@ -2119,13 +2139,25 @@ pub(crate) fn write_forms(
             .ok_or(PdfError::Invalid("Unsupported PDF form field type"))?;
         let widgets = &tree.widgets[&owner];
         if !membership.editable(document, widgets) {
-            let owners: BTreeSet<_> = widgets.iter().filter_map(|id| membership.retained.get(id).copied()).collect();
-            let allowed_reset = reset && !owners.is_empty()
-                && hidden_reset_value(document, widgets, &field).is_some_and(|(default, buttons)| {
-                    &default == value && (buttons.is_empty() || buttons.iter().any(|id| membership.retained.contains_key(id)))
-                });
+            let owners: BTreeSet<_> = widgets
+                .iter()
+                .filter_map(|id| membership.retained.get(id).copied())
+                .collect();
+            let allowed_reset = reset
+                && !owners.is_empty()
+                && hidden_reset_value(document, widgets, &field).is_some_and(
+                    |(default, buttons)| {
+                        &default == value
+                            && (buttons.is_empty()
+                                || buttons
+                                    .iter()
+                                    .any(|id| membership.retained.contains_key(id)))
+                    },
+                );
             if !allowed_reset {
-                return Err(PdfError::Invalid("PDF form field is not editable on a retained page"));
+                return Err(PdfError::Invalid(
+                    "PDF form field is not editable on a retained page",
+                ));
             }
             hidden_pages.insert(id, owners);
         }
@@ -2149,8 +2181,13 @@ pub(crate) fn write_forms(
     if !hidden_pages.is_empty() {
         for (page, plan) in page_ids.iter().zip(plans) {
             for edit in &plan.form_values {
-                if hidden_pages.get(edit.field_id.as_str()).is_some_and(|owners| !owners.contains(page)) {
-                    return Err(PdfError::Invalid("Hidden PDF field reset belongs to a different page"));
+                if hidden_pages
+                    .get(edit.field_id.as_str())
+                    .is_some_and(|owners| !owners.contains(page))
+                {
+                    return Err(PdfError::Invalid(
+                        "Hidden PDF field reset belongs to a different page",
+                    ));
                 }
             }
         }
@@ -2327,7 +2364,14 @@ mod tests {
 
     #[test]
     fn hidden_radio_default_requires_the_retained_export_state() {
-        let Fixture { mut doc, pages, radio, radio_widgets, check, .. } = fixture();
+        let Fixture {
+            mut doc,
+            pages,
+            radio,
+            radio_widgets,
+            check,
+            ..
+        } = fixture();
         for widget in radio_widgets {
             doc.get_dictionary_mut(widget).unwrap().set("F", 2);
         }
@@ -2336,7 +2380,11 @@ mod tests {
         widget.set("Ff", super::FLAG_PUSHBUTTON);
         widget.set("A", dictionary! { "S" => "ResetForm" });
         let (_, data) = super::inspect_forms(&doc, &pages).unwrap();
-        let field = data.fields.iter().find(|field| field.name == "region").unwrap();
+        let field = data
+            .fields
+            .iter()
+            .find(|field| field.name == "region")
+            .unwrap();
         assert_eq!(field.hidden_reset_value, Some(button(Some("South"))));
         assert_eq!(field.hidden_reset_button_pages, [1]);
         let mut first = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
@@ -2348,36 +2396,56 @@ mod tests {
         write_forms(&mut doc, &pages, &[first, second]).unwrap();
         let reopened = Document::load_mem(&bytes(&mut doc)).unwrap();
         let (_, data) = super::inspect_forms(&reopened, &pages).unwrap();
-        let field = data.fields.iter().find(|field| field.name == "region").unwrap();
+        let field = data
+            .fields
+            .iter()
+            .find(|field| field.name == "region")
+            .unwrap();
         assert_eq!(field.value, button(Some("South")));
     }
 
     #[test]
     fn hidden_widget_only_accepts_its_own_default_on_a_retained_page() {
         let Fixture { mut doc, pages, .. } = fixture();
-        let id = doc.get_dictionary(pages[1]).unwrap().get(b"Annots").unwrap()
-            .as_array().unwrap().last().unwrap().as_reference().unwrap();
-        doc.get_dictionary_mut(id).unwrap().set("DV", lopdf::text_string("reset"));
+        let id = doc
+            .get_dictionary(pages[1])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        doc.get_dictionary_mut(id)
+            .unwrap()
+            .set("DV", lopdf::text_string("reset"));
         let first = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
         let mut second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
         second.form_values.push(edit(id, text("reset")));
-        assert!(write_forms(&mut doc,&pages,&[first.clone(),second.clone()]).is_err());
+        assert!(write_forms(&mut doc, &pages, &[first.clone(), second.clone()]).is_err());
         second.form_values[0].reset = true;
         second.form_values[0].value = text("other");
-        assert!(write_forms(&mut doc,&pages,&[first.clone(),second.clone()]).is_err());
+        assert!(write_forms(&mut doc, &pages, &[first.clone(), second.clone()]).is_err());
         second.form_values[0].value = text("reset");
         for flags in [2 | 64, 2 | 128, 2 | 512] {
             doc.get_dictionary_mut(id).unwrap().set("F", flags);
-            assert!(write_forms(&mut doc,&pages,&[first.clone(),second.clone()]).is_err());
+            assert!(write_forms(&mut doc, &pages, &[first.clone(), second.clone()]).is_err());
         }
         doc.get_dictionary_mut(id).unwrap().set("F", 2);
-        assert!(write_forms(&mut doc,&pages[..1],&[second.clone()]).is_err());
+        assert!(write_forms(&mut doc, &pages[..1], &[second.clone()]).is_err());
         assert!(write_forms(&mut doc, &pages, &[second.clone(), first.clone()]).is_err());
-        write_forms(&mut doc,&pages,&[first,second]).unwrap();
+        write_forms(&mut doc, &pages, &[first, second]).unwrap();
         let reopened = Document::load_mem(&bytes(&mut doc)).unwrap();
         let widget = reopened.get_dictionary(id).unwrap();
-        assert_eq!(super::text(widget.get(b"V").unwrap(), 256).unwrap(), "reset");
-        assert!(!super::visible_widget(super::widget_flags(&reopened, widget)));
+        assert_eq!(
+            super::text(widget.get(b"V").unwrap(), 256).unwrap(),
+            "reset"
+        );
+        assert!(!super::visible_widget(super::widget_flags(
+            &reopened, widget
+        )));
     }
 
     fn text(value: &str) -> PdfFormValue {
@@ -2558,9 +2626,14 @@ mod tests {
             "S" => "ResetForm", "Fields" => vec![Object::Reference(text_owner)], "Flags" => 1,
         });
         doc.get_dictionary_mut(widget).unwrap().set("A", reset);
-        let (_, reset_data) = super::inspect_forms(&doc, &pages).expect("read native reset without a URL");
+        let (_, reset_data) =
+            super::inspect_forms(&doc, &pages).expect("read native reset without a URL");
         assert_eq!(reset_data.actions[0].action_type, "ResetForm");
-        let hidden = reset_data.fields.iter().find(|field| field.name == "hidden").unwrap();
+        let hidden = reset_data
+            .fields
+            .iter()
+            .find(|field| field.name == "hidden")
+            .unwrap();
         assert_eq!(hidden.hidden_reset_value, Some(text("")));
         assert!(reset_data.actions[0].diagnostic.is_none());
         assert!(reset_data.actions[0].target.is_none());
@@ -2570,13 +2643,20 @@ mod tests {
             "S" => "ResetForm", "Fields" => vec![Object::Reference(text_owner)],
             "Next" => dictionary! { "S" => "ResetForm", "Flags" => 1 },
         });
-        doc.get_dictionary_mut(reset).unwrap().set("Next", vec![
-            Object::Reference(extra), Object::Dictionary(dictionary! { "S" => "ResetForm" }),
-        ]);
+        doc.get_dictionary_mut(reset).unwrap().set(
+            "Next",
+            vec![
+                Object::Reference(extra),
+                Object::Dictionary(dictionary! { "S" => "ResetForm" }),
+            ],
+        );
         let (_, chained) = super::inspect_forms(&doc, &pages).unwrap();
         let steps = &chained.actions[0].reset_steps;
         assert!(chained.actions[0].diagnostic.is_none());
-        assert_eq!(steps.iter().map(|step| step.flags).collect::<Vec<_>>(), [0, 1, 0]);
+        assert_eq!(
+            steps.iter().map(|step| step.flags).collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
         assert_eq!(steps[0].selectors.as_ref().unwrap().len(), 1);
         for invalid in [reset, extra, action] {
             doc.get_dictionary_mut(extra).unwrap().set("Next", invalid);
@@ -2586,7 +2666,9 @@ mod tests {
         }
         doc.get_dictionary_mut(widget).unwrap().set("A", action);
         doc.get_dictionary_mut(action).unwrap().set("Flags", 20);
-        doc.get_dictionary_mut(widget).unwrap().set("TM", lopdf::text_string(" "));
+        doc.get_dictionary_mut(widget)
+            .unwrap()
+            .set("TM", lopdf::text_string(" "));
         let (_, coordinates) = super::inspect_forms(&doc, &pages).expect("read coordinate button");
         assert_eq!(coordinates.actions[0].coordinate_name.as_deref(), Some(""));
         doc.get_dictionary_mut(widget).unwrap().remove(b"TM");

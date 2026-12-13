@@ -140,7 +140,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
     sheets?.dispose(); sheets = undefined; docs?.dispose(); docs = undefined; rasters?.dispose(); rasters = undefined
     surface.dispose(); surface = undefined
     return await semantics.apply(outcome, () => options.auxiliaryWorkers?.('pdfNative')
-      ?? new Worker(new URL('../features/pdf/pdf-native.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-native' }), options.signal, deadline, check)
+      ?? new Worker(new URL('../features/pdf/pdf-native.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-native' }), options.signal, deadline, check, requested, model.name)
   } finally {
     disposed = true; writer?.dispose(); surface?.dispose(); sheets?.dispose(); docs?.dispose(); rasters?.dispose()
     surfaceHost.remove(); watermarkCanvas.width = watermarkCanvas.height = grayscale.width = grayscale.height = 1

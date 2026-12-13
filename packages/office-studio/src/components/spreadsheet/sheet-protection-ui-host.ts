@@ -5,6 +5,7 @@ import type { NativeEditableRangeSessions } from '../../features/sheet-protectio
 import { effectiveNativeEditableRanges, nativeEditableRangeName } from '../../domain/sheet-native-editable-ranges.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
+import { captureSheetProtectionDirectory } from '../../features/sheet-protection/sheet-protection-directory.ts'
 import { createBlankWorkbook, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -50,10 +51,11 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
   const userId = studio?.currentUserId ?? standalone?.userId() ?? 'local-user', revision = studio?.getWorkbookRevision(unitId)
   const historyGeneration = studio?.editor.history.captureSavepoint(unitId).generation
   const permissionGeneration = studio?.getWorkbookProtectionPermissionGeneration(unitId)
+  const directory = captureSheetProtectionDirectory(studio, unitId)
   const signature = view ? JSON.stringify(view) : undefined
   let publishedModel: WorkbookModel | undefined
   let revoked = false
-  const sameTarget = () => !revoked && context.active() && context.studio() === studio
+  const sameTarget = () => !revoked && directory.current() && context.active() && context.studio() === studio
     && context.workbookId() === unitId && context.sheetId() === sheetId
     && (studio ? !studio.isDisposed && studio.currentUserId === userId && studio.activeWorkbookId === unitId
       && studio.editor.state.activeKind === 'workbook' && studio.getWorkbookModel(unitId)?.activeSheetId === activeSheetId
@@ -178,7 +180,7 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
       publishedModel = candidate; return true
     } finally { client.dispose() }
   }
-  return { studio, unitId, sheetId, model, sheet, view, userId, revision, historyGeneration, permissionGeneration,
+  return { studio, unitId, sheetId, model, sheet, view, userId, revision, historyGeneration, permissionGeneration, directory,
     sameTarget, current, assertCurrent, request, execute, executeNative, executeWindows, editableRanges, executeEditableRange, getModel, permissions,
     revoke: () => { revoked = true } }
 }

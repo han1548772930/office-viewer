@@ -1,6 +1,6 @@
 export type OfficeWorkspaceKind = 'workbook' | 'document'
 export type WorkspaceKind = OfficeWorkspaceKind | 'pdf'
-export type FileAction = 'save' | 'export' | 'export-pdf' | 'export-pdf-searchable'
+export type FileAction = 'save' | 'export' | 'export-pdf' | 'export-pdf-searchable' | 'export-pdf-archive'
 export type NoticeType = 'success' | 'error' | 'info' | 'warning'
 
 export function workspaceFileNameError(value: string): string | undefined {
@@ -26,6 +26,7 @@ export interface FileSnapshot<Model> {
   fileName: string
   format?: 'pdf'
   searchablePdf?: boolean
+  archivePdf?: boolean
   savepoint: FileSavepoint
 }
 
@@ -129,10 +130,11 @@ export function createWorkspaceFileOperations<Model, FileInput extends { name: s
           services.onExportTask({ action, fileName: progress.fileName ?? '', message: progress.message })
         }
       } })
-      if (action === 'export-pdf' || action === 'export-pdf-searchable') {
+      if (action === 'export-pdf' || action === 'export-pdf-searchable' || action === 'export-pdf-archive') {
+        if (action === 'export-pdf-archive') snapshot.archivePdf = true
         if (action === 'export-pdf-searchable') snapshot.searchablePdf = true
         snapshot.format = 'pdf'
-        snapshot.fileName = snapshot.fileName.replace(/\.[^.]+$/, '') + '.pdf'
+        snapshot.fileName = snapshot.fileName.replace(/\.[^.]+$/, '') + (snapshot.archivePdf ? '-pdfa.pdf' : '.pdf')
       }
       if (!current()) return false
       services.onExportTask({ action, fileName: snapshot.fileName, message: '正在准备文件' })

@@ -2,7 +2,7 @@ import { documentBlockHostId } from '../model/document-block-host'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentImagePosition } from '../images/document-image-model'
 import type { LayoutImage, LayoutLine, LayoutRect, LayoutPage, LayoutColumn } from './document-layout-types'
-import { drawingAffineBounds, drawingAffinePoint, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { documentImageAuthorGeometry, documentImageRelativeGeometry } from '../images/document-image-geometry'
 import type { DocumentShapeLayoutGroup } from './document-shape-layout'
 import { documentViewZoomScale } from './document-view-scale'
@@ -28,6 +28,23 @@ export function documentImageFrameCorners(image: DocumentImageFrame) {
   const geometry = documentImageFrameGeometry(image)
   return ([['nw',0,0],['ne',1,0],['se',1,1],['sw',0,1]] as const)
     .map(([corner,x,y]) => ({corner,...drawingAffinePoint(geometry.matrix,x*geometry.width,y*geometry.height)}))
+}
+
+/** The same cropped frame occludes navigation targets and receives image hits.
+ * A rotated image does not cover the corners of its axis-aligned bounds. */
+export function documentImageContainsPoint(image: LayoutImage, x: number, y: number): boolean {
+  const inside = (box: LayoutRect) => box.width > 0 && box.height > 0
+    && x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height
+  if (!inside(image) || image.clip && !inside(image.clip)) return false
+  const frame = documentImageFrameGeometry(image)
+  if (!(frame.width > 0 && frame.height > 0)) return false
+  try {
+    const local = drawingAffinePoint(invertDrawingAffine(frame.matrix), x, y)
+    return local.x >= 0 && local.x <= frame.width && local.y >= 0 && local.y <= frame.height
+  } catch (error) {
+    if (error instanceof RangeError) return false
+    throw error
+  }
 }
 /** Default Univer candidate; the controller places the actual control in the viewport. */
 export function documentImageRotationHandle(image: DocumentImageFrame, zoom: number) {

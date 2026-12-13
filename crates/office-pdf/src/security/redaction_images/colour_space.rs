@@ -12,7 +12,9 @@ const MAX_PROFILE: usize = 4 * 1024 * 1024;
 // ISO 32000-1 Tables 63–65. Retain the original parameters, including
 // indirect numeric arrays, without baking a device conversion into the pixels.
 fn calibrated(document: &Document, value: &Object) -> Result<(usize, SampleRanges), PdfError> {
-    let [kind, params] = value.as_array()?.as_slice() else { return Err(UNSUPPORTED) };
+    let [kind, params] = value.as_array()?.as_slice() else {
+        return Err(UNSUPPORTED);
+    };
     let name = kind.as_name()?;
     let mut ranges = SampleRanges::default();
     let channels = match name {
@@ -86,7 +88,11 @@ impl SampleRanges {
 
     pub(super) fn black(self, channels: usize, reverse: [bool; 4], maximum: u16) -> [u16; 4] {
         std::array::from_fn(|index| {
-            let value = if channels == 4 && index == 3 { 1.0 } else { 0.0 };
+            let value = if channels == 4 && index == 3 {
+                1.0
+            } else {
+                0.0
+            };
             self.sample(index, value, reverse[index], maximum)
         })
     }
@@ -105,9 +111,15 @@ pub(super) fn resolve(
             b"DeviceCMYK" => 4,
             _ => return Err(UNSUPPORTED),
         };
-        return Ok((Object::Name(name.clone()), components, SampleRanges::default()));
+        return Ok((
+            Object::Name(name.clone()),
+            components,
+            SampleRanges::default(),
+        ));
     }
-    let [kind, profile] = space.as_array()?.as_slice() else { return Err(UNSUPPORTED) };
+    let [kind, profile] = space.as_array()?.as_slice() else {
+        return Err(UNSUPPORTED);
+    };
     if kind.as_name()? != b"ICCBased" {
         let (channels, ranges) = calibrated(document, space)?;
         Ok((space.clone(), channels, ranges))
@@ -123,9 +135,12 @@ fn resolve_profile(
 ) -> Result<(Object, usize, SampleRanges), PdfError> {
     let id = profile.as_reference()?;
     let stream = document.objects.get(&id).ok_or(UNSUPPORTED)?.as_stream()?;
-    if stream.dict.iter().any(|(key, _)| !matches!(key.as_slice(),
-        b"N" | b"Alternate" | b"Range" | b"Length" | b"Filter"))
-    {
+    if stream.dict.iter().any(|(key, _)| {
+        !matches!(
+            key.as_slice(),
+            b"N" | b"Alternate" | b"Range" | b"Length" | b"Filter"
+        )
+    }) {
         return Err(UNSUPPORTED);
     }
     let components = stream.dict.get_deref(b"N", document)?.as_i64()?;
@@ -164,7 +179,9 @@ fn resolve_profile(
     }
     if stream.dict.has(b"Range") {
         let range = stream.dict.get_deref(b"Range", document)?.as_array()?;
-        if range.len() != 2 * components as usize { return Err(UNSUPPORTED); }
+        if range.len() != 2 * components as usize {
+            return Err(UNSUPPORTED);
+        }
         for (pair, [low, high]) in range.chunks_exact(2).zip(ranges.0) {
             if document.dereference(&pair[0])?.1.as_float_f64()? != low
                 || document.dereference(&pair[1])?.1.as_float_f64()? != high
@@ -173,16 +190,18 @@ fn resolve_profile(
             }
         }
     }
-    let native = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+    let native = Object::Array(vec![
+        Object::Name(b"ICCBased".to_vec()),
+        Object::Reference(id),
+    ]);
     Ok((native, components as usize, ranges))
 }
 
-fn validate_profile(
-    stream: &Stream,
-    budget: &mut ImageBudget,
-) -> Result<[u8; 4], PdfError> {
+fn validate_profile(stream: &Stream, budget: &mut ImageBudget) -> Result<[u8; 4], PdfError> {
     let limit = MAX_PROFILE.min(budget.bytes_left);
-    if limit < 132 || stream.content.len() > MAX_PROFILE { return Err(PdfError::Limit); }
+    if limit < 132 || stream.content.len() > MAX_PROFILE {
+        return Err(PdfError::Limit);
+    }
     let decoded;
     let bytes = if stream.dict.has(b"Filter") {
         let filters = stream.filters()?;
@@ -194,8 +213,12 @@ fn validate_profile(
     } else {
         stream.content.as_slice()
     };
-    budget.bytes_left = budget.bytes_left.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
-    if bytes.len() < 132 || &bytes[36..40] != b"acsp"
+    budget.bytes_left = budget
+        .bytes_left
+        .checked_sub(bytes.len())
+        .ok_or(PdfError::Limit)?;
+    if bytes.len() < 132
+        || &bytes[36..40] != b"acsp"
         || !matches!(&bytes[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac")
         || !matches!(&bytes[20..24], b"XYZ " | b"Lab ")
     {
@@ -213,20 +236,41 @@ fn validate_profile(
     for at in (132..data_start).step_by(12) {
         let offset = field(at + 4);
         let length = field(at + 8);
-        if offset < data_start || offset % 4 != 0 || length < 8
-            || offset.checked_add(length).is_none_or(|end| end > bytes.len())
+        if offset < data_start
+            || offset % 4 != 0
+            || length < 8
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > bytes.len())
         {
             return Err(UNSUPPORTED);
         }
         if &bytes[16..20] == b"Lab " && &bytes[at..at + 4] == b"A2B0" {
-            // Limit native Lab sources to the three-channel lut8Type path.
-            // Never reinterpret an ambiguous or 16-bit PCS encoding as lut8.
+            // ICC.1:2022 §10.8–10.9. The profile is retained byte-for-byte.
+            // lut16Type has variable table lengths independent of image depth.
             let tag = &bytes[offset..offset + length];
-            if lab_transform || tag.len() < 48 || &tag[..4] != b"mft1" || tag[8..10] != [3, 3] {
+            if lab_transform
+                || tag.len() < 48
+                || tag[8..10] != [3, 3]
+                || tag[4..8] != [0; 4]
+                || tag[11] != 0
+            {
                 return Err(UNSUPPORTED);
             }
             let grid = usize::from(tag[10]);
-            if grid < 2 || length != 48 + 6 * 256 + 3 * grid.pow(3) {
+            let expected = match &tag[..4] {
+                b"mft1" => 48 + 6 * 256 + 3 * grid.pow(3),
+                b"mft2" if tag.len() >= 52 => {
+                    let input = usize::from(u16::from_be_bytes([tag[48], tag[49]]));
+                    let output = usize::from(u16::from_be_bytes([tag[50], tag[51]]));
+                    if !(2..=4096).contains(&input) || !(2..=4096).contains(&output) {
+                        return Err(UNSUPPORTED);
+                    }
+                    52 + 6 * (input + grid.pow(3) + output)
+                }
+                _ => return Err(UNSUPPORTED),
+            };
+            if grid < 2 || length != expected {
                 return Err(UNSUPPORTED);
             }
             lab_transform = true;
@@ -271,11 +315,22 @@ mod tests {
             ("CalGray", Object::Integer(2), true),
             ("CalGray", Object::Integer(0), false),
             ("CalRGB", Object::Integer(2), false),
-            ("CalRGB", Object::Array(vec![2.into(), 2.into(), 2.into()]), true),
-            ("CalRGB", Object::Array(vec![2.into(), (-1).into(), 2.into()]), false),
+            (
+                "CalRGB",
+                Object::Array(vec![2.into(), 2.into(), 2.into()]),
+                true,
+            ),
+            (
+                "CalRGB",
+                Object::Array(vec![2.into(), (-1).into(), 2.into()]),
+                false,
+            ),
         ] {
             let dict = document.add_object(dictionary! { "WhitePoint" => white, "Gamma" => gamma });
-            let space = Object::Array(vec![Object::Name(name.as_bytes().to_vec()), Object::Reference(dict)]);
+            let space = Object::Array(vec![
+                Object::Name(name.as_bytes().to_vec()),
+                Object::Reference(dict),
+            ]);
             let result = resolve(&document, &space, &mut ImageBudget::new(1 << 20));
             assert_eq!(result.is_ok(), valid);
             if let Ok((saved, channels, _)) = result {
@@ -296,15 +351,50 @@ mod tests {
             ("BlackPoint", vec![0, -1, 0]),
         ] {
             let mut params = dictionary! { "WhitePoint" => vec![1.into(), 1.into(), 1.into()] };
-            params.set(key, values.into_iter().map(Object::Integer).collect::<Vec<_>>());
-            let space = Object::Array(vec![Object::Name(b"Lab".to_vec()), Object::Dictionary(params)]);
+            params.set(
+                key,
+                values.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+            );
+            let space = Object::Array(vec![
+                Object::Name(b"Lab".to_vec()),
+                Object::Dictionary(params),
+            ]);
             assert!(resolve(&document, &space, &mut ImageBudget::new(1 << 20)).is_err());
         }
     }
 
     #[test]
+    fn lab_lut16_has_independently_bounded_tables() {
+        const LENGTH: u32 = 52 + 6 * (2 + 8 + 4);
+        let mut bytes = super::lab_test_profile();
+        bytes.resize(144 + LENGTH as usize, 0);
+        bytes[..4].copy_from_slice(&(144 + LENGTH).to_be_bytes());
+        bytes[140..144].copy_from_slice(&LENGTH.to_be_bytes());
+        bytes[144..148].copy_from_slice(b"mft2");
+        bytes[192..196].copy_from_slice(&[0, 2, 0, 4]);
+        for (input, output, valid) in [
+            (2u16, 4u16, true),
+            (1, 5, false),
+            (2, 3, false),
+            (2, 4097, false),
+        ] {
+            bytes[192..194].copy_from_slice(&input.to_be_bytes());
+            bytes[194..196].copy_from_slice(&output.to_be_bytes());
+            let stream = Stream::new(dictionary! { "N" => 3 }, bytes.clone());
+            let profile = super::validate_profile(&stream, &mut ImageBudget::new(1 << 20));
+            assert_eq!(
+                profile.is_ok(),
+                valid,
+                "check both table lengths and their combined extent"
+            );
+        }
+    }
+
+    #[test]
     fn lab_source_is_not_inferred_from_pcs_or_pdf_ranges() {
-        for case in ["source", "pcs", "range", "missing", "class", "channels", "lut", "grid", "tag"] {
+        for case in [
+            "source", "pcs", "range", "missing", "class", "channels", "lut", "grid", "tag",
+        ] {
             let mut document = Document::with_version("1.7");
             let mut bytes = super::lab_test_profile();
             match case {
@@ -322,7 +412,10 @@ mod tests {
                 dict.set("Range", document.add_object(Object::Array(values.to_vec())));
             }
             let id = document.add_object(Stream::new(dict, bytes));
-            let space = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+            let space = Object::Array(vec![
+                Object::Name(b"ICCBased".to_vec()),
+                Object::Reference(id),
+            ]);
             let result = resolve(&document, &space, &mut ImageBudget::new(1 << 20));
             if case != "source" {
                 assert!(result.is_err(), "{case}");
@@ -332,14 +425,25 @@ mod tests {
             assert_eq!(native, space);
             assert_eq!(channels, 3);
             assert_eq!(ranges.black(3, [false; 4], 255), [0, 128, 128, 0]);
-            assert_eq!(ranges.black(3, [true, false, true, false], 255), [255, 128, 127, 0]);
+            assert_eq!(
+                ranges.black(3, [true, false, true, false], 255),
+                [255, 128, 127, 0]
+            );
         }
     }
 
     #[test]
     fn inconsistent_profile_metadata_and_invalid_tag_extents_are_rejected() {
         const SRGB: &[u8] = include_bytes!("../../../../../third_party/icc/sRGB2014.icc");
-        for case in ["channels", "alternate", "range", "size", "tag", "signature", "budget"] {
+        for case in [
+            "channels",
+            "alternate",
+            "range",
+            "size",
+            "tag",
+            "signature",
+            "budget",
+        ] {
             let mut document = Document::with_version("1.7");
             let mut profile = Stream::new(dictionary! { "N" => 3 }, SRGB.to_vec());
             let mut budget = ImageBudget::new(1 << 20);
@@ -353,7 +457,10 @@ mod tests {
                 _ => budget.bytes_left = 132,
             }
             let id = document.add_object(profile);
-            let value = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)]);
+            let value = Object::Array(vec![
+                Object::Name(b"ICCBased".to_vec()),
+                Object::Reference(id),
+            ]);
             assert!(resolve(&document, &value, &mut budget).is_err(), "{case}");
         }
     }

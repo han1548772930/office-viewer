@@ -13,7 +13,7 @@ export function rebindExternalWorkbookLinks(destination: WorkbookModel, required
   const current = destination.externalLinks, slots = new Map<number, number | null>(), links = [...current?.links ?? []]
   const address = (link: WorkbookExternalLink) => link.opaqueXml === undefined ? workbookExternalLinkTarget(link) : undefined
   const identity = (link: WorkbookExternalLink) => JSON.stringify([link.relationshipId, link.relationships,
-    link.sheetNames, link.definedNames, link.sheets])
+    link.sheetNames, link.definedNames, link.sheets, link.tables])
   const byAddress = new Map<string, number[]>()
   for (const [index, link] of links.entries()) {
     const target = address(link)

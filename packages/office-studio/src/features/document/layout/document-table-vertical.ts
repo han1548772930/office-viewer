@@ -6,7 +6,12 @@ export function verticalTableLine(source: LayoutLine, right: number, top: number
   const physical = (box: LayoutRect) => ({ x: right - box.y - box.height, y: top + box.x, width: box.height, height: box.width })
   const bounds = physical(source)
   const verticalBaseline = source.baseline - source.y
+  // Marker and bar positions are logical inline coordinates. Like the
+  // reconstructed glyphs, they are relative to the translated line origin.
+  const origin = bounds.x - source.x
   return { ...source, ...bounds, height: Math.max(1, bounds.height), verticalBaseline, baseline: bounds.y + verticalBaseline,
+    ...(source.markerStyle ? { markerStyle: { ...source.markerStyle, x: source.markerStyle.x + origin } } : {}),
+    ...(source.tabBars ? { tabBars: source.tabBars.map(position => position + origin) } : {}),
     clip: { ...clip }, glyphs: source.glyphs.map(glyph => ({ ...glyph, ...physical(glyph) })) }
 }
 

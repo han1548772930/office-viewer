@@ -46,6 +46,7 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id, dis
       <template v-if="selected.kind === 'dropdown' || selected.kind === 'list'">
         <dt>允许多选</dt><dd>{{ selected.multiSelect ? '是' : '否' }}</dd>
         <dt>允许输入</dt><dd>{{ selected.editable ? '是' : '否' }}</dd>
+        <dt>选择后立即提交</dt><dd>{{ selected.commitOnSelection ? '是' : '否' }}</dd>
       </template>
     </dl>
   </aside>

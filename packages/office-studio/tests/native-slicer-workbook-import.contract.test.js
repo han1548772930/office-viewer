@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { initializeWorkbookDrawingStates } from '../src/features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { importNativeSlicerControls } from '../src/parser/slicerWorkbookImport.ts'
+import { compileTimelineSerialRange, compileTimelineSerialCondition } from '../src/features/slicer/timeline-date-filter.ts'
 import { normalizeSlicerCaches, getSlicerConnections, getSlicerConnectionReports } from '../src/features/slicer/slicer-connections.ts'
 import { setSlicerItems, setSlicerTimelineRange } from '../src/features/slicer/slicer-engine.ts'
 import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
@@ -447,6 +448,19 @@ test('unbound source follows the rejected view, not subsequent removal of a boun
   assert.equal(valid.book.metadata.nativeSlicerUnbound, undefined)
 })
 
+test('orphan extension and missing compatibility resources survive apart from editable controls', () => {
+  const { book, input } = fixture()
+  input.parts = []
+  input.drawings.forEach((item, index) => Object.assign(item, { owner: index === 2 ? 'broken' : 'live', xml: '<anchor/>' }))
+  input.extensions = [{ owner: 'lost', xml: '<ext/>' }, { owner: 'live', xml: '<ext/>' }]
+  input.detachedExtensions = [0]
+  input.drawingDependencies = { broken: { missingContentTypes: ['xl/media/missing.bin'] } }
+  importNativeSlicerControls(book, input)
+  assert.equal(book.slicers.length, 3)
+  assert.deepEqual(book.metadata.nativeSlicerUnbound, { parts: [], drawings: [2], extensions: [0], styles: [] })
+  assert.equal(book.metadata.nativeSlicerDiagnostics.length, 2)
+})
+
 test('whole-day custom filter pairs preserve strict and inclusive edges in either order', () => {
   for (const outside of [true, false]) for (const reversed of [true, false]) {
     for (const lowerInclusive of [true, false]) for (const upperInclusive of [true, false]) {
@@ -466,13 +480,35 @@ test('whole-day custom filter pairs preserve strict and inclusive edges in eithe
   }
 })
 
-test('empty whole days and precise open lower bounds cannot be widened into a display selection', () => {
-  for (const useWholeDay of [true, false]) {
+test('empty whole days and empty exact intervals cannot be widened into a display selection', () => {
+  for (const [useWholeDay, values] of [[true, [59.5,60.75]], [false, [1, 1 + Number.EPSILON]]]) {
     const { book, input } = fixture()
     Object.assign(input.caches[2].timelineState, { useWholeDay,
-      comparison: { and: true, operators: ['greaterThan', 'lessThan'], values: [59.5,60.75] } })
+      comparison: { and: true, operators: ['greaterThan', 'lessThan'], values } })
     importNativeSlicerControls(book, input)
     assert.equal(book.slicerCaches.some(item => item.type === 'timeline'), false)
+  }
+})
+
+test('precise timeline edges retain both operators under swapping, including serial zero and negative instants', () => {
+  for (const outside of [true, false]) for (const swapped of [true, false]) for (const lo of [true, false]) for (const hi of [true, false]) {
+    for (const [first, last] of [[59.5,60.75], [-2,-1], [0,2]]) {
+      const { book, input } = fixture()
+      const terms = [[(outside ? 'lessThan' : 'greaterThan') + (lo ? 'OrEqual' : ''), first],
+        [(outside ? 'greaterThan' : 'lessThan') + (hi ? 'OrEqual' : ''), last]]
+      if (swapped) terms.reverse()
+      input.caches[2].timelineState = { filterType: outside ? 'dateNotBetween' : 'dateBetween', useWholeDay: false,
+        comparison: { and: !outside, operators: terms.map(term => term[0]), values: terms.map(term => term[1]) } }
+      importNativeSlicerControls(book, input)
+      const model = book.slicerCaches.find(item => item.type === 'timeline')
+      const match = model.timelineDateCondition ? compileTimelineSerialCondition(model.timelineDateCondition)
+        : compileTimelineSerialRange(model.timelineDateRange)
+      for (const serial of [first - .25, first, first === 0 ? Number.MIN_VALUE : first + 1e-13, (first + last) / 2, last - 1e-13, last, last + .25]) {
+        const expected = outside ? (lo ? serial <= first : serial < first) || (hi ? serial >= last : serial > last)
+          : (lo ? serial >= first : serial > first) && (hi ? serial <= last : serial < last)
+        assert.equal(match(serial), expected, JSON.stringify({ terms, serial, outside }))
+      }
+    }
   }
 })
 

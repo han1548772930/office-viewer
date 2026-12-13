@@ -314,7 +314,7 @@ export function usePdfAnnotations(options: {
     const stylePatch = source?.stampName === PDF_CUSTOM_IMAGE_STAMP
       ? source.stampImageAssetId ? { opacity: appearance.opacity } : {}
       : appearance
-    const patch = { ...stylePatch, content, ...(source?.mentions && { mentions }) }
+    const patch = { ...stylePatch, content, ...(value.kind === 'text' && (mentions || source?.mentions) && { mentions }) }
     try {
       if (value.annotation) {
         const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, patch)

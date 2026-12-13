@@ -1,7 +1,7 @@
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
-import { resolveFormulaExternalName } from './formula-external-sources.ts'
-import { mapExternalFormulaSlots, staticIndirectText } from './formula-external-slots.ts'
+import { resolveFormulaExternalName, resolveFormulaExternalTable } from './formula-external-sources.ts'
+import { visitIndirectSlots } from './formula-external-slots.ts'
 import { FORMULA_FUNCTION_REGISTRATIONS } from './formula-function-registry.ts'
 import { parseFormulaBindingExpression } from './formula-parser'
 import { resolveFormulaDefinedName, type FormulaDefinedName } from './formula-defined-names'
@@ -78,6 +78,12 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       continue
     }
     if (node.kind === 'structured') {
+      const external = workbookLinkQualifier(node.sheetName)
+      if (external) {
+        externalSlot?.(external.slot)
+        task.assign(resolveFormulaExternalTable(workbook, node.sheetName!, node))
+        continue
+      }
       const table = findFormulaStructuredTable(workbook, node, task.sheet.id, cell)
       const sheet = table && workbook.sheets.find(sheet => sheet.id === table.sheetId)
       const explicit = node.sheetName ? sheets.get(node.sheetName.toLowerCase()) : undefined
@@ -133,10 +139,6 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
         tasks.push({ ...task, node: { kind: 'invocation', callee: { kind: 'name', name: node.name }, arguments: node.arguments } })
         continue
       }
-      if (externalSlot && node.name === 'INDIRECT') {
-        const text = staticIndirectText(node.arguments[0])
-        if (text) mapExternalFormulaSlots(text, slot => { externalSlot(slot); return undefined })
-      }
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
       if (task.qualify) (next as BoundFunction).declarationSheetId = task.sheet.id
       const lexical = new Set(task.lexical), argumentScopes: Array<ReadonlySet<string> | undefined> = []
@@ -167,5 +169,8 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
     }
     task.assign(node)
   }
+  if (externalSlot) visitIndirectSlots(result, [], () => undefined, externalSlot, () => {
+    throw new RangeError('公式间接引用依赖超出预算。')
+  })
   return result
 }

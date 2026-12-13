@@ -15,7 +15,7 @@ const rotations = [0, 90, 180, 270].map(value => ({ value, label: `${value}°` }
 const alignments = ['左对齐', '居中', '右对齐'].map((label, value) => ({ label, value }))
 const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | undefined,
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
-  radiosInUnison: false, doNotSpellCheck: false, radioValues: [] as string[],
+  radiosInUnison: false, doNotSpellCheck: false, password: false, commitOnSelection: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   options: '', choices: [] as string[] })
 const fields = ref(defaults())
@@ -55,7 +55,7 @@ function confirm(): void {
     if (draft.comb && draft.maxLength === null) { validation.value = '按字符分格需要设置最大字符数。'; return }
     if (draft.maxLength !== null && (!Number.isSafeInteger(draft.maxLength) || draft.maxLength < 1 || draft.maxLength > 65536
       || Array.from(draft.text).length > draft.maxLength)) { validation.value = '文本默认值必须符合最大字符数。'; return }
-    defaultValue = { kind: 'text', text: draft.text }
+    if (!draft.password) defaultValue = { kind: 'text', text: draft.text }
   } else if (design.kind === 'checkbox') {
     const onValue = draft.onValue.trim()
     if (!onValue || onValue === 'Off') { validation.value = '请输入有效的复选框导出值。'; return }
@@ -84,6 +84,8 @@ function confirm(): void {
     ...(draft.quadding !== undefined && (design.kind === 'text' || choice.value) ? { quadding: draft.quadding } : {}),
     ...(draft.mappingName.trim() ? { mappingName: draft.mappingName.trim() } : {}),
     required: draft.required, noExport: draft.noExport, readOnly: draft.readOnly, defaultValue,
+    ...(design.kind === 'text' && draft.password ? { password: true } : {}),
+    ...(choice.value && draft.commitOnSelection ? { commitOnSelection: true } : {}),
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff, radiosInUnison: draft.radiosInUnison } : {}),
     ...((design.kind === 'text' || design.kind === 'dropdown' && draft.editable) && draft.doNotSpellCheck ? { doNotSpellCheck: true } : {}),
@@ -114,10 +116,11 @@ function confirm(): void {
         <FormItem><Checkbox v-model:checked="fields.noExport">提交时排除</Checkbox></FormItem>
       </Space>
       <template v-if="kind === 'text'">
-        <FormItem><Checkbox v-model:checked="fields.multiline" :disabled="fields.comb">多行</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.password" :disabled="fields.multiline || fields.comb || !!fields.text">密码字段（仅遮蔽输入，不加密文件）</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.multiline" :disabled="fields.comb || fields.password">多行</Checkbox></FormItem>
         <FormItem label="最大字符数"><InputNumber v-model:value="fields.maxLength" :min="1" :max="65536" :precision="0" aria-label="最大字符数" /></FormItem>
-        <FormItem><Checkbox v-model:checked="fields.comb" :disabled="fields.multiline">按字符分格</Checkbox></FormItem>
-        <FormItem label="默认值"><Input.TextArea v-if="fields.multiline" v-model:value="fields.text" :rows="2" :maxlength="65536" aria-label="默认值" />
+        <FormItem><Checkbox v-model:checked="fields.comb" :disabled="fields.multiline || fields.password">按字符分格</Checkbox></FormItem>
+        <FormItem v-if="!fields.password" label="默认值"><Input.TextArea v-if="fields.multiline" v-model:value="fields.text" :rows="2" :maxlength="65536" aria-label="默认值" />
           <Input v-else v-model:value="fields.text" aria-label="默认值" :maxlength="65536" /></FormItem>
       </template>
       <template v-else-if="kind === 'checkbox'">
@@ -134,6 +137,7 @@ function confirm(): void {
         <FormItem><Checkbox v-model:checked="fields.noToggleToOff">必须保留一个选中项</Checkbox></FormItem>
       </template>
       <template v-else-if="choice">
+        <FormItem><Checkbox v-model:checked="fields.commitOnSelection">选择后立即提交字段值</Checkbox></FormItem>
         <FormItem label="选项"><Input.TextArea v-model:value="fields.options" :rows="3" :maxlength="65536" aria-label="选项"
           aria-description="每行一个选项，制表符可分隔选项值和标签。" /></FormItem>
         <FormItem v-if="kind === 'dropdown'"><Checkbox v-model:checked="fields.editable">允许输入其他值</Checkbox></FormItem>

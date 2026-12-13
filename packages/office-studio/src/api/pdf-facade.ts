@@ -153,6 +153,10 @@ export const PDF_COMMANDS = Object.freeze({
 type PdfSharedCapability = 'view' | 'edit' | 'export' | 'print' | 'copy'
 type PdfMutationCapability = 'edit' | 'assemble' | 'annotate' | 'fill'
 export type PdfCapability = PdfSharedCapability | PdfMutationCapability | 'save'
+/** The host resolves roles from its own directory. Returning false can only restrict access. */
+export type PdfFormFieldPermissionProvider = (context: Readonly<{
+  unitId: string; userId: string; fieldId: string; pageIds: readonly string[]
+}>) => boolean
 export type PdfPermissionProvider = (context: Readonly<{
   unitId: string
   userId: string
@@ -734,6 +738,14 @@ export class FPdf {
   }
   getFormFieldsInTabOrder(pageId?: string): readonly PdfFormField[] { return pdfFormTabOrder(this.getFormFields(pageId)) }
   getFormFields(pageId?: string): readonly PdfFormField[] { return this.owner.formFields(this.unit, pageId) }
+  registerFormFieldPermissionProvider(provider: PdfFormFieldPermissionProvider): Disposable {
+    this.owner.assert(this.unit, 'view')
+    return this.owner.provideFormFieldPermission(this.unit, provider)
+  }
+  refreshFormFieldPermissions(): void {
+    this.owner.assert(this.unit, 'view')
+    this.owner.refreshPermission(this.unit.id)
+  }
   getFormActions(pageId?: string): readonly PdfFormAction[] {
     this.owner.assert(this.unit, 'view')
     const transport = officePluginsFor(this.owner.commands).findService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission)
@@ -992,7 +1004,7 @@ export class PdfUnits {
   private readonly sequences = new WeakSet<PdfUnit>()
   private readonly recordingWrites = new WeakSet<PdfUnit>()
   private readonly takes = new WeakMap<PdfUnit, PdfRecordingTake>()
-  private readonly sources = new WeakMap<PdfRecordingSource, { token: object; target: object; revision: number }>()
+  private readonly sources = new WeakMap<PdfRecordingSource, { token: object; target: object; revision: number; targetRevision: number }>()
   private readonly replayTargets = new WeakMap<PdfUnit, object>()
   private readonly crossReplays = new WeakMap<PdfSequenceRequest, CrossPdfReplay>()
   private readonly replayImages = new WeakMap<object, { unit: PdfUnit; pageId: string; record: RecordedPdfImage; check: () => void }>()
@@ -2538,7 +2550,7 @@ export class PdfUnits {
       if (this.takes.get(source) !== take) continue
       const descriptor = Object.freeze({ unitId: source.id, name: source.name, revision: source.revision,
         ...recordingReferences(take.steps, take.pages, take.fields), stepCount: take.steps.length })
-      this.sources.set(descriptor, { token: take.token, target: identity, revision: source.revision })
+      this.sources.set(descriptor, { token: take.token, target: identity, revision: source.revision, targetRevision: target.revision })
       result.push(descriptor)
     }
     return result
@@ -2558,7 +2570,13 @@ export class PdfUnits {
     }
     assertCurrent()
     this.assert(unit, 'view')
-    const { steps, images } = mapPdfRecording(take, mapping, unit.pages, this.formFields(unit), pdfRecordId)
+    if (mapping.objects && Object.keys(mapping.objects).length && context.targetRevision !== before) throw cancelPdfTask()
+    const { steps, images } = mapPdfRecording(take, mapping, unit.pages, this.formFields(unit), pdfRecordId, (pageId, layer) => {
+      if (layer === 'link') return this.links(unit, pageId)
+      if (layer === 'annotation') return this.annotations(unit, pageId).filter(item => !item.readOnly && !item.locked && item.visible !== false)
+      return this.contentObjects(unit, pageId).filter(item => !item.locked && item.visible !== false)
+        .map(item => ({ id: item.id, assetId: item.image?.assetId }))
+    })
     for (const step of steps) {
       this.assertCommandAvailable(step.id, unit.id)
       this.assert(unit, this.commandCapability(unit, step.id, undefined))
@@ -3115,6 +3133,16 @@ export class PdfUnits {
       return [allowed && !allowed(field.fieldId) ? Object.freeze({ ...displayed, readOnly: true }) : displayed]
     })
     return fields.sort((first, second) => order.get(first.pageId)! - order.get(second.pageId)!)
+  }
+
+  provideFormFieldPermission(unit: PdfUnit, provider: PdfFormFieldPermissionProvider): Disposable {
+    if (typeof provider !== 'function') throw new TypeError('Invalid PDF form permission provider.')
+    const guard = (fieldId: string, pageIds: readonly string[]) => provider(Object.freeze({
+      unitId: unit.id, userId: this.commands.currentUserId, fieldId, pageIds: Object.freeze([...pageIds]),
+    })) === true
+    unit.formGuards.add(guard)
+    this.permissionChanged(unit)
+    return { dispose: () => { if (unit.formGuards.delete(guard)) this.permissionChanged(unit) } }
   }
 
   private formFieldPermission(unit: PdfUnit): ((fieldId: string) => boolean) | undefined {
@@ -3993,6 +4021,7 @@ export class PdfUnits {
 
   private assertWriteGuards(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability): void {
     const revision = unit.revision, user = this.commands.currentUserId
+    const fieldGuards = [...unit.formGuards]
     const guards = [...unit.writeGuards], permissions = [...unit.permissions]
     const prior = unit.source === content.source ? new Map(unit.pages.map(page => [page.id, page])) : undefined
     const interleaved = prior && content.pages.some(page => {
@@ -4010,12 +4039,22 @@ export class PdfUnits {
       for (const guard of guards) guard(previous, next)
       this.assert(unit, action)
     }
+    if (fieldGuards.length && action === 'fill') {
+      const before = pdfFormOverrides(unit.pages), after = pdfFormOverrides(content.pages)
+      const allowed = this.formFieldPermission(unit)
+      for (const id of new Set([...before.keys(), ...after.keys()])) {
+        const a = before.get(id), b = after.get(id)
+        if (a && b && !!a.reset === !!b.reset && samePdfFormValue(a.value, b.value)) continue
+        if (!allowed?.(id)) throw new Error('当前用户无权填写此 PDF 字段。')
+      }
+    }
     if (interleaved) {
       this.assert(unit, 'edit')
       this.assert(unit, 'annotate')
     }
     if (unit.revision !== revision || this.commands.currentUserId !== user
       || guards.length !== unit.writeGuards.size || guards.some(guard => !unit.writeGuards.has(guard))
+      || fieldGuards.length !== unit.formGuards.size || fieldGuards.some(guard => !unit.formGuards.has(guard))
       || permissions.length !== unit.permissions.size || permissions.some(provider => !unit.permissions.has(provider))) throw cancelPdfTask()
   }
 
@@ -4627,7 +4666,8 @@ export class PdfUnits {
       signal.throwIfAborted()
       this.assert(unit, 'edit')
       if (unit.revision !== revision || unit.pages !== base || this.commands.currentUserId !== userId) throw cancelPdfTask()
-      const total = replacements.reduce((sum, entry) => sum + entry.count + entry.objects.reduce((count, object) => count + object.count, 0), 0)
+      const total = replacements.reduce((sum, entry) => sum + entry.count + (edit.occurrence !== undefined
+        ? Number(entry.objects.length > 0) : entry.objects.reduce((count, object) => count + object.count, 0)), 0)
       if (!total) return 0
       const byId = new Map(candidates.map((candidate, index) => [candidate.page.id, { candidate, result: replacements[index]! }]))
       const next = base.map(page => {

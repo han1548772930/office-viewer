@@ -6,8 +6,15 @@ export interface WorkbookExternalLink {
   relationships: WorkbookExternalRelationship[]
   sheetNames: string[]
   definedNames: WorkbookExternalName[]
+  tables?: WorkbookExternalTable[]
   sheets: WorkbookExternalSheet[]
   opaqueXml?: string
+}
+/** A readable external table footprint. Sheet IDs are indices into this link's directory. */
+export interface WorkbookExternalTable {
+  name: string; sheetId: number
+  startRow: number; endRow: number; startCol: number
+  showHeaderRow: boolean; showTotalsRow: boolean; columns: string[]
 }
 export interface WorkbookExternalRelationship { id: string; kind: string; target: string }
 export interface WorkbookExternalName { name: string; refersTo?: string; sheetId?: number }
@@ -38,7 +45,7 @@ export function normalizeWorkbookExternalLinks(input: unknown): WorkbookExternal
   const object = (value: unknown) => !value || typeof value !== 'object' || Array.isArray(value) ? invalid() : value as Record<string, unknown>
   const array = (value: unknown, limit: number) => !Array.isArray(value) || value.length > limit ? invalid() : value as unknown[]
   const integer = (value: unknown, end: number) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value >= end ? invalid() : value
-  let textUnits = 0, cellCount = 0
+  let textUnits = 0, cellCount = 0, columnCount = 0
   const text = (value: unknown, limit: number, empty = false) => {
     if (typeof value !== 'string' || value.length > limit || !empty && !value.length || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/u.test(value)) return invalid()
     textUnits += value.length
@@ -59,6 +66,18 @@ export function normalizeWorkbookExternalLinks(input: unknown): WorkbookExternal
     if (opaqueXml === undefined && relationshipId !== undefined && !relationships.some(relation => relation.id === relationshipId && relation.kind.endsWith('/externalLinkPath'))) return invalid()
     const sheetNames = array(entry.sheetNames, 65536).map(value => text(value, 255))
     if (new Set(sheetNames.map(name => name.toLowerCase())).size !== sheetNames.length) return invalid()
+    const tables = entry.tables === undefined ? [] : array(entry.tables, 65536).map(value => {
+      const table = object(value), sheetId = integer(table.sheetId, sheetNames.length)
+      const startRow = integer(table.startRow, 1048576), endRow = integer(table.endRow, 1048576), startCol = integer(table.startCol, 16384)
+      const columns = array(table.columns, 16384 - startCol).map(name => text(name, 1024))
+      const { showHeaderRow, showTotalsRow } = table
+      if (typeof showHeaderRow !== 'boolean' || typeof showTotalsRow !== 'boolean'
+        || startRow > endRow || endRow + 1 - startRow < Number(showHeaderRow) + Number(showTotalsRow)
+        || !columns.length || new Set(columns.map(name => name.toLowerCase())).size !== columns.length
+        || (columnCount += columns.length) > WORKBOOK_EXTERNAL_CACHE_CELLS) return invalid()
+      return { name: text(table.name, 1024), sheetId, startRow, endRow, startCol, columns, showHeaderRow, showTotalsRow }
+    })
+    if (tables.length && (opaqueXml !== undefined || new Set(tables.map(table => table.name.toLowerCase())).size !== tables.length)) return invalid()
     const definedNames = array(entry.definedNames, 65536).map(value => {
       const name = object(value)
       if (name.refersTo !== undefined && name.formulaOrRefString !== undefined && name.refersTo !== name.formulaOrRefString) return invalid()
@@ -85,7 +104,8 @@ export function normalizeWorkbookExternalLinks(input: unknown): WorkbookExternal
       return { sheetId, cells, ...(sheet.refreshError ? { refreshError: true } : {}) }
     })
     if (new Set(sheets.map(sheet => sheet.sheetId)).size !== sheets.length) return invalid()
-    return { ...(relationshipId === undefined ? {} : { relationshipId }), ...(opaqueXml === undefined ? {} : { opaqueXml }), relationships, sheetNames, definedNames, sheets }
+    return { ...(relationshipId === undefined ? {} : { relationshipId }), ...(opaqueXml === undefined ? {} : { opaqueXml }),
+      relationships, sheetNames, definedNames, sheets, ...(tables.length ? { tables } : {}) }
   })
   return { ...(updateMode === undefined ? {} : { updateMode }), links }
 }

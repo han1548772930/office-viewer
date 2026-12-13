@@ -69,12 +69,16 @@ fn capture(archive: &mut Archive<'_>, owner: &str, mut ids: BTreeSet<String>,
     types: &(BTreeMap<String, String>, BTreeMap<String, String>),
 ) -> Result<DrawingGraph, String> {
     let mut missing = BTreeMap::new();
+    let mut missing_content_types = BTreeSet::new();
     let roots = edges(archive, owner)?.into_iter().filter(|edge| ids.remove(&edge.id)).collect();
     let roots = available(archive, owner, roots, &mut missing)?;
     let graph = package::capture_relationships(owner, roots, |path| {
         let kind = types.1.get(&path.to_ascii_lowercase()).or_else(|| types.0.get(
             &path.rsplit('.').next().unwrap_or("").to_ascii_lowercase()))
-            .ok_or("Missing drawing dependency content type")?.clone();
+            .cloned().unwrap_or_else(|| {
+                missing_content_types.insert(path.to_owned());
+                "application/octet-stream".to_owned()
+            });
         let name = opc::zip_part_name(path)?;
         let file = archive.by_name(&name).map_err(|error| error.to_string())?;
         if file.size() > package::MAX_PART_BYTES as u64 { return Err("Drawing dependency exceeds limit".into()); }
@@ -83,7 +87,18 @@ fn capture(archive: &mut Archive<'_>, owner: &str, mut ids: BTreeSet<String>,
         let children = edges(archive, &name)?;
         Ok((kind, bytes, available(archive, path, children, &mut missing)?))
     })?;
-    Ok(DrawingGraph { graph, missing_ids: ids, missing_targets: missing })
+    Ok(DrawingGraph { graph, missing_ids: ids, missing_targets: missing, missing_content_types })
+}
+
+impl NativeSlicerSource {
+    /// A saved group fingerprint covers all branches, including compatibility
+    /// pictures. Rebuild groups from their live members after a missing edge.
+    pub(crate) fn incomplete_control_graph(&self, path: &str) -> bool {
+        self.drawing_dependencies.get(path).is_some_and(|graph| {
+            !graph.missing_ids.is_empty() || !graph.missing_targets.is_empty()
+                || !graph.missing_content_types.is_empty()
+        })
+    }
 }
 
 pub(crate) fn retain_control_sources(
@@ -172,6 +187,35 @@ mod tests {
         assert_eq!(retained::encode(&json!({"unboundSlicerSources":records})).unwrap().unwrap(), stored);
         source["missingTargets"]["xl/drawings/chart.xml"][0]["target"] = json!("../media/present.png");
         assert!(retained::decode(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn undeclared_media_keeps_bytes_and_its_absent_content_type_without_reactivating() {
+        let owner = "xl/drawings/book.xml";
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in [
+            ("xl/drawings/_rels/book.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="urn:test:image" Target="../media/figure.bin"/></Relationships>"#),
+            ("xl/media/figure.bin", "abc"),
+        ] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).expect("start test part");
+            writer.write_all(data.as_bytes()).expect("write test part");
+        }
+        let bytes = writer.finish().expect("finish test archive").into_inner();
+        let mut archive = Archive::new(Cursor::new(bytes.as_slice())).expect("read test archive");
+        let graph = capture(&mut archive, owner, BTreeSet::from(["r".into()]), &Default::default()).expect("retain untyped image");
+        let mut native = NativeSlicerSource::default();
+        native.drawing_dependencies.insert(owner.into(), graph);
+        assert!(native.incomplete_control_graph(owner), "author group proof must not run on an incomplete graph");
+        let anchor = format!(r#"<anchor xmlns:r="{}" r:embed="r"/>"#, package::REL_NS);
+        let input = json!({"nativeSlicers":{"sheets":{"1":"Data"},"drawingDependencies":native.drawing_dependencies,
+            "drawings":[{"owner":owner,"order":0,"officeSheetId":1,"xml":anchor}]},"nativeSlicerUnbound":{"drawings":[0]}});
+        let retained = retained::encode(&input).expect("save inert source").expect("source present");
+        let mut value: serde_json::Value = serde_json::from_slice(&retained).expect("read source");
+        let source = &mut value[0]["drawingDependencies"][owner];
+        assert_eq!(source["missingContentTypes"][0], "xl/media/figure.bin", "missing MIME must survive");
+        assert_eq!(source["graph"]["parts"][0]["dataBase64"], "YWJj", "unknown bytes must survive");
+        source["graph"]["parts"][0]["contentType"] = json!("image/png");
+        assert!(retained::decode(&value.to_string()).is_err(), "a fabricated type cannot replace the missing one");
     }
 
     #[test]

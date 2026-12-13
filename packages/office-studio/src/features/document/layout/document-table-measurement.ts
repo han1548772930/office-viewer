@@ -187,7 +187,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const containers = documentTableCellContentContainers(owner.cell)
     const vertical = owner.cell.style.textDirection === 'tbRlV' && !code
-      && containers.every(group => group.every(child => child.type === 'paragraph' && !markers.has(child.id)))
+      && containers.every(group => group.every(child => child.type === 'paragraph' && !markers.get(child.id)?.picture))
     const rowExtent = vertical ? properties.slice(owner.row, owner.row + owner.rowSpan)
       .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
     const inlineExtent = rowExtent > 0 ? Math.max(1, rowExtent - (resumed ? consumed : 0))
@@ -203,8 +203,8 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     let verticalExtent: number | undefined
     if (vertical) {
       if (content.images.length || content.tables.length || content.dividers.length || content.containers.length
-        || content.lines.some(line => line.marker || line.embedded || line.tabBars?.length || line.codeBlock || line.pictureInputAnchorImageId
-          || line.glyphs.some(glyph => glyph.note || glyph.chartAtom || glyph.shapeAtom || glyph.imageAtom || glyph.comb))) {
+        || content.lines.some(line => line.embedded || line.codeBlock || line.pictureInputAnchorImageId
+          || line.glyphs.some(glyph => glyph.chartAtom || glyph.shapeAtom || glyph.imageAtom || glyph.comb))) {
         content = yield* measure(contentWidth)
       } else {
         verticalExtent = content.height

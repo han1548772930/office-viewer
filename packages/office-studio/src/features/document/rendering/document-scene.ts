@@ -1,5 +1,5 @@
 import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from '../layout/document-note-image-label'
-import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
+import { documentListMarkerBounds, documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
@@ -104,7 +104,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const y = (value: number) => pageOffsetY + value * scale
   const rect = (source: RenderRect): RenderRect => ({ x: x(source.x), y: y(source.y), width: source.width * scale, height: source.height * scale })
   const visible = (source: RenderRect) => y(source.y + source.height) >= -20 && y(source.y) <= viewport.height + 20 && x(source.x + source.width) >= -20 && x(source.x) <= viewport.width + 20
-  const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible({ x: position, y: line.y, width: 1, height: line.height }))
+  const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible(line.verticalBaseline == null
+    ? { x: position, y: line.y, width: 1, height: line.height }
+    : { x: line.x, y: line.y + position - line.x, width: line.width, height: 1 }))
   // Fixed Univer Documents/Liquid traverse physical pages along their selected
   // page axis; content and hit testing share these projected page positions.
   const visiblePages = new Set<number>()
@@ -381,7 +383,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const visibleCode = new Map<string, { data: DocumentCodeBlockData; tokens: CodeToken[] } | undefined>()
   for (const physical of visibleLines) {
     const line = logicalTableLine(physical)
-    if (!visibleTextLine(physical) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
+    if (!visibleTextLine(physical) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) {
+      const marker = documentListMarkerBounds(physical)
+      if (!marker || !visible(marker)) continue
+    }
     const clip = line.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
     if (editor?.revisionMarkers && documentRevisionOnLine(editor.revisionMarkers, line.target.cellBlockId ?? line.target.blockId, line.start, line.end)) {
@@ -416,7 +421,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!options.printing && (line.marker || line.markerStyle?.picture)) {
       const markerKind = editor?.listMarkerSelection?.get(line.target.cellBlockId ?? line.target.blockId)
       if (markerKind && sameMarkerHost(editor?.host, line.host)) {
-        const highlight = documentListMarkerHighlight(line, markerKind, scale)
+        const bounds = documentListMarkerHighlight(physical, markerKind, scale)
+        const highlight = bounds && physical.verticalBaseline != null
+          ? { x: physical.x + bounds.y - physical.y, y: physical.y + physical.x + physical.width - bounds.x - bounds.width,
+              width: bounds.height, height: bounds.width }
+          : bounds
         if (highlight) commands.push({ kind: 'rect', x: x(highlight.x), y: y(highlight.y), width: highlight.width * scale,
           height: highlight.height * scale, fill: 'rgba(138,180,248,0.45)', clip })
       }

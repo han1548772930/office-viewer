@@ -277,6 +277,7 @@ class PdfServerUnits {
           if (resync || types.has('chat')) void binding.chat?.refresh().catch(() => {})
         },
         onViewRejected: () => {
+          binding.unreadMentions = undefined
           const policy = binding.policy
           binding.policy = { ...policy, capabilities: { ...policy.capabilities, view: false } }
           clearChat()
@@ -289,7 +290,10 @@ class PdfServerUnits {
           const previous = binding.policy
           binding.policy = policy
           if (!policy.capabilities.view || !policy.capabilities.chat) clearChat()
-          if (!policy.capabilities.view) presence.update(undefined)
+          if (!policy.capabilities.view) {
+            binding.unreadMentions = undefined
+            presence.update(undefined)
+          }
           if (previous.generation !== policy.generation || previous.validUntil !== policy.validUntil
             || Object.keys(policy.capabilities).some(key => policy.capabilities[key as keyof typeof policy.capabilities]
               !== previous.capabilities[key as keyof typeof policy.capabilities])) units.refreshPermission(unitId)

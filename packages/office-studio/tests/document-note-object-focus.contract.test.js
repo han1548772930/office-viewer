@@ -1285,6 +1285,33 @@ test('an overwide atomic note mark clips at its own nested column and never hits
   assert.equal(hitTestDocumentNoteGlyph(layout, 80, y)?.rect.width, 24)
 })
 
+test('foreground images occlude only the painted note marker area in the same page', () => {
+  const { host } = fixture('footnote')
+  const page = { x: 0, y: 0, index: 0, width: 260, height: 300 }
+  const glyph = { x: 30, y: 80, width: 40, height: 40, note: { ...host, role: 'reference' } }
+  const image = { ...glyph, src: 'other', blockId: 'floating', page: 0, angle: 45, paintWidth: 28, paintHeight: 28,
+    wrappingStyle: 'inFrontOfText', localGeometry: undefined }
+  const layout = { pages: [page], pageHeaderFooters: [], pageContent: [{ lines: [{ glyphs: [glyph] }], images: [] }],
+    auxiliaryContent: [{ host, page: 0, lines: [], dividers: [], images: [image] }] }
+  const hit = (x, y, visible) => hitTestDocumentNoteGlyph(layout, x, y, visible)
+  assert.equal(hit(50, 100), undefined)
+  assert.equal(hit(31, 81)?.noteId, host.noteId)
+  assert.equal(hit(50, 100, id => id !== 'floating')?.noteId, host.noteId)
+  image.clip = { x: 30, y: 80, width: 15, height: 40 }
+  assert.equal(hit(50, 100)?.noteId, host.noteId)
+  delete image.clip
+  image.localGeometry = { width: 12, height: 18, matrix: { a: 1, b: 0, c: 0.25, d: 1, e: 5, f: 0 } }
+  assert.equal(hit(50, 100)?.noteId, host.noteId)
+  assert.equal(hit(44, 92), undefined)
+  image.wrappingStyle = 'behindText'
+  assert.equal(hit(44, 92)?.noteId, host.noteId)
+  image.wrappingStyle = 'inFrontOfText'
+  layout.pageContent[0].images = layout.auxiliaryContent[0].images.splice(0)
+  assert.equal(hit(44, 92), undefined)
+  image.page = 1
+  assert.equal(hit(44, 92)?.noteId, host.noteId)
+})
+
 
 for (const type of ['image', 'divider', 'pageBreak', 'columnBreak']) {
   test(`an oversized endnote ${type} marker group continues by glyph row and preserves its source`, () => {

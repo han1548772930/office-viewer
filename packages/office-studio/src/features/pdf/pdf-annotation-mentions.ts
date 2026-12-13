@@ -75,7 +75,7 @@ export function pdfMentionKey(pageId: string, annotationId: string): string {
 export function pdfMentionTargets(pages: readonly PdfPage[], userId: string): Map<string, PdfMentionNotice> {
   const result = new Map<string, PdfMentionNotice>()
   for (const page of pages) for (const note of page.annotations ?? []) {
-    if (note.kind !== 'text' || note.reviewState || !note.mentions?.some(mention => mention.userId === userId)) continue
+    if (note.kind !== 'text' || note.reviewState || note.visible === false || !note.mentions?.some(mention => mention.userId === userId)) continue
     result.set(pdfMentionKey(page.id, note.id), Object.freeze({ pageId: page.id, annotationId: note.id }))
   }
   return result

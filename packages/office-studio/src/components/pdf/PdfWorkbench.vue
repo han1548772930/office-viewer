@@ -3912,7 +3912,7 @@ defineExpose({ save, saveCopy, focus })
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
         @close="closeAuxiliaryModal('history')" @closed="auxiliaryModalClosed('history')" />
-      <PdfCrossRecordingDialog :sources="sourceDraft?.sources" :pages="pages" :fields="formFields"
+      <PdfCrossRecordingDialog :pdf="pdf" :sources="sourceDraft?.sources" :pages="pages" :fields="formFields"
         :locked="actionLocked(actions.importRecording) || actionLocked(PDF_COMMANDS.runSequence)" @replay="replayFrom"
         @close="closeAuxiliaryModal('importRecording')" @closed="auxiliaryModalClosed('importRecording')" />
       <PdfRecordingDialog :fields="formFields" :steps="recordingDraft" :error="recordingError" :locked="!canCopy || actionLocked(actions.editRecording)"

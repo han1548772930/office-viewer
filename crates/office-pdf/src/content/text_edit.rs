@@ -97,7 +97,7 @@ struct ModeledTextMatch<'object, 'result> {
     first: usize,
     protected: &'result BTreeSet<usize>,
     targets: &'result BTreeMap<usize, (&'object ObjectText, Option<usize>)>,
-    replacement: &'result mut Option<ObjectTextReplacement>,
+    replacements: &'result mut Vec<ObjectTextReplacement>,
 }
 
 impl ModeledTextMatch<'_, '_> {
@@ -109,48 +109,97 @@ impl ModeledTextMatch<'_, '_> {
         hit: regex::Match<'_>,
         replacement: &str,
     ) -> Result<bool, PdfError> {
-        let mut author: Option<(&ObjectText, usize)> = None;
+        let mut authors: Vec<(&ObjectText, Range<usize>)> = Vec::new();
+        let mut visited = BTreeSet::new();
         let mut raw = false;
         for segment in segments {
-            if segment.range.start >= hit.end() { break; }
-            if segment.range.is_empty() { continue; }
+            if segment.range.start >= hit.end() {
+                break;
+            }
+            if segment.range.is_empty() {
+                continue;
+            }
             let index = self.first + segment.operation;
-            if self.protected.contains(&index) { return Ok(true); }
+            if self.protected.contains(&index) {
+                return Ok(true);
+            }
             let Some(&(object, offset)) = self.targets.get(&index) else {
                 raw = true;
                 continue;
             };
-            let Some(offset) = offset else { return Ok(true) };
+            let Some(offset) = offset else {
+                return Ok(true);
+            };
             let start = hit.start().max(segment.range.start);
             let position = offset + (start - segment.operation_start);
-            if let Some((owner, base)) = author {
-                // Never bridge distinct objects or synthetic layout whitespace.
-                if !std::ptr::eq(owner, object) || base + (start - hit.start()) != position {
+            let end = segment.range.end.min(hit.end());
+            let tail = position + (end - start);
+            if object.text.get(position..tail)
+                != hit.as_str().get(start - hit.start()..end - hit.start())
+            {
+                return Err(PdfError::Invalid("PDF source text mapping changed"));
+            }
+            if let Some((owner, range)) = authors.last_mut()
+                && std::ptr::eq(*owner, object)
+            {
+                if range.end != position {
                     return Ok(true);
                 }
+                range.end = tail;
             } else {
-                author = Some((object, position));
+                // A transition must be a suffix followed by a prefix. Never
+                // erase synthetic whitespace or revisit a previous record.
+                if !visited.insert(&object.id)
+                    || authors.last().is_some_and(|(previous, range)| {
+                        position != 0 || range.end != previous.text.len()
+                    })
+                {
+                    return Ok(true);
+                }
+                if authors.len() >= MAX_PAGE_REPLACEMENT_TARGETS {
+                    return Err(PdfError::Limit);
+                }
+                authors.push((object, position..tail));
             }
         }
-        let Some((object, start)) = author else { return Ok(false) };
-        if raw { return Ok(true); }
-        let record = &object.text;
-        let end = start + hit.as_str().len();
-        if record.get(start..end) != Some(hit.as_str()) {
-            return Err(PdfError::Invalid("PDF source text mapping changed"));
+        if authors.is_empty() {
+            return Ok(false);
         }
-        if record.len() - hit.as_str().len() + replacement.len() > MAX_EDIT_BYTES {
-            return Err(PdfError::Limit);
+        if raw {
+            return Ok(true);
         }
-        let mut text = record.clone();
-        text.replace_range(start..end, replacement);
-        let start = record[..start].encode_utf16().count();
-        *self.replacement = Some(ObjectTextReplacement {
-            id: object.id.clone(), text, count: 1,
-            edits: vec![ObjectTextEdit {
-                start, end: start + hit.as_str().encode_utf16().count(), text: replacement.to_owned(),
-            }],
-        });
+        let mut remaining = 2 * 1024 * 1024usize;
+        for (ordinal, (object, range)) in authors.into_iter().enumerate() {
+            let record = &object.text;
+            let inserted = if ordinal == 0 { replacement } else { "" };
+            let length = record.len() - range.len() + inserted.len();
+            if length > MAX_EDIT_BYTES {
+                return Err(PdfError::Limit);
+            }
+            remaining = remaining
+                .checked_sub(
+                    length
+                        + inserted.len()
+                        + object.id.len()
+                        + std::mem::size_of::<ObjectTextEdit>()
+                        + std::mem::size_of::<ObjectTextReplacement>(),
+                )
+                .ok_or(PdfError::Limit)?;
+            let start = record[..range.start].encode_utf16().count();
+            let end = start + record[range.clone()].encode_utf16().count();
+            let mut text = record.clone();
+            text.replace_range(range, inserted);
+            self.replacements.push(ObjectTextReplacement {
+                id: object.id.clone(),
+                text,
+                count: 1,
+                edits: vec![ObjectTextEdit {
+                    start,
+                    end,
+                    text: inserted.to_owned(),
+                }],
+            });
+        }
         Ok(true)
     }
 }
@@ -179,7 +228,9 @@ fn replace_strings(
             }
             text.push_str(&decoded);
             segments.push(Segment {
-                index, operation, operation_start,
+                index,
+                operation,
+                operation_start,
                 text: decoded,
                 range: start..text.len(),
                 edits: Vec::new(),
@@ -305,9 +356,16 @@ fn replace_run(
     for op in run.iter() {
         let length = match (op.operator.as_str(), op.operands.as_slice()) {
             ("Tj", [Object::String(_, _)]) => 1,
-            ("TJ", [Object::Array(items)]) if items.iter().all(|item| {
-                matches!(item, Object::String(_, _) | Object::Integer(_) | Object::Real(_))
-            }) => items.len(),
+            ("TJ", [Object::Array(items)])
+                if items.iter().all(|item| {
+                    matches!(
+                        item,
+                        Object::String(_, _) | Object::Integer(_) | Object::Real(_)
+                    )
+                }) =>
+            {
+                items.len()
+            }
             _ => return Err(PdfError::Invalid("Invalid adjacent PDF text operators")),
         };
         slots = slots.checked_add(length).ok_or(PdfError::Limit)?;
@@ -324,7 +382,15 @@ fn replace_run(
         }
         items.push(Object::Null);
     }
-    let count = replace_strings(&mut items, encoding, pattern, edit, seen, growth_budget, modeled)?;
+    let count = replace_strings(
+        &mut items,
+        encoding,
+        pattern,
+        edit,
+        seen,
+        growth_budget,
+        modeled,
+    )?;
     let mut items = items.into_iter();
     for op in run {
         let target = if op.operator == "TJ" {
@@ -623,27 +689,49 @@ fn prepare_text_edits(
     let mut target_by_operation: BTreeMap<usize, (&ObjectText, Option<usize>)> = BTreeMap::new();
     if let Some(scope) = modeled.as_ref().filter(|scope| !scope.targets.is_empty()) {
         let offsets = native_content::grouped_text_offsets(
-            document, page, &scope.targets, |target| target.text.as_str(), working_bytes,
+            document,
+            page,
+            &scope.targets,
+            |target| target.text.as_str(),
+            working_bytes,
         )?;
-        let ids = offsets.iter().map(|(id, entry)| (id.as_str(), entry)).collect();
+        let ids = offsets
+            .iter()
+            .map(|(id, entry)| (id.as_str(), entry))
+            .collect();
         if !offsets.is_empty() {
             let matched = native_content::top_level_replacement_targets(
-                document, page, groups.iter().flat_map(|group| &group.operations), &ids, working_bytes,
+                document,
+                page,
+                groups.iter().flat_map(|group| &group.operations),
+                &ids,
+                working_bytes,
             )?
-            .ok_or(PdfError::Invalid("Cannot identify grouped PDF text operations"))?;
+            .ok_or(PdfError::Invalid(
+                "Cannot identify grouped PDF text operations",
+            ))?;
             target_by_operation.extend(matched.into_iter().map(|(index, entry)| (index, *entry)));
         }
     }
     let mut protected = BTreeSet::new();
     if let Some(scope) = modeled.as_ref().filter(|scope| !scope.protected.is_empty()) {
         let sources = native_content::managed_top_level_text_ids(
-            document, page, scope.protected, working_bytes,
+            document,
+            page,
+            scope.protected,
+            working_bytes,
         )?;
         let ids = sources.iter().map(|id| (id.as_str(), &())).collect();
         protected = native_content::top_level_replacement_targets(
-            document, page, groups.iter().flat_map(|group| &group.operations), &ids, working_bytes,
+            document,
+            page,
+            groups.iter().flat_map(|group| &group.operations),
+            &ids,
+            working_bytes,
         )?
-        .ok_or(PdfError::Invalid("Cannot identify protected PDF text operations"))?
+        .ok_or(PdfError::Invalid(
+            "Cannot identify protected PDF text operations",
+        ))?
         .into_keys()
         .collect();
     }
@@ -687,11 +775,13 @@ fn prepare_text_edits(
                 let start = cursor;
                 let index = offset + start;
                 cursor += 1;
-                if edit.join_adjacent_shows && !(edit.unmanaged_source_only && managed_operations.contains_key(&index))
+                if edit.join_adjacent_shows
+                    && !(edit.unmanaged_source_only && managed_operations.contains_key(&index))
                     && matches!(group.operations[start].operator.as_str(), "Tj" | "TJ")
                 {
                     while cursor < group.operations.len()
-                        && !(edit.unmanaged_source_only && managed_operations.contains_key(&(offset + cursor)))
+                        && !(edit.unmanaged_source_only
+                            && managed_operations.contains_key(&(offset + cursor)))
                         && matches!(group.operations[cursor].operator.as_str(), "Tj" | "TJ")
                     {
                         cursor += 1;
@@ -738,17 +828,36 @@ fn prepare_text_edits(
                         if let Some(encoding) = encodings.get(font) {
                             // Only the pending ordinal has a live object mapping. Persisted
                             // source edits replay using their own original matching rules.
-                            let scope = modeled.as_mut().filter(|_| edit_index + 1 == edits.len())
+                            let scope = modeled
+                                .as_mut()
+                                .filter(|_| edit_index + 1 == edits.len())
                                 .map(|scope| ModeledTextMatch {
                                     first: index,
                                     targets: &target_by_operation,
                                     protected: &protected,
-                                    replacement: &mut scope.replacement,
+                                    replacements: &mut scope.replacements,
                                 });
                             let count = if cursor > start + 1 {
-                                replace_run(run, encoding, &pattern, edit, &mut seen, &mut growth_budget, limit, scope)?
+                                replace_run(
+                                    run,
+                                    encoding,
+                                    &pattern,
+                                    edit,
+                                    &mut seen,
+                                    &mut growth_budget,
+                                    limit,
+                                    scope,
+                                )?
                             } else {
-                                replace_operation(&mut run[0], encoding, &pattern, edit, &mut seen, &mut growth_budget, scope)?
+                                replace_operation(
+                                    &mut run[0],
+                                    encoding,
+                                    &pattern,
+                                    edit,
+                                    &mut seen,
+                                    &mut growth_budget,
+                                    scope,
+                                )?
                             };
                             if count != 0 && streams.is_some() {
                                 changed.extend(index..offset + cursor);
@@ -840,7 +949,7 @@ pub(crate) struct ObjectText {
 struct ModeledOccurrence<'object> {
     protected: &'object [String],
     targets: BTreeMap<&'object str, &'object ObjectText>,
-    replacement: Option<ObjectTextReplacement>,
+    replacements: Vec<ObjectTextReplacement>,
 }
 
 #[derive(Serialize)]
@@ -990,8 +1099,10 @@ pub(crate) fn validate_text_edits(
             .last()
             .ok_or(PdfError::Invalid("Missing PDF replacement expression"))?;
         if !page.protected_source_ids.is_empty()
-            && (page.source_index.is_none() || last.occurrence.is_none()
-                || last.expected_count.is_some() || after.is_empty()
+            && (page.source_index.is_none()
+                || last.occurrence.is_none()
+                || last.expected_count.is_some()
+                || after.is_empty()
                 || !content_objects::valid_source_object_ids(&page.protected_source_ids))
         {
             return Err(PdfError::Invalid("Invalid protected PDF text targets"));
@@ -999,7 +1110,7 @@ pub(crate) fn validate_text_edits(
         let mut modeled = ModeledOccurrence {
             protected: &page.protected_source_ids,
             targets: BTreeMap::new(),
-            replacement: None,
+            replacements: Vec::new(),
         };
         if after.len() == 1 && last.occurrence.is_some() && last.expected_count.is_none() {
             for object in &page.objects {
@@ -1085,11 +1196,11 @@ pub(crate) fn validate_text_edits(
                 objects.push(replacement);
             }
         }
-        if let Some(replacement) = modeled.replacement {
+        for replacement in modeled.replacements {
             remaining = remaining
                 .checked_sub(
                     replacement.text.len()
-                        + last.replacement.len()
+                        + replacement.edits[0].text.len()
                         + std::mem::size_of::<ObjectTextEdit>(),
                 )
                 .ok_or(PdfError::Limit)?;
@@ -1124,6 +1235,73 @@ mod tests {
     use super::{PdfTextEdit, apply_text_edits};
 
     const MEMORY: usize = 32 * 1024 * 1024;
+
+    #[test]
+    fn joined_ordinal_keeps_two_owners_and_rejects_a_protected_tail() {
+        let first = super::ObjectText {
+            id: "first".to_owned(),
+            text: "😀ab".to_owned(),
+            source_object_id: None,
+        };
+        let last = super::ObjectText {
+            id: "last".to_owned(),
+            text: "cd后".to_owned(),
+            source_object_id: None,
+        };
+        let targets =
+            std::collections::BTreeMap::from([(7, (&first, Some(0))), (8, (&last, Some(0)))]);
+        let segments =
+            [(&first, 0, 0), (&last, 1, first.text.len())].map(|(object, index, start)| {
+                super::Segment {
+                    index,
+                    operation: index,
+                    operation_start: start,
+                    text: object.text.clone(),
+                    range: start..start + object.text.len(),
+                    edits: Vec::new(),
+                }
+            });
+        let pattern = regex::Regex::new("abcd").expect("valid test regex");
+        let hit = pattern.find("😀abcd后").expect("word spans both operators");
+        for locked in [false, true] {
+            let protected = if locked {
+                std::collections::BTreeSet::from([8])
+            } else {
+                Default::default()
+            };
+            let mut replacements = Vec::new();
+            let mut scope = super::ModeledTextMatch {
+                first: 7,
+                protected: &protected,
+                targets: &targets,
+                replacements: &mut replacements,
+            };
+            assert!(
+                scope.route(&segments, hit, "字").expect("route ordinal"),
+                "managed matches never fall through"
+            );
+            if locked {
+                assert!(
+                    replacements.is_empty(),
+                    "a locked tail protects both owners"
+                );
+            } else {
+                assert_eq!(replacements.len(), 2, "edit both owners in one transaction");
+                assert_eq!(
+                    replacements[0].text, "😀字",
+                    "replacement belongs to the first object"
+                );
+                assert_eq!(
+                    replacements[0].edits[0].start, 2,
+                    "the emoji occupies two UTF-16 units"
+                );
+                assert_eq!(
+                    replacements[1].text, "后",
+                    "keep the tail's formatting owner"
+                );
+            }
+        }
+    }
 
     #[test]
     fn authored_replacements_report_original_utf16_ranges_for_separate_matches() {
@@ -1214,15 +1392,25 @@ mod tests {
     #[test]
     fn joined_ordinal_replays_only_the_second_split_word() {
         let (mut document, page, _) = fixture();
-        let stream = document.add_object(Stream::new(dictionary! {},
-            b"BT /F1 12 Tf 40 400 Td (Hel) Tj [(lo He)] TJ (llo) Tj ET".to_vec()));
-        document.get_dictionary_mut(page).unwrap().set("Contents", stream);
+        let stream = document.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 40 400 Td (Hel) Tj [(lo He)] TJ (llo) Tj ET".to_vec(),
+        ));
+        document
+            .get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
         let mut edit = PdfTextEdit::new("Hello".into(), "World".into(), true, true);
         edit.occurrence = Some(1);
         edit.expected_count = Some(1);
         edit.join_adjacent_shows = true;
-        assert_eq!(apply_text_edits(&mut document, page, &[edit], MEMORY).unwrap(), [1]);
-        let source = document.get_page_content_with_limit(page, 16 * 1024 * 1024).unwrap();
+        assert_eq!(
+            apply_text_edits(&mut document, page, &[edit], MEMORY).unwrap(),
+            [1]
+        );
+        let source = document
+            .get_page_content_with_limit(page, 16 * 1024 * 1024)
+            .unwrap();
         let content = lopdf::content::Content::decode(&source).unwrap();
         assert_eq!(content.operations[3].operands[0].as_str().unwrap(), b"Hel");
         let array = content.operations[4].operands[0].as_array().unwrap();
@@ -1233,26 +1421,51 @@ mod tests {
     #[test]
     fn joined_show_edits_reopen_across_streams_but_not_line_advances() {
         let (mut document, first, second) = fixture();
-        let original = document.get_page_content_with_limit(second, 16 * 1024 * 1024).unwrap();
+        let original = document
+            .get_page_content_with_limit(second, 16 * 1024 * 1024)
+            .unwrap();
         let streams = [
             b"BT /F1 12 Tf 20 100 Td (Hel) Tj".as_slice(),
             b"[-25 (lo) 12 ( world)] TJ T* (Hel) Tj T* (lo) Tj ET".as_slice(),
-        ].map(|bytes| Object::Reference(document.add_object(Stream::new(dictionary! {}, bytes.to_vec()))));
-        document.get_dictionary_mut(first).unwrap().set("Contents", streams.to_vec());
+        ]
+        .map(|bytes| {
+            Object::Reference(document.add_object(Stream::new(dictionary! {}, bytes.to_vec())))
+        });
+        document
+            .get_dictionary_mut(first)
+            .unwrap()
+            .set("Contents", streams.to_vec());
         let mut edit = PdfTextEdit::new("Hello".into(), "Good".into(), true, true);
         edit.unmanaged_source_only = true;
         let legacy = apply_text_edits(&mut document, first, &[edit.clone()], MEMORY).unwrap();
         assert_eq!(legacy, [0]);
         edit.join_adjacent_shows = true;
         edit.expected_count = Some(1);
-        assert_eq!(apply_text_edits(&mut document, first, &[edit], MEMORY).unwrap(), [1]);
+        assert_eq!(
+            apply_text_edits(&mut document, first, &[edit], MEMORY).unwrap(),
+            [1]
+        );
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
         let saved = Document::load_mem(&bytes).unwrap();
-        assert_eq!(saved.get_page_content_with_limit(second, 16 * 1024 * 1024).unwrap(), original);
+        assert_eq!(
+            saved
+                .get_page_content_with_limit(second, 16 * 1024 * 1024)
+                .unwrap(),
+            original
+        );
         assert_eq!(saved.get_page_contents(first).len(), 2);
-        let content = lopdf::content::Content::decode(&saved.get_page_content_with_limit(first, 16 * 1024 * 1024).unwrap()).unwrap();
-        let shows: Vec<_> = content.operations.iter().filter(|op| op.operator == "Tj" || op.operator == "TJ").collect();
+        let content = lopdf::content::Content::decode(
+            &saved
+                .get_page_content_with_limit(first, 16 * 1024 * 1024)
+                .unwrap(),
+        )
+        .unwrap();
+        let shows: Vec<_> = content
+            .operations
+            .iter()
+            .filter(|op| op.operator == "Tj" || op.operator == "TJ")
+            .collect();
         assert_eq!(shows.len(), 4);
         assert_eq!(shows[0].operands[0].as_str().unwrap(), b"Good");
         let parts = shows[1].operands[0].as_array().unwrap();
@@ -1267,7 +1480,9 @@ mod tests {
     #[test]
     fn replaces_split_strings_in_order_without_changing_a_shared_page_stream() {
         let (mut document, first, second) = fixture();
-        let original = document.get_page_content_with_limit(second, 16 * 1024 * 1024).unwrap();
+        let original = document
+            .get_page_content_with_limit(second, 16 * 1024 * 1024)
+            .unwrap();
         let mut edit = PdfTextEdit::new("hello".into(), "Good".into(), false, true);
         edit.occurrence = Some(0);
         edit.expected_count = Some(1);
@@ -1275,7 +1490,9 @@ mod tests {
             .expect("replace the first match across a TJ array");
         assert_eq!(counts, [1], "only the requested occurrence is replaced");
         assert_eq!(
-            document.get_page_content_with_limit(second, 16 * 1024 * 1024).unwrap(),
+            document
+                .get_page_content_with_limit(second, 16 * 1024 * 1024)
+                .unwrap(),
             original,
             "shared page content stays untouched"
         );
@@ -1289,7 +1506,9 @@ mod tests {
     #[test]
     fn rejects_unrepresentable_glyphs_and_stale_counts_before_setting_contents() {
         let (mut document, first, _) = fixture();
-        let original = document.get_page_content_with_limit(first, 16 * 1024 * 1024).unwrap();
+        let original = document
+            .get_page_content_with_limit(first, 16 * 1024 * 1024)
+            .unwrap();
         let unsupported = PdfTextEdit::new("Hello".into(), "\u{4e2d}".into(), true, false);
         assert!(
             apply_text_edits(&mut document, first, &[unsupported], MEMORY).is_err(),
@@ -1302,7 +1521,9 @@ mod tests {
             "reject stale source match count"
         );
         assert_eq!(
-            document.get_page_content_with_limit(first, 16 * 1024 * 1024).unwrap(),
+            document
+                .get_page_content_with_limit(first, 16 * 1024 * 1024)
+                .unwrap(),
             original,
             "failed edits leave the source content intact"
         );

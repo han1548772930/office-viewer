@@ -103,7 +103,8 @@ function identifierSpans(formula: string): IdentifierSpan[] {
     const externalName = !identifierCharacter(formula[index - 1]) && readBareFormulaExternalName(formula, index)
     if (externalName) {
       spans.push({ start: externalName.end - externalName.name.length, end: externalName.end, qualifierStart: index,
-        identifier: { name: externalName.name, kind: formula.slice(externalName.end).trimStart()[0] === '(' ? 'function' : 'name',
+        identifier: { name: externalName.name, kind: formula[externalName.end] === '[' ? 'table'
+          : formula.slice(externalName.end).trimStart()[0] === '(' ? 'function' : 'name',
           sheetName: externalName.qualifier, external: true, threeDimensional: false } })
       index = externalName.end; continue
     }

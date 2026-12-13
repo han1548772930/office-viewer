@@ -13,15 +13,24 @@ export function unboundSlicerFragments(native: Record<string, unknown>, bound: R
       if (!bound.has(item)) paths.add(path)
     }
   }
-  const indexes = (value: unknown, include: (item: Record<string, unknown>) => boolean) =>
+  const indexes = (value: unknown, include: (item: Record<string, unknown>, index: number) => boolean) =>
     array(value).flatMap((input, index) => {
       const item = record(input)
-      return text(item.xml) && include(item) ? [index] : []
+      return text(item.xml) && include(item, index) ? [index] : []
     })
   const parts = indexes(native.parts, item => paths.has(text(item.path)) || !referenced.has(text(item.path)))
-  const drawings = indexes(native.drawings, item => !bound.has(item))
-  if (!parts.length && !drawings.length) return undefined
+  // A live control may still carry an unresolvable compatibility branch.
+  // Preserve its anchor as inert source without creating an extra active view.
+  const brokenOwners = new Set<string>()
+  for (const [owner, graph] of Object.entries(record(native.drawingDependencies))) {
+    const source = record(graph)
+    if (array(source.missingIds).length || array(source.missingContentTypes).length
+      || Object.keys(record(source.missingTargets)).length) brokenOwners.add(owner)
+  }
+  const drawings = indexes(native.drawings, item => !bound.has(item) || brokenOwners.has(text(item.owner)))
   const owners = new Set(parts.map(index => text(record(array(native.parts)[index]).owner)))
-  const extensions = indexes(native.extensions, item => owners.has(text(item.owner)))
+  const detached = new Set(array(native.detachedExtensions))
+  const extensions = indexes(native.extensions, (item, index) => owners.has(text(item.owner)) || detached.has(index))
+  if (!parts.length && !drawings.length && !extensions.length) return undefined
   return { parts, drawings, extensions, styles: indexes(native.styles, () => true) }
 }

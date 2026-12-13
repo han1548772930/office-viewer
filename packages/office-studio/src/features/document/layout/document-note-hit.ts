@@ -7,7 +7,8 @@ import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
 import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from './document-note-image-label'
 import { documentPageAtPoint } from './document-viewport'
-import type { DocumentLayout, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
+import { documentImageContainsPoint } from './document-image-layout'
+import type { DocumentLayout, LayoutImage, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
 
 export interface DocumentNoteGlyphHit extends LayoutNoteGlyphAddress { page: number; rect: LayoutRect }
 export interface DocumentNoteRegionHit { host: Extract<DocumentAuxiliaryBlockHost, { kind: 'note' }>; page: number; point?: DocumentPoint }
@@ -20,6 +21,12 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
   visibleImage?: (id: string) => boolean): DocumentNoteGlyphHit | undefined {
   const page = documentPageAtPoint(layout.pages, x, y)
   if (!page || page.isParityBlank) return undefined
+  // document-scene paints foreground images after the body and all note
+  // markers. Non-selectable images still obscure text underneath them.
+  const covers = (image: LayoutImage) => image.page === page.index && image.wrappingStyle === 'inFrontOfText'
+    && visibleImage?.(image.blockId) !== false && documentImageContainsPoint(image, x, y)
+  if (layout.pageContent[page.index]?.images?.some(covers)
+    || layout.auxiliaryContent?.some(content => content.page === page.index && content.images?.some(covers))) return
   const lines = [...(layout.pageContent[page.index]?.lines ?? []),
     ...(layout.auxiliaryContent ?? []).filter(content => content.page === page.index).flatMap(content => content.lines),
     ...(layout.pageHeaderFooters[page.index]?.headerLayoutLines ?? []), ...(layout.pageHeaderFooters[page.index]?.footerLayoutLines ?? [])]

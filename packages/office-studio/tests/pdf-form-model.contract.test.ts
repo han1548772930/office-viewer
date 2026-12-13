@@ -62,6 +62,13 @@ describe('native PDF form model', () => {
     const spec = { id: 'name', name: 'Name', kind: 'text', maxLength: 1, defaultValue: value,
       widgets: [{ pageId: 'first', bounds: [.1, .1, .5, .2] }] } as const
     expect(nativePdfFormDesign({ fields: [spec] }, pages).fields[0]?.defaultValue).toEqual(value)
+    expect(() => nativePdfFormDesign({ fields: [{ ...spec, password: true }] }, pages)).toThrow()
+    const password = { ...spec, password: true, defaultValue: undefined }
+    expect(nativePdfFormDesign({ fields: [password] }, pages).fields[0]?.password).toBe(true)
+    expect(() => nativePdfFormDesign({ fields: [{ ...password, comb: true }] }, pages)).toThrow()
+    expect(() => nativePdfFormDesign({ fields: [{ ...spec, commitOnSelection: true }] }, pages)).toThrow()
+    const list = { id: 'list', kind: 'list', name: 'List', widgets: spec.widgets, options: [{ value: '1', label: 'One' }], commitOnSelection: true } as const
+    expect(nativePdfFormDesign({ fields: [list] }, pages).fields[0]?.commitOnSelection).toBe(true)
     expect(() => nativePdfFormDesign({ fields: [{ ...spec, defaultValue: { kind: 'text', text: '𠮷A' } }] }, pages)).toThrow()
   })
 

@@ -219,7 +219,9 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         if !includes_controls && let Some(source) = &workbook.native_slicers {
             source.remove_controls(&path, &mut drawing);
         }
-        let mut group_fresh=if let Some(group)=group_author{
+        let broken_compatibility = includes_controls && workbook.native_slicers.as_ref()
+            .is_some_and(|source| source.incomplete_control_graph(&path));
+        let mut group_fresh=if let Some(group)=group_author.filter(|_| !broken_compatibility){
             let mut observed=drawing.clone();
             observed.replace_children(|anchor|{
                 contract::native::native_id(anchor).is_ok_and(|id|watermark.contains(&(part.office_sheet_id,id))&&workbook.watermark.is_some())

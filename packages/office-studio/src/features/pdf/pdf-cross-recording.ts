@@ -7,8 +7,22 @@ import type { PdfFormField } from './pdf-form-model.ts'
 export interface PdfRecordingMapping {
   readonly pages: Readonly<Record<string, string>>
   readonly fields?: Readonly<Record<string, string>>
+  /** Keys are the opaque identifiers reported by PdfRecordingSource.objects. */
+  readonly objects?: Readonly<Record<string, string>>
   readonly order?: readonly number[]
   readonly edits?: readonly PdfRecordingParameter[]
+}
+
+export interface PdfRecordingObject {
+  readonly key: string
+  readonly pageId: string
+  readonly layer: 'content' | 'link' | 'annotation'
+  readonly id: string
+}
+
+export interface PdfRecordingCandidate {
+  readonly id: string
+  readonly assetId?: string
 }
 
 export interface PdfRecordingSource {
@@ -17,6 +31,7 @@ export interface PdfRecordingSource {
   readonly revision: number
   readonly pages: readonly string[]
   readonly fields: readonly string[]
+  readonly objects: readonly PdfRecordingObject[]
   readonly stepCount: number
 }
 
@@ -30,7 +45,23 @@ export interface PdfRecordingTake {
 
 export function recordingReferences(steps: readonly PdfSequenceStep[], pages: readonly string[], fields: readonly string[]) {
   const used = new Set<string>(), forms = new Set<string>()
-  for (const { id, params } of steps) {
+  const produced = new Set<string>(), external = new Map<string, PdfRecordingObject>()
+  for (const step of steps) {
+    const { id, params } = step
+    if ('pageId' in params) {
+      const reference = 'id' in params ? params.id : 'objectId' in params ? params.objectId : 'linkId' in params ? params.linkId
+        : 'input' in params && 'parentId' in params.input ? params.input.parentId
+        : 'patch' in params && 'parentId' in params.patch ? params.patch.parentId : undefined
+      const track = (value: string) => {
+        const key = pdfSequenceIdentity(step, value)
+        if (produced.has(key) || external.has(key)) return
+        const layer = 'layer' in params ? params.layer : id.endsWith('-link') ? 'link' : id.endsWith('-annotation') ? 'annotation' : 'content'
+        external.set(key, Object.freeze({ key, layer, pageId: params.pageId, id: value }))
+      }
+      if (reference) track(reference)
+      if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) track(params.patch.parentId)
+      if (step.resultId) produced.add(pdfSequenceIdentity(step, step.resultId))
+    }
     if ('pageId' in params) used.add(params.pageId)
     if ('target' in params && params.target?.kind === 'page') used.add(params.target.pageId)
     if ('change' in params) {
@@ -43,7 +74,7 @@ export function recordingReferences(steps: readonly PdfSequenceStep[], pages: re
     if ('fieldId' in params) forms.add(params.fieldId)
     if (id === 'pdf.command.clear-form-fields' || id === 'pdf.command.reset-form-fields') (params.fieldIds ?? fields).forEach(id => forms.add(id))
   }
-  return { pages: pages.filter(id => used.has(id)), fields: fields.filter(id => forms.has(id)) }
+  return { pages: pages.filter(id => used.has(id)), fields: fields.filter(id => forms.has(id)), objects: Object.freeze([...external.values()]) }
 }
 
 function mappedIds(input: Readonly<Record<string, string>>, sources: readonly string[], targets: Set<string>) {
@@ -55,16 +86,37 @@ function mappedIds(input: Readonly<Record<string, string>>, sources: readonly st
   return result
 }
 
-/** Translate the private take before dispatch. Only objects created in this
- * take have an unambiguous counterpart in another document. */
+/** Resolve all original identities before dispatch. New objects stay bound to their producers. */
 export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMapping, target: readonly PdfPage[],
-  widgets: readonly PdfFormField[], allocate: (prefix: string) => string) {
+  widgets: readonly PdfFormField[], allocate: (prefix: string) => string,
+  candidates: (pageId: string, layer: PdfRecordingObject['layer']) => readonly PdfRecordingCandidate[] = () => []) {
   assertPdfControlData(mapping, true)
-  if (!mapping || Object.keys(mapping).some(key => !['pages', 'fields', 'order', 'edits'].includes(key))) throw new TypeError('录制映射格式无效。')
+  if (!mapping || Object.keys(mapping).some(key => !['pages', 'fields', 'objects', 'order', 'edits'].includes(key))) throw new TypeError('录制映射格式无效。')
   const steps = editPdfRecording(take.steps, mapping.order ?? take.steps.map((_, i) => i), mapping.edits)
   const pages = mappedIds(mapping.pages, take.pages, new Set(target.map(page => page.id)))
   const fields = mappedIds(mapping.fields ?? {}, take.fields, new Set(widgets.filter(w => !w.password && !w.noExport && !w.readOnly).map(w => w.fieldId)))
   const objects = new Set<string>(), images = new Map<string, RecordedPdfImage>(), assets = new Map<string, string>()
+  const original = new Map<string, PdfRecordingCandidate>(), used = new Set<string>()
+  const inputs = mapping.objects ?? {}
+  if (typeof inputs !== 'object' || Array.isArray(inputs)) throw new TypeError('录制对象映射格式无效。')
+  const references = recordingReferences(steps, take.pages, take.fields).objects
+  const produced = new Set(steps.flatMap(step => step.resultId ? [pdfSequenceIdentity(step, step.resultId)] : []))
+  if (Object.keys(inputs).length !== references.length) throw new RangeError('请为录制中的已有对象指定目标。')
+  const inventory = new Map<string, Map<string, PdfRecordingCandidate>>()
+  for (const ref of references) {
+    const targetPage = pages.get(ref.pageId), id = inputs[ref.key]
+    if (!targetPage || !id || typeof id !== 'string') throw new RangeError('录制目标页或对象不存在。')
+    const scope = JSON.stringify([targetPage, ref.layer])
+    let available = inventory.get(scope)
+    if (!available) {
+      available = new Map(candidates(targetPage, ref.layer).map(candidate => [candidate.id, candidate]))
+      inventory.set(scope, available)
+    }
+    const item = available.get(id), key = JSON.stringify([targetPage, ref.layer, id])
+    if (!item || used.has(key) || produced.has(JSON.stringify([ref.pageId, ref.layer, id]))) throw new RangeError('目标对象无效、重复或与新建对象冲突。')
+    original.set(ref.key, item)
+    used.add(key)
+  }
   let plan = target, current = new Set(plan.map(p => p.id))
   function page(id: string) {
     const mapped = pages.get(id)
@@ -90,16 +142,31 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
   }
   const translated = steps.map((step): PdfSequenceStep => {
     const params = step.params
+    let cropAsset: string | undefined
     const requireObject = (id: string) => {
       const key = pdfSequenceIdentity(step, id)
+      const existing = original.get(key)
+      if (existing) {
+        if (step.id.startsWith('pdf.command.remove-')) original.delete(key)
+        if (step.id === 'pdf.command.crop-image') {
+          if (!existing.assetId) throw new RangeError('图片裁剪需要目标图片。')
+          cropAsset = existing.assetId
+        }
+        return existing.id
+      }
       if (!objects.has(key)) throw new RangeError('当前步骤引用了其他文档中的已有对象。')
       if (step.id.startsWith('pdf.command.remove-')) objects.delete(key)
+      return id
     }
-    if ('id' in params) requireObject(params.id)
-    if ('objectId' in params) requireObject(params.objectId)
-    if ('linkId' in params) requireObject(params.linkId)
-    if ('input' in params && 'parentId' in params.input && params.input.parentId) requireObject(params.input.parentId)
-    if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) requireObject(params.patch.parentId)
+    if ('id' in params) params.id = requireObject(params.id)
+    if (step.id === 'pdf.command.crop-image') {
+      const objectId = requireObject(step.params.objectId)
+      return { ...step, params: { ...step.params, objectId, pageId: page(step.params.pageId),
+        assetId: cropAsset ?? asset(step.params.assetId, 'image') } }
+    }
+    if ('linkId' in params) params.linkId = requireObject(params.linkId)
+    if ('input' in params && 'parentId' in params.input && params.input.parentId) params.input = { ...params.input, parentId: requireObject(params.input.parentId) }
+    if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) params.patch = { ...params.patch, parentId: requireObject(params.patch.parentId) }
     if (step.resultId && step.id !== 'pdf.command.change-pages') objects.add(pdfSequenceIdentity(step, step.resultId))
     if ('pageId' in params) params.pageId = page(params.pageId)
     if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: page(params.target.pageId) }
@@ -125,7 +192,6 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
       if (!fieldIds.length) throw new RangeError('请指定表单字段。')
       step.params.fieldIds = fieldIds
     }
-    if (step.id === 'pdf.command.crop-image') return { ...step, params: { ...step.params, assetId: asset(step.params.assetId, 'image') } }
     if (step.id === 'pdf.command.add-content-object' || step.id === 'pdf.command.update-content-object') {
       const input = 'input' in step.params ? step.params.input : step.params.patch
       if (input.image) input.image = { ...input.image, assetId: asset(input.image.assetId, 'image', 'input' in step.params) }

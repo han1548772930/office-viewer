@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createCell, createBlankDocument, createBlankWorkbook } from '../src/domain/model.ts'
+import { createCell, createBlankDocument, createBlankSheet, createBlankWorkbook } from '../src/domain/model.ts'
 import { drawingAffineFromFrame } from '../src/domain/drawing-affine.ts'
 import { createDocumentChartGridWorkbook, readDocumentChartGridWorkbook } from '../src/features/document/charts/document-chart-grid.ts'
 import { normalizeDocumentCharts, setDocumentChartAtom } from '../src/features/document/charts/document-chart-model.ts'
@@ -68,6 +68,119 @@ test('native document chart refresh resolves workbook-qualified and dynamic name
   await assert.rejects(refreshDocumentChartFromWorkbook(chart, workbook, 'Other.xlsx', 'en-US'), /无法解析/)
   await assert.rejects(refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US',
     { assertNativeSourceRead() { throw new Error('Source permission changed') } }), /Source permission changed/)
+})
+
+function bubbleRefreshFixture() {
+  const { chart, workbook } = refreshFixture()
+  const first = 'native-series-1', last = 'native-series-2'
+  chart.type = 'bubble'
+  chart.seriesToCategory = {}
+  chart.data = {
+    fields: ['X', 'Y', 'Size', 'Series', 'First', 'Last', 'Error +', 'Error -'], date1904: true,
+    records: [[1, 2, 1, first, null, null, 15, 17], [3, 4, 6, last, null, null, null, null]],
+    formattedRecords: [Array(8).fill(null), [null, null, '6.0', null, null, null, null, null]],
+    cells: { '2:2': { numberFormat: '0.0' }, '1:6': { numberFormat: '0%' } },
+  }
+  chart.options = {
+    mapping: { bubble: { xIndex: 0, yIndex: 1, sizeIndex: 2, seriesIndex: 3 } },
+    namedSeries: [{ name: first, style: { nameField: 4 } }, { name: last, style: { nameField: 5 } }],
+    errorBars: [{ seriesIndex: 1, seriesName: first, direction: 'y', valueType: 'cust', type: 'both', plusIndex: 6, minusIndex: 7 }],
+  }
+  const point = (seriesName, field, formula) => ({ seriesName, seriesField: 1, fields: [field], formula,
+    kind: field === 4 || field === 5 ? 'header' : 'points', ...(seriesName === first ? { implicitSize: true } : {}) })
+  const refs = chart.metadata.officeDocumentChartSource.dataReferences = [
+    point(last, 5, 'Data!B1'), point(last, 0, 'Data!B4'), point(last, 1, 'Data!B3'),
+    point(first, 4, 'Data!B1'), point(first, 0, 'Data!C2:D2'), point(first, 1, 'Data!B2:B3'), point(first, 6, 'Data!B2:B4'),
+  ]
+  workbook.sheets[0].cells['1:2'] = createCell(1, 2, 8)
+  workbook.sheets[0].cells['1:3'] = createCell(1, 3, 9)
+  return { chart, workbook, first, last, refs }
+}
+
+test('native bubble refresh keeps duplicate captions independent and remaps literals, custom errors and sparse cells', async () => {
+  const { chart, workbook, first, last, refs } = bubbleRefreshFixture()
+  const refresh = () => refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US')
+  const data = await refresh()
+  assert.deepEqual(data.fields.slice(4, 6), ['Current values', 'Current values'])
+  assert.deepEqual(data.records, [
+    [8, 0.75, 1, first, null, null, 0.75, 17],
+    [9, 0.5, 1, first, null, null, 0.5, null],
+    [100, 0.5, 6, last, null, null, null, null],
+  ])
+  assert.equal(data.formattedRecords[2][2], '6.0')
+  assert.deepEqual(data.cells, { '1:1': { numberFormat: '0.0%' }, '1:6': { numberFormat: '0.0%' }, '3:2': { numberFormat: '0.0' } })
+  chart.data = data
+  refs[4].formula = 'Data!C2'
+  refs[5].formula = 'Data!B3'
+  const reduced = await refresh()
+  assert.deepEqual(reduced.records.map(row => row[3]), [first, last])
+  assert.equal(reduced.cells['2:2'].numberFormat, '0.0')
+  assert.equal(reduced.cells['3:2'], undefined)
+  assert.equal(reduced.records[1][6], null)
+})
+
+test('native bubble refresh rejects stale identities, duplicate fields and cross-series custom errors', async () => {
+  for (const change of [
+    ({ refs }) => { delete refs[0].seriesName },
+    ({ refs }) => { refs[0].fields = [4] },
+    ({ refs }) => { refs.push({ ...refs[1] }) },
+    ({ refs, last }) => { refs[6] = { ...refs[6], seriesName: last, implicitSize: false } },
+    ({ refs }) => { refs[4].fields = [3] },
+    ({ chart }) => { chart.data.records[0][3] = 'stale' },
+  ]) {
+    const fixture = bubbleRefreshFixture()
+    change(fixture)
+    await assert.rejects(refreshDocumentChartFromWorkbook(fixture.chart, fixture.workbook, 'Metrics.xlsx', 'en-US'), /图表/)
+  }
+})
+
+function linkedPrices(target = 'file:///D:/Sales/Prices.xlsx') {
+  return { relationshipId: 'source', relationships: [{ id: 'source', target,
+    kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath' }],
+    sheetNames: ['Data'], definedNames: [], sheets: [{ sheetId: 0, cells: [
+      { row: 1, col: 1, kind: 'n', value: '41' }, { row: 2, col: 1, kind: 'n', value: '57' },
+    ] }] }
+}
+
+test('cached document chart link slots resolve the requested file and respect external source permissions', async () => {
+  const { chart, workbook } = refreshFixture()
+  const points = chart.metadata.officeDocumentChartSource.dataReferences[1]
+  workbook.externalLinks = { links: [linkedPrices()] }
+  const read = context => refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US', context)
+  for (const caption of ['[Prices.xlsx]Data', '[1]Data', "'D:\\Sales\\[Prices.xlsx]Data'"]) {
+    points.formula = caption + '!$B$2:$B$3'
+    assert.deepEqual((await read()).records.map(row => row[1]), [41, 57])
+    await assert.rejects(read({ assertNativeSourceRead(id) {
+      if (id !== workbook.sheets[0].id) throw new Error('linked access denied')
+    } }), /linked access denied/)
+  }
+  workbook.externalLinks = { links: [linkedPrices(), linkedPrices('file:///D:/Reports/Prices.xlsx')] }
+  assert.deepEqual((await read()).records.map(row => row[1]), [41, 57])
+  for (const caption of ['[Prices.xlsx]Data', '[3]Data', "'D:\\Unknown\\[Prices.xlsx]Data'"]) {
+    points.formula = caption + '!$B$2:$B$3'
+    await assert.rejects(read(), /无法解析/)
+  }
+})
+
+test('3-D aggregate arguments include intervening sheets in formula reads without rewriting native source', async () => {
+  const { chart, workbook } = refreshFixture()
+  const points = chart.metadata.officeDocumentChartSource.dataReferences[1]
+  const middle = createBlankSheet('Middle'), last = createBlankSheet("O'Brien")
+  workbook.sheets.push(middle, last)
+  middle.cells['1:0'] = createCell(1, 0, 'M')
+  last.cells['1:0'] = createCell(1, 0, 'L')
+  const read = context => refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US', context)
+  const original = "OFFSET(Data!$B$2,0,0,COUNTA('[Metrics.xlsx]Data:O''Brien'!$A$2),1)"
+  points.formula = original
+  assert.deepEqual((await read()).records.map(row => row[1]), [0.75, 0.5, 100])
+  assert.equal(points.formula, original)
+  await assert.rejects(read({ assertNativeSourceRead(id) {
+    if (id === middle.id) throw new Error('middle sheet denied')
+  } }), /middle sheet denied/)
+  for (const bad of [original.replace("O''Brien", 'Gone'), original.replace('$A$2', '$A$2+1'), original.replace('COUNTA', 'ROWS')]) {
+    points.formula = bad
+    await assert.rejects(read(), /三维引用/)
+  }
 })
 
 test('the chart Facade publishes one refresh and rejects a parser response for an old revision', async () => {
@@ -722,6 +835,27 @@ for (const head of ['[Metrics.xlsx]Data', 'Data']) test(`compound embedded refer
     assert.equal(session.history(), 2)
     session.document.undo()
     assert.equal(source().dataReferences[1].formula, formula)
+  } finally { session.dispose() }
+})
+
+test('embedded chart renames a 3-D endpoint without redirecting a foreign namesake', async () => {
+  const pointsFormula = 'OFFSET(Data!$B$2,0,0,COUNTA(Data:Last!A2)+COUNT([Prices.xlsx]Data!A2),1)'
+  const session = embeddedEditSession({ pointsFormula })
+  const current = () => session.current().metadata.officeDocumentChartSource.dataReferences[1].formula
+  try {
+    assert.equal(await session.native.editEmbeddedWorkbook(workbook => {
+      const last = createBlankSheet('Last')
+      last.cells['1:0'] = createCell(1, 0, 1)
+      workbook.sheets.push(last)
+      workbook.externalLinks = { links: [linkedPrices()] }
+      workbook.sheets[0].name = 'East'
+      workbook.metadata.definedNames[0].refersTo = '=East!$B$2:$B$3'
+    }), true)
+    assert.equal(current(), "OFFSET('East'!$B$2,0,0,COUNTA('East:Last'!A2)+COUNT([Prices.xlsx]Data!A2),1)")
+    assert.deepEqual(session.current().data.records.map(row => row[1]), [0.75, 0.5])
+    assert.equal(session.history(), 1)
+    session.document.undo()
+    assert.equal(current(), pointsFormula)
   } finally { session.dispose() }
 })
 

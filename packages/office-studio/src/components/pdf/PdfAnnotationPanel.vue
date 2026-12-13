@@ -80,9 +80,15 @@ const selectionReveal = usePdfPanelReveal(() => list.value)
 const filterId = useId()
 const scopeId = useId()
 const filter = ref('all')
-const filterOptions = computed(() => [...(props.userId ? [{ value: 'mine', label: '提及我' }] : []), { value: 'all', label: '全部' }, { value: 'open', label: '未解决' }, { value: 'resolved', label: '已解决' }])
+const filterOptions = computed(() => [
+  { value: 'all', label: '全部' },
+  ...(props.userId ? [{ value: 'mine', label: '提及我' }, { value: 'unread', label: '未读提及' }] : []),
+  { value: 'open', label: '未解决' }, { value: 'resolved', label: '已解决' },
+])
 const filtered = computed(() => {
   const threads = pdfCommentThreads(props.annotations)
+  if (filter.value === 'unread') return threads.filter(thread => [thread.root, ...thread.replies]
+    .some(note => props.unread?.has(pdfMentionKey(note.pageId, note.id))))
   if (filter.value === 'mine') return threads.filter(thread => [thread.root, ...thread.replies]
     .some(note => note.mentions?.some(m => !!m.userId && m.userId === props.userId)))
   return filter.value === 'all' ? threads : threads.filter(thread => !!thread.root.resolved === (filter.value === 'resolved'))
