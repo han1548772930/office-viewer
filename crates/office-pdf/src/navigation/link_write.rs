@@ -57,6 +57,9 @@ impl PdfLinkSpec {
 pub enum PdfLinkTargetSpec {
     /// Keep the source action, including relative URI and named navigation semantics.
     Original,
+    Named {
+        name: String,
+    },
     Page {
         page_index: usize,
         destination: Option<PdfDestination>,
@@ -133,6 +136,16 @@ fn set_destination(
     match &link.target {
         PdfLinkTargetSpec::Original => {
             return Err(PdfError::Invalid("Missing original PDF link"));
+        }
+        PdfLinkTargetSpec::Named { name } => {
+            let action = match name.as_str() {
+                "first" => "FirstPage",
+                "last" => "LastPage",
+                "previous" => "PrevPage",
+                "next" => "NextPage",
+                _ => return Err(PdfError::Invalid("Invalid PDF navigation action")),
+            };
+            annotation.set("A", dictionary! { "S" => "Named", "N" => action });
         }
         PdfLinkTargetSpec::Page {
             page_index,
@@ -528,6 +541,13 @@ mod tests {
             .expect("serialize original page graph");
         let mut source_page = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
         source_page.links.push(PdfLinkSpec::new(
+            "office-link-315".into(),
+            [0.6, 0.2, 0.8, 0.6],
+            PdfLinkTargetSpec::Named {
+                name: "previous".into(),
+            },
+        ));
+        source_page.links.push(PdfLinkSpec::new(
             "office-link-314".into(),
             [0.1, 0.2, 0.4, 0.6],
             PdfLinkTargetSpec::Page {
@@ -550,6 +570,8 @@ mod tests {
         let pages = page_tree::source_pages(&opened, page_tree::page_root(&opened).expect("root"))
             .expect("native page order");
         let links = links::read_links(&opened, &pages).expect("read destinations");
+        assert!(links.iter().any(|link| link.id == "office-link-315"
+            && matches!(link.target, PdfLinkTarget::Named { name: "previous" })));
         let link = links
             .iter()
             .find(|link| link.id == "office-link-314")

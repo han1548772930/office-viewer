@@ -3,7 +3,7 @@ import { assertPdfControlData, pdfControlSize } from './pdf-control-data.ts'
 import type { PdfImageCropCommandParams } from './pdf-image-crop.ts'
 import type { PdfPageChange } from './pdf-page-plan.ts'
 import type { PdfPageNumberChange } from './pdf-page-numbering.ts'
-import type { PdfLinkTarget, PdfRectangle } from './pdf-link-model.ts'
+import type { PdfLinkAction, PdfRectangle } from './pdf-link-model.ts'
 import type { PdfAnnotationInput } from './pdf-annotation-model.ts'
 import { MAX_PDF_IMAGE_ASSETS, MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset, type PdfContentObjectInput, type PdfContentObjectInsertion } from './pdf-content-object-model.ts'
 import type { PdfFormValue } from './pdf-form-model.ts'
@@ -16,8 +16,8 @@ interface LinkTarget extends OnPage { linkId: string }
 interface PdfSequenceParameters {
   'pdf.command.change-pages': { change: PdfPageChange }
   'pdf.command.page-numbers': { change: PdfPageNumberChange }
-  'pdf.command.add-link': OnPage & { rectangle: PdfRectangle; target: PdfLinkTarget }
-  'pdf.command.update-link': LinkTarget & { target?: PdfLinkTarget; position?: Pick<PdfRectangle, 'x' | 'y'> }
+  'pdf.command.add-link': OnPage & { rectangle: PdfRectangle; target: PdfLinkAction }
+  'pdf.command.update-link': LinkTarget & { target?: PdfLinkAction; position?: Pick<PdfRectangle, 'x' | 'y'> }
   'pdf.command.remove-link': LinkTarget
   'pdf.command.add-annotation': OnPage & { input: PdfAnnotationInput; insertion?: PdfContentObjectInsertion }
   'pdf.command.update-annotation': ObjectTarget & { patch: Partial<PdfAnnotationInput> }
@@ -26,7 +26,7 @@ interface PdfSequenceParameters {
   'pdf.command.remove-annotation': ObjectTarget
   'pdf.command.clear-active-page-ink': OnPage
   'pdf.command.add-content-object': OnPage & { input: PdfContentObjectInput; insertion?: PdfContentObjectInsertion }
-  'pdf.command.update-content-object': ObjectTarget & { patch: Partial<PdfContentObjectInput> }
+  'pdf.command.update-content-object': ObjectTarget & { patch: Partial<PdfContentObjectInput>; replacementAssetId?: string }
   'pdf.command.crop-image': Omit<PdfImageCropCommandParams, 'unitId' | 'revision'>
   'pdf.command.move-content-object': ObjectTarget & { index: number }
   'pdf.command.remove-content-object': ObjectTarget
@@ -65,7 +65,7 @@ const fields: Record<PdfSequenceCommand, readonly string[]> = {
   'pdf.command.add-annotation': ['pageId', 'input', 'insertion'], 'pdf.command.update-annotation': ['pageId', 'id', 'patch'],
   'pdf.command.move-element': ['pageId', 'layer', 'id', 'index'],
   'pdf.command.move-annotation': ['pageId', 'id', 'index'], 'pdf.command.remove-annotation': ['pageId', 'id'],
-  'pdf.command.add-content-object': ['pageId', 'input', 'insertion'], 'pdf.command.update-content-object': ['pageId', 'id', 'patch'],
+  'pdf.command.add-content-object': ['pageId', 'input', 'insertion'], 'pdf.command.update-content-object': ['pageId', 'id', 'patch', 'replacementAssetId'],
   'pdf.command.crop-image': ['pageId', 'objectId', 'assetId', 'crop'],
   'pdf.command.move-content-object': ['pageId', 'id', 'index'], 'pdf.command.remove-content-object': ['pageId', 'id'],
   'pdf.command.set-form-field-value': ['fieldId', 'value'], 'pdf.command.clear-form-fields': ['fieldIds'],
@@ -118,8 +118,13 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     || order.some(i => !Number.isSafeInteger(i) || i < 0 || i >= original.length)) throw new RangeError('录制步骤无效。')
   const source = recordingParameters(original, order, edits)
   const producers = new Map<string, number>()
+  const replacementKey = (step: PdfSequenceStep, id: string, asset: string) =>
+    JSON.stringify(['replacement', pdfSequenceIdentity(step, id), asset])
   for (const [index, step] of source.entries()) {
     if (step.resultId) producers.set(pdfSequenceIdentity(step, step.resultId), index)
+    if (step.id === 'pdf.command.update-content-object' && step.params.replacementAssetId) {
+      producers.set(replacementKey(step, step.params.id, step.params.replacementAssetId), index)
+    }
   }
   const accepted = new Set<number>()
   const removed = new Set<string>()
@@ -144,6 +149,12 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     }
     if ('id' in params) requireProducer(pdfSequenceIdentity(step, params.id))
     if ('objectId' in params) requireProducer(pdfSequenceIdentity(step, params.objectId))
+    if (step.id === 'pdf.command.crop-image') {
+      requireProducer(replacementKey(step, step.params.objectId, step.params.assetId))
+    }
+    if (step.id === 'pdf.command.update-content-object' && !step.params.replacementAssetId && step.params.patch.image) {
+      requireProducer(replacementKey(step, step.params.id, step.params.patch.image.assetId))
+    }
     if ('linkId' in params) requireProducer(pdfSequenceIdentity(step, params.linkId))
     if (step.id === 'pdf.command.add-annotation' && step.params.input.parentId) {
       requireProducer(pdfSequenceIdentity(step, step.params.input.parentId))
@@ -216,6 +227,7 @@ export class PdfSequenceBindings {
 export type RecordedPdfImage = Readonly<{ asset: PdfContentImageAsset } & (
   | { kind: 'stamp' }
   | { kind: 'image'; width: number; height: number }
+  | { kind: 'replacement'; width: number; height: number; imageSourceType?: NonNullable<PdfContentObjectInput['image']>['imageSourceType'] }
 )>
 
 /** Revision gaps invalidate the entire recording, including undo, remote
@@ -249,6 +261,10 @@ export class PdfCommandRecording {
       if (input.id === 'pdf.command.add-content-object' && input.params.input.image?.assetId === asset.id) {
         const { width, height } = input.params.input.image
         this.images.set(asset.id, { asset, kind: 'image', width, height })
+      } else if (input.id === 'pdf.command.update-content-object' && input.params.replacementAssetId === asset.id
+        && input.params.patch.image?.assetId === asset.id && !input.params.patch.image.visualSignature) {
+        const { width, height, imageSourceType } = input.params.patch.image
+        this.images.set(asset.id, { asset, kind: 'replacement', width, height, ...(imageSourceType && { imageSourceType }) })
       } else if (input.id === 'pdf.command.add-annotation' && input.params.input.stampImageAssetId === asset.id) {
         this.images.set(asset.id, { asset, kind: 'stamp' })
       } else throw new TypeError('Unmatched PDF recording resource.')

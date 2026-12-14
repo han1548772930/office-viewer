@@ -1,7 +1,7 @@
 import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
-import type { PdfLinkTarget, PdfPageLink, PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
+import type { PdfLinkAction, PdfPageLink, PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 
 interface LinkEditorContext {
   pdf: FPdf
@@ -120,15 +120,16 @@ export function usePdfLinkEditor(options: {
     return true
   }
 
-  function submit(rectangle: PdfRectangle, target: PdfLinkTarget): void {
+  function submit(rectangle: PdfRectangle, target: PdfLinkAction): void {
     const before = session.value
     if (!before?.dialog) return
     if (!owns(before.owner)) { cancel(false); return }
     if (!canContinue(before)) return
     const { pdf, pageId } = before.owner
     const link = before.dialog.link
-    if ((link?.target.kind === 'uri' && target.kind === 'uri' && link.target.url === target.url)
-      || (link?.target.kind === 'page' && target.kind === 'page' && link.target.pageId === target.pageId
+    if ((target.kind === 'named' && link?.navigation === target.name)
+      || (link?.target.kind === 'uri' && target.kind === 'uri' && link.target.url === target.url)
+      || (link?.target.kind === 'page' && !link.navigation && target.kind === 'page' && link.target.pageId === target.pageId
         && JSON.stringify(link.target.destination) === JSON.stringify(target.destination))) {
       cancel()
       return

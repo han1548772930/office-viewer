@@ -1977,16 +1977,57 @@ mod tests {
         // Different clip windows may round to the same samples. Check the
         // source identity and the original bounds, not just replacement bytes.
         let mut conflicting = input.document.clone();
-        conflicting.get_dictionary_mut(input.first).unwrap().set("Resources",
-            dictionary! {"XObject" => dictionary! {"Im" => image, "Alias" => image}});
+        conflicting.get_dictionary_mut(input.first).unwrap().set(
+            "Resources",
+            dictionary! {"XObject" => dictionary! {"Im" => image, "Alias" => image}},
+        );
         let mut draws = body.to_vec();
         draws.extend_from_slice(b" q 101 101 1.5 1 re W n 4 0 0 2 100 100 cm /Alias Do Q");
-        conflicting.get_object_mut(input.first_content).unwrap().as_stream_mut().unwrap().set_plain_content(draws);
+        conflicting
+            .get_object_mut(input.first_content)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .set_plain_content(draws);
         assert!(clean(&mut conflicting).is_err());
-        for bad in [b"q 0 0 1 1 re W n 2 0 0 2 0 0 cm /Im Do Q /Im Do".as_slice(),
-                    b"q 0 0 m 1 1 l W n /Im Do Q", b"q 0 0 1 1 re W n 2 1 0 2 0 0 cm /Im Do Q",
-                    b"BT 7 Tr (A) Tj ET /Im Do"] {
-            input.document.get_object_mut(input.first_content).unwrap().as_stream_mut().unwrap().set_plain_content(bad.to_vec());
+        let mut skew = input.document.clone();
+        skew.get_object_mut(input.first_content)
+            .expect("page content")
+            .as_stream_mut()
+            .expect("stream")
+            .set_plain_content(b"q 0 0 1 1 re W n 2 1 0 2 0 0 cm /Im Do Q".to_vec());
+        let result =
+            Document::load_mem(&clean(&mut skew).expect("clean skewed image")).expect("reopen");
+        let samples = result
+            .get_dictionary(input.first)
+            .expect("page")
+            .get(b"Resources")
+            .and_then(Object::as_dict)
+            .expect("resources")
+            .get(b"XObject")
+            .and_then(Object::as_dict)
+            .expect("objects")
+            .get_deref(b"Im", &result)
+            .and_then(Object::as_stream)
+            .expect("image");
+        assert_eq!(
+            samples.get_plain_content_with_limit(16).expect("samples"),
+            [0, 0, 0, 0, 5, 6, 0, 0],
+            "only the bottom left samples overlap the tilted crop"
+        );
+        for bad in [
+            b"q 0 0 1 1 re W n 2 0 0 2 0 0 cm /Im Do Q /Im Do".as_slice(),
+            b"q 0 0 m 1 1 l W n /Im Do Q",
+            b"q 0 0 1 1 re W n 2 1 4 2 0 0 cm /Im Do Q",
+            b"BT 7 Tr (A) Tj ET /Im Do",
+        ] {
+            input
+                .document
+                .get_object_mut(input.first_content)
+                .unwrap()
+                .as_stream_mut()
+                .unwrap()
+                .set_plain_content(bad.to_vec());
             assert!(clean(&mut input.document).is_err());
         }
     }

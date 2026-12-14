@@ -107,6 +107,7 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
   const fields = mappedIds(mapping.fields ?? {}, take.fields, writable)
   const pending = new Map<string, PdfFormValue>()
   const objects = new Set<string>(), images = new Map<string, RecordedPdfImage>(), assets = new Map<string, string>()
+  const replacements = new Map<string, string>()
   const original = new Map<string, PdfRecordingCandidate>(), used = new Set<string>()
   const inputs = mapping.objects ?? {}
   if (typeof inputs !== 'object' || Array.isArray(inputs)) throw new TypeError('录制对象映射格式无效。')
@@ -137,7 +138,9 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
   function field(id: string) {
     const mapped = fields.get(id)
     if (!mapped) throw new RangeError('请为录制中的每个表单字段指定可编辑目标。')
-    return mapped
+    const group = groups.get(mapped)!.filter(widget => current.has(widget.pageId))
+    if (!group.some(widget => !widget.readOnly)) throw new RangeError('保留的页面上没有可编辑的目标控件。')
+    return { id: mapped, group }
   }
   function asset(id: string, kind: RecordedPdfImage['kind'], create = false) {
     const record = take.images.get(id)
@@ -153,6 +156,8 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
   }
   const translated = steps.map((step): PdfSequenceStep => {
     const params = step.params
+    const sourceKey = 'id' in params ? pdfSequenceIdentity(step, params.id)
+      : 'objectId' in params ? pdfSequenceIdentity(step, params.objectId) : undefined
     let cropAsset: string | undefined
     const requireObject = (id: string) => {
       const key = pdfSequenceIdentity(step, id)
@@ -173,7 +178,7 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
     if (step.id === 'pdf.command.crop-image') {
       const objectId = requireObject(step.params.objectId)
       return { ...step, params: { ...step.params, objectId, pageId: page(step.params.pageId),
-        assetId: cropAsset ?? asset(step.params.assetId, 'image') } }
+        assetId: replacements.get(sourceKey!) ?? cropAsset ?? asset(step.params.assetId, 'image') } }
     }
     if ('linkId' in params) params.linkId = requireObject(params.linkId)
     if ('input' in params && 'parentId' in params.input && params.input.parentId) params.input = { ...params.input, parentId: requireObject(params.input.parentId) }
@@ -197,24 +202,35 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
       }
     }
     if (step.id === 'pdf.command.set-form-field-value') {
-      const id = field(step.params.fieldId)
-      pending.set(id, validatePdfFieldValue(groups.get(id)!, step.params.value, false, pending.get(id)))
+      const { id, group } = field(step.params.fieldId)
+      pending.set(id, validatePdfFieldValue(group, step.params.value, false, pending.get(id)))
       step.params.fieldId = id
     }
     if (step.id === 'pdf.command.clear-form-fields' || step.id === 'pdf.command.reset-form-fields') {
       if ('actionId' in step.params && step.params.actionId) throw new RangeError('原始表单动作不能用于其他文件。')
-      const fieldIds = (step.params.fieldIds ?? take.fields).map(field)
-      if (!fieldIds.length) throw new RangeError('请指定表单字段。')
-      for (const id of fieldIds) {
-        const group = groups.get(id)!
+      const targets = (step.params.fieldIds ?? take.fields).map(field)
+      if (!targets.length) throw new RangeError('请指定表单字段。')
+      for (const { id, group } of targets) {
         const mode = step.id === 'pdf.command.clear-form-fields' ? 'empty' : 'default'
         pending.set(id, validatePdfFieldValue(group, pdfFieldResetValue(group[0]!, mode), true, pending.get(id)))
       }
-      step.params.fieldIds = fieldIds
+      step.params.fieldIds = targets.map(target => target.id)
     }
     if (step.id === 'pdf.command.add-content-object' || step.id === 'pdf.command.update-content-object') {
       const input = 'input' in step.params ? step.params.input : step.params.patch
-      if (input.image) input.image = { ...input.image, assetId: asset(input.image.assetId, 'image', 'input' in step.params) }
+      if (step.id === 'pdf.command.update-content-object' && step.params.replacementAssetId !== undefined) {
+        const source = step.params.replacementAssetId
+        if (!input.image || source !== input.image.assetId || original.has(sourceKey!) && !original.get(sourceKey!)?.assetId) {
+          throw new RangeError('替换图片需要有效的目标图片和录制资源。')
+        }
+        const mapped = asset(source, 'replacement', true)
+        replacements.set(sourceKey!, mapped)
+        step.params.replacementAssetId = mapped
+        input.image = { ...input.image, assetId: mapped }
+      } else if (input.image) {
+        const kind = take.images.get(input.image.assetId)?.kind === 'replacement' ? 'replacement' : 'image'
+        input.image = { ...input.image, assetId: asset(input.image.assetId, kind, 'input' in step.params && kind === 'image') }
+      }
     }
     if (step.id === 'pdf.command.add-annotation' || step.id === 'pdf.command.update-annotation') {
       const input = 'input' in step.params ? step.params.input : step.params.patch

@@ -222,7 +222,8 @@ export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutR
 function visibleLineRect(line: LayoutLine): LayoutRect {
   if (!line.clip) return line
   // A scrolled short/empty code row remains a hit target even when its glyphs are outside the content clip.
-  if (line.codeBlock?.gutterX !== undefined) return intersectTableRect({ ...line.clip, y: line.y, height: line.height }, line.clip)
+  if (line.codeBlock?.gutterX !== undefined) return intersectTableRect(line.verticalBaseline == null
+    ? { ...line.clip, y: line.y, height: line.height } : { ...line.clip, x: line.x, width: line.width }, line.clip)
   return intersectTableRect(line, line.clip)
 }
 

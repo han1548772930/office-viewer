@@ -32,20 +32,16 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    pub(crate) fn record_attachment(&mut self, attachment: &Value) -> Result<(), String> {
-        let hash = attachment["sha256"]
-            .as_str()
-            .ok_or("OFFICE_NATIVE_EMBED_INVALID: attachment hash is missing")?;
-        if self.attachments.insert(hash.into()) {
-            let size = attachment["size"]
-                .as_u64()
-                .and_then(|size| usize::try_from(size).ok())
-                .ok_or("OFFICE_NATIVE_EMBED_INVALID: attachment size is invalid")?;
+    pub(crate) fn record_attachment(&mut self, hash: &str, size: usize) -> Result<(), String> {
+        if !self.attachments.contains(hash) {
             self.attachment_bytes = self
                 .attachment_bytes
                 .checked_add(size)
                 .filter(|bytes| *bytes <= 50 * 1024 * 1024)
                 .ok_or("OFFICE_NATIVE_EMBED_LIMIT: attachment files exceed 50 MiB")?;
+            // An embedded child can fail and fall back to its native package.
+            // A rejected part must still be charged if it reappears later.
+            self.attachments.insert(hash.into());
         }
         Ok(())
     }
@@ -71,6 +67,24 @@ impl Budget {
         self.depth -= 1;
         result
             .and_then(|envelope| serde_json::to_value(envelope).map_err(|error| error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::Budget;
+
+    #[test]
+    fn retry_of_an_oversize_child_cannot_bypass_the_shared_quota() {
+        let mut budget = Budget::default();
+        let limit = 50 * 1024 * 1024;
+        budget.record_attachment("first", limit - 1).unwrap();
+        budget.record_attachment("first", limit - 1).unwrap();
+        assert!(budget.record_attachment("over", 2).is_err());
+        assert!(budget.record_attachment("over", 2).is_err());
+        budget.record_attachment("last", 1).unwrap();
+        assert_eq!(budget.attachment_bytes, limit);
+        assert_eq!(budget.attachments.len(), 2);
     }
 }
 
@@ -291,9 +305,8 @@ fn project(
                 &host.types.for_part(&part)?,
             ) {
                 Ok(input) => {
-                    let attachment = embedded_office_input::attachment_metadata(&input);
-                    budget.record_attachment(&attachment)?;
-                    source["attachment"] = attachment;
+                    source["attachment"] =
+                        embedded_office_input::attachment_metadata(&input, budget)?;
                     if let Some(format) = input.office_format.filter(|_| parse_child) {
                         match budget.parse_child(&input.bytes, format) {
                             Ok(envelope) => source["childEnvelope"] = envelope,
@@ -308,9 +321,8 @@ fn project(
                         mime_type: host.types.for_part(&part)?,
                         office_format: None,
                     };
-                    let attachment = embedded_office_input::attachment_metadata(&input);
-                    budget.record_attachment(&attachment)?;
-                    source["attachment"] = attachment;
+                    source["attachment"] =
+                        embedded_office_input::attachment_metadata(&input, budget)?;
                     source["extractionDiagnostic"] = json!(error);
                     output.warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {}/{}; {error}; raw file retained for download", host.owner, relation.id));
                 }

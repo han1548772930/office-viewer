@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
+import { verticalTableDrawingMatrix } from './document-table-vertical'
 import type { DocumentDrawingShapeDTO,DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
@@ -79,7 +80,9 @@ export function documentLayoutShapes(layout: DocumentLayout,
       const origin = atom.origin ? { x: glyph.x + atom.origin.dx, y: glyph.y + atom.origin.dy } : { x: glyph.x, y: glyph.y }
       const matrix = multiplyDrawingAffine({ a: atom.box.scale, b: 0, c: 0, d: atom.box.scale,
         e: origin.x - atom.box.left * atom.box.scale, f: origin.y - atom.box.top * atom.box.scale }, atom.shape.geometry.matrix)
-      const geometry = { ...atom.shape.geometry, matrix }, bounds = drawingAffineBounds(geometry)
+      const geometry = { ...atom.shape.geometry,
+        matrix: verticalTableDrawingMatrix(line, origin, atom.box.width, atom.box.height, matrix) }
+      const bounds = drawingAffineBounds(geometry)
       output.push({ key: `shape:${atom.shapeId}:${documentDrawingInstanceKey(line, glyph)}`, shape: atom.shape, geometry,
         x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height, page: line.page, host: line.host, clip: line.clip,
         line, glyph, layer: atom.shape.placement.layer ?? 0,

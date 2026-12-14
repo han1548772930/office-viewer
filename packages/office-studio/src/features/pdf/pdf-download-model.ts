@@ -48,7 +48,8 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
   let total = 0
   for (const entry of tags.pages) {
     if (!entry || typeof entry.pageId !== 'string' || descriptions.has(entry.pageId) || typeof entry.altText !== 'string'
-      || !entry.altText.trim() || entry.altText.length > 8192 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(entry.altText)) {
+      || entry.altText.length > 8192 || !/[^\s\u0085]/u.test(entry.altText)
+      || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(entry.altText)) {
       throw new TypeError('请为每个归档页提供唯一、有效的替代文本。')
     }
     total += new TextEncoder().encode(entry.altText).byteLength

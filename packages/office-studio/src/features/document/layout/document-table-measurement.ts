@@ -7,7 +7,7 @@ import { authoredCellBorder, documentTableBorderDefaults, documentTablePageFrame
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric, LayoutFlowLocation } from './document-layout-types'
 import { type DocumentTableRowBox, documentTableGridInsets, documentTableRowHeightInset, documentTableRowBoxes, documentTableCellBox, type DocumentTableCellBox } from './document-table-spacing'
-import { verticalTableLine, verticalTablePictureMarker } from './document-table-vertical'
+import { appendVerticalTableContent } from './document-table-vertical'
 import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
@@ -65,6 +65,65 @@ export interface DocumentTableMeasurement {
 }
 interface CellContent extends DocumentBlockContentMeasurement { verticalExtent?: number; terminator: boolean; box: DocumentTableCellBox; owner: DocumentTableGridCell; width: number; x: number }
 const EPSILON = 1e-6
+
+const verticalBlock = (block: DocumentBlock) => block.type === 'paragraph' || block.type === 'code'
+
+function verticalCellHeight(part: DocumentBlockContentMeasurement, inline: number): number | undefined {
+  if (part.tables.length || part.pageBreaks?.length || part.images.some(image => !image.listMarkerTarget && !image.anchor)
+    || part.dividers.some(rule => !rule.paragraphBorderSide) || part.containers.some(frame => frame.kind !== 'code')
+    || part.lines.some(line => line.embedded || line.pictureInputAnchorImageId || line.glyphs.some(glyph => glyph.comb))) return
+  // Frames and rules span the logical measure, even when their text is
+  // shorter. Unwrapped code scrolls inside that measure.
+  let height = part.dividers.length || part.containers.length ? inline : 0
+  for (const line of part.lines) if (line.height > 0 && !line.codeBlock?.containerId) {
+    height = Math.max(height, line.x + line.width + (line.codeBlock ? 8 : 0))
+  }
+  for (const image of part.images) height = Math.max(height, image.x + image.width)
+  return height
+}
+
+/** Nested grids have their own row axes. Keep their physical rows and cell
+ * identities while placing the surrounding paragraphs in vertical bands. */
+function* measureMixedVerticalCell(groups: readonly DocumentBlock[][], width: number, inline: number,
+  direction: 'tbRlV' | 'tbLrV' | 'btLr',
+  measure: (width: number, groups: DocumentBlock[][], final: boolean) => Generator<DocumentPaginationProgress, DocumentBlockContentMeasurement>) {
+  const output: DocumentBlockContentMeasurement = { height: 0, lines: [], images: [], tables: [], cells: [],
+    containers: [], dividers: [], indivisible: [] }
+  for (const [groupIndex, group] of groups.entries()) {
+    for (let start = 0; start < group.length;) {
+      const vertical = verticalBlock(group[start]!)
+      let end = start + 1
+      while (end < group.length && verticalBlock(group[end]!) === vertical) end++
+      const range = [group.slice(start, end)], final = end === group.length && groupIndex + 1 === groups.length
+      let part = yield* measure(vertical ? inline : width, range, final)
+      const top = output.height
+      const height = vertical ? verticalCellHeight(part, inline) : undefined
+      if (height !== undefined) {
+        const clip = { x: 0, y: top, width, height: Math.max(1, height) }
+        appendVerticalTableContent(part, output, clip, direction, 0)
+        output.height += clip.height
+      } else {
+        if (vertical) part = yield* measure(width, range, final)
+        const shift = <T extends LayoutRect & { clip?: LayoutRect }>(item: T) => ({
+          ...translateTableRect(item, 0, top), ...(item.clip ? { clip: translateTableRect(item.clip, 0, top) } : {}),
+        })
+        for (const line of part.lines) output.lines.push(translateTableLine(line, 0, top))
+        for (const image of part.images) output.images.push(shift(image))
+        for (const cell of part.cells) output.cells.push(shift(cell))
+        for (const divider of part.dividers) output.dividers.push(shift(divider))
+        for (const container of part.containers) output.containers.push(shift(container))
+        for (const table of part.tables) output.tables.push({ ...shift(table), rows: table.rows.map(row => ({ ...row, y: row.y + top })) })
+        for (const entry of part.indivisible) output.indivisible.push({ ...entry,
+          start: top + entry.start, end: top + entry.end,
+          ...(entry.firstLineEnd === undefined ? {} : { firstLineEnd: top + entry.firstLineEnd }) })
+        for (const boundary of part.pageBreaks ?? []) (output.pageBreaks ??= []).push({ ...boundary, at: top + boundary.at })
+        output.height += part.height
+      }
+      start = end
+    }
+  }
+  return output
+}
 
 /** Empty paragraphs have no ink. Keep their existing insertion line atomic
  * during pagination without changing the measured line or its text width. */
@@ -191,32 +250,37 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const resumed = !!continuation?.content && (consumed > EPSILON || owner.row < firstRow) && owner.row <= firstRow && owner.row + owner.rowSpan > firstRow
     const top = resumed ? 0 : margin.top
     const contentWidth = Math.max(1, width - margin.left - margin.right)
-    const containers = documentTableCellContentContainers(owner.cell)
     const direction = owner.cell.style.textDirection
-    const vertical = (direction === 'tbRlV' || direction === 'tbLrV' || direction === 'btLr') && !code
-      && containers.every(group => group.every(child => child.type === 'paragraph'))
-    const rowExtent = vertical ? properties.slice(owner.row, owner.row + owner.rowSpan)
+    const groups = documentTableCellContentContainers(owner.cell)
+    const containers = direction === 'tbRl' ? groups.map(group => group.map(child => {
+      if (child.type !== 'paragraph' || child.style.direction === 'ltr' || child.style.direction === 'rtl') return child
+      return { ...child, style: { ...child.style, direction: 'rtl' as const } }
+    })) : groups
+    const rotated = direction === 'tbRlV' || direction === 'tbLrV' || direction === 'btLr'
+    const vertical = rotated && containers.every(group => group.every(verticalBlock))
+    const mixed = rotated && !vertical && containers.some(group => group.some(verticalBlock))
+    const rowExtent = rotated ? properties.slice(owner.row, owner.row + owner.rowSpan)
       .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
     const inlineExtent = rowExtent > 0 ? Math.max(1, rowExtent - (resumed ? consumed : 0))
       : Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : width
-    const measure = (limit: number) => measureDocumentBlockCollectionSteps(containers, { width: limit, markers, measurer,
+    const measure = (limit: number, groups = containers, final = true) => measureDocumentBlockCollectionSteps(groups, { width: limit, markers, measurer,
       measureTable: measureDocumentTable, measureTableSteps: measureDocumentTableSteps,
       target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
-      hideCellEndMark: traditional && owner.cell.style.tcHideMark === true,
+      hideCellEndMark: final && traditional && owner.cell.style.tcHideMark === true,
       tableDepth: depth + 1, nextTableDepth: depth + 1, maximumObjectHeight,
       maximumImageHeight: maximumObjectHeight - top - margin.bottom, display, code,
       ...(resumed ? { continuation: continuation?.content } : {}) })
-    let content = yield* measure(vertical ? Math.max(1, inlineExtent - top - margin.bottom) : contentWidth)
+    const usable = Math.max(1, inlineExtent - top - margin.bottom)
+    let content = mixed
+      ? yield* measureMixedVerticalCell(containers, contentWidth, usable, direction, measure)
+      : yield* measure(vertical ? usable : contentWidth)
     let verticalExtent: number | undefined
     if (vertical) {
-      if (content.images.some(image => !image.listMarkerTarget) || content.tables.length || content.dividers.length || content.containers.length
-        || content.lines.some(line => line.embedded || line.codeBlock || line.pictureInputAnchorImageId
-          || line.glyphs.some(glyph => glyph.chartAtom || glyph.shapeAtom || glyph.imageAtom || glyph.comb))) {
+      const height = verticalCellHeight(content, usable)
+      if (height === undefined) {
         content = yield* measure(contentWidth)
       } else {
         verticalExtent = content.height
-        let height = 0
-        for (const line of content.lines) if (line.height > 0) height = Math.max(height, line.x + line.width)
         content = { ...content, height }
       }
     }
@@ -374,23 +438,13 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       row: owner.row, columnIndex: owner.column, rowSpan: owner.rowSpan, colSpan: owner.colSpan, depth, continuedBefore: resumed })
     if (content.verticalExtent != null) {
       const space = Math.max(0, clip.width - content.verticalExtent)
-      const reverse = owner.cell.style.textDirection === 'btLr'
-      const leftToRight = reverse || owner.cell.style.textDirection === 'tbLrV'
+      const direction = owner.cell.style.textDirection
+      const leftToRight = direction === 'btLr' || direction === 'tbLrV'
       const inset = leftToRight ? margin.left : margin.right
       const center = Math.max(0, (content.width - content.verticalExtent) / 2 - inset)
       const offset = split ? 0 : align === 'center' ? center : align === 'bottom' ? space : 0
-      // Splitting a row resets the displacement toward the first column.
-      // Change the column progression without reflecting the glyphs.
-      const shift = leftToRight ? -offset : offset
-      const right = (source: LayoutRect) => leftToRight
-        ? clip.x + offset + 2 * source.y + source.height
-        : clip.x + clip.width - offset
-      for (const source of content.lines) {
-        const line = verticalTableLine(source, right(source), clip.y, clip, reverse)
-        if (shift) line.verticalCellAlignmentShift = shift
-        result.lines.push(line)
-      }
-      for (const image of content.images) result.images.push(verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse))
+      appendVerticalTableContent(content, result, clip, leftToRight ? direction : 'tbRlV', offset,
+        { x: content.x, y, width: content.width, height })
       if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
       continue
     }

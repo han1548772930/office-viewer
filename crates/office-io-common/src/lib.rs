@@ -129,6 +129,8 @@ pub mod opc_signature_signing;
 pub mod opc_signature_xml;
 #[path = "spreadsheet/tables/pivot_report_author.rs"]
 pub mod pivot_report_author;
+#[path = "drawing/shape_effect_merge.rs"]
+pub mod shape_effect_merge;
 #[path = "spreadsheet/sheet_cell_notes.rs"]
 pub mod sheet_cell_notes;
 #[path = "spreadsheet/sheet_cell_threads.rs"]

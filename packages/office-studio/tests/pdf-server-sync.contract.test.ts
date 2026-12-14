@@ -35,7 +35,8 @@ test('PDF version history groups adjacent local dates and preserves the server r
 test('the collaborative PDF page keeps source object claims and the legacy edit prefix', () => {
   const page = { ...original.pages[0]!, sourceContentObjectIds: ['native-text-s8g0r0-3', 'native-image-s8g0r0-8'],
     textEdits: [{ query: 'source', replacement: 'current', wholeWord: true, matchCase: true, expectedCount: 1 },
-      { query: 'raw', replacement: 'updated', wholeWord: true, matchCase: true, expectedCount: 1, unmanagedSourceOnly: true as const, joinAdjacentShows: true as const }],
+      { query: 'raw', replacement: 'updated', wholeWord: true, matchCase: true, expectedCount: 1, unmanagedSourceOnly: true as const,
+        joinAdjacentShows: true as const, joinFontChanges: true as const }],
     textEditsBeforeObjects: 1 }
   const wire = officePdfAuthorFields({ ...original, pages: [page] }).pages[0]!
   assert.deepEqual(officePdfSnapshotPage(structuredClone(wire)), page)
@@ -46,6 +47,7 @@ test('PDF replay rejects holes and incompatible adjacent-show records before dis
     unmanagedSourceOnly: true as const, joinAdjacentShows: true as const }
   const page = { ...original.pages[0]!, sourceContentObjectIds: [], textEdits: [edit] }
   assert.doesNotThrow(() => validatePdfTextEdits([page]))
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, joinAdjacentShows: undefined, joinFontChanges: true }] }]), TypeError)
   const ordinal = { ...edit, occurrence: 0, unmanagedSourceOnly: undefined }
   assert.doesNotThrow(() => validatePdfTextEdits([{ ...page, textEdits: [ordinal], textEditsBeforeObjects: 1 }]))
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...ordinal, occurrence: 16_000 }] }]), TypeError)

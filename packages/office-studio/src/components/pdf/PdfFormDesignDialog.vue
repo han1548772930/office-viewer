@@ -17,7 +17,7 @@ const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | unde
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
   radiosInUnison: false, doNotSpellCheck: false, password: false, commitOnSelection: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
-  options: '', choices: [] as string[] })
+  exportValue: '', radioExports: [] as string[], options: '', choices: [] as string[] })
 const fields = ref(defaults())
 const validation = ref(''), composing = ref(false)
 const radioValues = computed(() => fields.value.radioValues.map(value => value.trim()))
@@ -38,6 +38,7 @@ watch(() => props.draft?.widgets, widgets => {
   if (!widgets || props.draft?.kind !== 'radio') return
   const previous = fields.value.radioValues
   fields.value.radioValues = widgets.map((widget, index) => previous[index] ?? widget.onValue ?? '')
+  fields.value.radioExports = widgets.map((widget, index) => fields.value.radioExports[index] ?? widget.exportValue ?? '')
 })
 function selectDefault(value: unknown): void {
   fields.value.choices = typeof value === 'string' ? [value] : Array.isArray(value) ? value.map(String) : []
@@ -58,18 +59,28 @@ function confirm(): void {
     if (!draft.password) defaultValue = { kind: 'text', text: draft.text }
   } else if (design.kind === 'checkbox') {
     const onValue = draft.onValue.trim()
-    if (!onValue || onValue === 'Off') { validation.value = '请输入有效的复选框导出值。'; return }
-    widgets = widgets.map(widget => ({ ...widget, onValue }))
+    if (!onValue || onValue === 'Off') { validation.value = '请输入有效的复选框选中状态。'; return }
+    const exportValue = draft.exportValue.trim()
+    widgets = widgets.map(widget => ({ ...widget, onValue, ...(exportValue && { exportValue }) }))
     defaultValue = { kind: 'button', name: draft.checked ? onValue : null }
   } else if (design.kind === 'radio') {
     const states = radioValues.value
     if (states.length !== widgets.length || states.some(state => !state || state === 'Off')) {
-      validation.value = '每个单选按钮需要有效的导出值。'; return
+      validation.value = '每个单选按钮需要有效的选中状态。'; return
     }
     if (!draft.radiosInUnison && new Set(states).size !== states.length) {
-      validation.value = '重复导出值需要启用同值联动。'; return
+      validation.value = '重复选中状态需要启用同值联动。'; return
     }
-    widgets = widgets.map((widget, index) => ({ ...widget, onValue: states[index]! }))
+    const linked = new Map<string, string>()
+    for (const [index, state] of states.entries()) {
+      const value = draft.radioExports[index]?.trim() || state
+      if (linked.has(state) && linked.get(state) !== value) { validation.value = '联动的选项需要相同的导出值。'; return }
+      linked.set(state, value)
+    }
+    widgets = widgets.map((widget, index) => {
+      const exportValue = draft.radioExports[index]?.trim()
+      return { ...widget, onValue: states[index]!, ...(exportValue && { exportValue }) }
+    })
     defaultValue = { kind: 'button', name: draft.radio ?? (draft.noToggleToOff ? radioOptions.value[0]?.value ?? null : null) }
   } else {
     options = parsed.value
@@ -124,13 +135,19 @@ function confirm(): void {
           <Input v-else v-model:value="fields.text" aria-label="默认值" :maxlength="65536" /></FormItem>
       </template>
       <template v-else-if="kind === 'checkbox'">
-        <FormItem label="导出值"><Input v-model:value="fields.onValue" aria-label="导出值" :maxlength="1024" /></FormItem>
+        <FormItem label="选中状态"><Input v-model:value="fields.onValue" aria-label="选中状态" :maxlength="1024" /></FormItem>
+        <FormItem label="导出值"><Input v-model:value="fields.exportValue" aria-label="导出值" :placeholder="fields.onValue" :maxlength="65536" /></FormItem>
         <FormItem><Checkbox v-model:checked="fields.checked">默认勾选</Checkbox></FormItem>
       </template>
       <template v-else-if="kind === 'radio'">
-        <FormItem v-for="(_, index) in fields.radioValues" :key="index" :label="`选项 ${index + 1} 导出值`">
-          <Input v-model:value="fields.radioValues[index]" :aria-label="`选项 ${index + 1} 导出值`" :maxlength="1024" />
-        </FormItem>
+        <Space v-for="(_, index) in fields.radioValues" :key="index" wrap>
+          <FormItem :label="`选项 ${index + 1} 选中状态`">
+            <Input v-model:value="fields.radioValues[index]" :aria-label="`选项 ${index + 1} 选中状态`" :maxlength="1024" />
+          </FormItem>
+          <FormItem :label="`选项 ${index + 1} 导出值`">
+            <Input v-model:value="fields.radioExports[index]" :placeholder="fields.radioValues[index]" :aria-label="`选项 ${index + 1} 导出值`" :maxlength="65536" />
+          </FormItem>
+        </Space>
         <FormItem><Checkbox v-model:checked="fields.radiosInUnison">同值联动</Checkbox></FormItem>
         <FormItem label="默认项" :html-for="`${id}-radio`"><Select :id="`${id}-radio`" v-model:value="fields.radio" :options="radioOptions"
           :virtual="radioOptions.length > 80" allow-clear /></FormItem>

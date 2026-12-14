@@ -63,6 +63,12 @@ test('only the configured DER fingerprint can establish a direct PDF signer pin 
   const reports = await verify(), pins = [cert.fingerprintSha256]
   assert.equal(applyPdfSignerPins(reports, [], 90)[0]?.trust, 'untrusted')
   assert.equal(applyPdfSignerPins(reports, pins, 80)[0]?.trust, 'pinned')
+  const blocked = applyPdfSignerPins(reports, pins, 90, [], pins)
+  assert.equal(blocked[0]?.trust, 'blocked')
+  assert.equal(blocked[0]?.cryptographicValid, true)
+  assert.equal(isPdfNativeSignatureReports(blocked, 1000), false)
+  const authority = 'bc'.repeat(32)
+  assert.equal(applyPdfSignerPins([{ ...reports[0]!, authorityFingerprint: authority }], pins, 90, [authority], [authority])[0]?.trust, 'blocked')
   assert.equal(applyPdfSignerPins(reports, pins, 101)[0]?.trust, 'invalid')
   assert.equal(applyPdfSignerPins(await verify({ digitalSignatureAllowed: false }), pins, 90)[0]?.trust, 'invalid')
   assert.equal(applyPdfSignerPins(await verify({ supportedConstraints: false }), pins, 90)[0]?.trust, 'unsupported')

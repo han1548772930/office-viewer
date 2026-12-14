@@ -24,7 +24,7 @@ import type {
 } from '../features/pdf/pdf-native-client.ts'
 import { pdfPageLabel } from '../features/pdf/pdf-page-labels.ts'
 import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, pdfLinkPositionBounds, translatedPdfLinkGeometry, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
-import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
+import type { PdfAuthoredLink, PdfLinkAction, PdfLinkTarget, PdfNamedNavigation, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 import { isPdfBuiltinStamp, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../features/pdf/pdf-stamps.ts'
@@ -266,7 +266,7 @@ export type { PdfCopyPageCommandParams, PdfCopyPageOutcome } from '../features/p
 export type PdfPageFrameChange =
   | { type: 'crop'; pageId: string; bounds: PdfAnnotationBounds }
   | { type: 'resize'; pageId: string; width: number; height: number }
-export type { PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
+export type { PdfLinkQuad, PdfLinkAction, PdfLinkTarget, PdfNamedNavigation, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 export { PDF_BUILTIN_STAMPS } from '../features/pdf/pdf-stamps.ts'
 export type { PdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
@@ -477,7 +477,7 @@ function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sour
           const sourceTarget = original.target
           if (sourceTarget.kind === 'page' && !pages.some(page => page.sourceIndex === sourceTarget.sourceIndex)) continue
           authored.push({ id, bounds, target: { kind: 'original' }, ...replacement })
-        } else if (target.kind === 'uri') authored.push({ id, bounds, target, ...replacement })
+        } else if (target.kind !== 'page') authored.push({ id, bounds, target, ...replacement })
         else {
           const pageIndex = targetPages.get(target.pageId)
           if (pageIndex !== undefined) authored.push({ id, bounds, target: { kind: 'page', pageIndex, ...('destination' in target ? { destination: target.destination } : {}) }, ...replacement })
@@ -678,9 +678,9 @@ export class FPdf {
       PDF_COMMANDS.followLink, { unitId: this.unit.id, pageId, linkId },
     ) || null
   }
-  addLink(pageId: string, rectangle: PdfRectangle, target: PdfLinkTarget): string | null {
+  addLink(pageId: string, rectangle: PdfRectangle, target: PdfLinkAction): string | null {
     this.owner.assert(this.unit, 'edit')
-    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkTarget }, string | false>(
+    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkAction }, string | false>(
       PDF_COMMANDS.addLink, { unitId: this.unit.id, pageId, rectangle, target },
     ) || null
   }
@@ -693,7 +693,7 @@ export class FPdf {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateLink, { unitId: this.unit.id, pageId, linkId, position: { x, y } })
   }
-  updateLink(pageId: string, linkId: string, target: PdfLinkTarget): boolean {
+  updateLink(pageId: string, linkId: string, target: PdfLinkAction): boolean {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateLink, { unitId: this.unit.id, pageId, linkId, target })
   }
@@ -1221,12 +1221,12 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.followLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
         this.links(this.requireUnit(unitId), pageId).find(link => link.id === linkId)?.target ?? null),
       registerStep(PDF_COMMANDS.addLink, ({ unitId, pageId, rectangle, target }:
-        { unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkTarget }) =>
+        { unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkAction }) =>
         this.addLink(this.requireUnit(unitId), pageId, rectangle, target)),
       registerStep(PDF_COMMANDS.removeLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
         this.removeLink(this.requireUnit(unitId), pageId, linkId)),
       registerStep(PDF_COMMANDS.updateLink, ({ unitId, pageId, linkId, target, position }:
-        { unitId: string; pageId: string; linkId: string; target?: PdfLinkTarget; position?: Pick<PdfRectangle, 'x' | 'y'> }) =>
+        { unitId: string; pageId: string; linkId: string; target?: PdfLinkAction; position?: Pick<PdfRectangle, 'x' | 'y'> }) =>
         this.updateLink(this.requireUnit(unitId), pageId, linkId, target, position)),
       registerStep(PDF_COMMANDS.addAnnotation, (params:
         { unitId: string; pageId: string; input: PdfAnnotationInput; insertion?: PdfContentObjectInsertion }) => {
@@ -1286,9 +1286,19 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.pasteContentObject, ({ unitId, pageId, data, options }:
         { unitId: string; pageId: string; data: PdfObjectClipboardData; options?: NativePdfTaskOptions }) =>
         this.pasteContentObject(this.requireUnit(unitId), pageId, data, options), { asynchronous: true }),
-      registerStep(PDF_COMMANDS.updateContentObject, ({ unitId, pageId, id, patch }:
-        { unitId: string; pageId: string; id: string; patch: Partial<PdfContentObjectInput> }) =>
-        this.updateContentObject(this.requireUnit(unitId), pageId, id, patch)),
+      registerStep(PDF_COMMANDS.updateContentObject, (params:
+        { unitId: string; pageId: string; id: string; patch: Partial<PdfContentObjectInput>; replacementAssetId?: string }) => {
+        const { unitId, pageId, id, patch, replacementAssetId } = params
+        const unit = this.requireUnit(unitId)
+        if (replacementAssetId === undefined) return this.updateContentObject(unit, pageId, id, patch)
+        const replay = this.replayImages.get(params)
+        this.replayImages.delete(params)
+        if (!replay || replay.unit !== unit || replay.pageId !== pageId || replay.record.kind !== 'replacement'
+          || replay.record.asset.id !== replacementAssetId || patch.image?.assetId !== replacementAssetId
+          || Object.keys(patch).length !== 1) throw cancelPdfTask()
+        replay.check()
+        return this.updateContentObject(unit, pageId, id, patch, replay.check, replay.record)
+      }),
       registerStep(PDF_COMMANDS.cropImage, (params: PdfImageCropCommandParams) => {
         const unit = this.requireUnit(params.unitId)
         this.assert(unit, 'edit')
@@ -2337,7 +2347,8 @@ export class PdfUnits {
         type: 'signatures', source: signed.file, authorityPins, supplemental: this.commands.pdfAuthorityCertificates,
       }, { ...options, signal })
       check()
-      assertSignedPdf(applyPdfSignerPins(reports, pins, undefined, authorityPins), signed, !!(pins.length || authorityPins.length))
+      assertSignedPdf(applyPdfSignerPins(reports, pins, undefined, authorityPins, this.commands.pdfBlockedCertificateFingerprints),
+        signed, !!(pins.length || authorityPins.length))
       return signed.file
     } finally {
       release.dispose()
@@ -2375,7 +2386,8 @@ export class PdfUnits {
       this.assert(unit, 'view')
       this.assertCommandAvailable(PDF_COMMANDS.inspectSignatures, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
-      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints, undefined, this.commands.pdfTrustedAuthorityFingerprints)
+      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints, undefined, this.commands.pdfTrustedAuthorityFingerprints,
+        this.commands.pdfBlockedCertificateFingerprints)
     } finally { unit.tasks.delete(controller) }
   }
 
@@ -2588,7 +2600,8 @@ export class PdfUnits {
     }
     for (const record of images.values()) {
       this.assert(unit, 'copy')
-      this.assertCommandAvailable(record.kind === 'image' ? PDF_COMMANDS.addImage : PDF_COMMANDS.addImageStamp, unit.id)
+      this.assertCommandAvailable(record.kind === 'replacement' ? PDF_COMMANDS.replaceImage
+        : record.kind === 'image' ? PDF_COMMANDS.addImage : PDF_COMMANDS.addImageStamp, unit.id)
       if (unit.imageAssets.has(record.asset.id)) throw cancelPdfTask()
     }
     assertCurrent()
@@ -2632,6 +2645,7 @@ export class PdfUnits {
           if (cooperative && index) yield
           const revision = expected
           const sourceId = step.id === PDF_COMMANDS.addContentObject ? step.params.input?.image?.assetId
+            : step.id === PDF_COMMANDS.updateContentObject ? step.params.replacementAssetId
             : step.id === PDF_COMMANDS.addAnnotation ? step.params.input?.stampImageAssetId : undefined
           const record = sourceId ? images?.get(sourceId) : undefined
           const resource = record?.asset
@@ -2644,7 +2658,8 @@ export class PdfUnits {
             this.assertCommandAvailable(step.id, unitId)
             if (resource) {
               this.assert(unit, 'copy')
-              this.assertCommandAvailable(step.id === PDF_COMMANDS.addAnnotation ? PDF_COMMANDS.addImageStamp : PDF_COMMANDS.addImage, unitId)
+              this.assertCommandAvailable(record?.kind === 'replacement' ? PDF_COMMANDS.replaceImage
+                : step.id === PDF_COMMANDS.addAnnotation ? PDF_COMMANDS.addImageStamp : PDF_COMMANDS.addImage, unitId)
               const existing = unit.imageAssets.get(resource.id)
               if (!cross && this.takes.get(unit)?.images !== images || existing && existing.blob !== resource.blob) throw cancelPdfTask()
             }
@@ -2653,7 +2668,9 @@ export class PdfUnits {
           this.assert(unit, 'view')
           assertStep()
           const params = bindings.prepare(step, unitId, () => pdfRecordId('pdf-page'))
-          if (record && 'input' in params) this.replayImages.set(params, { unit, pageId: params.pageId, record, check: assertStep })
+          if (record && ('input' in params || 'replacementAssetId' in params)) {
+            this.replayImages.set(params, { unit, pageId: params.pageId, record, check: assertStep })
+          }
           this.menuTargets.set(params, assertStep)
           this.stepGuards.set(unit, assertStep)
           try {
@@ -2786,6 +2803,13 @@ export class PdfUnits {
     const page = unit.pages[index]
     if (!page) return []
     const result: PdfPageLink[] = []
+    const resolve = (action: PdfLinkAction): Pick<PdfPageLink, 'target' | 'navigation'> => {
+      if (action.kind !== 'named') return { target: action }
+      const name: PdfNamedNavigation = action.name
+      const position = name === 'first' ? 0 : name === 'last' ? unit.pages.length - 1
+        : name === 'next' ? Math.min(index + 1, unit.pages.length - 1) : Math.max(index - 1, 0)
+      return { navigation: name, target: { kind: 'page', pageId: unit.pages[position]!.id } }
+    }
     const edits = new Map(page.links?.map(link => [link.id, link] as const))
     const removed = new Set(page.removedLinks)
     for (const link of page.sourceIndex === null ? [] : unit.links.get(page.sourceIndex) ?? []) {
@@ -2796,7 +2820,7 @@ export class PdfUnits {
       if (replacement && !replacement.preserveSourceTarget) {
         const target = replacement.target
         if (target.kind !== 'page' || unit.pages.some(page => page.id === target.pageId)) {
-          result.push({ id: link.id, ...geometry, target })
+          result.push({ id: link.id, ...geometry, ...resolve(target) })
         }
         continue
       }
@@ -2806,22 +2830,23 @@ export class PdfUnits {
         if (url) result.push({ id: link.id, ...geometry, target: { kind: 'uri', url } })
         continue
       }
-      const pageId = target.kind === 'page'
-        ? unit.pages.find(page => page.sourceIndex === target.sourceIndex)?.id
-        : unit.pages[target.name === 'first' ? 0 : target.name === 'last' ? unit.pages.length - 1
-          : target.name === 'next' ? Math.min(index + 1, unit.pages.length - 1) : Math.max(index - 1, 0)]?.id
+      if (target.kind === 'named') {
+        result.push({ id: link.id, ...geometry, ...resolve(target) })
+        continue
+      }
+      const pageId = unit.pages.find(page => page.sourceIndex === target.sourceIndex)?.id
       if (pageId) result.push({ id: link.id, ...geometry, target: { kind: 'page', pageId,
         ...(target.kind === 'page' && target.destination !== undefined ? { destination: normalizePdfDestination(target.destination) } : {}) } })
     }
     for (const link of edits.values()) {
       const target = link.target
       if (target.kind === 'page' && !unit.pages.some(page => page.id === target.pageId)) continue
-      result.push({ id: link.id, rectangle: rotatedLinkRectangle(link.bounds, page.rotation), target })
+      result.push({ id: link.id, rectangle: rotatedLinkRectangle(link.bounds, page.rotation), ...resolve(target) })
     }
     return result
   }
 
-  private addLink(unit: PdfUnit, pageId: string, rectangle: PdfRectangle, target: PdfLinkTarget): string {
+  private addLink(unit: PdfUnit, pageId: string, rectangle: PdfRectangle, target: PdfLinkAction): string {
     this.assert(unit, 'edit')
     const revision = unit.revision, sourcePages = unit.pages
     const page = unit.pages.find(page => page.id === pageId)
@@ -2842,7 +2867,7 @@ export class PdfUnits {
     return id
   }
 
-  private updateLink(unit: PdfUnit, pageId: string, linkId: string, target?: PdfLinkTarget, position?: Pick<PdfRectangle, 'x' | 'y'>): boolean {
+  private updateLink(unit: PdfUnit, pageId: string, linkId: string, target?: PdfLinkAction, position?: Pick<PdfRectangle, 'x' | 'y'>): boolean {
     this.assert(unit, 'edit')
     const revision = unit.revision, sourcePages = unit.pages
     const page = sourcePages.find(candidate => candidate.id === pageId)
@@ -2850,14 +2875,16 @@ export class PdfUnits {
     const existing = this.links(unit, pageId).find(link => link.id === linkId)
     if (!existing) return false
     if (target === undefined && position === undefined) throw new TypeError('Missing PDF link update.')
-    const normalized = normalizePdfLinkTarget(target === undefined ? existing.target : target)
+    const action: PdfLinkAction = existing.navigation ? { kind: 'named', name: existing.navigation } : existing.target
+    const normalized = normalizePdfLinkTarget(target === undefined ? action : target)
     const native = page.sourceIndex === null ? undefined : unit.links.get(page.sourceIndex)?.find(link => link.id === linkId)
     const current = page.links?.find(link => link.id === linkId)?.bounds ?? native?.bounds
     if (!current) return false
     const bounds = position === undefined ? undefined : pdfLinkPositionBounds(native?.bounds ?? current, current, page.rotation, position, native?.unclippedBounds)
     const moved = !!bounds && !!pdfLinkTranslation(current, bounds)
     if (normalized.kind === 'page' && !sourcePages.some(page => page.id === normalized.pageId)) throw new RangeError('PDF link target page not found.')
-    if (!moved && (existing.target.kind === 'page' && normalized.kind === 'page' && existing.target.pageId === normalized.pageId
+    if (!moved && (normalized.kind === 'named' && existing.navigation === normalized.name
+      || !existing.navigation && existing.target.kind === 'page' && normalized.kind === 'page' && existing.target.pageId === normalized.pageId
       && JSON.stringify(existing.target.destination) === JSON.stringify(normalized.destination)
       || existing.target.kind === 'uri' && normalized.kind === 'uri' && existing.target.url === normalized.url)) return false
     let links = page.links?.slice() ?? []
@@ -3433,6 +3460,7 @@ export class PdfUnits {
     const { record } = replay, { input } = params
     if (unit !== replay.unit || params.pageId !== replay.pageId) throw cancelPdfTask()
     replay.check()
+    if (record.kind === 'replacement') throw cancelPdfTask()
     if (record.kind === 'stamp') {
       if (input.kind !== 'stamp' || input.stampName !== PDF_CUSTOM_IMAGE_STAMP || input.stampImageAssetId !== record.asset.id) throw cancelPdfTask()
     } else if (input.kind !== 'image' || input.image?.assetId !== record.asset.id || input.image.visualSignature !== undefined
@@ -3469,7 +3497,7 @@ export class PdfUnits {
   }
 
   private updateContentObject(unit: PdfUnit, pageId: string, id: string, patch: Partial<PdfContentObjectInput>,
-    beforePublish?: () => void): boolean {
+    beforePublish?: () => void, replacement?: Extract<RecordedPdfImage, { kind: 'replacement' }>): boolean {
     this.assert(unit, 'edit')
     const revision = unit.revision
     const page = unit.pages.find(candidate => candidate.id === pageId)
@@ -3486,6 +3514,15 @@ export class PdfUnits {
     }
     if (stateOnly && (patch.visible ?? previous.visible ?? true) === (previous.visible ?? true)
       && (patch.locked ?? previous.locked ?? false) === (previous.locked ?? false)) return false
+    if (replacement) {
+      if (!previous.image || previous.image.visualSignature || previous.visible === false) return false
+      const { asset, width, height, imageSourceType } = replacement
+      const image = { ...previous.image, assetId: asset.id, width, height, imageSourceType }
+      const next = Object.freeze({ ...normalizeContentObject({ ...previous, image }), id, basisRotation: previous.basisRotation })
+      const assets = new Map(unit.imageAssets).set(asset.id, asset)
+      this.commitContentObjects(unit, page, objects.map(object => object === previous ? next : object), revision, assets, beforePublish)
+      return true
+    }
     if (patch.image !== undefined && (!previous.image || !patch.image || patch.image.assetId !== previous.image.assetId
       || patch.image.imageSourceType !== previous.image.imageSourceType
       || patch.image.width !== previous.image.width || patch.image.height !== previous.image.height)) {
@@ -3550,11 +3587,11 @@ export class PdfUnits {
 
   /** Record only the committed, inspected placement. Never record the URL,
    * permission-bearing request or an appearance intended as a signature. */
-  private recordImagePlacement(unit: PdfUnit, step: PdfSequenceStep, asset: PdfContentImageAsset, commit: () => string): string {
+  private recordImagePlacement<T extends string | boolean>(unit: PdfUnit, step: PdfSequenceStep, asset: PdfContentImageAsset, commit: () => T): T {
     const recording = unit.recording.value
     if (!recording || this.recordingWrites.has(unit)) return commit()
     const revision = unit.revision
-    let result: string | undefined
+    let result: T | undefined
     this.recordingWrites.add(unit)
     try { return result = commit() }
     finally {
@@ -3673,8 +3710,13 @@ export class PdfUnits {
       unit.tasks.delete(controller)
       if (previous) {
         const object = Object.freeze({ ...normalizeContentObject({ ...previous, image }), id: previous.id, basisRotation: previous.basisRotation })
-        this.commitContentObjects(unit, page, objects.map(candidate => candidate === previous ? object : candidate), revision, assets, check)
-        return true
+        const commit = () => {
+          this.commitContentObjects(unit, page, objects.map(candidate => candidate === previous ? object : candidate), revision, assets, check)
+          return true
+        }
+        if (visualSignature) return commit()
+        return this.recordImagePlacement(unit, { id: PDF_COMMANDS.updateContentObject,
+          params: { pageId, id: previous.id, replacementAssetId: assetId, patch: { image } } }, assets.get(assetId)!, commit)
       }
       if ('id' in request) return false
       let id = options.id
@@ -4635,7 +4677,7 @@ export class PdfUnits {
     options.signal?.throwIfAborted()
     const edit = normalizePdfTextEdit({ query, replacement, matchCase: options.matchCase ?? false,
       wholeWord: options.wholeWord ?? false, occurrence: options.occurrence,
-      joinAdjacentShows: true, ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
+      joinAdjacentShows: true, joinFontChanges: true, ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
     const base = unit.pages, revision = unit.revision, userId = this.commands.currentUserId
     const ids = options.pageIds
     const selected = ids === undefined ? undefined : new Set(pdfSelectedPageIndices(base, ids))
@@ -4837,9 +4879,9 @@ export class FPdfPage {
   remove(): boolean { return this.pdf.changePages({ type: 'delete', pageId: this.id }) }
   getLinks(): readonly PdfPageLink[] { return this.pdf.getLinks(this.id) }
   getTextSpans(options?: NativePdfTaskOptions): Promise<readonly PdfTextSpan[]> { return this.pdf.getPageText(this.id, options) }
-  addLink(rectangle: PdfRectangle, target: PdfLinkTarget): string | null { return this.pdf.addLink(this.id, rectangle, target) }
+  addLink(rectangle: PdfRectangle, target: PdfLinkAction): string | null { return this.pdf.addLink(this.id, rectangle, target) }
   moveLink(linkId: string, x: number, y: number): boolean { return this.pdf.moveLink(this.id, linkId, x, y) }
-  updateLink(linkId: string, target: PdfLinkTarget): boolean { return this.pdf.updateLink(this.id, linkId, target) }
+  updateLink(linkId: string, target: PdfLinkAction): boolean { return this.pdf.updateLink(this.id, linkId, target) }
   removeLink(linkId: string): boolean { return this.pdf.removeLink(this.id, linkId) }
   getAnnotations(): readonly PdfAnnotation[] { return this.pdf.getAnnotations(this.id) }
   addAnnotation(input: PdfAnnotationInput, insertion?: PdfContentObjectInsertion): string | null { return this.pdf.addAnnotation(this.id, input, insertion) }

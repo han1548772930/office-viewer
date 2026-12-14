@@ -76,11 +76,12 @@ export interface DocumentTableHorizontalViewport {
 }
 type TableViewportChange = { scrollLeft: number } | { startColumn: number; endColumn: number }
 export function documentTableViewportChange(id: DocumentTableViewportCommandId, input: DocumentTableUiInput): TableViewportChange {
-  if (!input.tableId || (input.host && input.host.kind !== 'story') || input.range || input.kind || input.type
+  if (input.host !== undefined) validateDocumentBlockHost(input.host)
+  if (!input.tableId || input.host && input.host.kind !== 'story' && input.host.kind !== 'note' || input.range || input.kind || input.type
     || (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft
       ? input.scrollLeft === undefined || input.startColumn !== undefined || input.endColumn !== undefined
       : input.scrollLeft !== undefined || input.startColumn === undefined || (input.endColumn ?? input.startColumn) < input.startColumn)) {
-    throw new TypeError('正文或页眉页脚表格定位需要表格标识和对应的位置或列范围。')
+    throw new TypeError('表格定位需要表格标识和对应的位置或列范围。')
   }
   return id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft ? { scrollLeft: input.scrollLeft! }
     : { startColumn: input.startColumn!, endColumn: input.endColumn ?? input.startColumn! }
@@ -94,7 +95,9 @@ const viewports = new WeakMap<OfficeStudio, Map<string, TableViewportOwner>>()
 export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentModel, controller: Omit<TableViewportOwner, 'host'>,
   host?: DocumentAuxiliaryBlockHost): Disposable {
   const unitId = source.id
-  if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source || host && host.kind !== 'story') return { dispose() {} }
+  if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source
+    || host && host.kind !== 'story' && host.kind !== 'note') return { dispose() {} }
+  if (host !== undefined) validateDocumentBlockHost(host)
   const history = api.editor.history.units[unitId]
   const units = viewports.get(api) ?? new Map<string, TableViewportOwner>()
   const live = () => !api.isDisposed && api.activeDocumentId === unitId && api.editor.state.activeKind === 'document'
@@ -195,7 +198,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   const change = positioning ? documentTableViewportChange(id, input) : undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
-  const note = !positioning && session && !session.valid ? session.noteTable : undefined
+  const note = (!positioning || input.host?.kind === 'note') && session && !session.valid ? session.noteTable : undefined
   const host = positioning || Object.hasOwn(input, 'host') ? input.host
     : note ? note.host : session?.location.kind === 'body' ? session.location.host : undefined
   const currentNote = () => {

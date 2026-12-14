@@ -450,6 +450,8 @@ export interface OfficeStudioOptions {
   pdfTrustedSignerFingerprints?: readonly string[]
   /** SHA-256 of explicitly trusted CA certificates for detached PDF signatures. */
   pdfTrustedAuthorityFingerprints?: readonly string[]
+  /** Locally blocked signer or verified authority DER SHA-256 fingerprints. Overrides trust pins. */
+  pdfBlockedCertificateFingerprints?: readonly string[]
   /** Optional public DER certificate or PEM chain. Only configured CA pins establish trust. */
   pdfAuthorityCertificates?: Blob
   /** Per-instance dictionary assets and spelling Worker boundary. */
@@ -566,6 +568,7 @@ export class OfficeStudio {
   readonly signatureTrustedCertificates: readonly Uint8Array[]
   readonly pdfTrustedSignerFingerprints: readonly string[]
   readonly pdfTrustedAuthorityFingerprints: readonly string[]
+  readonly pdfBlockedCertificateFingerprints: readonly string[]
   readonly pdfAuthorityCertificates?: Blob
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
@@ -718,6 +721,7 @@ export class OfficeStudio {
     this.oleOptions = { ...options.ole }
     this.pdfTrustedSignerFingerprints = pdfCertificatePins(options.pdfTrustedSignerFingerprints)
     this.pdfTrustedAuthorityFingerprints = pdfCertificatePins(options.pdfTrustedAuthorityFingerprints)
+    this.pdfBlockedCertificateFingerprints = pdfCertificatePins(options.pdfBlockedCertificateFingerprints)
     const supplemental = options.pdfAuthorityCertificates
     if (supplemental !== undefined) {
       if (!(supplemental instanceof Blob) || !supplemental.size || supplemental.size > 256 * 1024 || !this.pdfTrustedAuthorityFingerprints.length) {

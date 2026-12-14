@@ -12,6 +12,7 @@ use crate::content::structured_content::PdfStructuredContent;
 use crate::document::merge::{self, PdfMergeResult};
 use crate::document::page_labels;
 use crate::document::page_tree::{self, PdfError};
+use crate::forms::form;
 use crate::navigation::link_write;
 use crate::navigation::outline;
 
@@ -22,6 +23,7 @@ struct PageGraphCopy {
     mapping: BTreeMap<ObjectId, ObjectId>,
     protected: BTreeSet<ObjectId>,
     fields: BTreeSet<ObjectId>,
+    button_fields: BTreeMap<ObjectId, Object>,
     remaining: usize,
     generation: u32,
     sequence: u64,
@@ -61,9 +63,13 @@ impl PageGraphCopy {
         if self.protected.contains(&original) {
             return Ok(original);
         }
-        let source = document.get_object(original)?;
-        link_write::charge_inline(source, &mut self.remaining, 0)?;
-        let source = source.clone();
+        let source = if let Some(field) = self.button_fields.remove(&original) {
+            field
+        } else {
+            let source = document.get_object(original)?;
+            link_write::charge_inline(source, &mut self.remaining, 0)?;
+            source.clone()
+        };
         // Reserve the mapping before following references, including /P, /IRT
         // and appearance/resource cycles. The placeholder is never serialized.
         let id = document.try_add_object(Object::Null)?;
@@ -439,7 +445,9 @@ pub fn copy_pdf_page(
         remember_names(object, &document, &mut names, &mut remaining, 0)?;
     }
     let generation = document.max_id.checked_add(1).ok_or(PdfError::Limit)?;
+    let button_fields = form::copied_button_fields(&document, &fields, &mut remaining)?;
     let mut graph = PageGraphCopy {
+        button_fields,
         mapping: BTreeMap::new(),
         protected,
         fields,

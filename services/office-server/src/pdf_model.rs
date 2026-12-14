@@ -73,6 +73,10 @@ fn validate_page_links(page: &Value, native: bool, count: &mut usize) -> Result<
             }
             let target = &link["target"];
             let valid = match target["kind"].as_str() {
+                Some("named") => matches!(
+                    target["name"].as_str(),
+                    Some("first" | "last" | "previous" | "next")
+                ),
                 Some("page") => target["pageId"].as_str().is_some_and(|id| {
                     !id.trim().is_empty() && id.encode_utf16().count() <= 1024
                 }),
@@ -527,6 +531,9 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     flag.as_bool() != Some(true)
                         || (edit["unmanagedSourceOnly"].as_bool() != Some(true)
                             && !matches!(edit["occurrence"].as_u64(), Some(0..=15_999)))
+                }) || edit.get("joinFontChanges").is_some_and(|flag| {
+                    flag.as_bool() != Some(true)
+                        || edit["joinAdjacentShows"].as_bool() != Some(true)
                 })
             }) {
                 return Err(ApiError::invalid("Invalid PDF source text edit scope."));
@@ -813,6 +820,11 @@ mod tests {
         validate(&model, "pdf-native")
             .expect("an imported image reuses this unit's native PDF media");
         let mut invalid = model.clone();
+        invalid["pages"][0]["textEdits"][0]["joinFontChanges"] = json!(true);
+        assert!(
+            validate(&invalid, "pdf-native").is_err(),
+            "font joining requires a joined run"
+        );
         invalid["pages"][0]["textEdits"][0]["joinAdjacentShows"] = json!(true);
         assert!(validate(&invalid, "pdf-native").is_err());
         invalid["pages"][0]["textEdits"][0]["occurrence"] = json!(0);

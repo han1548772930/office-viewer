@@ -265,7 +265,7 @@ const pagePresentationLayout = computed(() => projectDocumentPagePresentation(so
 const codeScrollOffsets = shallowRef<Record<string, number>>({})
 const bodyTableOffsets = shallowRef<ReadonlyMap<string, number>>(new Map())
 const storyTableOffsets = shallowRef<ReadonlyMap<string, number>>(new Map())
-const storyTableHost = computed(() => !props.inspectionHost && props.host?.kind === 'story' ? props.host : undefined)
+const storyTableHost = computed(() => !props.inspectionHost && (props.host?.kind === 'story' || props.host?.kind === 'note') ? props.host : undefined)
 const tableSourceLayout = computed(() => documentLayoutForBlockHost(pagePresentationLayout.value, storyTableHost.value))
 const tableOffsets = computed({ get: () => storyTableHost.value ? storyTableOffsets.value : bodyTableOffsets.value,
   set(offsets: ReadonlyMap<string, number>) {

@@ -1,0 +1,127 @@
+//! Resolve nested text to its outermost paint, preserving repeated Form instances.
+use std::collections::BTreeMap;
+
+use lopdf::content::Operation;
+use lopdf::{Document, ObjectId};
+
+use super::{NativeFonts, PdfContentObjectKind, PdfError};
+
+pub(in crate::content) struct Record {
+    pub(in crate::content) id: String,
+    pub(in crate::content) text: String,
+}
+
+pub(in crate::content) fn instances<'a>(
+    document: &Document,
+    page: ObjectId,
+    mut scanned: impl Iterator<Item = &'a Operation>,
+    working_bytes: usize,
+) -> Result<BTreeMap<usize, Vec<Record>>, PdfError> {
+    let mut fonts = NativeFonts::new(working_bytes);
+    let mut remaining = working_bytes / 8;
+    let mut paints = BTreeMap::<_, Vec<Record>>::new();
+    for target in super::read_page(document, page, None, working_bytes, &mut fonts)? {
+        if target.object.kind != PdfContentObjectKind::Text {
+            continue;
+        }
+        let Some(source) = target.sources.first() else {
+            continue;
+        };
+        if source.path.operations.len() < 2 {
+            continue;
+        }
+        let mut path = source.path.clone();
+        path.operations.truncate(1);
+        let id = target.object.id;
+        let text = target.object.text;
+        remaining = remaining
+            .checked_sub(id.len() + text.len() + path.root.len() + 192)
+            .ok_or(PdfError::Limit)?;
+        paints.entry(path).or_default().push(Record { id, text });
+    }
+    let mut result = BTreeMap::new();
+    if paints.is_empty() {
+        return Ok(result);
+    }
+    let mut position = 0;
+    let mut limit = super::MAX_PAGE_BYTES.min(working_bytes / 4);
+    for root in super::roots(document, page)? {
+        let content = super::decode(root.stream, &mut limit)?;
+        let ids = super::operation_ids(root.stream, content.operations.len())?;
+        for (op, identity) in content.operations.iter().zip(ids) {
+            if scanned
+                .next()
+                .is_none_or(|candidate| !super::same_operation(candidate, op))
+            {
+                return Err(PdfError::Invalid("PDF Form paint order changed"));
+            }
+            if op.operator == "Do"
+                && let Some(identity) = identity
+                && let Some(records) = paints.remove(&root.path.child(identity))
+            {
+                result.insert(position, records);
+            }
+            position += 1;
+        }
+    }
+    if !paints.is_empty() || scanned.next().is_some() {
+        return Err(PdfError::Invalid("Missing PDF Form paint"));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::content::text_edit;
+    use crate::document::page_tree;
+    use serde_json::{self, json};
+
+    #[test]
+    fn ordinal_in_reused_form_only_updates_the_matching_live_instance() {
+        const SOURCE: &[u8] = include_bytes!(
+            "../../../../../tests/fixtures/pdf-native-import-editing/native-import.pdf"
+        );
+        const MEMORY: usize = 64 * 1024 * 1024;
+        let doc = page_tree::load_pdf(SOURCE, MEMORY).unwrap();
+        let page = page_tree::source_pages(&doc, page_tree::page_root(&doc).unwrap()).unwrap()[0];
+        let mut fonts = super::NativeFonts::new(MEMORY);
+        let records: Vec<_> = super::super::read_page(&doc, page, None, MEMORY, &mut fonts)
+            .unwrap()
+            .into_iter()
+            .filter(|target| target.object.text == "Shared form text")
+            .map(|target| target.object.id)
+            .collect();
+        assert_eq!(records.len(), 2);
+        for (locked, stale) in [(false, false), (true, false), (false, true)] {
+            let source = if stale {
+                "Different"
+            } else {
+                "Shared form text"
+            };
+            let request: text_edit::PageTextEditRequest = serde_json::from_value(json!({
+                "sourceIndex": 0,
+                "edits": [{"query":"Shared form text","replacement":"Updated",
+                    "matchCase":true,"wholeWord":false,"occurrence":1,
+                    "joinAdjacentShows":true,"joinFontChanges":true}],
+                "objects":[
+                    {"id":"first","text":"Shared form text","sourceObjectId":records[0]},
+                    {"id":"second","text":source,"sourceObjectId":records[1]}
+                ],
+                "protectedSourceIds": if locked { vec![&records[1]] } else { vec![] }
+            }))
+            .unwrap();
+            let output = serde_json::to_value(
+                text_edit::validate_text_edits(Some(SOURCE), &[request], MEMORY).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(output[0]["count"], 0);
+            if locked || stale {
+                assert_eq!(output[0]["objects"], json!([]));
+            } else {
+                assert_eq!(output[0]["objects"][0]["id"], "second");
+                assert_eq!(output[0]["objects"][0]["text"], "Updated");
+                assert_eq!(output[0]["objects"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+}

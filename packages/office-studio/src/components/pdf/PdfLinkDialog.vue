@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { Alert, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-next'
-import { normalizedPdfUri, type PdfLinkTarget, type PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
+import { normalizedPdfUri, type PdfLinkAction, type PdfNamedNavigation, type PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfLinkDialogRequest } from './use-pdf-link-editor.ts'
@@ -9,11 +9,13 @@ import { normalizePdfDestination, type PdfDestination } from '../../features/pdf
 import PdfDestinationFields from './PdfDestinationFields.vue'
 
 const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageLabels?: readonly string[]; pageId: string; error: string; locked?: boolean }>()
-const emit = defineEmits<{ submit: [rectangle: PdfRectangle, target: PdfLinkTarget]; cancel: []; closed: [] }>()
+const emit = defineEmits<{ submit: [rectangle: PdfRectangle, target: PdfLinkAction]; cancel: []; closed: [] }>()
 const fieldsId = useId()
-const targetKinds = [{ label: '网页链接', value: 'uri' }, { label: '本文档中的页面', value: 'page' }]
+const targetKinds = [{ label: '网页链接', value: 'uri' }, { label: '本文档中的页面', value: 'page' },
+  { label: '首页', value: 'first' }, { label: '上一页', value: 'previous' },
+  { label: '下一页', value: 'next' }, { label: '末页', value: 'last' }]
 const axes = [{ id: 'x', label: '左侧' }, { id: 'y', label: '顶部' }, { id: 'width', label: '宽度' }, { id: 'height', label: '高度' }] as const
-const draft = ref({ kind: 'uri' as PdfLinkTarget['kind'], url: '', pageId: '', x: 0 as number | null, y: 0 as number | null,
+const draft = ref({ kind: 'uri' as 'uri' | 'page' | PdfNamedNavigation, url: '', pageId: '', x: 0 as number | null, y: 0 as number | null,
   width: 0 as number | null, height: 0 as number | null })
 const fieldError = ref('')
 const composing = ref(false)
@@ -29,7 +31,7 @@ watch(() => props.request, request => {
   destination.value = target?.kind === 'page' ? target.destination : undefined
   const { x, y, width, height } = request.rectangle
   draft.value = {
-    kind: target?.kind ?? 'uri', url: target?.kind === 'uri' ? target.url : '', pageId: target?.kind === 'page' ? target.pageId : props.pageId,
+    kind: request.link?.navigation ?? target?.kind ?? 'uri', url: target?.kind === 'uri' ? target.url : '', pageId: target?.kind === 'page' ? target.pageId : props.pageId,
     x: percentage(x), y: percentage(y), width: percentage(x + width - percentage(x) / 100), height: percentage(y + height - percentage(y) / 100),
   }
 }, { immediate: true })
@@ -51,7 +53,8 @@ function confirm(): void {
   try { view = kind === 'page' && destination.value ? normalizePdfDestination(destination.value) : undefined }
   catch { fieldError.value = '请输入有效的目标位置和区域。'; return }
   const target = kind === 'page' && props.pages.some(page => page.id === pageId) ? { kind, pageId, ...(view ? { destination: view } : {}) } as const
-    : kind === 'uri' && href ? { kind, url: href } as const : undefined
+    : kind === 'uri' && href ? { kind, url: href } as const
+    : kind !== 'page' && kind !== 'uri' ? { kind: 'named', name: kind } as const : undefined
   if (!target) {
     fieldError.value = kind === 'page' ? '请选择本文档中的页面。' : '请输入有效的 HTTP、HTTPS、邮件或电话链接。'
     return
@@ -71,7 +74,7 @@ function confirm(): void {
       <FormItem v-if="draft.kind === 'uri'" label="链接地址">
         <Input v-model:value="draft.url" aria-label="链接地址" placeholder="https://" :maxlength="4096" />
       </FormItem>
-      <FormItem v-else label="目标页面" :html-for="`${fieldsId}-page`">
+      <FormItem v-else-if="draft.kind === 'page'" label="目标页面" :html-for="`${fieldsId}-page`">
         <Select :id="`${fieldsId}-page`" v-model:value="draft.pageId" :options="pageOptions" :virtual="pageOptions.length > 80" show-search option-filter-prop="label" />
       </FormItem>
       <PdfDestinationFields v-if="draft.kind === 'page'" :value="destination" @change="destination = $event" />

@@ -1,6 +1,7 @@
 //! Editable targets in ordinary PDF content streams. Source identities include
 //! every painted Form instance; reading-order text spans cannot identify those
 //! operations. Rewriting clones only the selected instance's resource branch.
+pub(super) mod form_text;
 mod paint_bounds;
 
 use std::collections::{BTreeMap, BTreeSet};

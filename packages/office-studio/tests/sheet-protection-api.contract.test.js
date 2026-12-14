@@ -108,6 +108,25 @@ test('another allowed cell editor cannot modify ownership, ranges or removal thr
 const wholeRule = () => ({ id: 'whole', permissionId: 'all-grant', unitType: 'worksheet', ownerUserId: 'owner',
   description: 'All', editState: 'designedUserCanEdit', allowedUserIds: ['writer'], viewState: 'othersCanView' })
 
+test('history checks both capabilities on the same live sheet during protection conversion', async () => {
+  const { assertWorkbookProtectionCapabilityChanges } = await server.ssrLoadModule(
+    '/packages/office-studio/src/features/sheet-protection/sheet-protection-command-context.ts')
+  const calls = []
+  const api = { assertCanCreateProtection: (...ids) => calls.push(['create', ...ids]),
+    assertCanManageProtection: (...ids) => calls.push(['manage', ...ids]) }
+  const rangeSheet = { id: 'private', rangeProtectionRules: [{ ...draft([range(0)]), id: 'rule' }] }
+  const wholeSheet = { id: 'private', worksheetProtection: { id: 'whole', editState: 'onlyMe' } }
+  const model = sheet => ({ id: 'book', sheets: sheet ? [sheet] : [] })
+  assertWorkbookProtectionCapabilityChanges(api, model(rangeSheet), model(wholeSheet))
+  assert.deepEqual(calls.splice(0), [['manage', 'book', 'private'], ['create', 'book', 'private']])
+  assertWorkbookProtectionCapabilityChanges(api, model(wholeSheet), model(rangeSheet))
+  assert.deepEqual(calls.splice(0), [['create', 'book', 'private'], ['manage', 'book', 'private']])
+  assertWorkbookProtectionCapabilityChanges(api, model(), model(rangeSheet))
+  assert.deepEqual(calls, [['create', 'book', undefined]])
+  api.assertCanManageProtection = (_, id) => { if (id === 'private') throw new Error('restricted') }
+  assert.throws(() => assertWorkbookProtectionCapabilityChanges(api, model(rangeSheet), model(wholeSheet)), /restricted/)
+})
+
 test('range and worksheet conversion publish grant and scope in one history step in each direction', t => {
   const h = runtime(t), old = h.sheet.setRangeProtection('A1', draft([])), whole = wholeRule(), depth = h.depth()
   assert.equal(h.sheet.setProtection(whole, old), true)

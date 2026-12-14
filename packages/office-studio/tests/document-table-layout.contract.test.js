@@ -29,7 +29,9 @@ import { sceneFromDocument } from '../src/features/document/rendering/document-s
 import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
 import { documentListMarkerBounds, hitDocumentListMarker } from '../src/features/document/layout/document-list-marker-hit.ts'
 import { translateDocumentLine } from '../src/features/document/layout/document-block-measurement.ts'
-import { logicalTableLine, verticalTableLine } from '../src/features/document/layout/document-table-vertical.ts'
+import { logicalTableLine, verticalTableDrawingMatrix, verticalTableLine, verticalTablePictureMarker } from '../src/features/document/layout/document-table-vertical.ts'
+import { documentImageContainsPoint } from '../src/features/document/layout/document-image-layout.ts'
+import { documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../src/features/document/layout/document-code-scroll.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
 const measurer = { measure: text => Array.from(text).length * 8 }
@@ -274,6 +276,32 @@ test('nested tables retain their own text targets and take priority in table hit
   const caret = caretRect(layout, { ...line.target, offset: line.start })
   assert.equal(hitTestDocument(layout, caret.x + 1, caret.y + 1).cellBlockId, 'inner-p-0-0')
   assert.deepEqual(model, original)
+})
+
+test('nested tables retain a physical grid between independently rotated cell paragraphs', () => {
+  for (const direction of ['btLr', 'tbLrV', 'tbRlV']) {
+    const outer = tableBlock('outer', 1, 1), inner = tableBlock('inner', 2, 2)
+    tableForBlock(outer).columnWidths = [230]
+    tableForBlock(inner).columnWidths = [90, 90]
+    const cell = tableForBlock(outer).rows[0].cells[0]
+    cell.style = { textDirection: direction }
+    cell.blocks = [paragraph('outer-before', 'Before'), inner, paragraph('outer-after', 'After')]
+    const model = documentWith([outer], { height: 400 }), original = copy(model)
+    const layout = layoutDocument(model, measurer)
+    const nested = layout.cells.find(item => item.tableId === 'inner' && item.row === 0 && item.columnIndex === 0)
+    const hit = hitTestDocumentTable(layout, nested.x + nested.width / 2, nested.y + nested.height / 2)
+    assert.equal(hit.fragment.tableId, 'inner')
+    const byId = id => layout.lines.find(line => line.target.cellBlockId === id)
+    const before = byId('outer-before'), after = byId('outer-after')
+    assert.ok(before.verticalBaseline != null && after.verticalBaseline != null)
+    assert.equal(byId('inner-p-0-0').verticalBaseline, undefined)
+    assert.ok(before.y + before.height <= nested.y && nested.y + nested.height <= after.y)
+    const caret = caretRect(layout, { ...after.target, offset: 2 })
+    const point = hitTestDocument(layout, caret.x + 1, caret.y + 0.5)
+    assert.equal(point.cellBlockId, 'outer-after')
+    assert.equal(point.offset, 2)
+    assert.deepEqual(model, original)
+  }
 })
 
 test('repeated headers use the same model IDs on later pages and do not duplicate source content', () => {
@@ -2601,11 +2629,78 @@ test('tbRlV uses the explicit row height for advances and the right edge for the
     assert.equal(hitTestDocumentLine(line, left + 10, 13).offset, 1)
     assert.equal(hitTestDocumentLine(line, left + 10, 19).offset, 2)
   }
-  for (const direction of ['lrTb', 'tbRl', 'lrTbV']) {
+  for (const direction of ['lrTb', 'lrTbV']) {
     const [line] = measureDocumentTable(verticalTextBlock(direction), 260, new Map(), measurer).lines
     assert.equal(line.verticalBaseline, undefined)
     assert.deepEqual(line.glyphs.map(glyph => glyph.x), [4, 12, 20, 28, 36])
   }
+})
+
+test('vertical paragraph rules preserve source sides and rotate the stroke centres with the text', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'ab', 'center')
+    const p = tableForBlock(block).rows[0].cells[0].blocks[0]
+    const border = { width: 1, padding: 0, color: { rgb: '#123456' }, dashStyle: 1 }
+    p.metadata.univerBodyParagraphSource = { version: 1, paragraph: { paragraphId: p.id, paragraphStyle: {
+      borderTop: border, borderBottom: border, borderLeft: border, borderRight: border,
+    } } }
+    const { lines: [line], dividers } = measureDocumentTable(block, 260, new Map(), measurer)
+    const bySide = Object.fromEntries(dividers.map(rule => [rule.paragraphBorderSide, rule]))
+    assert.ok(line.verticalBaseline != null)
+    assert.equal(dividers.length, 4)
+    assert.ok(bySide.top.vertical && bySide.bottom.vertical && !bySide.left.vertical && !bySide.right.vertical)
+    assert.equal(bySide.top.x > bySide.bottom.x, direction === 'tbRlV')
+    assert.equal(bySide.left.y > bySide.right.y, direction === 'btLr')
+    assert.equal(bySide.top.width, bySide.left.height)
+    assert.equal(bySide.top.verticalCellAlignmentShift, line.verticalCellAlignmentShift)
+    assert.ok(bySide.top.clip.width > line.clip.width)
+  }
+})
+
+test('vertical unwrapped code scrolls along the text axis and leaves the gutter fixed', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'abcdefghijklmnopqrstuv'), row = tableForBlock(block).rows[0]
+    row.height = 110
+    const [p] = row.cells[0].blocks
+    row.cells[0].blocks = [{ ...paragraph('vertical-code', ''), type: 'code', runs: [], children: [p],
+      code: { language: 'plain', showLineNumbers: true, tabSize: 4, wrap: false } }]
+    const model = documentWith([block], { height: 280 }), layout = layoutDocument(model, measurer)
+    const regions = documentCodeScrollRegions(layout), [region] = regions
+    const source = layout.lines.find(line => line.codeBlock?.containerId === 'vertical-code')
+    assert.ok(source.verticalBaseline != null && region.maxScroll > 16)
+    assert.equal(region.vertical, direction === 'btLr' ? 'up' : 'down')
+    const scrolled = projectDocumentCodeScroll(layout, { [region.key]: 16 }, regions)
+    const line = scrolled.lines.find(line => line.codeBlock?.containerId === 'vertical-code')
+    assert.equal(line.x, source.x)
+    assert.equal(line.y - source.y, direction === 'btLr' ? 16 : -16)
+    assert.equal(line.codeBlock.gutterX, line.x + 16)
+    assert.ok(line.codeBlock.gutterClip.height > line.clip.height)
+    const glyph = line.glyphs[3]
+    assert.equal(hitTestDocument(scrolled, glyph.x + glyph.width / 2, glyph.y + (line.bottomToTop ? glyph.height - 1 : 1)).offset, glyph.offset)
+    const offset = documentCodeCaretScrollOffset(layout, { ...source.target, offset: source.end }, {}, regions)
+    assert.equal(offset.offset, region.maxScroll)
+    const scene = sceneFromDocument(model, scrolled, { width: 900, height: scrolled.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+    assert.ok(scene.commands.some(item => item.kind === 'text' && item.text === '1' && item.matrix?.b === (line.bottomToTop ? -1 : 1)))
+  }
+})
+
+test('legacy code paragraphs keep their vertical text and language', () => {
+  const block = verticalTextBlock('btLr', 'let x')
+  const p = tableForBlock(block).rows[0].cells[0].blocks[0]
+  p.metadata.codeBlock = { source: 'let x', language: 'rust', lineNumbers: false, tabSize: 4, wrap: true }
+  const { lines } = measureDocumentTable(block, 260, new Map(), measurer)
+  assert.ok(lines.length && lines.every(line => line.bottomToTop && line.codeBlock?.language === 'rust'))
+})
+
+test('a horizontal tbRl cell supplies a base direction without rewriting the paragraph', () => {
+  const block = verticalTextBlock('tbRl', 'A12')
+  const paragraph = tableForBlock(block).rows[0].cells[0].blocks[0]
+  delete paragraph.style.direction
+  const measured = () => measureDocumentTable(block, 260, new Map(), measurer).lines[0]
+  assert.equal(measured().direction, 'rtl')
+  assert.equal(paragraph.style.direction, undefined)
+  paragraph.style.direction = 'ltr'
+  assert.equal(measured().direction, 'ltr')
 })
 
 test('btLr uses bottom-up caret, story, keyboard, and drawing coordinates', () => {
@@ -2669,6 +2764,54 @@ test('vertical table numbering preserves its logical inset and paints above the 
   assert.equal(hitDocumentListMarker({ lines: [{ ...line, repeatedHeader: true }] }, bounds.x + 4, bounds.y + 2), undefined)
   const clipped = { ...line, clip: { ...line.clip, y: line.y + 30 } }
   assert.equal(documentListMarkerBounds(clipped), undefined)
+})
+
+test('a rotated table group keeps each drawing offset relative to its shared frame', () => {
+  const origin = { x: 105, y: 70 }
+  const child = { a: 1, b: 0, c: 0, d: 1, e: 115, f: 76 }
+  const turn = line => verticalTableDrawingMatrix(line, origin, 60, 30, child)
+  assert.equal(turn({}), child)
+  const clockwise = turn({ verticalBaseline: 10 })
+  assert.deepEqual([clockwise.e, clockwise.f], [129, 80])
+  const reverse = turn({ verticalBaseline: 10, bottomToTop: true })
+  assert.deepEqual([reverse.e, reverse.f], [111, 120])
+  assert.equal(child.e, 115)
+})
+
+test('rotated floating objects project their own origin, not the glyph origin', () => {
+  const box = { width: 12, height: 8 }, origin = { dx: 10, dy: 4 }
+  const glyph = { x: 6, y: 2, width: 0, height: 20 }
+  const line = { ...glyph, baseline: 17, width: 30, glyphs: [
+    { ...glyph, chartAtom: { origin, box } }, { ...glyph, imageAtom: { origin, box } },
+    { ...glyph, shapeAtom: { origin, box, reference: { pageDx: -6, paragraphDy: -2 } } },
+  ] }
+  const clip = { x: 0, y: 10, width: 100, height: 100 }
+  for (const reverse of [false, true]) {
+    const view = verticalTableLine(line, 100, 10, clip, reverse)
+    for (const item of view.glyphs) {
+      const atom = item.chartAtom ?? item.imageAtom ?? item.shapeAtom
+      assert.equal(item.x + atom.origin.dx, reverse ? 82 : 86)
+      assert.equal(item.y + atom.origin.dy, reverse ? 82 : 26)
+    }
+  }
+  assert.deepEqual(origin, { dx: 10, dy: 4 })
+})
+
+test('vertical inline images turn their local geometry without losing crop or source anchors', () => {
+  const clip = { x: 0, y: 10, width: 100, height: 50 }
+  const source = { x: 3, y: 8, width: 12, height: 5, paintWidth: 12, paintHeight: 5, crop: { left: 0.1 },
+    anchor: { target: { blockId: 'cell' }, startOffset: 3, endOffset: 4 },
+    localGeometry: { width: 12, height: 5, matrix: { a: -1, b: 0, c: 0, d: 1, e: 12, f: 0 } } }
+  for (const reverse of [false, true]) {
+    const image = verticalTablePictureMarker(source, 90, 10, clip, 0, reverse)
+    assert.deepEqual([image.x, image.y, image.width, image.height], [77, reverse ? 45 : 13, 5, 12])
+    assert.equal(image.localGeometry.matrix.b, reverse ? 1 : -1)
+    assert.equal(image.anchor, source.anchor)
+    assert.equal(image.crop, source.crop)
+    assert.ok(documentImageContainsPoint(image, 80, image.y + 5))
+    assert.equal(documentImageContainsPoint(image, 84, image.y + 5), false)
+  }
+  assert.equal(source.localGeometry.matrix.a, -1)
 })
 
 test('vertical picture bullets share the line alignment and indivisible pagination interval', () => {

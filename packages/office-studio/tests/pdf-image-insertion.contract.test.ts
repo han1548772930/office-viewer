@@ -107,6 +107,27 @@ test('page Facade defaults, explicit bounds and replacement share native inspect
   expect(f.workers.every(worker => worker.terminated === 1 && worker.onmessage === null)).toBe(true)
 })
 
+test('replaying an image replacement uses the retained asset on the new object only', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  expect(f.pdf.startRecording()).toBe(true)
+  const insert = page.addImage(png())
+  f.reply(await f.next())
+  const id = (await insert)!
+  const replace = page.replaceImage(id, png())
+  f.reply(await f.next(), 8, 12)
+  expect(await replace).toBe(true)
+  const steps = f.pdf.stopRecording(), original = page.getContentObjects()[0]!
+  expect(steps[1]?.params).toMatchObject({ id, replacementAssetId: original.image!.assetId })
+  const workers = f.workers.length
+  expect(f.pdf.runSequence(steps)).toEqual({ result: true, index: -1 })
+  const copy = page.getContentObjects().find(item => item.id !== id)!
+  expect(copy.image).toEqual(original.image)
+  expect(f.workers).toHaveLength(workers)
+  expect(f.pdf.undo()).toBe(true)
+  expect(page.getContentObjects().find(item => item.id === copy.id)?.image).toMatchObject({ width: 12, height: 8 })
+  expect(page.getContentObjects().find(item => item.id === id)?.image).toEqual(original.image)
+})
+
 test('the typed image Facade reads a URL once and retains opacity during replacement', async context => {
   const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
   const expected = png(), fetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () =>

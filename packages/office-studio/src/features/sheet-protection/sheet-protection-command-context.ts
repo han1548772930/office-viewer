@@ -41,16 +41,20 @@ export function assertWorkbookProtectionCapabilityChanges(api: OfficeStudio, bef
   }
   for (const sheetId of new Set([...before.sheets, ...after.sheets].map(sheet => sheet.id))) {
     const previous = before.sheets.find(sheet => sheet.id === sheetId), next = after.sheets.find(sheet => sheet.id === sheetId)
+    // A newly restored sheet may not exist in the current workbook yet.
+    const existingId = previous && next ? sheetId : undefined
     const oldRules = new Map((previous?.rangeProtectionRules ?? []).map(rule => [rule.id, rule]))
     const newRules = new Map((next?.rangeProtectionRules ?? []).map(rule => [rule.id, rule]))
     for (const [id, rule] of newRules) {
       if (equivalentModelData(oldRules.get(id), rule)) continue
-      if (oldRules.has(id)) api.assertCanManageProtection(before.id!); else api.assertCanCreateProtection(before.id!)
+      if (oldRules.has(id)) api.assertCanManageProtection(before.id!, existingId)
+      else api.assertCanCreateProtection(before.id!, existingId)
       verify(oldRules.get(id), rule)
     }
-    for (const id of oldRules.keys()) if (!newRules.has(id)) api.assertCanManageProtection(before.id!)
+    for (const id of oldRules.keys()) if (!newRules.has(id)) api.assertCanManageProtection(before.id!, existingId)
     if (!equivalentModelData(previous?.worksheetProtection, next?.worksheetProtection)) {
-      if (previous?.worksheetProtection) api.assertCanManageProtection(before.id!); else api.assertCanCreateProtection(before.id!)
+      if (previous?.worksheetProtection) api.assertCanManageProtection(before.id!, existingId)
+      else if (next?.worksheetProtection) api.assertCanCreateProtection(before.id!, existingId)
       verify(previous?.worksheetProtection, next?.worksheetProtection)
     }
   }

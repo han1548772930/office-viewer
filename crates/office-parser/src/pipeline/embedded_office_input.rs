@@ -166,14 +166,20 @@ pub(crate) fn attachment(bytes: &[u8], name: &str, mime: &str) -> Result<Attachm
     attachment_container(bytes, name, mime, 0)
 }
 
-pub(crate) fn attachment_metadata(input: &AttachmentInput) -> serde_json::Value {
+pub(crate) fn attachment_metadata(
+    input: &AttachmentInput,
+    budget: &mut crate::document_native_embeds::Budget,
+) -> Result<serde_json::Value, String> {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(&input.bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    serde_json::json!({"name":input.name,"mimeType":input.mime_type,"size":input.bytes.len(),"sha256":hash,
-        "dataBase64":office_io_common::document_custom_xml::encode_resource(&input.bytes)})
+    budget.record_attachment(&hash, input.bytes.len())?;
+    Ok(
+        serde_json::json!({"name":input.name,"mimeType":input.mime_type,"size":input.bytes.len(),"sha256":hash,
+        "dataBase64":office_io_common::document_custom_xml::encode_resource(&input.bytes)}),
+    )
 }
 
 #[cfg(test)]

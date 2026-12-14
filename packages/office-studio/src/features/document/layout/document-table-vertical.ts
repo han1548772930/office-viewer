@@ -1,11 +1,74 @@
-import type { LayoutImage, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import type { LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import { multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+
+/** Rotate an already projected inline drawing about its carrier. For groups
+ * all members must share the same centre and scaled frame. */
+export function verticalTableDrawingMatrix(line: LayoutStoryLine, origin: Pick<LayoutRect, 'x' | 'y'>,
+  width: number, height: number, matrix: DrawingAffineGeometry['matrix']) {
+  if (line.verticalBaseline == null) return matrix
+  const { x, y } = origin
+  return multiplyDrawingAffine(line.bottomToTop
+    ? { a: 0, b: -1, c: 1, d: 0, e: x - y, f: y + width + x }
+    : { a: 0, b: 1, c: -1, d: 0, e: x + height + y, f: y - x }, matrix)
+}
 
 /** Picture bullets are part of the first line's marker, with their own
  * physical rectangle and logical bitmap dimensions for painting. */
 export function verticalTablePictureMarker(source: LayoutImage, right: number, top: number, clip: LayoutRect, shift: number, reverse = false): LayoutImage {
+  const turn = reverse
+    ? { a: 0, b: -1, c: 1, d: 0, e: 0, f: source.width }
+    : { a: 0, b: 1, c: -1, d: 0, e: source.height, f: 0 }
   return { ...source, x: right - source.y - source.height, y: top + (reverse ? clip.height - source.x - source.width : source.x),
-    width: source.height, height: source.width, paintWidth: source.width, paintHeight: source.height,
-    angle: reverse ? -90 : 90, clip: { ...clip }, ...(shift ? { verticalCellAlignmentShift: shift } : {}) }
+    width: source.height, height: source.width, paintWidth: source.paintWidth ?? source.width, paintHeight: source.paintHeight ?? source.height,
+    ...(source.localGeometry ? { localGeometry: { ...source.localGeometry, matrix: multiplyDrawingAffine(turn, source.localGeometry.matrix) } } : {}),
+    angle: (source.angle ?? 0) + (reverse ? -90 : 90), clip: { ...clip }, ...(shift ? { verticalCellAlignmentShift: shift } : {}) }
+}
+
+interface VerticalCellContent {
+  lines: LayoutLine[]; images: LayoutImage[]; dividers: LayoutDivider[]; containers: LayoutContainerDecoration[]
+}
+
+/** Keep inline pictures attached to the projected text. Floating pictures
+ * keep the separately measured position used by text wrapping. */
+export function appendVerticalTableContent(source: VerticalCellContent, output: VerticalCellContent, clip: LayoutRect,
+  direction: 'tbRlV' | 'btLr' | 'tbLrV', offset: number, borderClip?: LayoutRect) {
+  const reverse = direction === 'btLr', fromLeft = direction !== 'tbRlV'
+  const shift = fromLeft ? -offset : offset
+  const right = (item: LayoutRect) => fromLeft
+    ? clip.x + offset + 2 * item.y + item.height
+    : clip.x + clip.width - offset
+  const frameX = (start: number, length: number) => fromLeft
+    ? clip.x + offset + start : clip.x + clip.width - offset - start - length
+  const frameY = (start: number, length: number) => clip.y + (reverse ? clip.height - start - length : start)
+  const alignment = shift ? { tableCellId: source.lines[0]?.tableCellId, verticalCellAlignmentShift: shift } : {}
+  for (const divider of source.dividers) {
+    // Divider origins are stroke centres. Only the length changes the
+    // origin when the corresponding axis is reversed.
+    const { vertical, clip: _, ...rule } = divider
+    output.dividers.push({ ...rule, ...alignment, x: frameX(rule.y, vertical ? rule.height : 0),
+      y: frameY(rule.x, vertical ? 0 : rule.width), width: rule.height, height: rule.width,
+      ...(!vertical ? { vertical: true as const } : {}), ...(borderClip ? { clip: { ...borderClip } } : {}) })
+  }
+  for (const frame of source.containers) {
+    output.containers.push({ ...frame, ...alignment, x: frameX(frame.y, frame.height), y: frameY(frame.x, frame.width),
+      width: frame.height, height: frame.width, clip: { ...clip } })
+  }
+  const anchors = new Map<string, LayoutLine['glyphs'][number]>()
+  for (const original of source.lines) {
+    const line = verticalTableLine(original, right(original), clip.y, clip, reverse)
+    if (shift) line.verticalCellAlignmentShift = shift
+    for (const glyph of line.glyphs) if (glyph.imageAtom) anchors.set(glyph.imageAtom.imageId, glyph)
+    output.lines.push(line)
+  }
+  for (const image of source.images) {
+    const placed = verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse)
+    const glyph = image.anchor && image.wrappingStyle === 'inline' && anchors.get(image.blockId)
+    if (glyph) {
+      placed.x = glyph.x
+      placed.y = glyph.y
+    }
+    output.images.push(placed)
+  }
 }
 
 /** Both directions are their own inverse when measured from the line origin. */
@@ -36,11 +99,31 @@ export function verticalTableLine(source: LayoutLine, right: number, top: number
   // Marker and bar positions are logical inline coordinates. Like the
   // reconstructed glyphs, they are relative to the translated line origin.
   const origin = bounds.x - source.x
+  const glyphs = source.glyphs.map(glyph => {
+    const result = { ...glyph, ...physical(glyph) }
+    const project = (atom: { box: Pick<LayoutRect, 'width' | 'height'>; origin?: { dx: number; dy: number } }) => {
+      const placed = physical({ x: glyph.x + atom.origin!.dx, y: glyph.y + atom.origin!.dy,
+        width: atom.box.width, height: atom.box.height })
+      return { dx: placed.x - result.x, dy: placed.y - result.y }
+    }
+    if (glyph.chartAtom?.origin) result.chartAtom = { ...glyph.chartAtom, origin: project(glyph.chartAtom) }
+    if (glyph.imageAtom?.origin) result.imageAtom = { ...glyph.imageAtom, origin: project(glyph.imageAtom) }
+    if (glyph.shapeAtom?.origin) {
+      const atom = glyph.shapeAtom
+      result.shapeAtom = { ...atom, origin: project(atom) }
+      if (atom.reference) {
+        const point = physical({ x: glyph.x + atom.reference.pageDx, y: glyph.y + atom.reference.paragraphDy,
+          width: 0, height: 0 })
+        result.shapeAtom.reference = { pageDx: point.x - result.x, paragraphDy: point.y - result.y }
+      }
+    }
+    return result
+  })
   return { ...source, ...bounds, height: Math.max(1, bounds.height), verticalBaseline, baseline: bounds.y + verticalBaseline,
     ...(reverse ? { bottomToTop: true } : {}),
     ...(source.markerStyle ? { markerStyle: { ...source.markerStyle, x: source.markerStyle.x + origin } } : {}),
     ...(source.tabBars ? { tabBars: source.tabBars.map(position => position + origin) } : {}),
-    clip: { ...clip }, glyphs: source.glyphs.map(glyph => ({ ...glyph, ...physical(glyph) })) }
+    clip: { ...clip }, glyphs }
 }
 
 /** Reconstruct horizontal metrics at the translated top-left corner. The

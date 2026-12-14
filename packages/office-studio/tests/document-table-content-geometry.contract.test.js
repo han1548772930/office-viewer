@@ -211,6 +211,43 @@ test.each(['pageBreak', 'columnBreak'])('note content retains a %s below structu
 })
 
 
+test.each(['footnote', 'endnote'])('%s horizontal windows retain separate same-page column fragments', noteKind => {
+  const host = { kind: 'note', noteKind, noteId: 'n' }
+  const columns = [0, 1].map(index => ({ x: 10 + 160 * index, y: 300, width: 140, height: 100, index }))
+  const copies = columns.map(({ x, index }) => {
+    const owner = { x, y: 300, width: 300, height: 40, page: 0, host, sectionId: 's', sectionFragment: 0, column: index,
+      tableId: 'wide', tableRootId: 'wide' }
+    const fragment = { ...owner, depth: 0, sourceStart: 40 * index, sourceEnd: 40 * (index + 1) }
+    return { host, page: 0, x: 10, y: 300, width: 300, height: 100, columns,
+      lines: [], cells: [{ ...owner, cellId: 'cell-' + index }], images: [], dividers: [], tableFragments: [fragment] }
+  })
+  const layout = { pages: [{ index: 0, x: 0, y: 0, width: 320, height: 400 }], width: 320, height: 400,
+    cells: [], auxiliaryContent: copies, pageHeaderFooters: [] }
+  const scoped = documentLayoutForBlockHost(layout, host)
+  const windows = documentTableViewports(scoped, { width: 400, height: 500, zoom: 100, scrollLeft: 0 }, true, new Map([['wide', 200]]))
+  assert.deepEqual([...windows.values()].map(region => [region.width, region.scrollLeft]), [[140, 160], [140, 160]])
+  const projected = projectDocumentStoryTableViewports(layout, scoped, host, windows)
+  for (const { x, index } of columns) {
+    const { cells } = projected.auxiliaryContent[index]
+    assert.deepEqual(cells.map(cell => cell.cellId), ['cell-' + index])
+    assert.equal(cells[0].x, x - 160)
+    assert.equal(cells[0].clip.x, x)
+    assert.equal(copies[index].cells[0].x, x)
+  }
+})
+
+test('section column clips ordinary tables while a floating table can use the physical paper', () => {
+  const page = { index: 0, x: 0, y: 0, width: 400, height: 500, content: { x: 20, width: 360 },
+    sections: [{ sectionId: 'a', fragment: 0, columns: [{ index: 0, x: 20, width: 360 }] },
+      { sectionId: 'b', fragment: 1, columns: [{ index: 0, x: 20, width: 140 }, { index: 1, x: 180, width: 200 }] }] }
+  const fragment = { page: 0, sectionId: 'b', sectionFragment: 1, column: 0, tableId: 'table', tableRootId: 'table',
+    x: 20, y: 180, width: 450, height: 50, sourceStart: 0, sourceEnd: 50, explicitTableWidth: true }
+  const width = floatingTable => [...documentTableViewports({ pages: [page], width: 400, tableFragments: [{ ...fragment, floatingTable }] },
+    { width: 480, height: 600, zoom: 100, scrollLeft: 0 }, true, new Map()).values()][0].width
+  assert.equal(width(false), 140)
+  assert.equal(width(true), 380)
+})
+
 test.each(['header', 'footer'])('%s wide table reuses one horizontal offset across pages without moving body or peer', story => {
   const model = createBlankDocument(), block = tableBlock('shared', 1, 3)
   tableForBlock(block).columnWidths = [160, 160, 160]

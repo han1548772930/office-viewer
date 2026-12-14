@@ -48,73 +48,54 @@ fn replace_properties(target: &mut Element, generated: &Element, names: &[&str])
     );
 }
 
-/// Preserve native camera, bevel and effect extensions outside the edited family.
 fn merge_effects(target: &mut Element, generated: &Element, author: &Value, baseline: &Value) {
-    let before = property(baseline, "effects");
-    let after = property(author, "effects");
-    if before == after {
-        return;
-    }
-    for (field, node) in [("scene3d", "scene3d"), ("shape3d", "sp3d")] {
-        if before.get(field) != after.get(field) {
-            replace_properties(target, generated, &[node]);
-        }
-    }
-    let families: [(&str, &[&str]); 4] = [
-        ("shadow", &["innerShdw", "outerShdw", "prstShdw"]),
-        ("glow", &["glow"]),
-        ("reflection", &["reflection"]),
-        ("softEdge", &["softEdge"]),
-    ];
-    if before.get("list") != after.get("list") || before.get("graph") != after.get("graph") {
-        replace_properties(target, generated, &["effectLst", "effectDag"]);
-        return;
-    }
-    if !families
-        .iter()
-        .any(|(key, _)| before.get(*key) != after.get(*key))
-    {
-        return;
-    }
-    let effect_list = |node: &Element| node.is(shapes::MAIN_NS, "effectLst");
-    let Some(current) = target.children.iter_mut().find(|node| effect_list(node)) else {
-        replace_properties(target, generated, &["effectLst", "effectDag"]);
-        return;
-    };
-    let next = generated.children.iter().find(|node| effect_list(node));
-    for (key, names) in families {
-        if before.get(key) == after.get(key) {
-            continue;
-        }
-        if let Some(list) = next {
-            replace_properties(current, list, names);
-        } else {
-            current.replace_children(
-                |node| names.contains(&node.name.as_str()) && node.namespace == shapes::MAIN_NS,
-                Vec::new(),
-            );
-        }
-    }
-    if current.children.is_empty() {
-        target.replace_children(effect_list, Vec::new());
-    } else {
-        current.order_children(&[
-            "blur",
-            "fillOverlay",
-            "glow",
-            "innerShdw",
-            "outerShdw",
-            "prstShdw",
-            "reflection",
-            "softEdge",
-            "extLst",
-        ]);
-    }
+    office_io_common::shape_effect_merge::merge(
+        target,
+        generated,
+        property(baseline, "effects"),
+        property(author, "effects"),
+    );
 }
 #[cfg(test)]
 mod effect_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn edited_shadow_keeps_native_colour_transform_and_unrelated_attributes() {
+        let parse = |shape: &str| {
+            xml::parse(&format!(
+            "<a:spPr xmlns:a=\"{}\" xmlns:x=\"urn:vendor\"><a:effectLst>{shape}</a:effectLst></a:spPr>",
+            shapes::MAIN_NS
+        )).expect("valid drawing effect")
+        };
+        let mut native = parse(concat!(
+            "<a:outerShdw dist=\"1\" dir=\"63017\" x:id=\"keep\"><a:schemeClr val=\"accent3\">",
+            "<a:alpha val=\"52000\"/></a:schemeClr><x:old/></a:outerShdw>"
+        ));
+        let edited = parse("<a:outerShdw dist=\"3\"><a:srgbClr val=\"00AA00\"/></a:outerShdw>");
+        let baseline = json!({"shapeData":{"effects":{"shadow":{"distance":1}}}});
+        let next = json!({"shapeData":{"effects":{"shadow":{"distance":3}}}});
+        merge_effects(&mut native, &edited, &next, &baseline);
+        let output = native.render();
+        for retained in [
+            "dist=\"3\"",
+            "dir=\"63017\"",
+            "accent3",
+            "52000",
+            "x:id",
+            "x:old",
+        ] {
+            assert!(
+                output.contains(retained),
+                "missing native field: {retained}"
+            );
+        }
+        assert!(
+            !output.contains("00AA00"),
+            "an unedited theme colour cannot be flattened"
+        );
+    }
 
     #[test]
     fn shadow_edits_preserve_native_glow_extensions_and_three_dimensional_settings() {

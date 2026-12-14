@@ -64,6 +64,9 @@ pub struct PdfFormDesignWidgetSpec {
     pub widget_rotation: Option<i32>,
     #[serde(default)]
     pub on_value: Option<String>,
+    /// Optional /Opt text, distinct from the widget's /AS name.
+    #[serde(default)]
+    pub export_value: Option<String>,
 }
 
 /// Terminal field properties. Multiple Widgets share one native value.
@@ -409,6 +412,7 @@ fn validate_field(
     )?;
     charge(widget_count, field.widgets.len())?;
     let mut on_values = BTreeSet::new();
+    let mut exports = BTreeMap::new();
     for widget in &field.widgets {
         let [left, top, right, bottom] = widget.bounds;
         if widget.page_index >= page_count
@@ -455,10 +459,24 @@ fn validate_field(
                 }
                 charge(text_bytes, value.len())?;
             }
-            _ if widget.on_value.is_some() => {
+            _ if widget.on_value.is_some() || widget.export_value.is_some() => {
                 return Err(PdfError::Invalid("Only PDF buttons take an export state"));
             }
-            _ => {}
+            _ => continue,
+        }
+        let state = widget.on_value.as_deref().unwrap_or("Yes");
+        if let Some(export) = &widget.export_value {
+            if !is_name(export, MAX_VALUE_BYTES) {
+                return Err(PdfError::Invalid("Invalid PDF button export value"));
+            }
+            charge(text_bytes, export.len())?;
+        }
+        let export = widget.export_value.as_deref().unwrap_or(state);
+        if exports
+            .insert(state, export)
+            .is_some_and(|old| old != export)
+        {
+            return Err(PdfError::Invalid("Conflicting PDF button export values"));
         }
     }
     let mut options = BTreeSet::new();
@@ -713,6 +731,22 @@ fn create_field(
                 })
                 .collect::<Vec<_>>(),
         );
+    }
+    if spec
+        .widgets
+        .iter()
+        .any(|widget| widget.export_value.is_some())
+    {
+        // The option index follows /Kids even if the pages are reordered.
+        let options = spec
+            .widgets
+            .iter()
+            .map(|widget| {
+                let state = widget.on_value.as_deref().unwrap_or("Yes");
+                lopdf::text_string(widget.export_value.as_deref().unwrap_or(state))
+            })
+            .collect::<Vec<_>>();
+        field.set("Opt", options);
     }
     let initial = spec
         .default_value
@@ -1045,6 +1079,7 @@ mod tests {
                 basis_rotation: None,
                 widget_rotation: None,
                 on_value: None,
+                export_value: None,
             }],
         }
     }
@@ -1107,6 +1142,9 @@ mod tests {
         assert!(write_form_design(&mut document, &pages, &change).is_err());
         assert_eq!(document.version, "1.3");
         change.fields[0].radios_in_unison = true;
+        change.fields[0].widgets[1].export_value = Some("other".into());
+        assert!(write_form_design(&mut document, &pages, &change).is_err());
+        change.fields[0].widgets[1].export_value = None;
         write_form_design(&mut document, &pages, &change).expect("linked widgets");
         let saved = roundtrip(&mut document);
         assert_eq!(saved.version, "1.5");
@@ -1238,6 +1276,7 @@ mod tests {
         });
         let mut checkbox = field("checkbox", PdfFormDesignKind::Checkbox);
         checkbox.widgets[0].on_value = Some("Accepted".into());
+        checkbox.widgets[0].export_value = Some("接受".into());
         checkbox.default_value = Some(PdfFormValue::Button {
             name: Some("Accepted".into()),
         });
@@ -1250,6 +1289,7 @@ mod tests {
             basis_rotation: Some(0),
             widget_rotation: None,
             on_value: Some("South".into()),
+            export_value: Some("南区".into()),
         });
         radio.default_value = Some(PdfFormValue::Button {
             name: Some("South".into()),
@@ -1340,6 +1380,15 @@ mod tests {
             .filter(|field| field.design_id.as_deref() == Some("radio"))
             .collect();
         assert_eq!(radio.len(), 2);
+        assert_eq!(radio[0].export_value.as_deref(), Some("North"));
+        assert_eq!(radio[1].export_value.as_deref(), Some("南区"));
+        assert!(
+            widgets
+                .iter()
+                .any(|field| field.design_id.as_deref() == Some("checkbox")
+                    && field.export_value.as_deref() == Some("接受")
+                    && field.on_value.as_deref() == Some("Accepted"))
+        );
         assert_eq!(
             radio[0].field_id, radio[1].field_id,
             "both Widgets address the same field value"

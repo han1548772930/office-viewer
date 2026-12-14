@@ -32,7 +32,7 @@ export interface PdfNativeSignatureReport {
   readonly status: 'valid' | 'modified' | 'invalid' | 'unsupported'
   readonly digestValid: boolean | null
   readonly cryptographicValid: boolean | null
-  readonly trust: 'pinned' | 'authorityPinned' | 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
+  readonly trust: 'pinned' | 'authorityPinned' | 'blocked' | 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
   /** Bytes included in the digest, excluding the reserved Contents token. */
   readonly signedBytes: number | null
   readonly currentRevision: boolean
@@ -208,11 +208,15 @@ export async function verifyNativePdfSignatureRecords(
 /** Evaluate an explicitly pinned end-entity DER certificate, separately from
  * CMS verification. A separate path proof requires a configured authority pin. Revocation and trusted time remain unevaluated. */
 export function applyPdfSignerPins(reports: readonly PdfNativeSignatureReport[], pins: readonly string[],
-  now = Math.floor(Date.now() / 1000), authorityPins: readonly string[] = []): readonly PdfNativeSignatureReport[] {
+  now = Math.floor(Date.now() / 1000), authorityPins: readonly string[] = [],
+  blocked: readonly string[] = []): readonly PdfNativeSignatureReport[] {
   return reports.map(report => {
     const cert = report.certificate
     if (report.cryptographicValid !== true || report.digestValid !== true || !cert) return report
     const authority = report.authorityFingerprint
+    if (blocked.includes(cert.fingerprintSha256) || authority && blocked.includes(authority)) {
+      return { ...report, trust: 'blocked' }
+    }
     const byAuthority = authority && authority !== cert.fingerprintSha256 && authorityPins.includes(authority)
     if (!byAuthority && !pins.includes(cert.fingerprintSha256)) return report
     const trust = !cert.digitalSignatureAllowed || !(now >= cert.notBefore && now <= cert.notAfter) ? 'invalid'

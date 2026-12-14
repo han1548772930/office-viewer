@@ -281,9 +281,8 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                     .ok_or("OFFICE_NATIVE_EMBED_INVALID: worksheet Office child is missing")?;
                 match embedded_office_input::attachment(&bytes, target.rsplit('/').next().unwrap_or("attachment.bin"), &types.for_part(&target)?) {
                     Ok(input) => {
-                        let attachment = embedded_office_input::attachment_metadata(&input);
-                        budget.record_attachment(&attachment)?;
-                        source["attachment"] = attachment;
+                        source["attachment"] =
+                            embedded_office_input::attachment_metadata(&input, budget)?;
                         if let Some(format) = input.office_format.filter(|_| parse_child) {
                             match budget.parse_child(&input.bytes, format) {
                                 Ok(envelope) => source["childEnvelope"] = envelope,
@@ -294,9 +293,8 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                     Err(error) => {
                         let input = embedded_office_input::AttachmentInput { bytes, name: target.rsplit('/').next().unwrap_or("attachment.bin").into(),
                             mime_type: types.for_part(&target)?, office_format: None };
-                        let attachment = embedded_office_input::attachment_metadata(&input);
-                        budget.record_attachment(&attachment)?;
-                        source["attachment"] = attachment;
+                        source["attachment"] =
+                            embedded_office_input::attachment_metadata(&input, budget)?;
                         source["extractionDiagnostic"] = json!(error);
                         warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {owner}/{relation_id}; {error}; raw file retained for download"));
                     }

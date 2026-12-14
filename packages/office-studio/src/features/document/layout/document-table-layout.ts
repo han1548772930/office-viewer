@@ -110,14 +110,18 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     const from = source.vertical ? Math.max(start, source.y) : source.y
     const to = source.vertical ? Math.min(end, source.y + source.height) : source.y
     if (source.vertical ? to <= from + EPSILON : source.y < start - EPSILON || source.y >= end - EPSILON) continue
-    result.dividers.push({ ...translateTableRect(source, dx, dy), ...location, ...(source.vertical ? { y: from + dy, height: to - from } : {}),
+    const { verticalCellAlignmentShift, ...rule } = source
+    const shift = source.tableCellId && splitCells.has(source.tableCellId) ? verticalCellAlignmentShift ?? 0 : 0
+    result.dividers.push({ ...translateTableRect(rule, dx + shift, dy), ...location, ...(source.vertical ? { y: from + dy, height: to - from } : {}),
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
   result.containers ??= []
   for (const source of measurement.containers) {
     const from = Math.max(start, source.y), to = Math.min(end, source.y + source.height)
     if (to <= from + EPSILON) continue
-    result.containers.push({ ...source, x: left + source.x, y: top + from - start, height: to - from, ...location,
+    const { verticalCellAlignmentShift, ...frame } = source
+    const shift = source.tableCellId && splitCells.has(source.tableCellId) ? verticalCellAlignmentShift ?? 0 : 0
+    result.containers.push({ ...frame, x: left + source.x + shift, y: top + from - start, height: to - from, ...location,
       first: source.first && from <= source.y + EPSILON, last: source.last && to >= source.y + source.height - EPSILON,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
@@ -133,6 +137,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
       ...(source.tableWindowPath ? { tableWindowPath: source.tableWindowPath, tableInnerClip: source.tableInnerClip } : {}),
       ...(source.gridInsetLeft ? { gridInsetLeft: source.gridInsetLeft } : {}),
       ...(source.explicitTableWidth ? { explicitTableWidth: true } : {}),
+      ...(positionedTop !== undefined && source.depth === 0 ? { floatingTable: true } : {}),
       ...(source.nestedViewportWidth ? { nestedViewportWidth: source.nestedViewportWidth } : {}),
       ...(insetTop ? { gridInsetTop: insetTop } : {}), ...(insetBottom ? { gridInsetBottom: insetBottom } : {}),
       width: source.width, height: to - from + insetTop + insetBottom, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,

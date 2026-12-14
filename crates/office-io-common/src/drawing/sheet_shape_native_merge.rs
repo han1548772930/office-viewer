@@ -300,19 +300,7 @@ pub(super) fn merge(
         );
     }
     if changed(data, prior, "effects") {
-        let effect = |node: &Element| {
-            ["effectLst", "effectDag", "scene3d", "sp3d"]
-                .iter()
-                .any(|name| main(node, name))
-        };
-        properties.replace_children(
-            effect,
-            next.children
-                .iter()
-                .filter(|node| effect(node))
-                .cloned()
-                .collect(),
-        );
+        crate::shape_effect_merge::merge(properties, next, &prior["effects"], &data["effects"]);
     }
     properties.order_children(&[
         "xfrm",

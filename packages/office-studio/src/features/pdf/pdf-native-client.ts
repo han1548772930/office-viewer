@@ -30,7 +30,8 @@ type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotatio
 export interface NativePdfWritePage extends PdfRenderPage {
   blankFrameSourceIndex?: number
   links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number; translation?: readonly [number, number];
-    target: { kind: 'original' } | { kind: 'page'; pageIndex: number; destination?: PdfDestination } | { kind: 'uri'; url: string } }[]
+    target: { kind: 'original' } | { kind: 'page'; pageIndex: number; destination?: PdfDestination }
+      | { kind: 'uri'; url: string } | Extract<NativePdfLinkTarget, { kind: 'named' }> }[]
   removeLinkOrdinals?: readonly number[]
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]

@@ -37,7 +37,8 @@ const statuses = {
   invalid: { title: '签名校验失败', color: 'red' },
   unsupported: { title: '签名格式无法校验', color: 'default' },
 }
-const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查吊销与可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
+const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查吊销与可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）',
+  blocked: '宿主已停用签署证书或颁发机构证书', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
 
 watch(() => props.request, (request, _previous, cleanup) => {
   inspected.value = false

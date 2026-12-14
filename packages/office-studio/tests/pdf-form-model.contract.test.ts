@@ -38,6 +38,21 @@ describe('native PDF form model', () => {
     expect(replay([radio]).steps[1]?.params).toMatchObject({ fieldId: text.fieldId, value: { name: null } })
     expect(take.steps[0].params.fieldId).toBe('from')
   })
+  it('validates only surviving radio widgets after a recorded page deletion', () => {
+    const group = pages.map((page, index) => ({
+      ...displayedPdfFormField(index ? second : text, page), kind: 'radio' as const,
+      onValue: index ? 'B' : 'A', value: { kind: 'button' as const, name: null }, defaultValue: null,
+    }))
+    const replay = (name: string) => mapPdfRecording({
+      token: {}, images: new Map(), pages: ['old'], fields: ['from'], steps: [
+        { id: 'pdf.command.change-pages', params: { change: { type: 'delete', pageId: 'old' } } },
+        { id: 'pdf.command.set-form-field-value', params: { fieldId: 'from', value: { kind: 'button', name } } },
+      ],
+    }, { pages: { old: 'first' }, fields: { from: text.fieldId } }, pages, group, () => 'unused')
+    expect(() => replay('A')).toThrow(/button state/)
+    expect(replay('B').steps[1]?.params).toMatchObject({ fieldId: text.fieldId, value: { name: 'B' } })
+    expect(pages.map(page => page.id)).toEqual(['first', 'second'])
+  })
   it.each([
     ['row', ['top-left', 'top-right', 'bottom-left', 'bottom-right']],
     ['row-right-to-left', ['top-right', 'top-left', 'bottom-right', 'bottom-left']],
@@ -166,5 +181,15 @@ describe('AcroForm field-specific flags', () => {
     expect(() => nativePdfFormDesign({ fields: [combo] }, pages)).toThrow()
     expect(nativePdfFormDesign({ fields: [{ ...combo, editable: true }] }, pages).fields[0]?.doNotSpellCheck).toBe(true)
     expect(() => nativePdfFormDesign({ fields: [{ ...shared, kind: 'text', radiosInUnison: true }] }, pages)).toThrow()
+  })
+  it('keeps button export text distinct from the appearance and rejects ambiguous links', () => {
+    const widgets = shared.widgets.map((widget, i) => ({ ...widget, onValue: String(i), exportValue: i ? '南区' : '北区' }))
+    const field = { ...shared, kind: 'radio' as const, widgets, defaultValue: { kind: 'button' as const, name: '1' } }
+    const native = nativePdfFormDesign({ fields: [field] }, pages).fields[0]!
+    expect(native.widgets.map(item => item.exportValue)).toEqual(['北区', '南区'])
+    expect(native.defaultValue).toEqual({ kind: 'button', name: '1' })
+    const linked = widgets.map(widget => ({ ...widget, onValue: '1' }))
+    expect(() => nativePdfFormDesign({ fields: [{ ...field, widgets: linked, radiosInUnison: true }] }, pages)).toThrow(/Conflicting/)
+    expect(() => nativePdfFormDesign({ fields: [{ ...shared, kind: 'text', widgets: [{ ...shared.widgets[0]!, exportValue: 'x' }] }] }, pages)).toThrow()
   })
 })

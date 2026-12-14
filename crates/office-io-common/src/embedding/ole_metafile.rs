@@ -143,45 +143,124 @@ fn header(out: &mut Vec<u8>, emf: bool, w: u32, h: u32, bits: u32) {
     dwords(out, &[40, w, h, 0x0018_0001, 0, bits, 3780, 3780, 0, 0]);
 }
 
-/// Recover the browser projection only for our single-DIB layout. Do not
-/// execute records, guess offsets or rewrite the retained native media.
+/// Project one full-frame BI_RGB record. Metadata can differ between producers,
+/// but every record, source offset, raster operation and payload size must match.
 pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
-    let (emf, dib, trailer): (bool, usize, &[u8]) = match mime {
-        "image/emf" | "image/x-emf" => (
-            true,
-            168,
-            &[
-                14, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0,
-            ],
-        ),
-        "image/wmf" | "image/x-wmf" => (false, 96, &[3, 0, 0, 0, 0, 0]),
+    if input.len() > 3 * 1024 * 1024 {
+        return None;
+    }
+    let emf = match mime {
+        "image/emf" | "image/x-emf" => true,
+        "image/wmf" | "image/x-wmf" => false,
         _ => return None,
     };
-    let data = input.strip_suffix(trailer)?;
-    let w = u32::from_le_bytes(data.get(dib + 4..dib + 8)?.try_into().ok()?);
-    let h = u32::from_le_bytes(data.get(dib + 8..dib + 12)?.try_into().ok()?);
+    let (data, dib, header_start) = if emf {
+        let trailer = [
+            14, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0,
+        ];
+        (input.strip_suffix(&trailer)?, 168, 0)
+    } else {
+        let skip = if input.starts_with(&[1, 0, 9, 0]) {
+            22
+        } else {
+            0
+        };
+        (input.strip_suffix(&[3, 0, 0, 0, 0, 0])?, 96 - skip, skip)
+    };
+    let info = data.get(dib..dib + 40)?;
+    let word =
+        |at: usize| u32::from_le_bytes(info[at..at + 4].try_into().expect("bounded DIB field"));
+    let w = word(4);
+    let signed_height = word(8) as i32;
+    let h = signed_height.unsigned_abs();
+    let bytes_per_pixel = match word(12) {
+        0x0018_0001 => 3,
+        0x0020_0001 => 4,
+        _ => return None,
+    };
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
         return None;
     }
-    let bits = (w * 3).next_multiple_of(4) * h;
-    if input.len() > 3 * 1024 * 1024 || data.len() != dib + 40 + bits as usize {
+    let stride = (w * bytes_per_pixel).next_multiple_of(4);
+    let bits = stride * h;
+    if data.len() != dib + 40 + bits as usize
+        || word(0) != 40
+        || word(16) != 0
+        || word(20) != 0 && word(20) != bits
+        || word(32) != 0
+        || word(36) != 0
+    {
         return None;
     }
-    let mut expected = Vec::with_capacity(dib + 40);
-    header(&mut expected, emf, w, h, bits);
-    if !data.starts_with(&expected) {
+    let mut expected = Vec::with_capacity(dib + header_start);
+    if emf {
+        emf_header(&mut expected, w, h, bits);
+    } else {
+        wmf_header(&mut expected, w as u16, h as u16, bits);
+    }
+    if data[..dib] != expected[header_start..] {
         return None;
     }
-    let mut bmp = Vec::with_capacity(54 + bits as usize);
+    // Use a positive height and remove the reserved high byte in BGRX.
+    let out_stride = (w * 3).next_multiple_of(4);
+    let size = out_stride * h;
+    let mut bmp = Vec::with_capacity(54 + size as usize);
     bmp.extend_from_slice(b"BM");
-    dwords(&mut bmp, &[54 + bits, 0, 54]);
-    bmp.extend_from_slice(&data[dib..]);
+    dwords(
+        &mut bmp,
+        &[
+            54 + size,
+            0,
+            54,
+            40,
+            w,
+            h,
+            0x0018_0001,
+            0,
+            size,
+            word(24),
+            word(28),
+            0,
+            0,
+        ],
+    );
+    for y in 0..h {
+        let row = if signed_height < 0 { h - y - 1 } else { y };
+        let start = dib + 40 + (stride * row) as usize;
+        let pixels = &data[start..start + (w * bytes_per_pixel) as usize];
+        let end = bmp.len() + out_stride as usize;
+        if bytes_per_pixel == 3 {
+            bmp.extend_from_slice(pixels);
+        } else {
+            for pixel in pixels.chunks_exact(4) {
+                bmp.extend_from_slice(&pixel[..3]);
+            }
+        }
+        bmp.resize(end, 0);
+    }
     Some(bmp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{bitmap, encode};
+    #[test]
+    fn unprefixed_wmf_and_emf_accept_top_down_rgbx_with_implicit_image_size() {
+        for (mime, dib, skip) in [("image/wmf", 96, 22), ("image/emf", 168, 0)] {
+            let mut file = encode(&[0; 6], 1, 2, mime, 4096).unwrap();
+            file[dib + 8..dib + 12].copy_from_slice(&(-2i32).to_le_bytes());
+            file[dib + 14] = 32;
+            file[dib + 20..dib + 24].fill(0);
+            file[dib + 40..dib + 48].copy_from_slice(&[1, 2, 3, 9, 4, 5, 6, 9]);
+            let bmp = bitmap(&file[skip..], mime).expect("one RGBX preview");
+            assert_eq!(&bmp[54..], &[4, 5, 6, 0, 1, 2, 3, 0]);
+            file[dib + 16] = 1;
+            assert!(
+                bitmap(&file[skip..], mime).is_none(),
+                "reject compressed DIBs"
+            );
+        }
+    }
     #[test]
     fn recover_only_complete_single_dib_records_and_preserve_row_order() {
         for mime in ["image/x-emf", "image/wmf"] {

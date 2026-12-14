@@ -13,76 +13,107 @@ use crate::security::redaction_images::RedactedImage;
 use crate::security::redaction_xobjects::{Replacements, RewrittenXObject};
 
 const UNSUPPORTED: PdfError =
-    PdfError::Invalid("Cannot verify rectangular PDF image crop or its other uses");
-type Bounds = [f64; 4];
-const FULL: Bounds = [0., 0., 1., 1.];
+    PdfError::Invalid("Cannot verify convex PDF image crop or its other uses");
+type Point = [f64; 2];
+const FULL: [Point; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State {
     matrix: Transform,
-    clip: Option<Bounds>,
+    clip: Option<Vec<Point>>,
 }
 
-fn axis_aligned(Transform([a, b, c, d, _, _]): Transform) -> bool {
-    (a != 0. && d != 0. && b == 0. && c == 0.) || (a == 0. && d == 0. && b != 0. && c != 0.)
+fn cross([x, y]: Point, [u, v]: Point, [a, b]: Point) -> f64 {
+    (u - x) * (b - y) - (v - y) * (a - x)
 }
 
-fn intersection([l, b, r, t]: Bounds, [x, y, u, v]: Bounds) -> Result<Bounds, PdfError> {
-    let result = [l.max(x), b.max(y), r.min(u), t.min(v)];
-    if result[0] >= result[2] || result[1] >= result[3] {
-        return Err(UNSUPPORTED);
+// Only accept simple convex contours. For every directed edge all other
+// vertices must be strictly on the same side, excluding stars and retracing.
+fn contour(points: &[Point]) -> Result<Vec<Point>, PdfError> {
+    let mut points = points.to_vec();
+    if !points.is_empty() && points.first() == points.last() {
+        points.pop();
     }
-    Ok(result)
-}
-
-impl State {
-    fn rect(&self, [x, y, w, h]: Bounds) -> Result<Bounds, PdfError> {
-        if !axis_aligned(self.matrix) {
-            return Err(UNSUPPORTED);
-        }
-        let mut bounds = None;
-        super::include(&mut bounds, self.matrix.point(x, y))?;
-        super::include(&mut bounds, self.matrix.point(x + w, y + h))?;
-        bounds.ok_or(UNSUPPORTED)
-    }
-
-    fn crop(&self) -> Result<Bounds, PdfError> {
-        let Some(clip) = self.clip else {
-            return Ok(FULL);
-        };
-        let [l, b, r, t] = intersection(clip, self.rect(FULL)?)?;
-        let Transform([a, bx, c, d, x, y]) = self.matrix;
-        let inverse = |u: f64, v: f64| {
-            if a != 0. {
-                [(u - x) / a, 1. - (v - y) / d]
-            } else {
-                [(v - y) / bx, 1. - (u - x) / c]
-            }
-        };
-        let [u, v] = inverse(l, b);
-        let [s, w] = inverse(r, t);
-        intersection(FULL, [u.min(s), v.min(w), u.max(s), v.max(w)])
-    }
-}
-
-// Clipping implicitly closes the subpath. Accept either winding and an
-// optional explicit line back to the start, with no extra subpaths.
-fn polygon_rect(points: &[[f64; 2]]) -> Result<Bounds, PdfError> {
-    let [a, b, c, d] = match points {
-        [a, b, c, d] => [a, b, c, d],
-        [a, b, c, d, end] if a == end => [a, b, c, d],
-        _ => return Err(UNSUPPORTED),
-    };
-    let horizontal = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
-    let vertical = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
-    if !(horizontal || vertical) || a[0] == c[0] || a[1] == c[1] {
+    if !(3..=16).contains(&points.len()) {
         return Err(UNSUPPORTED);
     }
     let mut bounds = None;
-    for &point in points {
+    for &point in &points {
         super::include(&mut bounds, point)?;
     }
-    bounds.ok_or(UNSUPPORTED)
+    let orientation = cross(points[0], points[1], points[2]);
+    for (i, &a) in points.iter().enumerate() {
+        let j = (i + 1) % points.len();
+        for (k, &point) in points.iter().enumerate() {
+            if k != i && k != j && orientation * cross(a, points[j], point) <= 0. {
+                return Err(UNSUPPORTED);
+            }
+        }
+    }
+    if orientation < 0. {
+        points.reverse();
+    }
+    Ok(points)
+}
+
+// Keep vertices in the subject coordinate system. Only distance tests use
+// page space, so a reflected image never changes the winding of the clip.
+fn clipped(
+    mut polygon: Vec<Point>,
+    mask: &[Point],
+    project: impl Fn(Point) -> Point,
+) -> Result<Vec<Point>, PdfError> {
+    for (index, &a) in mask.iter().enumerate() {
+        let b = mask[(index + 1) % mask.len()];
+        let mut previous = *polygon.last().ok_or(UNSUPPORTED)?;
+        let mut before = cross(a, b, project(previous));
+        let mut output = Vec::with_capacity(polygon.len() + 1);
+        for point in polygon {
+            let after = cross(a, b, project(point));
+            if !before.is_finite() || !after.is_finite() {
+                return Err(UNSUPPORTED);
+            }
+            if (before < 0. && after > 0.) || (before > 0. && after < 0.) {
+                let t = before / (before - after);
+                output.push([
+                    previous[0] + (point[0] - previous[0]) * t,
+                    previous[1] + (point[1] - previous[1]) * t,
+                ]);
+            }
+            if after >= 0. {
+                output.push(point);
+            }
+            previous = point;
+            before = after;
+        }
+        if output.len() > 32 {
+            return Err(PdfError::Limit);
+        }
+        polygon = output;
+    }
+    if polygon.len() < 3
+        || !polygon[1..]
+            .windows(2)
+            .any(|pair| cross(polygon[0], pair[0], pair[1]) > 0.)
+    {
+        return Err(UNSUPPORTED);
+    }
+    Ok(polygon)
+}
+
+impl State {
+    fn crop(&self) -> Result<Vec<Point>, PdfError> {
+        let Some(clip) = &self.clip else {
+            return Ok(FULL.to_vec());
+        };
+        let Transform([a, b, c, d, _, _]) = self.matrix;
+        let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        let determinant = a * d - b * c;
+        if !determinant.is_finite() || determinant.abs() <= f64::EPSILON * scale * scale {
+            return Err(UNSUPPORTED);
+        }
+        clipped(FULL.to_vec(), clip, |[x, y]| self.matrix.point(x, 1. - y))
+    }
 }
 
 // Path coordinates use the transform at construction time and survive q/Q.
@@ -91,7 +122,7 @@ fn scan(
     page: &Dictionary,
     objects: &Dictionary,
     limit: usize,
-) -> Result<BTreeMap<Vec<u8>, Bounds>, PdfError> {
+) -> Result<BTreeMap<Vec<u8>, Vec<Point>>, PdfError> {
     let mut data = Vec::new();
     for id in super::content_streams(document, page, &mut BTreeSet::new())? {
         let stream = document.get_object(id)?.as_stream()?;
@@ -110,7 +141,7 @@ fn scan(
         clip: None,
     };
     let mut stack = Vec::new();
-    let mut path = None;
+    let mut path: Option<Vec<Point>> = None;
     let mut points = Vec::with_capacity(5);
     let mut closed = false;
     let mut complex = false;
@@ -132,14 +163,18 @@ fn scan(
                 if stack.len() >= MAX_STACK {
                     return Err(PdfError::Limit);
                 }
-                stack.push(state);
+                stack.push(state.clone());
             }
             "Q" if args.is_empty() => state = stack.pop().ok_or(UNSUPPORTED)?,
             "cm" => state.matrix = Transform(super::values(args)?).then(state.matrix)?,
             "re" => {
-                complex |= path.is_some() || !points.is_empty() || !axis_aligned(state.matrix);
+                complex |= path.is_some() || !points.is_empty();
                 if !complex {
-                    path = Some(state.rect(super::values(args)?)?);
+                    let [x, y, w, h] = super::values(args)?;
+                    path = Some(
+                        FULL.map(|[u, v]| state.matrix.point(x + w * u, y + h * v))
+                            .to_vec(),
+                    );
                 }
             }
             "m" | "l"
@@ -147,7 +182,7 @@ fn scan(
                     && !closed
                     && path.is_none()
                     && (code == "m") == points.is_empty()
-                    && points.len() < 5 =>
+                    && points.len() < 17 =>
             {
                 let [x, y] = super::values(args)?;
                 points.push(state.matrix.point(x, y));
@@ -156,14 +191,17 @@ fn scan(
             "m" | "l" | "c" | "v" | "y" | "h" => complex = true,
             "W" | "W*" if !complex && args.is_empty() => {
                 if !points.is_empty() {
-                    path = Some(polygon_rect(&points)?);
+                    path = Some(std::mem::take(&mut points));
                 }
                 pending = true;
             }
             "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if args.is_empty() => {
                 if pending {
-                    let rect = path.ok_or(UNSUPPORTED)?;
-                    state.clip = Some(intersection(state.clip.unwrap_or(rect), rect)?);
+                    let mask = contour(&path.ok_or(UNSUPPORTED)?)?;
+                    state.clip = Some(match state.clip.take() {
+                        Some(old) => clipped(old, &mask, |point| point)?,
+                        None => mask,
+                    });
                 }
                 pending = false;
                 points.clear();
@@ -179,7 +217,7 @@ fn scan(
                 }
                 let crop = state.crop()?;
                 if draws
-                    .insert(name.to_vec(), crop)
+                    .insert(name.to_vec(), crop.clone())
                     .is_some_and(|old| old != crop)
                 {
                     return Err(UNSUPPORTED);
@@ -201,8 +239,17 @@ fn scan(
 
 #[cfg(test)]
 mod tests {
-    use super::{polygon_rect, scan};
+    use super::{contour, scan};
     use lopdf::{Dictionary, Document, Stream, dictionary};
+
+    #[test]
+    fn a_nearly_singular_image_transform_cannot_prove_pixel_visibility() {
+        let state = super::State {
+            matrix: super::Transform([1., 1., 1., 1. + f64::EPSILON, 0., 0.]),
+            clip: Some(super::FULL.to_vec()),
+        };
+        assert!(state.crop().is_err());
+    }
 
     #[test]
     fn explicit_path_and_rectangle_crop_the_same_image_pixels() {
@@ -218,31 +265,26 @@ mod tests {
             let page = dictionary! {"Contents" => id};
             let objects = dictionary! {"Im" => image};
             let crops = scan(&doc, &page, &objects, 4096).expect("valid rectangular image clip");
-            assert_eq!(
-                crops.get(b"Im".as_slice()),
-                Some(&[0.25, 0., 0.75, 0.5]),
-                "crop must be projected into the original sample grid for {path}"
-            );
+            let polygon = &crops[b"Im".as_slice()];
+            assert_eq!(polygon.len(), 4, "four projected corners");
+            for corner in [[0.25, 0.], [0.75, 0.], [0.75, 0.5], [0.25, 0.5]] {
+                assert!(polygon.contains(&corner), "missing {corner:?} for {path}");
+            }
         }
     }
 
     #[test]
-    fn clips_require_a_single_rectangle_in_perimeter_order() {
+    fn clips_require_a_single_convex_path_in_perimeter_order() {
         let (a, b, c, d) = ([1., 2.], [1., 4.], [7., 4.], [7., 2.]);
         for path in [&[a, b, c, d][..], &[d, c, b, a, d]] {
             assert_eq!(
-                polygon_rect(path).expect("rectangular path"),
-                [1., 2., 7., 4.],
-                "both windings have the same bounds"
+                contour(path).expect("valid path").len(),
+                4,
+                "both windings are accepted"
             );
         }
-        for path in [
-            &[a, b, c][..],
-            &[a, c, b, d],
-            &[a, b, c, d, b],
-            &[a, a, b, b],
-        ] {
-            assert!(polygon_rect(path).is_err(), "reject non-rectangle {path:?}");
+        for path in [&[a, b][..], &[a, c, b, d], &[a, b, c, d, b], &[a, a, b, b]] {
+            assert!(contour(path).is_err(), "reject ambiguous path {path:?}");
         }
     }
 }
@@ -277,7 +319,7 @@ pub(in crate::security) fn clean(
         let mut changed = BTreeMap::new();
         for (name, crop) in draws {
             let id = objects.get(&name)?.as_reference()?;
-            if uses.insert(id, crop).is_some_and(|old| old != crop) {
+            if uses.insert(id, crop.clone()).is_some_and(|old| old != crop) {
                 return Err(UNSUPPORTED);
             }
             if crop == FULL {
@@ -286,7 +328,7 @@ pub(in crate::security) fn clean(
             let (image, mask) = content_image_extract::clean_native_crop(
                 document,
                 id,
-                crop,
+                &crop,
                 &mut pixels,
                 &mut remaining,
             )?;

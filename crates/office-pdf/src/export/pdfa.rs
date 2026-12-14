@@ -49,7 +49,8 @@ impl PdfArchiveTags {
         }
         let mut size = 0;
         for alt in &self.descriptions {
-            if alt.trim().is_empty() || alt.encode_utf16().count() > 8192
+            if !alt.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
+                || alt.encode_utf16().count() > 8192
                 || alt.chars().any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r'))
             {
                 return Err(PdfError::Invalid("Invalid PDF archive page description"));
@@ -676,7 +677,13 @@ mod tests {
 
     #[test]
     fn tagged_archive_rejects_missing_or_oversized_descriptions() {
-        for (language, alt) in [("", "page"), ("en--US", "page"), ("zh", "  "), ("en", "a\0b")] {
+        for (language, alt) in [
+            ("", "page"),
+            ("en--US", "page"),
+            ("zh", "  "),
+            ("en", "a\0b"),
+            ("zh-CN", "\u{feff}\u{85}\t"),
+        ] {
             let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()] };
             assert!(tags.budget().is_err());
         }

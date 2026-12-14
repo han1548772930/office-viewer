@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
+import { verticalTableDrawingMatrix } from './document-table-vertical'
 import type { DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DocumentImage } from '../model/document-model'
 import { documentBlockHostId, documentStoredBlockHosts } from '../model/document-block-host'
@@ -56,7 +57,8 @@ export function documentLayoutGroupInstances(layout:DocumentLayout,
 }
 export function documentGroupMemberGeometry(instance:DocumentGroupLayoutInstance,geometry:DrawingAffineGeometry):DrawingAffineGeometry{
   const bounds=drawingAffineBounds(instance.group.frame),{scale,origin}=instance
-  return {...geometry,matrix:multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:origin.x-bounds.left*scale,f:origin.y-bounds.top*scale},geometry.matrix)}
+  const matrix = multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:origin.x-bounds.left*scale,f:origin.y-bounds.top*scale},geometry.matrix)
+  return { ...geometry, matrix: verticalTableDrawingMatrix(instance.line, origin, bounds.width * scale, bounds.height * scale, matrix) }
 }
 /** Add composed bitmap members after physical-page translation. Their source
  * atoms remain real text addresses but reserve flow only at the group anchor. */

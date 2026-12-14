@@ -2,6 +2,8 @@ import type { PdfPage } from './pdf-page-plan.ts'
 import { normalizePdfDestination, type PdfDestination } from './pdf-destination.ts'
 
 export type PdfLinkTarget = { kind: 'page'; pageId: string; destination?: PdfDestination } | { kind: 'uri'; url: string }
+export type PdfNamedNavigation = 'first' | 'last' | 'previous' | 'next'
+export type PdfLinkAction = PdfLinkTarget | { kind: 'named'; name: PdfNamedNavigation }
 export interface PdfRectangle { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export type PdfLinkBounds = readonly [left: number, bottom: number, right: number, top: number]
 
@@ -9,6 +11,8 @@ export type PdfLinkBounds = readonly [left: number, bottom: number, right: numbe
 export type PdfLinkQuad = readonly [number, number, number, number, number, number, number, number]
 
 export interface PdfPageLink {
+  /** Native navigation is resolved against the current page order for target. */
+  readonly navigation?: PdfNamedNavigation
   readonly id: string
   readonly rectangle: PdfRectangle
   /** Original placement reference for source annotations crossing the CropBox. */
@@ -22,7 +26,7 @@ export interface PdfAuthoredLink {
   readonly preserveSourceTarget?: true
   readonly id: string
   readonly bounds: PdfLinkBounds
-  readonly target: PdfLinkTarget
+  readonly target: PdfLinkAction
 }
 
 export const MAX_AUTHORED_LINKS = 4000
@@ -42,7 +46,12 @@ export function normalizedPdfUri(value: string, base?: string | null): string | 
   return null
 }
 
-export function normalizePdfLinkTarget(value: PdfLinkTarget): PdfLinkTarget {
+export function normalizePdfLinkTarget(value: PdfLinkTarget): PdfLinkTarget
+export function normalizePdfLinkTarget(value: PdfLinkAction): PdfLinkAction
+export function normalizePdfLinkTarget(value: PdfLinkAction): PdfLinkAction {
+  if (value?.kind === 'named' && ['first', 'last', 'previous', 'next'].includes(value.name)) {
+    return Object.freeze({ kind: 'named', name: value.name })
+  }
   if (value?.kind === 'page' && typeof value.pageId === 'string' && value.pageId.trim() && value.pageId.length <= 1024) {
     return Object.freeze({ kind: 'page', pageId: value.pageId,
       ...(value.destination === undefined ? {} : { destination: normalizePdfDestination(value.destination) }) })

@@ -415,6 +415,11 @@ const codeRegions = computed(() => props.inactive ? [] : sourceCodeRegions.value
 const scrollTarget = shallowRef<DocumentStructuredCanvasTarget>()
 function captureScroll() { scrollTarget.value = capture() }
 function codeStyle(region: DocumentCodeScrollRegion) {
+  if (region.vertical) return {
+    left: `${offset.value.x + (region.clip.x + Math.max(0, region.clip.width - 20)) * scale.value}px`,
+    top: `${offset.value.y + region.clip.y * scale.value}px`,
+    height: `${Math.max(1, region.clip.height * scale.value)}px`,
+  }
   return { left: `${offset.value.x + region.clip.x * scale.value}px`, top: `${offset.value.y + (region.container.y + region.container.height - 20) * scale.value}px`,
     width: `${Math.max(1, region.clip.width * scale.value)}px` }
 }
@@ -481,7 +486,9 @@ defineExpose({ cancelInteraction })
     <div v-for="region in codeRegions" :key="`${region.key}:${region.container.page}:${region.container.sectionFragment}:${region.container.y}`"
       class="structured-code-scroll" :style="codeStyle(region)" data-document-code-scroll :data-document-code-block="region.container.blockId" @pointerdown="captureScroll" @focusin="captureScroll">
       <Slider :value="Math.min(region.maxScroll, codeScrollOffsets[region.key] ?? 0)" :min="0" :max="region.maxScroll" :step="1" :disabled="inputBusy"
-        aria-label="代码块水平滚动" aria-label-for-handle="代码块水平滚动" :tooltip="{ open: false }" @update:value="value => scrollCode(region, value)" @change-complete="finishCodeScroll" />
+        :vertical="!!region.vertical" :reverse="region.vertical === 'down'"
+        :aria-label="region.vertical ? '代码块垂直滚动' : '代码块水平滚动'" :aria-label-for-handle="region.vertical ? '代码块垂直滚动' : '代码块水平滚动'"
+        :tooltip="{ open: false }" @update:value="value => scrollCode(region, value)" @change-complete="finishCodeScroll" />
     </div>
   </div>
 </template>

@@ -46,33 +46,94 @@ fn erase_row(row: &mut [u8], stride: usize, y: usize, coverage: &[bool]) {
     }
 }
 
+// A convex clip intersects each pixel row in at most one interval. Include
+// both row edges and any vertices between them, preserving fractional pixels.
+fn visible_columns(points: &[[f64; 2]], width: usize, height: usize, row: usize) -> (usize, usize) {
+    let top = row as f64 / height as f64;
+    let bottom = (row + 1) as f64 / height as f64;
+    let mut left = 1_f64;
+    let mut right = 0_f64;
+    let mut include = |x: f64| {
+        left = left.min(x);
+        right = right.max(x);
+    };
+    for (index, &[x, y]) in points.iter().enumerate() {
+        let [u, v] = points[(index + 1) % points.len()];
+        if y.max(v) <= top || y.min(v) >= bottom {
+            continue;
+        }
+        if y >= top && y <= bottom {
+            include(x);
+        }
+        if v >= top && v <= bottom {
+            include(u);
+        }
+        for edge in [top, bottom] {
+            if edge > y.min(v) && edge < y.max(v) {
+                include(x + (u - x) * ((edge - y) / (v - y)));
+            }
+        }
+    }
+    if right <= left {
+        return (0, 0);
+    }
+    (
+        (left * width as f64).floor() as usize,
+        ((right * width as f64).ceil() as usize).min(width),
+    )
+}
+
+enum Scrub<'a> {
+    Rectangle([usize; 4]),
+    Polygon(&'a [[f64; 2]]),
+    Redaction(&'a [bool]),
+}
+
 fn rewrite_rows(
     document: &Document,
     stream: &Stream,
     orientation: Option<u8>,
-    keep: [usize; 4],
-    coverage: Option<&[bool]>,
+    scrub: Scrub<'_>,
     remaining: &mut usize,
 ) -> Result<Stream, PdfError> {
     let layout = layout(document, stream)?;
-    if stream.dict.iter().any(|(key, _)| !matches!(key.as_slice(),
-        b"Type" | b"Subtype" | b"Width" | b"Height" | b"BitsPerComponent" | b"ColorSpace"
-        | b"OfficeViewerImage" | b"OfficeViewerOrientation" | b"Length" | b"Filter" | b"SMask")) {
+    if stream.dict.iter().any(|(key, _)| {
+        !matches!(
+            key.as_slice(),
+            b"Type"
+                | b"Subtype"
+                | b"Width"
+                | b"Height"
+                | b"BitsPerComponent"
+                | b"ColorSpace"
+                | b"OfficeViewerImage"
+                | b"OfficeViewerOrientation"
+                | b"Length"
+                | b"Filter"
+                | b"SMask"
+        )
+    }) {
         return Err(INVALID);
     }
-    let [left, top, right, bottom] = keep;
     let width = layout.width as usize;
     let height = layout.height as usize;
-    if left >= right || top >= bottom || right > width || bottom > height { return Err(INVALID); }
+    if let Scrub::Rectangle([left, top, right, bottom]) = &scrub
+        && (left >= right || top >= bottom || *right > width || *bottom > height)
+    {
+        return Err(INVALID);
+    }
     let stride = layout.components * layout.sample_bytes();
     let row_bytes = width.checked_mul(stride).ok_or(PdfError::Limit)?;
     let mut output = ZlibEncoder::new(BoundedFile::new(*remaining), Compression::fast());
     let mut emit = |y: usize, row: &mut [u8]| -> Result<(), PdfError> {
-        if let Some(coverage) = coverage {
+        if let Scrub::Redaction(coverage) = &scrub {
             erase_row(row, stride, y, coverage);
-        } else if y < top || y >= bottom {
-            row.fill(0);
         } else {
+            let (left, right) = match &scrub {
+                Scrub::Rectangle([l, t, r, b]) if (*t..*b).contains(&y) => (*l, *r),
+                Scrub::Polygon(points) => visible_columns(points, width, height, y),
+                _ => (0, 0),
+            };
             row[..left * stride].fill(0);
             row[right * stride..].fill(0);
         }
@@ -122,22 +183,21 @@ fn rewrite_rows(
 pub(crate) fn clean_native_crop(
     document: &Document,
     id: ObjectId,
-    crop: [f64; 4],
+    crop: &[[f64; 2]],
     pixels: &mut usize,
     remaining: &mut usize,
 ) -> Result<(Stream, Option<(ObjectId, Stream)>), PdfError> {
     let stream = document.get_object(id)?.as_stream()?;
     let layout = layout(document, stream)?;
     *pixels -= content_images::pixel_count(layout.width, layout.height, *pixels)?;
-    let w = f64::from(layout.width);
-    let h = f64::from(layout.height);
-    let [l,t,r,b] = crop;
-    let keep = [(l*w).floor() as usize, (t*h).floor() as usize, (r*w).ceil() as usize, (b*h).ceil() as usize];
+    if !(3..=32).contains(&crop.len()) || crop.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+        return Err(INVALID);
+    }
     let clean = |source: &Stream, remaining: &mut usize| {
         if source.dict.has(b"OfficeViewerImage") || source.dict.has(b"OfficeViewerOrientation") {
             return Err(INVALID);
         }
-        rewrite_rows(document, source, None, keep, None, remaining)
+        rewrite_rows(document, source, None, Scrub::Polygon(crop), remaining)
     };
     // Native masks may be unfiltered. rewrite_rows checks the exact raw
     // length or the full end of a Flate stream before releasing either image.
@@ -166,9 +226,23 @@ pub(in crate::content) fn clean_crop(
     let mask = if decode_mask(document, stream, layout)?.is_some() {
         let id = stream.dict.get(b"SMask")?.as_reference()?;
         let mask = document.get_object(id)?.as_stream()?;
-        Some((id, rewrite_rows(document, mask, None, keep, None, remaining)?))
-    } else { None };
-    Ok((rewrite_rows(document, stream, Some(native.orientation), keep, None, remaining)?, mask))
+        Some((
+            id,
+            rewrite_rows(document, mask, None, Scrub::Rectangle(keep), remaining)?,
+        ))
+    } else {
+        None
+    };
+    Ok((
+        rewrite_rows(
+            document,
+            stream,
+            Some(native.orientation),
+            Scrub::Rectangle(keep),
+            remaining,
+        )?,
+        mask,
+    ))
 }
 
 /// Keep the original sample grid for subsequent crop/flip edits. A managed
@@ -188,11 +262,16 @@ pub(in crate::content) fn redact_samples(
     {
         return Err(INVALID);
     }
-    let keep = [0, 0, width, height];
-    let colour = rewrite_rows(document, stream, Some(native.orientation), keep, Some(coverage), remaining)?;
+    let colour = rewrite_rows(
+        document,
+        stream,
+        Some(native.orientation),
+        Scrub::Redaction(coverage),
+        remaining,
+    )?;
     let alpha = if decode_mask(document, stream, layout)?.is_some() {
         let mask = stream.dict.get_deref(b"SMask", document)?.as_stream()?;
-        rewrite_rows(document, mask, None, keep, Some(coverage), remaining)?
+        rewrite_rows(document, mask, None, Scrub::Redaction(coverage), remaining)?
     } else {
         let stride = layout.sample_bytes();
         let mut output = ZlibEncoder::new(BoundedFile::new(*remaining), Compression::fast());
@@ -215,6 +294,34 @@ pub(in crate::content) fn redact_samples(
 mod tests {
     use super::*;
     use crate::content::content_images::PdfContentImageInfo;
+
+    #[test]
+    fn convex_clips_keep_only_visible_columns_for_each_row() {
+        let triangle = [[0., 0.], [1., 0.], [0., 1.]];
+        for y in 0..4 {
+            assert_eq!(
+                visible_columns(&triangle, 4, 4, y),
+                (0, 4 - y),
+                "diagonal at row {y}"
+            );
+        }
+        let strip = [[0.49, 0.25], [0.51, 0.25], [0.51, 0.5], [0.49, 0.5]];
+        assert_eq!(
+            visible_columns(&strip, 4, 4, 0),
+            (0, 0),
+            "touching a horizontal edge does not expose samples"
+        );
+        assert_eq!(
+            visible_columns(&strip, 4, 4, 1),
+            (1, 3),
+            "preserve partial samples on both sides"
+        );
+        assert_eq!(
+            visible_columns(&strip, 4, 4, 2),
+            (0, 0),
+            "clear rows below the strip"
+        );
+    }
 
     fn opaque(document: &mut Document, filter: &str, bits: u8, data: Vec<u8>) -> NativeImage {
         let mut dict = content_images::image_dictionary(2, 1, 1, bits);

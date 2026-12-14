@@ -1937,6 +1937,94 @@ fn filtered_array(
     Ok(Some(output))
 }
 
+fn retain_button_widgets(
+    document: &Document,
+    tree: &FieldTree,
+    changes: &mut FormChanges,
+    retained: impl Fn(&ObjectId) -> bool,
+) -> Result<(), PdfError> {
+    for (&owner, widgets) in &tree.widgets {
+        if !retained(&owner) || widgets.iter().all(&retained) {
+            continue;
+        }
+        let Some(field) = FieldData::new(document, tree, owner)? else {
+            continue;
+        };
+        if !field.kind.is_button() {
+            continue;
+        }
+        let mut retained_states = BTreeSet::new();
+        let survivors: Vec<_> = widgets.iter().filter(|id| retained(id)).copied().collect();
+        if let Some(Object::Array(options)) = tree.inherited(document, owner, b"Opt") {
+            let mut kept = Vec::new();
+            for id in &survivors {
+                let Some(option) = options.get(tree.widget_indices[id]) else {
+                    break;
+                };
+                link_write::charge_inline(option, &mut changes.copy_bytes, 0)?;
+                kept.push(option.clone());
+            }
+            changes.dictionary(document, owner)?.set("Opt", kept);
+        }
+        for &widget_id in &survivors {
+            let widget = document.get_dictionary(widget_id)?;
+            let states = button_states(document, widget)?;
+            if states.is_empty() {
+                retained_states.insert(name_bytes(&widget_on_state(
+                    document,
+                    widget,
+                    field.kind,
+                    tree.widget_indices[&widget_id],
+                )?));
+            } else {
+                retained_states.extend(states.iter().map(|state| name_bytes(state)));
+            }
+        }
+        let staged_value = changes
+            .objects
+            .get(&owner)
+            .and_then(|value| value.as_dict().ok())
+            .and_then(|dictionary| dictionary.get(b"V").ok())
+            .map(|value| value_for(document, field.kind, Some(value)))
+            .transpose()?;
+        let value = staged_value.as_ref().unwrap_or(&field.value);
+        if matches!(value, PdfFormValue::Button { name: Some(name) } if !retained_states.contains(name))
+        {
+            changes.dictionary(document, owner)?.set("V", "Off");
+            for &widget in &survivors {
+                changes.dictionary(document, widget)?.set("AS", "Off");
+            }
+        }
+        if matches!(&field.default_value, Some(PdfFormValue::Button { name: Some(name) }) if !retained_states.contains(name))
+        {
+            changes.dictionary(document, owner)?.set("DV", "Off");
+        }
+    }
+    Ok(())
+}
+
+/// Prepare the button dictionaries used by a page copy without mutating the source fields.
+pub(crate) fn copied_button_fields(
+    document: &Document,
+    fields: &BTreeSet<ObjectId>,
+    remaining: &mut usize,
+) -> Result<BTreeMap<ObjectId, Object>, PdfError> {
+    if fields.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let form = document
+        .catalog()?
+        .get_deref(b"AcroForm", document)?
+        .as_dict()?;
+    let tree = FieldTree::new(document, form)?;
+    let mut changes = FormChanges::new(document);
+    let budget = changes.copy_bytes.min(*remaining);
+    changes.copy_bytes = budget;
+    retain_button_widgets(document, &tree, &mut changes, |id| fields.contains(id))?;
+    charge(remaining, budget - changes.copy_bytes)?;
+    Ok(changes.objects)
+}
+
 fn remove_widgets(
     document: &Document,
     form: &Dictionary,
@@ -1991,57 +2079,7 @@ fn remove_widgets(
                 changes.dictionary(document, id)?.set("Kids", children);
             }
         }
-        for (&owner, widgets) in &tree.widgets {
-            if removed.contains(&owner) || !widgets.iter().any(|id| membership.removed.contains(id))
-            {
-                continue;
-            }
-            let Some(field) = FieldData::new(document, tree, owner)? else {
-                continue;
-            };
-            if !field.kind.is_button() {
-                continue;
-            }
-            let mut retained_states = BTreeSet::new();
-            let survivors: Vec<_> = widgets
-                .iter()
-                .filter(|id| !membership.removed.contains(id))
-                .copied()
-                .collect();
-            for &widget_id in &survivors {
-                let widget = document.get_dictionary(widget_id)?;
-                let states = button_states(document, widget)?;
-                if states.is_empty() {
-                    retained_states.insert(name_bytes(&widget_on_state(
-                        document,
-                        widget,
-                        field.kind,
-                        tree.widget_indices[&widget_id],
-                    )?));
-                } else {
-                    retained_states.extend(states.iter().map(|state| name_bytes(state)));
-                }
-            }
-            let staged_value = changes
-                .objects
-                .get(&owner)
-                .and_then(|value| value.as_dict().ok())
-                .and_then(|dictionary| dictionary.get(b"V").ok())
-                .map(|value| value_for(document, field.kind, Some(value)))
-                .transpose()?;
-            let value = staged_value.as_ref().unwrap_or(&field.value);
-            if matches!(value, PdfFormValue::Button { name: Some(name) } if !retained_states.contains(name))
-            {
-                changes.dictionary(document, owner)?.set("V", "Off");
-                for &widget in &survivors {
-                    changes.dictionary(document, widget)?.set("AS", "Off");
-                }
-            }
-            if matches!(&field.default_value, Some(PdfFormValue::Button { name: Some(name) }) if !retained_states.contains(name))
-            {
-                changes.dictionary(document, owner)?.set("DV", "Off");
-            }
-        }
+        retain_button_widgets(document, tree, changes, |id| !removed.contains(id))?;
         let roots = filtered_array(document, form, b"Fields", &removed, &mut changes.copy_bytes)?;
         let calculation_order =
             filtered_array(document, form, b"CO", &removed, &mut changes.copy_bytes)?;
@@ -2910,7 +2948,27 @@ mod tests {
             radio_widgets,
             ..
         } = fixture();
+        doc.get_dictionary_mut(radio).expect("radio").set(
+            "Opt",
+            vec![
+                lopdf::text_string("North parcel"),
+                lopdf::text_string("South parcel"),
+            ],
+        );
         let source = bytes(&mut doc);
+        let copy =
+            crate::document::page_copy::copy_pdf_page(&source, 1, WORKING_BYTES, OUTPUT_BYTES)
+                .expect("copy just the second page");
+        let copied = Document::load_mem(&copy.bytes).expect("reopen copy");
+        let order =
+            page_tree::source_pages(&copied, page_tree::page_root(&copied).unwrap()).unwrap();
+        let widgets = read_form_fields(&copied, &order).expect("read all widgets");
+        assert!(widgets.iter().any(|field| field.source_index == 2
+            && field.export_value.as_deref() == Some("South parcel")
+            && field.value == button(None)));
+        assert!(widgets.iter().any(|field| field.source_index == 0
+            && field.export_value.as_deref() == Some("North parcel")
+            && field.value == button(Some("North"))));
         let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
         let output = page_tree::write_pdf(Some(&source), &[second], WORKING_BYTES, OUTPUT_BYTES)
             .expect("extract the second page with its shared form fields");
@@ -2962,7 +3020,8 @@ mod tests {
             read_form_fields(&saved, &[pages[1]])
                 .expect("read remaining widgets")
                 .iter()
-                .any(|field| field.kind == PdfFormWidgetKind::Radio)
+                .any(|field| field.kind == PdfFormWidgetKind::Radio
+                    && field.export_value.as_deref() == Some("South parcel"))
         );
     }
 

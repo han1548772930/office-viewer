@@ -172,6 +172,7 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }
 export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
+  tableCellId?: string; verticalCellAlignmentShift?: number
   /** Separate marker rows keep visibility tied to their source picture. */
   noteLabelImageId?: string
   /** Only the first band of a leading note divider owns its paragraph label. */
@@ -181,6 +182,7 @@ export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
   paragraphBorderSide?: 'top' | 'left' | 'bottom' | 'right' | 'between'
 }
 export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlowLocation> {
+  tableCellId?: string; verticalCellAlignmentShift?: number
   blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
   callout?: DocumentCalloutConfig; calloutFirstLineOffset?: number; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number
   codeWrap?: boolean
@@ -199,6 +201,8 @@ export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocat
   nestedViewportWidth?: number
   /** The opening fragment's offsets from the column and the unpositioned text cursor. */
   textAnchorOffset?: Pick<LayoutRect, 'x' | 'y'>
+  /** A floating table is constrained to the paper rather than the text column. */
+  floatingTable?: boolean
   /** Transient source cursor for a repeated pagination pass; never serialized into a document. */
   sourceContinuation?: import('./document-block-continuation').DocumentTableSourceContinuation
   host?: DocumentAuxiliaryBlockHost

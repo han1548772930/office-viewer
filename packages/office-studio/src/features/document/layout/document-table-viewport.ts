@@ -26,6 +26,24 @@ type Owner = Partial<LayoutFlowLocation> & { page: number }
 const ownerKey = (source: Owner, tableId = source.tableRootId) => JSON.stringify([tableId, source.page, source.sectionId, source.sectionFragment, source.column])
 const clamp = (offset: number, limit: number) => Number.isFinite(offset) ? Math.min(limit, Math.max(0, offset)) : 0
 
+function tableWindowBounds(layout: DocumentLayout, fragment: LayoutTableFragment) {
+  const page = layout.pages[fragment.page]
+  if (!page || page.isParityBlank) return
+  if (fragment.host) {
+    const content = layout.auxiliaryContent?.find(item => item.page === fragment.page
+      && sameDocumentBlockHost(item.host, fragment.host) && item.tableFragments.includes(fragment))
+      ?? layout.auxiliaryContent?.find(item => item.page === fragment.page && sameDocumentBlockHost(item.host, fragment.host)
+        && fragment.y < item.y + item.height && fragment.y + fragment.height > item.y)
+    if (!content) return
+    const column = content.columns?.find(item => item.index === fragment.column)
+    return column ? intersectTableRect(content, column) : content
+  }
+  if (fragment.floatingTable) return page
+  const section = page.sections?.find(item => item.sectionId === fragment.sectionId && item.fragment === fragment.sectionFragment)
+  const column = section?.columns.find(item => item.index === fragment.column)
+  return column && (section!.columns.length > 1 || page.sections.length > 1) ? column : page.content
+}
+
 /** Physical windows share only their source offset. A repeat strip and the
  * following body share one track. Preserve imported geometry for printing. */
 export function documentTableViewports(layout: DocumentLayout, viewport: DocumentViewport, traditional: boolean,
@@ -35,20 +53,20 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
   if (!(scale > 0 && viewport.width > 0)) return regions
   const canvasLeft = (viewport.scrollLeft - documentHorizontalSceneOrigin(layout, viewport)) / scale
   for (const fragment of layout.tableFragments ?? []) {
-    if (fragment.host && fragment.host.kind !== 'story' || fragment.depth || fragment.tableRootId !== fragment.tableId) continue
+    if (fragment.host && fragment.host.kind !== 'note' && fragment.host.kind !== 'story'
+      || fragment.depth || fragment.tableRootId !== fragment.tableId) continue
     const page = layout.pages[fragment.page]
     if (!page || page.isParityBlank) continue
-    // Story hosts already exclude the physical paper margins.
-    const bounds = fragment.host ? layout.auxiliaryContent?.find(content => content.page === fragment.page
-      && sameDocumentBlockHost(content.host, fragment.host)) : page.content
+    const bounds = tableWindowBounds(layout, fragment)
     if (!bounds) continue
     // The desktop provider imports getDocsTableLayoutViewportWidth. A declared
     // size can extend into the right paper margin in traditional body pages.
     // A header/footer already supplies its own trimmed paper coordinates.
-    const right = traditional && fragment.explicitTableWidth && !fragment.host
+    const constrained = bounds !== page.content
+    const right = traditional && fragment.explicitTableWidth && !constrained
       ? page.x + page.width - Math.max(page.x, fragment.x)
       : bounds.x + bounds.width - fragment.x
-    const threshold = traditional ? right : bounds.width
+    const threshold = traditional || constrained ? right : bounds.width
     if (threshold <= 0 || fragment.width <= threshold) continue
     const key = ownerKey(fragment), current = regions.get(key)
     if (current) {
@@ -58,10 +76,10 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
       continue
     }
     const inset = 20 / scale
-    const left = traditional ? fragment.x : canvasLeft + inset
-    const width = traditional ? threshold : viewport.width / scale - 2 * inset
+    const left = traditional || constrained ? fragment.x : canvasLeft + inset
+    const width = traditional || constrained ? threshold : viewport.width / scale - 2 * inset
     if (width <= 0) continue
-    const leading = traditional ? 0 : Math.max(0, bounds.x - left)
+    const leading = traditional || constrained ? 0 : Math.max(0, bounds.x - left)
     const virtualWidth = leading + Math.max(width, fragment.width)
     const maxScroll = virtualWidth - width
     if (maxScroll <= 0) continue
@@ -71,7 +89,8 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
   }
   // Parent windows are established before children. A repeated strip and
   // its continuation can carry the same source nested table.
-  const nested = (layout.tableFragments ?? []).filter(item => (!item.host || item.host.kind === 'story') && item.nestedViewportWidth && item.tableRootId)
+  const nested = (layout.tableFragments ?? []).filter(item => (!item.host || item.host.kind === 'story' || item.host.kind === 'note')
+    && item.nestedViewportWidth && item.tableRootId)
     .sort((a, b) => a.depth - b.depth)
   for (const fragment of nested) {
     const width = fragment.nestedViewportWidth!, maxScroll = fragment.width - width
@@ -249,7 +268,20 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
  * authoritative for the main document, even with a colliding table ID. */
 export function projectDocumentStoryTableViewports(layout: DocumentLayout, scoped: DocumentLayout,
   host: DocumentAuxiliaryBlockHost, regions: ReadonlyMap<string, DocumentTableViewport>): DocumentLayout {
-  if (host.kind !== 'story' || !regions.size) return layout
+  if (!regions.size || host.kind !== 'note' && host.kind !== 'story') return layout
+  if (host.kind === 'note') {
+    // A single note can occur in multiple fragments of the same physical
+    // page. Project each fragment separately so a neighbouring column's
+    // lines cannot become targets during a click or selection drag.
+    const auxiliaryContent = layout.auxiliaryContent?.map(content => {
+      if (!sameDocumentBlockHost(content.host, host)) return content
+      const view = projectDocumentTableViewports({ ...scoped, ...content, pageContent: [] }, regions)
+      return { ...content, lines: view.lines, images: view.images, cells: view.cells,
+        dividers: view.dividers, containers: view.containers, tableFragments: view.tableFragments ?? [],
+        sourceBreaks: view.sourceBreaks, structureFragments: view.structureFragments }
+    })
+    return { ...layout, auxiliaryContent }
+  }
   const view = projectDocumentTableViewports(scoped, regions)
   const byPage = new Map<number, LayoutAuxiliaryContent>()
   function project(content: LayoutAuxiliaryContent) {
@@ -295,7 +327,7 @@ export function documentTableCaretOffsets(layout: DocumentLayout, regions: Reado
   const changes: Array<{ tableId: string; value: number }> = []
   if (!regions.size) return changes
   const line = lineForPoint(layout, point)
-  if (!line?.tableRootId || line.repeatedHeader || line.host && line.host.kind !== 'story') return changes
+  if (!line?.tableRootId || line.repeatedHeader) return changes
   const chain = tableWindowsFor(line, regions)
   if (!chain.length) return changes
   const inner = line.tableInnerClip

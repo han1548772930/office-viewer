@@ -77,7 +77,8 @@ export function assertSignedPdf(reports: readonly PdfNativeSignatureReport[], ex
     || report.subFilter !== 'adbe.pkcs7.detached' || report.signedBytes !== expected.signedBytes
     || !report.currentRevision || !report.digestValid || !report.cryptographicValid || !cert
     || cert.fingerprintSha256 !== expected.fingerprint || !cert.digitalSignatureAllowed || !cert.supportedConstraints
-    || now < cert.notBefore || now > cert.notAfter || requirePin && report.trust !== 'pinned' && report.trust !== 'authorityPinned') {
+    || report.trust === 'blocked' || now < cert.notBefore || now > cert.notAfter
+    || requirePin && report.trust !== 'pinned' && report.trust !== 'authorityPinned') {
     throw new Error('签署副本未通过签名、覆盖范围或证书校验。')
   }
 }

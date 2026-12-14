@@ -10,7 +10,7 @@ use regex::{self, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::content::content_objects::{self, PdfNativeContentObject};
-use crate::content::native_content::{self, SourceStreamIdentity};
+use crate::content::native_content::{self, SourceStreamIdentity, form_text};
 use crate::document::page_tree::PdfError;
 
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -40,6 +40,9 @@ pub struct PdfTextEdit {
     /// snapshots count each showing operator separately and must replay as is.
     #[serde(default)]
     pub join_adjacent_shows: bool,
+    /// Preserve the old run boundaries when replaying earlier snapshots.
+    #[serde(default)]
+    pub join_font_changes: bool,
 }
 
 impl PdfTextEdit {
@@ -53,6 +56,7 @@ impl PdfTextEdit {
             expected_count: None,
             unmanaged_source_only: false,
             join_adjacent_shows: false,
+            join_font_changes: false,
         }
     }
 
@@ -63,6 +67,7 @@ impl PdfTextEdit {
             || self.replacement.contains(['\r', '\n', '\0'])
             || self.unmanaged_source_only && self.occurrence.is_some()
             || self.join_adjacent_shows && !self.unmanaged_source_only && self.occurrence.is_none()
+            || self.join_font_changes && !self.join_adjacent_shows
             || self
                 .occurrence
                 .is_some_and(|index| index >= MAX_REPLACEMENTS)
@@ -168,45 +173,54 @@ impl ModeledTextMatch<'_, '_> {
         if raw {
             return Ok(true);
         }
-        let mut remaining = 2 * 1024 * 1024usize;
-        for (ordinal, (object, range)) in authors.into_iter().enumerate() {
-            let record = &object.text;
-            let inserted = if ordinal == 0 { replacement } else { "" };
-            let length = record.len() - range.len() + inserted.len();
-            if length > MAX_EDIT_BYTES {
-                return Err(PdfError::Limit);
-            }
-            remaining = remaining
-                .checked_sub(
-                    length
-                        + inserted.len()
-                        + object.id.len()
-                        + std::mem::size_of::<ObjectTextEdit>()
-                        + std::mem::size_of::<ObjectTextReplacement>(),
-                )
-                .ok_or(PdfError::Limit)?;
-            let start = record[..range.start].encode_utf16().count();
-            let end = start + record[range.clone()].encode_utf16().count();
-            let mut text = record.clone();
-            text.replace_range(range, inserted);
-            self.replacements.push(ObjectTextReplacement {
-                id: object.id.clone(),
-                text,
-                count: 1,
-                edits: vec![ObjectTextEdit {
-                    start,
-                    end,
-                    text: inserted.to_owned(),
-                }],
-            });
-        }
+        append_object_edits(self.replacements, authors, replacement)?;
         Ok(true)
     }
 }
 
-fn replace_strings(
+fn append_object_edits(
+    replacements: &mut Vec<ObjectTextReplacement>,
+    authors: Vec<(&ObjectText, Range<usize>)>,
+    replacement: &str,
+) -> Result<(), PdfError> {
+    let mut remaining = 2 * 1024 * 1024usize;
+    for (ordinal, (object, range)) in authors.into_iter().enumerate() {
+        let record = &object.text;
+        let inserted = if ordinal == 0 { replacement } else { "" };
+        let length = record.len() - range.len() + inserted.len();
+        if length > MAX_EDIT_BYTES {
+            return Err(PdfError::Limit);
+        }
+        remaining = remaining
+            .checked_sub(
+                length
+                    + inserted.len()
+                    + object.id.len()
+                    + std::mem::size_of::<ObjectTextEdit>()
+                    + std::mem::size_of::<ObjectTextReplacement>(),
+            )
+            .ok_or(PdfError::Limit)?;
+        let start = record[..range.start].encode_utf16().count();
+        let end = start + record[range.clone()].encode_utf16().count();
+        let mut text = record.clone();
+        text.replace_range(range, inserted);
+        replacements.push(ObjectTextReplacement {
+            id: object.id.clone(),
+            text,
+            count: 1,
+            edits: vec![ObjectTextEdit {
+                start,
+                end,
+                text: inserted.to_owned(),
+            }],
+        });
+    }
+    Ok(())
+}
+
+fn replace_strings<'a, 'b: 'a>(
     operands: &mut Vec<Object>,
-    encoding: &Encoding<'_>,
+    encoding_at: impl Fn(usize) -> &'a Encoding<'b>,
     pattern: &Regex,
     edit: &PdfTextEdit,
     seen: &mut usize,
@@ -221,7 +235,7 @@ fn replace_strings(
             operation += 1;
             operation_start = text.len();
         } else if let Object::String(bytes, _) = operand {
-            let decoded = Document::decode_text(encoding, bytes)?;
+            let decoded = Document::decode_text(encoding_at(operation), bytes)?;
             let start = text.len();
             if start.saturating_add(decoded.len()) > MAX_PAGE_BYTES {
                 return Err(PdfError::Limit);
@@ -299,6 +313,7 @@ fn replace_strings(
         if segment.edits.is_empty() {
             continue;
         }
+        let encoding = encoding_at(segment.operation);
         if Document::encode_text(encoding, &segment.text) != *bytes {
             return Err(PdfError::Invalid(
                 "PDF font does not preserve the original glyph codes",
@@ -339,12 +354,21 @@ fn replace_strings(
     Ok(replacements)
 }
 
-/// A run never contains a state change or a line advance.
+fn horizontal_font(font: &Dictionary) -> bool {
+    match font.get(b"Subtype").and_then(Object::as_name) {
+        Ok(b"Type1" | b"TrueType" | b"MMType1") => true,
+        Ok(b"Type0") => font.get(b"Encoding").and_then(Object::as_name).ok() == Some(b"Identity-H"),
+        _ => false,
+    }
+}
+
+/// Font selections keep their original slot and never enter the text operands.
 /// Null is a local delimiter only. It survives kerning removal and is consumed
 /// before writing the individual source operands back to their original slots.
 fn replace_run(
     run: &mut [Operation],
-    encoding: &Encoding<'_>,
+    first_font: &[u8],
+    encodings: &BTreeMap<Vec<u8>, Encoding<'_>>,
     pattern: &Regex,
     edit: &PdfTextEdit,
     seen: &mut usize,
@@ -356,6 +380,7 @@ fn replace_run(
     for op in run.iter() {
         let length = match (op.operator.as_str(), op.operands.as_slice()) {
             ("Tj", [Object::String(_, _)]) => 1,
+            ("Tf", [Object::Name(_), Object::Integer(_) | Object::Real(_)]) => 0,
             ("TJ", [Object::Array(items)])
                 if items.iter().all(|item| {
                     matches!(
@@ -370,21 +395,34 @@ fn replace_run(
         };
         slots = slots.checked_add(length).ok_or(PdfError::Limit)?;
     }
-    if slots > limit / std::mem::size_of::<Object>() {
+    if slots
+        .saturating_mul(std::mem::size_of::<Object>())
+        .saturating_add(run.len().saturating_mul(std::mem::size_of::<usize>()))
+        > limit
+    {
         return Err(PdfError::Limit);
     }
     let mut items = Vec::with_capacity(slots);
+    let mut active = encodings
+        .get(first_font)
+        .ok_or(PdfError::Invalid("Missing PDF run font"))?;
+    let mut fonts = Vec::with_capacity(run.len());
     for op in run.iter_mut() {
-        if let [Object::Array(array)] = op.operands.as_mut_slice() {
+        if op.operator == "Tf" {
+            active = encodings
+                .get(op.operands[0].as_name()?)
+                .ok_or(PdfError::Invalid("Missing PDF run font"))?;
+        } else if let [Object::Array(array)] = op.operands.as_mut_slice() {
             items.append(array);
         } else {
             items.append(&mut op.operands);
         }
         items.push(Object::Null);
+        fonts.push(active);
     }
     let count = replace_strings(
         &mut items,
-        encoding,
+        |index| fonts[index],
         pattern,
         edit,
         seen,
@@ -393,6 +431,12 @@ fn replace_run(
     )?;
     let mut items = items.into_iter();
     for op in run {
+        if op.operator == "Tf" {
+            if !matches!(items.next(), Some(Object::Null)) {
+                return Err(PdfError::Invalid("Missing PDF font boundary"));
+            }
+            continue;
+        }
         let target = if op.operator == "TJ" {
             let [Object::Array(array)] = op.operands.as_mut_slice() else {
                 return Err(PdfError::Invalid("Missing PDF text array"));
@@ -426,7 +470,15 @@ fn replace_operation(
             if items.iter().any(|item| matches!(item, Object::Null)) {
                 return Err(PdfError::Invalid("Invalid PDF text array"));
             }
-            return replace_strings(items, encoding, pattern, edit, seen, growth_budget, modeled);
+            return replace_strings(
+                items,
+                |_| encoding,
+                pattern,
+                edit,
+                seen,
+                growth_budget,
+                modeled,
+            );
         }
     } else {
         let index = if operation.operator == "\"" { 2 } else { 0 };
@@ -434,7 +486,7 @@ fn replace_operation(
             let mut items = vec![std::mem::replace(operand, Object::Null)];
             let count = replace_strings(
                 &mut items,
-                encoding,
+                |_| encoding,
                 pattern,
                 edit,
                 seen,
@@ -757,6 +809,23 @@ fn prepare_text_edits(
             ))?;
         }
     }
+    let form_records = if edits
+        .iter()
+        .any(|edit| edit.join_font_changes && edit.occurrence.is_some())
+        && groups
+            .iter()
+            .flat_map(|group| &group.operations)
+            .any(|op| op.operator == "Do")
+    {
+        form_text::instances(
+            document,
+            page,
+            groups.iter().flat_map(|group| &group.operations),
+            working_bytes,
+        )?
+    } else {
+        BTreeMap::new()
+    };
     let fonts = document.get_page_fonts(page)?;
     let mut encodings = BTreeMap::new();
     let mut growth_budget = limit.saturating_sub(operations.saturating_mul(16));
@@ -764,6 +833,7 @@ fn prepare_text_edits(
     let mut changed = BTreeSet::new();
     for (edit_index, edit) in edits.iter().enumerate() {
         let pattern = edit.pattern()?;
+        encodings.clear();
         let mut font = None;
         let mut stack = Vec::new();
         let mut seen = 0;
@@ -787,8 +857,36 @@ fn prepare_text_edits(
                         cursor += 1;
                     }
                 }
-                let run = &mut group.operations[start..cursor];
+                let run = &group.operations[start..cursor];
+                let mut final_font = None;
                 match run[0].operator.as_str() {
+                    "Do" if edit.join_font_changes && edit.occurrence.is_some() => {
+                        // Even a protected paint consumes its ordinal. Only an exact live
+                        // object may receive an edit; a shared Form is never rewritten here.
+                        for record in form_records.get(&index).into_iter().flatten() {
+                            for hit in pattern.find_iter(&record.text) {
+                                let ordinal = seen;
+                                seen += 1;
+                                if seen > MAX_REPLACEMENTS {
+                                    return Err(PdfError::Limit);
+                                }
+                                if edit.occurrence == Some(ordinal)
+                                    && edit_index + 1 == edits.len()
+                                    && hit.as_str() != edit.replacement
+                                    && let Some(scope) = modeled.as_mut()
+                                    && !scope.protected.contains(&record.id)
+                                    && let Some(&object) = scope.targets.get(record.id.as_str())
+                                    && object.text == record.text
+                                {
+                                    append_object_edits(
+                                        &mut scope.replacements,
+                                        vec![(object, hit.range())],
+                                        &edit.replacement,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
                     "q" => {
                         if stack.len() >= 256 {
                             return Err(PdfError::Limit);
@@ -825,6 +923,58 @@ fn prepare_text_edits(
                             };
                             encodings.insert(font.clone(), encoding);
                         }
+                        if edit.join_font_changes
+                            && matches!(run[0].operator.as_str(), "Tj" | "TJ")
+                            && fonts.get(font).is_some_and(|dict| horizontal_font(dict))
+                        {
+                            while let Some(op) = group.operations.get(cursor) {
+                                if op.operator != "Tf" {
+                                    break;
+                                }
+                                let [Object::Name(name), size] = op.operands.as_slice() else {
+                                    break;
+                                };
+                                if !size
+                                    .as_float_f64()
+                                    .is_ok_and(|value| value.is_finite() && value > 0.)
+                                {
+                                    break;
+                                }
+                                let Some(dict) =
+                                    fonts.get(name).filter(|dict| horizontal_font(dict))
+                                else {
+                                    break;
+                                };
+                                let mut end = cursor + 1;
+                                while end < group.operations.len()
+                                    && matches!(
+                                        group.operations[end].operator.as_str(),
+                                        "Tj" | "TJ"
+                                    )
+                                    && !(edit.unmanaged_source_only
+                                        && managed_operations.contains_key(&(offset + end)))
+                                {
+                                    end += 1;
+                                }
+                                if end == cursor + 1 {
+                                    break;
+                                }
+                                if !encodings.contains_key(name) {
+                                    if encodings.len() >= 16 {
+                                        break;
+                                    }
+                                    let Ok(next) =
+                                        dict.get_font_encoding_with_limit(document, limit / 8)
+                                    else {
+                                        break;
+                                    };
+                                    encodings.insert(name.clone(), next);
+                                }
+                                final_font = Some(name.clone());
+                                cursor = end;
+                            }
+                        }
+                        let run = &mut group.operations[start..cursor];
                         if let Some(encoding) = encodings.get(font) {
                             // Only the pending ordinal has a live object mapping. Persisted
                             // source edits replay using their own original matching rules.
@@ -840,7 +990,8 @@ fn prepare_text_edits(
                             let count = if cursor > start + 1 {
                                 replace_run(
                                     run,
-                                    encoding,
+                                    font,
+                                    &encodings,
                                     &pattern,
                                     edit,
                                     &mut seen,
@@ -866,6 +1017,9 @@ fn prepare_text_edits(
                         }
                     }
                     _ => {}
+                }
+                if final_font.is_some() {
+                    font = final_font;
                 }
             }
             offset += group.operations.len();
@@ -1387,6 +1541,75 @@ mod tests {
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
         document.trailer.set("Root", catalog);
         (document, first, second)
+    }
+
+    #[test]
+    fn font_changes_keep_original_slots_when_reopened() {
+        let (mut document, page, other) = fixture();
+        let original = document.get_page_contents(other);
+        let second = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier",
+            "Encoding" => "WinAnsiEncoding"
+        });
+        let id = document.add_object(Stream::new(dictionary! {},
+            b"BT /F1 12 Tf (Hel) Tj /F2 10 Tf [(lo) 5 ( world)] TJ T* (Hel) Tj T* /F1 12 Tf (lo) Tj ET".to_vec()));
+        let node = document.get_dictionary_mut(page).expect("first page");
+        node.set("Contents", id);
+        node.get_mut(b"Resources")
+            .and_then(Object::as_dict_mut)
+            .and_then(|resources| resources.get_mut(b"Font"))
+            .and_then(Object::as_dict_mut)
+            .expect("font dictionary")
+            .set("F2", second);
+        let mut edit = PdfTextEdit::new("Hello".into(), "Good".into(), true, true);
+        edit.join_adjacent_shows = true;
+        edit.unmanaged_source_only = true;
+        let legacy =
+            apply_text_edits(&mut document, page, &[edit.clone()], MEMORY).expect("legacy edit");
+        assert_eq!(legacy, [0], "old edits must stop at font changes");
+        edit.join_font_changes = true;
+        edit.expected_count = Some(1);
+        let count = apply_text_edits(&mut document, page, &[edit], MEMORY).expect("new edit");
+        assert_eq!(count, [1], "do not join across line advances");
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).expect("save");
+        let reopened = Document::load_mem(&bytes).expect("reopen");
+        assert_eq!(
+            reopened.get_page_contents(other),
+            original,
+            "leave the other page untouched"
+        );
+        let body = reopened
+            .get_page_content_with_limit(page, MEMORY)
+            .expect("page stream");
+        let content = lopdf::content::Content::decode(&body).expect("decode operators");
+        let ops = content.operations;
+        assert_eq!(
+            ops[2].operands[0].as_str().expect("first text"),
+            b"Good",
+            "first font owns replacement"
+        );
+        assert_eq!(
+            ops[3].operands[0].as_name().expect("font"),
+            b"F2",
+            "retain Tf"
+        );
+        let tail = ops[4].operands[0].as_array().expect("TJ");
+        assert_eq!(
+            tail[0].as_str().expect("prefix"),
+            b"",
+            "remove consumed prefix"
+        );
+        assert_eq!(
+            tail[1].as_i64().expect("kerning"),
+            5,
+            "leave spacing after match"
+        );
+        assert_eq!(
+            tail[2].as_str().expect("suffix"),
+            b" world",
+            "retain remaining text"
+        );
     }
 
     #[test]

@@ -65,6 +65,8 @@ export interface PdfFormDesignWidget {
   readonly pageId: string
   readonly bounds: PdfAnnotationBounds
   readonly onValue?: string
+  /** The native /Opt text submitted for this state. Defaults to onValue. */
+  readonly exportValue?: string
 }
 
 export interface PdfFormDesignField {
@@ -103,7 +105,7 @@ export interface PdfFormDesignChange {
 
 export interface NativePdfFormDesign extends Omit<PdfFormDesignChange, 'fields'> {
   readonly fields: readonly (Omit<PdfFormDesignField, 'widgets' | 'label'> & { label: string; widgets: readonly {
-    pageIndex: number; bounds: PdfAnnotationBounds; basisRotation: PdfPage['rotation']; widgetRotation?: PdfPage['rotation']; onValue?: string
+    pageIndex: number; bounds: PdfAnnotationBounds; basisRotation: PdfPage['rotation']; widgetRotation?: PdfPage['rotation']; onValue?: string; exportValue?: string
   }[] })[]
 }
 
@@ -155,7 +157,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       if (!designName(field.mappingName, 1024)) throw new TypeError('Invalid PDF form mapping name.')
       charge(field.mappingName)
     }
-    const choiceValues = new Set<string>(), onValues = new Set<string>()
+    const choiceValues = new Set<string>(), onValues = new Map<string, string>()
     const choices = Array.from(options, option => {
       if (!option || !validText(option.value, MAX_VALUE_BYTES) || hasControl(option.value)
         || !validText(option.label, MAX_VALUE_BYTES) || hasControl(option.label) || choiceValues.has(option.value)) {
@@ -183,11 +185,18 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
         if (!designName(state, 1024) || state === 'Off' || (field.kind === 'radio' ? !field.radiosInUnison && onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
           throw new TypeError('Invalid authored PDF button export state.')
         }
-        onValues.add(state); charge(state)
-      } else if (widget.onValue !== undefined) throw new TypeError('Only PDF buttons have export states.')
+        if (widget.exportValue !== undefined) {
+          if (!designName(widget.exportValue, MAX_VALUE_BYTES)) throw new TypeError('Invalid PDF button export value.')
+          charge(widget.exportValue)
+        }
+        const exported = widget.exportValue ?? state
+        if (onValues.has(state) && onValues.get(state) !== exported) throw new TypeError('Conflicting PDF button export values.')
+        onValues.set(state, exported); charge(state)
+      } else if (widget.onValue !== undefined || widget.exportValue !== undefined) throw new TypeError('Only PDF buttons have export states.')
       return { pageIndex: page.index, bounds: [bounds[0], bounds[1], bounds[2], bounds[3]] as const, basisRotation: page.rotation,
         ...(widget.widgetRotation === undefined ? {} : { widgetRotation: widget.widgetRotation }),
-        ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
+        ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }),
+        ...(widget.exportValue === undefined ? {} : { exportValue: widget.exportValue }) }
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field

@@ -113,6 +113,34 @@ test('painted bounds use the page command and stop before starting a worker on c
 })
 
 
+test('a recorded crop requires the matching object replacement first', () => {
+  const image = { assetId: 'asset-2', width: 80, height: 100, crop: [0, 0, 1, 1] as const }
+  const steps = [
+    { id: PDF_COMMANDS.updateContentObject, params: { pageId: 'page-1', id: 'a', replacementAssetId: image.assetId, patch: { image } } },
+    { id: PDF_COMMANDS.cropImage, params: { pageId: 'page-1', objectId: 'a', assetId: image.assetId, crop: [.1, 0, .9, 1] } },
+  ] as const
+  expect(() => editPdfRecording(steps, [1])).toThrow(/步骤|之前/)
+  expect(() => editPdfRecording(steps, [1, 0])).toThrow(/之前/)
+  expect(editPdfRecording(steps, [0, 1])).toEqual(steps)
+})
+
+test('named links follow page order until explicitly retargeted to a fixed page', ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
+  onTestFinished(() => studio.dispose())
+  const end = pdf.insertPage(1)!
+  expect(pdf.startRecording()).toBe(true)
+  const id = pdf.addLink('page-1', link.params.rectangle, { kind: 'named', name: 'next' })!
+  expect(pdf.stopRecording()[0]?.params).toMatchObject({ target: { kind: 'named', name: 'next' } })
+  expect(pdf.followLink('page-1', id)).toEqual({ kind: 'page', pageId: end.getId() })
+  expect(pdf.moveLink('page-1', id, .4, .5)).toBe(true)
+  const middle = pdf.insertPage(1)!
+  expect(pdf.getLinks('page-1')[0]).toMatchObject({ navigation: 'next', target: { pageId: middle.getId() } })
+  expect(pdf.updateLink('page-1', id, { kind: 'page', pageId: middle.getId() })).toBe(true)
+  pdf.insertPage(1)
+  expect(pdf.getLinks('page-1')[0]?.navigation).toBeUndefined()
+  expect(pdf.followLink('page-1', id)).toEqual({ kind: 'page', pageId: middle.getId() })
+})
+
 test('recording remaps new pages, link destinations and object edits without moving the original', ({ onTestFinished }) => {
   const studio = new OfficeStudio(), units = pdfUnitsFor(studio), pdf = units.create(), other = units.create()
   onTestFinished(() => studio.dispose())
