@@ -50,10 +50,17 @@ export function pdfClipboardObjectText(object: Readonly<PdfContentObjectInput>):
   if (body?.kind === 'paragraph') return body.blocks.map(block => block.text).join('\n')
   if (body?.kind === 'list') return body.items.map(block => block.text).join('\n')
   if (body?.kind === 'table') {
+    // Merged cells retain their old text for unmerge. Only the anchor is displayed.
+    const visible = body.cells.map(cell => cell.text)
+    for (const { top, bottom, left, right } of body.merges) {
+      for (let row = top; row <= bottom; row++) {
+        const start = row * body.columnCount
+        visible.fill('', start + left + Number(row === top), start + right + 1)
+      }
+    }
     const rows: string[] = []
     for (let row = 0; row < body.rowCount; row++) {
-      const cells = body.cells.slice(row * body.columnCount, (row + 1) * body.columnCount)
-      rows.push(cells.map(cell => cell.text).join('\t'))
+      rows.push(visible.slice(row * body.columnCount, (row + 1) * body.columnCount).join('\t'))
     }
     return rows.join('\n')
   }
@@ -125,6 +132,8 @@ export function replacePdfSessionClipboard(owner: object, entry: PdfSessionClipb
 export function pdfSessionClipboard(owner: object, userId: string): PdfSessionClipboard | undefined {
   const entry = sessions.get(owner)
   if (!entry) return
-  if (entry.userId === userId && entry.valid()) return entry
+  const valid = entry.userId === userId && entry.valid()
+  if (sessions.get(owner) !== entry) return
+  if (valid && !entry.lifetime.signal.aborted) return entry
   clearPdfSessionClipboard(owner)
 }

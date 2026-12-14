@@ -411,6 +411,13 @@ test('timeline date precision survives fractional seconds and offset crossings o
   assert.equal(parseTimelineDate('1900-03-01T00:30:00+01:00', false).serial, 59 + 23.5 / 24)
   assert.equal(parseTimelineDate('1900-02-28T23:30:00-01:00', false).serial, 61 + .5 / 24)
   assert.equal(parseTimelineDate(59.9999999999, false).day, 28)
+  for (const mode of [true, false]) {
+    for (const date of ['0001-01-01', '2026-12-31', '9999-12-31']) {
+      const last = parseTimelineDate(date + 'T23:59:59.999999999Z', mode)
+      assert.equal(Math.floor(last.serial), parseTimelineDate(date, mode).serial)
+      assert.deepEqual(parseTimelineDate(last.serial, mode), last)
+    }
+  }
 })
 
 test('timeline scroll past the final year clamps to the last source instant for every grain', () => {

@@ -5,6 +5,28 @@ import { capturePdfOutputRequest, snapshotPdfOutputOptions } from '../src/api/pd
 
 const settings = () => ({ pageIds: ['page-1'], archiveTags: { language: 'zh-CN', pages: [{ pageId: 'page-1', altText: '封面' }] } })
 
+test.each([
+  [PDF_COMMANDS.changePageFrame, { change: { type: 'crop', pageId: 'page-1', bounds: [0, 0, .8, .8] } }],
+  [PDF_COMMANDS.editOutline, { changes: [{ type: 'remove', id: 'outline' }] }],
+  [PDF_COMMANDS.updateMetadata, { patch: { title: 'Title' } }],
+  [PDF_COMMANDS.applyRedactions, { selections: [{ pageId: 'page-1', regions: [{ bounds: [0, 0, .1, .1] }] }] }],
+  [PDF_COMMANDS.designFormFields, { change: { fields: [] } }],
+  [PDF_COMMANDS.replaceText, { query: 'before', replacement: 'after' }],
+] as const)('queued %s pins the native edit and callback before dispatch', async (id, edit) => {
+  const studio = new OfficeStudio()
+  try {
+    const pdf = pdfUnitsFor(studio).create()
+    const request = { ...edit, unitId: pdf.getId(), options: { onMetrics: () => {} } }
+    const first = studio.executeCommand(id, request)
+    request.options.onMetrics = () => {}
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+    const second = studio.executeCommand(id, request)
+    Reflect.set(request, Object.keys(edit)[0]!, null)
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' })
+    expect(pdf.canUndo()).toBe(false)
+  } finally { studio.dispose() }
+})
+
 test('output snapshots retain the original page descriptions and callbacks without revealing credentials', async t => {
   const studio = new OfficeStudio(), pdf = pdfUnitsFor(studio).create()
   t.onTestFinished(() => studio.dispose())

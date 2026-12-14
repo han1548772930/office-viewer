@@ -1,6 +1,6 @@
 import { documentCellInsertionBand, nearestDocumentTableText } from './document-table-text-hit'
 import { hitTestDocumentTable, documentTableVisibleRect } from './document-table-interaction'
-import { logicalTableLine, verticalTableCaret } from './document-table-vertical'
+import { logicalTableLine, verticalTableAdvance, verticalTableCaret, verticalTablePosition } from './document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentPoint } from '../model/document-model'
 import { createRun, sameTarget, targetKey } from '../model/document-model'
@@ -93,7 +93,7 @@ export function documentPhysicalLineNavigation(layout: DocumentLayout, point: Do
     const logical = logicalTableLine(line)
     const advance = (preferredX ?? documentVisualCaretForPoint(logical, point).x) - logical.x
     const next = nextFragments[0]!
-    return hitTestDocumentLine(next, next.x + advance, next.y + advance)
+    return hitTestDocumentLine(next, next.x + advance, verticalTablePosition(next, advance))
   }
   const x = preferredX ?? caretRect(layout, point)?.x ?? line.x
   const distance = (candidate: LayoutLine) => x < candidate.x ? candidate.x - x
@@ -191,7 +191,7 @@ export function hitTestDocumentStory(lines: readonly LayoutStoryLine[], x: numbe
   }
   if (!nearest) return 0
   const logical = logicalTableLine(nearest)
-  return documentVisualHit(logical, nearest.verticalBaseline == null ? x : logical.x + y - nearest.y).offset
+  return documentVisualHit(logical, nearest.verticalBaseline == null ? x : logical.x + verticalTableAdvance(nearest, y)).offset
 }
 
 export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutRect | undefined {
@@ -290,9 +290,9 @@ function documentLineContainsColumnX(layout: DocumentLayout, line: LayoutLine, x
 /** Resolve a known visual line without re-entering page/cell hit routing. */
 export function hitTestDocumentLine(line: LayoutLine, x: number, y?: number): DocumentPoint {
   if (line.verticalBaseline != null) {
-    const logical = logicalTableLine(line), axis = y ?? line.y
+    const logical = logicalTableLine(line), axis = y ?? verticalTablePosition(line, 0)
     const position = line.clip ? Math.max(line.clip.y, Math.min(axis, line.clip.y + line.clip.height)) : axis
-    return documentVisualPoint(logical, documentVisualHit(logical, logical.x + (position - line.y)))
+    return documentVisualPoint(logical, documentVisualHit(logical, logical.x + verticalTableAdvance(line, position)))
   }
   const visibleX = line.clip ? Math.max(line.clip.x, Math.min(x, line.clip.x + line.clip.width)) : x
   return documentVisualPoint(line, documentVisualHit(line, visibleX))

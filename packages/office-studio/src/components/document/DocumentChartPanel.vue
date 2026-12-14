@@ -29,10 +29,12 @@ import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/cl
 import { createOfficeParserClient, type OfficeParserClient } from '../../services/wasmAdapter'
 import { canEditDocumentChartEmbeddedWorkbook, canRefreshDocumentChartFromEmbeddedWorkbook, canRefreshDocumentChartFromWorkbook, loadDocumentChartEmbeddedWorkbookData, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
+import { documentChartWithLinkedData, linkedDocumentChartWorkbook, loadDocumentChartLinkedWorkbookData, type DocumentChartLinkReader } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
 const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; dataPreparing?: boolean; error?: string; inserting?: boolean;
   route?: ChartEditPanelRoute; getContainer?: () => HTMLElement; sharedData?: { editable: boolean };
   unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient;
+  linkReader?: DocumentChartLinkReader
   parserFactory?: () => OfficeParserClient; writerFactory?: () => import('../../services/exportService').OfficeWriterClient;
   userId: string; locale?: string; region?: string; direction?: OfficeDirection; themeService?: WorkbenchThemeService;
   ribbonVariant?: RibbonVariant; assertGridAccess(action: DocumentPermissionAction): void }>()
@@ -55,7 +57,7 @@ function cancelWorkbookSource(): void {
   workbookSource = undefined
   sourceLoading.value = false
 }
-watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory, props.writerFactory, props.unitId], cancelWorkbookSource, { flush: 'sync' })
+watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory, props.writerFactory, props.unitId, props.linkReader], cancelWorkbookSource, { flush: 'sync' })
 watch(() => [props.computeClientFactory, props.unitId], () => {
   controller?.abort(); computer.dispose(); computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
   session.value++
@@ -190,9 +192,10 @@ function openDataGrid(embedded = false): void {
     error.value = ''
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
-function chooseWorkbookSource(file?: File): false {
+function chooseWorkbookSource(file?: File | 'linked'): false {
   const chart = draft.value, factory = props.parserFactory ?? createOfficeParserClient
   if (!chart || !settings.value || controlsDisabled.value || !canRefreshDocumentChartFromWorkbook(chart)) return false
+  if (file === 'linked' && !props.linkReader) return false
   const abort = new AbortController(), originalSettings = settings.value
   workbookSource = abort
   sourceLoading.value = true
@@ -202,13 +205,19 @@ function chooseWorkbookSource(file?: File): false {
       throw new Error('图表或来源工作簿已变化。')
     }
     props.assertGridAccess('edit')
+    if (file === 'linked') props.assertGridAccess('copy')
   }
   const context = { signal: abort.signal, unitId: props.unitId, baseRevision: chart.revision, assertCurrent }
   const region = props.region ?? 'zh-CN'
-  const loading = file ? loadDocumentChartWorkbookData(chart, file, factory, region, context)
+  const loading = file === 'linked' ? loadDocumentChartLinkedWorkbookData(chart, props.linkReader!, factory, region, context)
+    : file ? loadDocumentChartWorkbookData(chart, file, factory, region, context)
     : loadDocumentChartEmbeddedWorkbookData(chart, factory, region, context)
   void loading
-    .then(data => { assertCurrent(); replaceGridData(documentChartWithSettings({ ...chart, data }, originalSettings)) })
+    .then(data => {
+      assertCurrent()
+      const next = file === 'linked' ? documentChartWithLinkedData(chart, data) : { ...chart, data }
+      replaceGridData(documentChartWithSettings(next, originalSettings))
+    })
     .catch(reason => { if (workbookSource === abort && !abort.signal.aborted) error.value = reason instanceof Error ? reason.message : String(reason) })
     .finally(() => { if (workbookSource === abort) { workbookSource = undefined; sourceLoading.value = false } })
   return false
@@ -274,6 +283,7 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
                 <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid()"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>
                 <Button v-if="canEditDocumentChartEmbeddedWorkbook(draft)" ref="embeddedButton" :disabled="controlsDisabled || preparing" @click="openDataGrid(true)">编辑嵌入工作簿</Button>
                 <Button v-if="canRefreshDocumentChartFromEmbeddedWorkbook(draft)" :disabled="controlsDisabled" @click="chooseWorkbookSource()">从嵌入工作簿更新</Button>
+                <Button v-if="props.linkReader && linkedDocumentChartWorkbook(draft)" :disabled="controlsDisabled" @click="chooseWorkbookSource('linked')">从外部链接更新</Button>
                 <Upload v-if="canRefreshDocumentChartFromWorkbook(draft)" accept=".xlsx,.xlsm,.xlsb,.xls,.ods" :show-upload-list="false"
                   :disabled="controlsDisabled" :before-upload="chooseWorkbookSource">
                   <Button :disabled="controlsDisabled" :loading="sourceLoading"><template #icon><FolderOpen :size="14" /></template>从工作簿更新并嵌入</Button>

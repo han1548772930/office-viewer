@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { applyPdfFormOverrides, displayedPdfFormField, nativeFormFieldsById, nativePdfFormDesign, pdfFormOverrides, pdfFormTabOrder, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
 import type { NativePdfFormField, PdfFormValue } from '../src/features/pdf/pdf-form-model'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
+import { mapPdfRecording } from '../src/features/pdf/pdf-cross-recording'
 
 const text: NativePdfFormField = {
   id: 'widget-1-0', fieldId: 'field-2-0', designId: null, sourceIndex: 0, ordinal: 0, rotation: 0,
@@ -22,6 +23,21 @@ const tabPositions = [
 ] as const
 
 describe('native PDF form model', () => {
+  it('checks mapped fields and evolving radio state before a cross-document sequence starts', () => {
+    const widget = displayedPdfFormField(text, pages[0]!)
+    const take = { token: {}, images: new Map(), pages: [], fields: ['from'], steps: [
+      { id: 'pdf.command.set-form-field-value', params: { fieldId: 'from', value: { kind: 'button', name: 'A' } } },
+      { id: 'pdf.command.set-form-field-value', params: { fieldId: 'from', value: { kind: 'button', name: null } } },
+    ] } as const
+    const mapping = { pages: {}, fields: { from: text.fieldId } }
+    const radio = { ...widget, kind: 'radio', onValue: 'A', value: { kind: 'button', name: null }, defaultValue: null } as const
+    const replay = (group: typeof widget[]) => mapPdfRecording(take, mapping, pages, group, () => 'unused')
+    expect(() => replay([widget])).toThrow()
+    expect(() => replay([{ ...radio, noToggleToOff: true }])).toThrow()
+    expect(() => replay([radio, { ...radio, id: 'other', noExport: true }])).toThrow()
+    expect(replay([radio]).steps[1]?.params).toMatchObject({ fieldId: text.fieldId, value: { name: null } })
+    expect(take.steps[0].params.fieldId).toBe('from')
+  })
   it.each([
     ['row', ['top-left', 'top-right', 'bottom-left', 'bottom-right']],
     ['row-right-to-left', ['top-right', 'top-left', 'bottom-right', 'bottom-left']],

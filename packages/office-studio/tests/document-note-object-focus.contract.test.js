@@ -15,6 +15,7 @@ import { measureDocumentBlockCollections } from '../src/features/document/layout
 import { wrapRuns } from '../src/features/document/layout/document-text-layout.ts'
 import { documentNoteLabelClip, documentNoteLabelBand, documentInlineNotePictureBand, documentFloatingNoteLabel, documentNotePictureMetrics, measureDocumentNoteImageLabel, documentNoteBlockLabel, documentNoteBlockLabels, documentNoteImageLabel } from '../src/features/document/layout/document-note-image-label.ts'
 import { hitTestDocumentNoteGlyph } from '../src/features/document/layout/document-note-hit.ts'
+import { documentDrawingCoversNote } from '../src/features/document/controllers/document-note-drawing-hit.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, textTargets } from '../src/features/document/model/document-model.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
@@ -31,6 +32,36 @@ import { applyDocumentNoteTableEdit, applyDocumentNoteTableCommand, documentNote
 import { applyDocumentNoteImageCommand } from '../src/features/document/commands/document-image-commands.ts'
 
 const permission = { documentId: 'illustrations', userId: 'reader' }
+test('foreground drawings obscure note hits only on their actual painted page and clip', () => {
+  const geometry = { width: 20, height: 8, matrix: { a: 0, b: 1, c: -1, d: 0, e: 20, f: 5 } }
+  const placement = { wrappingStyle: 'inFrontOfText' }
+  const clip = { x: 12, y: 10, width: 8, height: 10 }
+  const chart = { chart: { id: 'sales', placement }, page: 2, geometry, clip }
+  const charts = new Map([['sales', [{}]]])
+  const hidden = new Set()
+  const covered = (x, y, page = 2) => documentDrawingCoversNote(page, x, y, shapes, [chart], charts, key => !hidden.has(key))
+  const shapes = new Map()
+  assert.equal(covered(15, 14), true)
+  assert.equal(covered(15, 14, 1), false)
+  assert.equal(covered(15, 9), false)
+  assert.equal(covered(20, 14), false)
+  hidden.add('chart:sales')
+  assert.equal(covered(15, 14), false)
+  hidden.clear()
+  charts.clear()
+  assert.equal(covered(15, 14), false)
+  const shape = { shape: { id: 'tree', placement, selectable: false, shapeData: { smartArt: {} } },
+    host: { kind: 'note', noteKind: 'footnote', noteId: 'a' }, page: 2, geometry, clip, x: 12, y: 5, width: 8, height: 20 }
+  shapes.set('position', { shape, raster: { command: { kind: 'image' }, canvas: { getContext: () => ({}) } } })
+  assert.equal(covered(15, 14), true)
+  assert.equal(covered(15, 9), false)
+  hidden.add('shape:tree')
+  assert.equal(covered(15, 14), false)
+  hidden.clear()
+  placement.wrappingStyle = 'behindText'
+  assert.equal(covered(15, 14), false)
+})
+
 function fixture(kind = 'footnote') {
   const source = createBlankDocument(); source.id = permission.documentId
   source.blocks[0].runs[0].text = 'ABC'

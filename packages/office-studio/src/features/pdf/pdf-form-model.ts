@@ -272,7 +272,12 @@ function validateTextInput(text: string, multiline: boolean, max: number | null)
 }
 
 /** Validate against the native field and every visible widget belonging to it. */
-export function validatePdfFieldValue(fields: readonly NativePdfFormField[], value: PdfFormValue, reset = false, currentValue?: PdfFormValue): PdfFormValue {
+export function pdfFieldResetValue(field: Omit<PdfFormField, 'pageId'>, mode: 'default' | 'empty'): PdfFormValue {
+  const useDefault = mode === 'default' || field.noToggleToOff && field.defaultValue?.kind === 'button' && field.defaultValue.name !== null
+  return useDefault && field.defaultValue ? field.defaultValue : emptyPdfFormValue(field.kind)
+}
+
+export function validatePdfFieldValue(fields: readonly Omit<PdfFormField, 'pageId'>[], value: PdfFormValue, reset = false, currentValue?: PdfFormValue): PdfFormValue {
   const field = fields[0]
   if (!field || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
   const normalized = normalizePdfFormValue(value)

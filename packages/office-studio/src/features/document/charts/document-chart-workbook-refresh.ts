@@ -269,6 +269,91 @@ function nativeRelationship(kind: unknown, role: 'chart' | 'package'): boolean {
     || kind === `http://purl.oclc.org/ooxml/officeDocument/relationships/${role}`
 }
 
+/** Called only after an explicit refresh. The host authorizes the exact native target. */
+export type DocumentChartLinkReader = (request: Readonly<{
+  target: string; chartId: string; relationshipId: string; unitId?: string; signal?: AbortSignal
+}>) => Promise<Parameters<OfficeParserClient['parse']>[0]>
+
+export function linkedDocumentChartWorkbook(chart: DocumentDrawingChartDTO) {
+  const source = record(chart.metadata?.officeDocumentChartSource), packet = record(source?.package)
+  const id = source?.linkedWorkbookRelationshipId
+  if (!source || !packet || typeof id !== 'string' || !id.trim() || id.length > 4096
+    || source.embeddedWorkbookRelationshipId !== undefined || source.embeddedWorkbookPartName !== undefined
+    || typeof source.chartPartName !== 'string' || typeof packet.ownerPart !== 'string'
+    || !Array.isArray(packet.relationships) || packet.relationships.length > 2048
+    || !Array.isArray(packet.parts) || packet.parts.length > 2048 || !canRefreshDocumentChartFromWorkbook(chart)) return
+  const parent = chartPartKey(packet.ownerPart), owner = chartPartKey(source.chartPartName)
+  if (!owner || !parent || !hasBinding(packet.relationships, parent, 'chart', owner)) return
+  const parts = packet.parts.map(record).filter(p => typeof p?.partName === 'string' && chartPartKey(p.partName) === owner)
+  const chartPart = parts[0]
+  if (!chartPart || parts.length !== 1 || chartPart.contentType !== chartContentType
+    || !Array.isArray(chartPart.relationships) || chartPart.relationships.length > 2048) return
+  const candidates = chartPart.relationships.map(record).filter(p => p?.id === id)
+  const edge = candidates[0]
+  if (!edge || candidates.length !== 1 || edge.external !== true || !nativeRelationship(edge.kind, 'package')
+    || typeof edge.target !== 'string' || edge.target.length > 4096 || !/^https:\/\/[^\s\\]+$/iu.test(edge.target)) return
+  try {
+    const url = new URL(edge.target)
+    if (!url.hostname || url.username || url.password || url.hash) return
+    return { target: edge.target, relationshipId: id, chartId: chart.id }
+  } catch { return }
+}
+
+async function waitForLinkedWorkbook<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return read()
+  signal.throwIfAborted()
+  let abort: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try { return await Promise.race([cancelled, Promise.resolve().then(() => { signal.throwIfAborted(); return read() })]) }
+  finally { signal.removeEventListener('abort', abort!) }
+}
+
+export async function loadDocumentChartLinkedWorkbookData(chart: DocumentDrawingChartDTO, reader: DocumentChartLinkReader,
+  createParser: () => OfficeParserClient, region: string, context: WorkbookContext = {}) {
+  assertChartPreparationCurrent(context)
+  const link = linkedDocumentChartWorkbook(chart)
+  if (!link || typeof reader !== 'function') throw new RangeError('图表外部工作簿绑定无效。')
+  const current = () => {
+    assertChartPreparationCurrent(context)
+    const next = linkedDocumentChartWorkbook(chart)
+    if (next?.target !== link.target || next.relationshipId !== link.relationshipId || next.chartId !== link.chartId) {
+      throw new Error('图表外部工作簿绑定已变化。')
+    }
+  }
+  const file = await waitForLinkedWorkbook(() => {
+    current()
+    return reader(Object.freeze({ ...link, unitId: context.unitId, signal: context.signal }))
+  }, context.signal)
+  current()
+  if (!file || !Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxWorkbookBytes
+    || typeof file.arrayBuffer !== 'function') throw new RangeError('图表外部工作簿大小无效。')
+  const { size, name } = file
+  const data = await loadDocumentChartWorkbookData(chart, { name, size, async arrayBuffer() {
+    current()
+    const bytes = await waitForLinkedWorkbook(() => {
+      current()
+      return file.arrayBuffer()
+    }, context.signal)
+    current()
+    if (bytes.byteLength !== size) throw new RangeError('图表外部工作簿长度已变化。')
+    return bytes
+  } }, createParser, region, context)
+  current()
+  return data
+}
+
+export function documentChartWithLinkedData(chart: DocumentDrawingChartDTO, data: DocumentChartData): DocumentDrawingChartDTO {
+  const link = linkedDocumentChartWorkbook(chart)
+  if (!link) throw new RangeError('图表外部工作簿绑定无效。')
+  return { ...chart, data, metadata: { ...chart.metadata, officeDocumentChartSource: {
+    ...record(chart.metadata?.officeDocumentChartSource),
+    linkedWorkbookRefresh: { version: 1, relationshipId: link.relationshipId, target: link.target, data },
+  } } }
+}
+
 // A graph without a saved relationship ID still has to describe exactly one
 // matching internal edge. Only the native reader can select between aliases.
 function hasBinding(relationships: unknown[], owner: string, role: 'chart' | 'package', key: string, id?: string): boolean {

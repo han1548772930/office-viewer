@@ -8,10 +8,25 @@ export function isOleRasterType(value: unknown): value is OleRasterType {
 export const OLE_RASTER_LIMIT = 3 * 1024 * 1024
 export const OLE_RASTER_BUDGET = { maxInputBytes: OLE_RASTER_LIMIT, maxOutputBytes: OLE_RASTER_LIMIT, maxWorkingBytes: 64 * 1024 * 1024 }
 
-export function validOleRaster(bytes: unknown, mime: OleRasterType): bytes is Uint8Array<ArrayBuffer> {
+type PreviewSize = { width: number; height: number }
+export function olePngSize(bytes: Uint8Array): PreviewSize {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (bytes.length < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a
+    || view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) throw new Error('附件预览 PNG 文件头无效。')
+  const width = view.getUint32(16), height = view.getUint32(20)
+  if (!validDimensions(width, height)) throw new Error('附件预览尺寸超出范围。')
+  return { width, height }
+}
+
+function validDimensions(width: number, height: number) {
+  return width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 3 * 1024 * 1024
+}
+
+export function validOleRaster(bytes: unknown, mime: OleRasterType, source?: PreviewSize): bytes is Uint8Array<ArrayBuffer> {
   if (!(bytes instanceof Uint8Array) || !isCompleteArrayBufferView(bytes) || bytes.length > OLE_RASTER_LIMIT) return false
   const view = new DataView(bytes.buffer)
-  const dimensions = (width: number, height: number) => width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 3 * 1024 * 1024
+  const dimensions = (width: number, height: number) => validDimensions(width, height)
+    && (!source || source.width === width && source.height === height)
   if (mime === 'image/emf' || mime === 'image/x-emf' || mime === 'image/wmf' || mime === 'image/x-wmf') {
     // Accept only the single-DIB records emitted by our writer. Never treat an
     // arbitrary input metafile as a generated preview, even for a custom Worker.

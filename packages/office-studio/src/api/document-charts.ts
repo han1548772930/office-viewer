@@ -10,6 +10,7 @@ import { documentChartDataFromValues, documentChartDataToValues, documentChartRe
 import { documentChartReplacementPatch } from '../features/document/charts/document-chart-settings'
 import { canEditDocumentChartEmbeddedWorkbook, openDocumentChartEmbeddedWorkbook, applyDocumentChartEmbeddedWorkbook,
   canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData,
+  documentChartWithLinkedData, linkedDocumentChartWorkbook, loadDocumentChartLinkedWorkbookData, type DocumentChartLinkReader,
   canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData } from '../features/document/charts/document-chart-workbook-refresh'
 import { encodeDocumentChartPatch, type DocumentChartPatch } from '../features/document/charts/document-chart-patch'
 import { assertDocumentChartEditable } from '../features/document/commands/document-chart-commands'
@@ -162,6 +163,18 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
     execute(this.document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode, patch: { data: documentChartDataFromValues(Array.isArray(values) ? values : values.values) } }); return this
   }
   canRefreshDataFromWorkbook(): boolean { return canRefreshDocumentChartFromWorkbook(this.model()) }
+  canRefreshDataFromLinkedWorkbook(): boolean {
+    try {
+      const chart = this.model()
+      this.assertEmbeddedEdit(chart)
+      return !!linkedDocumentChartWorkbook(chart)
+    } catch { return false }
+  }
+  async refreshDataFromLinkedWorkbook(reader: DocumentChartLinkReader,
+    options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
+    if (typeof reader !== 'function') throw new TypeError('请提供图表外部工作簿读取器。')
+    return this.refreshWorkbookSource(undefined, options, reader)
+  }
   /** Refresh the native chart bindings from a user-selected file and embed the resulting data in the document. */
   async refreshDataFromWorkbook(file: Parameters<OfficeParserClient['parse']>[0],
     options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
@@ -212,7 +225,7 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
       ...encodeDocumentChartPatch(documentChartReplacementPatch(chart, next)) })
   }
   private async refreshWorkbookSource(file: Parameters<OfficeParserClient['parse']>[0] | undefined,
-    options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode }): Promise<boolean> {
+    options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode }, linkedReader?: DocumentChartLinkReader): Promise<boolean> {
     const document = this.document, chart = this.model()
     const baseRevision = document.getModelRevision(), generation = document.getHistoryGeneration(), userId = document.getCurrentUserId()
     const mode = options.mode ?? 'duplicateIfShared'
@@ -220,15 +233,22 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
     const assertCurrent = () => {
       if (document.isDisposed || document.getModelRevision() !== baseRevision || document.getHistoryGeneration() !== generation
         || document.getCurrentUserId() !== userId) throw new Error('图表或文档版本已变化。')
-      assertDocumentChartEditable(document.getModel(), chart.id, { documentId: document.id, userId })
+      if (linkedReader) this.assertEmbeddedEdit(chart)
+      else assertDocumentChartEditable(document.getModel(), chart.id, { documentId: document.id, userId })
     }
     const context = { signal: options.signal, unitId: document.id, baseRevision, assertCurrent }
     const create = () => document.createParserClient(), region = document.regionalSettings.region.value
     assertCurrent()
-    const data = file === undefined ? await loadDocumentChartEmbeddedWorkbookData(chart, create, region, context)
+    const data = linkedReader ? await loadDocumentChartLinkedWorkbookData(chart, linkedReader, create, region, context)
+      : file === undefined ? await loadDocumentChartEmbeddedWorkbookData(chart, create, region, context)
       : await loadDocumentChartWorkbookData(chart, file, create, region, context)
     context.signal?.throwIfAborted()
     assertCurrent()
+    if (linkedReader) {
+      const next = documentChartWithLinkedData(chart, data)
+      return execute(document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode,
+        ...encodeDocumentChartPatch(documentChartReplacementPatch(chart, next)) })
+    }
     return execute(document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode, patch: { data } })
   }
   async setSize(width: number, height: number): Promise<this> { return this.updateDrawing({ geometry: { ...this.model().geometry, ...size(width, height) } }) }

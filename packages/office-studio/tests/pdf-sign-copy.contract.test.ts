@@ -9,6 +9,21 @@ const fingerprint = 'be'.repeat(32)
 const request = { unitId: 'p', revision: 3, fileName: 'signed.pdf', signal: new AbortController().signal }
 const reservation = () => preparedPdfSignature(new TextEncoder().encode('a'.repeat(24) + '<' + '0'.repeat(131072) + '>end'), 24)
 
+test('truncated, non-minimal and trailing CMS data leave the reservation untouched', async () => {
+  const prepared = reservation()
+  for (const bytes of [[48, 2, 1], [48, 1, 1, 0], [48, 128, 0, 0], [48, 129, 1, 0], [48, 130, 0, 1, 0]]) {
+    await expect(signPdfReservation(prepared, async () => ({ cms: new Uint8Array(bytes), fingerprintSha256: fingerprint }),
+      request, () => {})).rejects.toThrow()
+    expect(preparedPdfSignature(prepared.bytes, prepared.start).start).toBe(24)
+  }
+  for (const length of [128, 255, 256, 65532]) {
+    const cms = new Uint8Array(length + (length < 256 ? 3 : 4))
+    cms.set(length < 256 ? [48, 129, length] : [48, 130, length >> 8, length & 255])
+    await expect(signPdfReservation(reservation(), async () => ({ cms, fingerprintSha256: fingerprint }),
+      request, () => {})).resolves.toMatchObject({ signedBytes: 27 })
+  }
+})
+
 test('signer receives just the two immutable byte ranges and can only fill the reserved hex string', async () => {
   const prepared = reservation()
   const result = await signPdfReservation(prepared, async input => {

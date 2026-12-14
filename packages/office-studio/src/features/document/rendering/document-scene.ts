@@ -1,7 +1,8 @@
 import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from '../layout/document-note-image-label'
 import { documentListMarkerBounds, documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
-import { logicalTableLine } from '../layout/document-table-vertical'
+import { logicalTableBounds, logicalTableLine, verticalTablePosition } from '../layout/document-table-vertical'
+import { hasEastAsianLetters } from '../model/document-font'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
 import { intersectRect, parseColor } from '../../../rendering/geometry'
@@ -106,7 +107,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const visible = (source: RenderRect) => y(source.y + source.height) >= -20 && y(source.y) <= viewport.height + 20 && x(source.x + source.width) >= -20 && x(source.x) <= viewport.width + 20
   const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible(line.verticalBaseline == null
     ? { x: position, y: line.y, width: 1, height: line.height }
-    : { x: line.x, y: line.y + position - line.x, width: line.width, height: 1 }))
+    : { x: line.x, y: verticalTablePosition(line, position - line.x), width: line.width, height: 1 }))
   // Fixed Univer Documents/Liquid traverse physical pages along their selected
   // page axis; content and hit testing share these projected page positions.
   const visiblePages = new Set<number>()
@@ -423,8 +424,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (markerKind && sameMarkerHost(editor?.host, line.host)) {
         const bounds = documentListMarkerHighlight(physical, markerKind, scale)
         const highlight = bounds && physical.verticalBaseline != null
-          ? { x: physical.x + bounds.y - physical.y, y: physical.y + physical.x + physical.width - bounds.x - bounds.width,
-              width: bounds.height, height: bounds.width }
+          ? logicalTableBounds(physical, bounds)
           : bounds
         if (highlight) commands.push({ kind: 'rect', x: x(highlight.x), y: y(highlight.y), width: highlight.width * scale,
           height: highlight.height * scale, fill: 'rgba(138,180,248,0.45)', clip })
@@ -474,7 +474,19 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         continue
       }
       const token = code && documentCodeTokenAt(code.tokens, glyph.offset + (line.codeBlock?.sourceOffset ?? 0))
+      const rotate = line.rotateEastAsian && hasEastAsianLetters(glyph.text)
+      if (rotate) painter.flush()
+      const firstCommand = textCommands.length
       painter.append(documentGridInkGlyph(glyph), baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
+      if (rotate) {
+        painter.flush()
+        const cx = x(glyph.x + glyph.width / 2), cy = y(glyph.y + glyph.height / 2)
+        const turn = { a: 0, b: -1, c: 1, d: 0, e: cx - cy, f: cx + cy }
+        for (let index = firstCommand; index < textCommands.length; index++) {
+          const command = textCommands[index]!
+          command.matrix = command.matrix ? multiplyDrawingAffine(turn, command.matrix) : turn
+        }
+      }
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
       if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
@@ -487,7 +499,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
     if (physical.verticalBaseline != null) {
-      const matrix = { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
+      const matrix = physical.bottomToTop
+        ? { a: 0, b: -1, c: 1, d: 0, e: x(physical.x) - y(physical.y), f: y(physical.y + physical.height) + x(physical.x) }
+        : { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
       for (let index = commandStart; index < commands.length; index++) commands[index]!.matrix = matrix
     }
   }

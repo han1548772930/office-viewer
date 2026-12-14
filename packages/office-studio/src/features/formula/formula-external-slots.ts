@@ -36,7 +36,7 @@ export function staticIndirectText(node: FormulaNode | undefined, captured?: (na
     charge?.(1)
     if (part.kind === 'literal' && typeof part.value === 'string') pieces.push(part.value)
     else if (part.kind === 'literal' && typeof part.value === 'number' && Number.isSafeInteger(part.value)
-      && part.value > 0 && part.value < 10_000_000) pieces.push(String(part.value))
+      && part.value >= 0 && part.value < 10_000_000) pieces.push(String(part.value))
     else if (part.kind === 'binary' && part.operator === '&') stack.push(part.right, part.left)
     else {
       const value = part.kind === 'name' && !part.sheetName ? captured?.(part.name.toUpperCase()) : undefined
@@ -117,7 +117,7 @@ interface Piece { start: number; end: number; text: string }
 // supply display text or refer to a different slot in an inner declaration.
 function mappedLocalAddresses(source: string, transform: (input: string) => string): Piece[] {
   const patches: Piece[] = []
-  if (!/\bLET\s*\(|&\s*\d/iu.test(source)) return patches
+  if (!/\bLET\s*\(|&[\s(]*\d/iu.test(source)) return patches
   let root: FormulaNode
   try { root = parseFormulaBindingExpression(source) } catch { return patches }
   const offset = source.length - source.trimStart().length + Number(source.trimStart().startsWith('='))

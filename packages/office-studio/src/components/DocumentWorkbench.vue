@@ -233,7 +233,7 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartLinkReader?: import('../features/document/charts/document-chart-workbook-refresh').DocumentChartLinkReader; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
 // Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
 const liveDocumentApi = computed(() => {
   const api = props.documentApi
@@ -6102,6 +6102,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       </div>
     </Modal>
     <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory" :writer-factory="documentChartWriterFactory"
+      :link-reader="props.chartLinkReader"
       :route="chartEditor.route.value" :shared-data="chartEditor.sharedData.value" :get-container="documentChartDialogContainer"
       :inserting="chartInserting" :disabled="chartEditorDisabled" :data-preparing="chartEditor.preparingData.value" :error="chartError" :user-id="permissionContext.userId"
       :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"

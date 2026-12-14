@@ -78,6 +78,8 @@ test('encoded previews require bounded dimensions, a complete BMP stride and one
   const gif = Uint8Array.from(Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'))
   assert.equal(validOleRaster(bmp, 'image/bmp'), true)
   assert.equal(validOleRaster(gif, 'image/gif'), true)
+  assert.equal(validOleRaster(bmp, 'image/bmp', { width: 2, height: 3 }), false)
+  assert.equal(validOleRaster(gif, 'image/gif', { width: 2, height: 3 }), false)
   for (const [at, value] of [[18, 0], [22, 2], [30, 1], [10, 0]]) {
     const invalid = bmp.slice(); invalid[at] = value
     assert.equal(validOleRaster(invalid, 'image/bmp'), false)

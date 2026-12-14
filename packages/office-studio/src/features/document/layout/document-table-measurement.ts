@@ -91,7 +91,8 @@ export function documentTablePaginationContent(item: LayoutLine | LayoutImage): 
   // both, including when the first glyph starts at the next available cut.
   const start = 'glyphs' in item && item.verticalBaseline != null && item.markerStyle
     ? Math.min(0, item.markerStyle.x - item.x) : 0
-  const band = start < 0 ? { ...item, y: item.y + start, height: item.height - start } : item
+  const reverse = 'glyphs' in item && item.bottomToTop
+  const band = start < 0 ? { ...item, y: item.y + (reverse ? 0 : start), height: item.height - start } : item
   const inner = item.tableInnerClip
   if (!inner || !item.clip) return documentTableVisibleContent(band)
   return documentTableVisibleContent({ ...band, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
@@ -191,7 +192,8 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const top = resumed ? 0 : margin.top
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const containers = documentTableCellContentContainers(owner.cell)
-    const vertical = owner.cell.style.textDirection === 'tbRlV' && !code
+    const direction = owner.cell.style.textDirection
+    const vertical = (direction === 'tbRlV' || direction === 'tbLrV' || direction === 'btLr') && !code
       && containers.every(group => group.every(child => child.type === 'paragraph'))
     const rowExtent = vertical ? properties.slice(owner.row, owner.row + owner.rowSpan)
       .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
@@ -372,15 +374,23 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       row: owner.row, columnIndex: owner.column, rowSpan: owner.rowSpan, colSpan: owner.colSpan, depth, continuedBefore: resumed })
     if (content.verticalExtent != null) {
       const space = Math.max(0, clip.width - content.verticalExtent)
-      const center = Math.max(0, (content.width - content.verticalExtent) / 2 - margin.right)
-      const shift = split ? 0 : align === 'center' ? center : align === 'bottom' ? space : 0
-      const right = clip.x + clip.width - shift
+      const reverse = owner.cell.style.textDirection === 'btLr'
+      const leftToRight = reverse || owner.cell.style.textDirection === 'tbLrV'
+      const inset = leftToRight ? margin.left : margin.right
+      const center = Math.max(0, (content.width - content.verticalExtent) / 2 - inset)
+      const offset = split ? 0 : align === 'center' ? center : align === 'bottom' ? space : 0
+      // Splitting a row resets the displacement toward the first column.
+      // Change the column progression without reflecting the glyphs.
+      const shift = leftToRight ? -offset : offset
+      const right = (source: LayoutRect) => leftToRight
+        ? clip.x + offset + 2 * source.y + source.height
+        : clip.x + clip.width - offset
       for (const source of content.lines) {
-        const line = verticalTableLine(source, right, clip.y, clip)
-        if (shift > 0) line.verticalCellAlignmentShift = shift
+        const line = verticalTableLine(source, right(source), clip.y, clip, reverse)
+        if (shift) line.verticalCellAlignmentShift = shift
         result.lines.push(line)
       }
-      for (const image of content.images) result.images.push(verticalTablePictureMarker(image, right, clip.y, clip, shift))
+      for (const image of content.images) result.images.push(verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse))
       if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
       continue
     }
@@ -402,6 +412,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       // A positive minimum can be smaller than the empty caret line. Keep
       // its insertion point inside the visible row without growing the row.
       const line = translateTableLine(source, dx, dy)
+      if (owner.cell.style.textDirection === 'lrTbV') line.rotateEastAsian = true
       if (independentTextRows.has(owner.row)) line.tableCellId = owner.cell.id
       if (content.terminator && height > 0) {
         const region = clip.height > 0 ? clip : { ...clip, y, height }

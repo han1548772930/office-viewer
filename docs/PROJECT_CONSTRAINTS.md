@@ -15,7 +15,7 @@
 
 ## 参考来源与采用范围
 
-Univer 参考仓库为 `../univer`，固定版本 **1.6.3**（标签 `v1.6.3`），提交 `fbd23961232b6704a14c4ff91ab567f20d89023e`。对照同时包含 `.codex-artifacts/univer-1.6.3` 的同版本 Sheets（Excel）、Docs、PDF 发行包及相关共享模块，以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分用 REA 静态核对同版本发行包，并结合 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
+Univer 参考仓库为 `../univer`，固定版本 **1.6.3**（标签 `v1.6.3`），提交 `fbd23961232b6704a14c4ff91ab567f20d89023e`。对照同时包含 `.codex-artifacts/univer-1.6.3` 的同版本 Sheets（Excel）、Docs、PDF 发行包及相关共享模块，以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分直接核对现有可读代码、同版本发行包和声明文件，并结合 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |

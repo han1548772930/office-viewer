@@ -93,6 +93,8 @@ import type { DocumentContentControlCommandRequest, DocumentContentControlPopupM
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, prepareDocumentContentControlTextInputSelection } from '../../features/document/services/content-control-editing'
 import { documentDrawingEffectiveProperties } from '../../features/document/shapes/document-drawing-state'
+import { documentLayoutCharts } from '../../features/document/layout/document-chart-layout'
+import { documentDrawingCoversNote } from '../../features/document/controllers/document-note-drawing-hit'
 import { activeDocumentNoteFragment, documentNoteControlAtPoint, documentNoteFragmentAtPoint, hitTestDocumentNoteDecoration, hitTestDocumentNoteGlyph, hitTestDocumentNoteRegion, type DocumentNoteGlyphHit } from '../../features/document/layout/document-note-hit'
 import { documentNoteArrivalCurrent, documentNoteCanvasRequestCurrent, documentNotePreview, type DocumentNoteCanvasNavigationRequest, type DocumentNotePreview } from '../../features/document/controllers/document-note-canvas'
 import { documentImageEntries } from '../../features/document/images/document-image-model'
@@ -2126,9 +2128,15 @@ function expandEmbedding(frame: DocumentEmbeddedLayoutFrame) {
 function keepNoteHover() { if (noteHoverHide) clearTimeout(noteHoverHide); noteHoverHide = undefined }
 function clearNoteHover() { keepNoteHover(); noteHover.value = undefined }
 function deferNoteHoverHide() { keepNoteHover(); noteHoverHide = setTimeout(clearNoteHover, 150) }
+const noteChartInstances = computed(() => documentLayoutCharts(layout.value))
+function visibleNoteGlyphAt({ x, y }: { x: number; y: number }) {
+  const glyph = hitTestDocumentNoteGlyph(layout.value, x, y, visibleNoteImage)
+  if (glyph && !documentDrawingCoversNote(glyph.page, x, y, shapeRaster.sources.value,
+    noteChartInstances.value, chartRender.sources.value, key => noteDrawingProperties.value?.get(key)?.visible !== false)) return glyph
+}
 function updateNoteHover(coordinates?: { x: number; y: number }) {
   if (!active || disposed || composing.value || storyComposing.value || selectionPointerId.value !== undefined) { clearNoteHover(); return }
-  const glyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
+  const glyph = coordinates && visibleNoteGlyphAt(coordinates)
   if (!glyph || glyph.role !== 'reference') { if (noteHover.value) deferNoteHoverHide(); return }
   keepNoteHover()
   const source = props.model, content = documentNotePreview(source, glyph.noteKind, glyph.noteId, layout.value.noteLabels, props.permissionContext)
@@ -2515,7 +2523,7 @@ function pointerDown(event: PointerEvent) {
     ? hitDocumentListMarker(editingLayout.value, coordinates.x, coordinates.y) : undefined
   if (!markerLine) clearListMarker()
   if (startFreehand(event, coordinates)) return
-  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
+  const noteGlyph = coordinates && visibleNoteGlyphAt(coordinates)
   if (noteGlyph) {
     event.preventDefault()
     navigateCanvasNote({ type: 'note', kind: noteGlyph.noteKind, noteId: noteGlyph.noteId, toReference: noteGlyph.role === 'bodyLabel' })
@@ -2737,7 +2745,7 @@ function contextMenu(event: MouseEvent) {
     }
     requestDraw();return
   }
-  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
+  const noteGlyph = coordinates && visibleNoteGlyphAt(coordinates)
   if (noteGlyph?.role === 'bodyLabel' && noteGlyph.markerId && noteRegion?.point
     && noteGlyph.noteKind === noteRegion.host.noteKind && noteGlyph.noteId === noteRegion.host.noteId) {
     event.preventDefault()
@@ -3100,7 +3108,7 @@ function doubleClick(event: MouseEvent) {
     if (!location || location.page === props.story?.page && location.area === props.story.area) return
     cancelInput(false)
   }
-  if (coordinates && (hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y, visibleNoteImage)
+  if (coordinates && (visibleNoteGlyphAt(coordinates)
     || hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y))) { event.preventDefault(); return }
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (!inspectionActive.value && noteRegion && (props.noteTableFocus || !sameDocumentBlockHost(noteRegion.host, props.host))) {

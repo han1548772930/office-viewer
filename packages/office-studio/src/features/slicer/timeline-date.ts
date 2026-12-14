@@ -76,7 +76,16 @@ export function parseTimelineDate(value: CellScalar | undefined, date1904: boole
       if (serial === undefined) return undefined
     }
     const fraction = (seconds - shift * 86400 + Number(clock[7] ?? 0)) / 86400
-    return { year, month, day, serial: serial + fraction }
+    const instant = serial + fraction
+    // At large serials a fractional second can round up to midnight. Keep
+    // the last representable instant in the UTC day used by the timeline.
+    if (instant >= serial + 1) {
+      const next = serial + 1
+      const exponent = Math.floor(Math.log2(Math.abs(next)))
+      const step = next === 0 ? Number.MIN_VALUE : 2 ** (exponent - (next === 2 ** exponent ? 53 : 52))
+      return { year, month, day, serial: next - step }
+    }
+    return { year, month, day, serial: instant }
   }
   // Date.parse normalizes invalid ISO days (e.g. February 30) instead of rejecting them.
   const prefix = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ]|$)/.exec(text)

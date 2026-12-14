@@ -192,9 +192,11 @@ test('OLE preview rejects malformed, stale and unmetered replies and releases it
   if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
   t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
   const workers = [], studio = runtime(t, () => { const raw = new ControlledWorker(); workers.push(raw); return raw })
-  const png = { mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=', size: 8 }
+  const dataBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const png = { mimeType: 'image/png', dataBase64, size: atob(dataBase64).length }
   const run = (signal, source = png) => convertOlePresentation(studio, studio.activeWorkbookId, 7, source, 'image/bmp', signal)
   await assert.rejects(run(new AbortController().signal, { ...png, size: 3 * 1024 * 1024 + 1 }))
+  await assert.rejects(run(new AbortController().signal, { ...png, dataBase64: 'iVBORw0KGgo=', size: 8 }))
   assert.equal(workers.length, 0)
   for (const fault of ['format', 'revision', 'request', 'metrics', 'partial', 'abort', 'replace']) {
     const controller = new AbortController(), result = run(controller.signal), worker = workers.at(-1)
@@ -205,7 +207,7 @@ test('OLE preview rejects malformed, stale and unmetered replies and releases it
     const data = { type: 'success', bytes, mime: packet.mime, context: structuredClone(packet.context), metrics: { elapsedMs: 1,
       boundary: { inputCopies: 1, inputBytes, outputCopies: 1, outputBytes, rustBufferClones: 0, controlDtoConversions: 2, jsonConversions: 0 },
       transport: { inputTransfers: 1, inputBytes, outputTransfers: 1, outputBytes, structuredResultMessages: 0 } } }
-    if (fault === 'format') data.bytes.set(packet.input)
+    if (fault === 'format') data.bytes.set(packet.input.subarray(0, 8))
     if (fault === 'revision') data.context.baseRevision++
     if (fault === 'request') data.context.requestId += '-expired'
     if (fault === 'metrics') data.metrics.transport.outputBytes--

@@ -1,7 +1,7 @@
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { OfficeDirectoryMember } from '../collaboration/office-external-access.ts'
 import { officeServerPluginForUnit } from '../collaboration/office-server-plugin.ts'
-import { protectionCandidates } from './sheet-protection-members.ts'
+import { protectionCandidates, protectionDirectoryReady } from './sheet-protection-members.ts'
 
 /** Only a local workbook accepts free text. A disconnected session cannot fall back to local IDs. */
 export function captureSheetProtectionDirectory(studio: OfficeStudio | undefined, unitId: string) {
@@ -18,7 +18,7 @@ export function captureSheetProtectionDirectory(studio: OfficeStudio | undefined
   }
   function candidates(): Map<string, OfficeDirectoryMember> {
     const directory = read()
-    if (!directory?.ready) throw new Error(directory?.error ?? '工作簿成员目录尚未就绪。')
+    if (!directory || !protectionDirectoryReady(directory)) throw new Error(directory?.error ?? '工作簿成员目录尚未就绪。')
     return protectionCandidates(directory.members, userId!)
   }
   async function refresh() {

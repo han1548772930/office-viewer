@@ -3,7 +3,7 @@ import { computed, inject, ref, watch } from 'vue'
 import { Avatar, Button, Checkbox, Form, FormItem, Input, Modal, RadioGroup, Select, Tooltip, theme } from 'antdv-next'
 import type { SheetProtectionEditState, SheetProtectionViewState } from '../../domain/model'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
-import { addProtectionMembers, searchProtectionMembers, validateProtectionGrants } from '../../features/sheet-protection/sheet-protection-members.ts'
+import { addProtectionMembers, protectionDirectoryReady, searchProtectionMembers, validateProtectionGrants } from '../../features/sheet-protection/sheet-protection-members.ts'
 import type { SheetProtectionDirectory } from '../../features/sheet-protection/sheet-protection-directory.ts'
 import type { OfficeDirectoryMember } from '../../features/collaboration/office-external-access.ts'
 
@@ -34,8 +34,9 @@ const directory = computed(() => {
   if (!props.directory.connected || props.disabled) return
   try { return props.directory.read() } catch { return }
 })
+const ready = computed(() => protectionDirectoryReady(directory.value))
 const members = computed(() => {
-  if (directory.value?.ready) {
+  if (ready.value) {
     try { return props.directory.candidates() } catch { /* Connection revoked. */ }
   }
   return new Map<string, OfficeDirectoryMember>()
@@ -59,7 +60,7 @@ async function refresh() {
 }
 const candidate = computed<{ users?: string[]; error?: string }>(() => {
   if (props.directory.connected) {
-    if (!chosen.value.length || composing.value || !directory.value?.ready) return {}
+    if (!chosen.value.length || composing.value || !ready.value) return {}
     const ids = chosen.value.filter(id => members.value.has(id) && !existing.value.has(id))
     return ids.length === chosen.value.length ? { users: [...props.users, ...ids] } : {}
   }
@@ -129,7 +130,7 @@ watch(members, () => { if (open.value) chosen.value = chosen.value.filter(id => 
             @compositionstart.stop="composing = true" @compositionend.stop="composing = false" />
         </FormItem>
         <div class="candidate-list">
-          <p v-if="!directory?.ready" role="status">{{ directory?.error || (directory?.loading ? '正在加载成员目录…' : '成员目录不可用。') }}
+          <p v-if="!ready" role="status">{{ directory?.error || (directory?.loading ? '正在加载成员目录…' : '成员目录不可用。') }}
             <Button v-if="!directory?.loading" type="link" size="small" :disabled="disabled" @click="refresh">{{ t('sheet.protection.retry', '重试') }}</Button>
           </p>
           <p v-else-if="!results.length" role="status">{{ input.trim() ? '没有匹配的成员。' : '没有可添加的成员。' }}</p>

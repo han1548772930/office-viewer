@@ -5,6 +5,13 @@ import { planDrawingSelectionTransform } from '../src/features/drawing-groups/in
 
 const geometry = { width: 100, height: 60, matrix: { a: 2, b: 0, c: .5, d: -1, e: 35, f: 250 } }
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`)
+test('full turns are no-ops and quarter turns keep the drawing axes exact', () => {
+  assert.equal(sheetDrawingPanelFrame(geometry, 'angle', -360, false), geometry)
+  const rotated = sheetDrawingPanelFrame(geometry, 'angle', 90, false)
+  assert.ok(rotated.matrix.a === 0)
+  assert.equal(sheetDrawingPanelFrame(rotated, 'angle', -270, false), rotated)
+  assert.equal(sheetDrawingPanelFrame(rotated, 'angle', 0, false).matrix.a, geometry.matrix.a)
+})
 test('panel rotation and locked sizing preserve reflected shear, center and native dimensions', () => {
   const before = sheetDrawingPanelValues(geometry)
   const rotated = sheetDrawingPanelFrame(geometry, 'angle', 90, false)

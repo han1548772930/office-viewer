@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { OfficeDirectoryMember, OfficeDirectoryPage, OfficeDirectoryQuery } from '../../features/collaboration/office-external-access.ts'
-import { pdfMentionQuery, insertPdfMention, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
+import { appendMentionMembers, pdfMentionQuery, insertPdfMention, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
@@ -75,7 +75,8 @@ watch([lookup, () => search.value?.search, composing, () => props.request], ([di
   candidates.value = []; nextCursor.value = undefined; directoryError.value = ''; loading.value = false; more = undefined
   if (!directory || ime) return
   const controller = new AbortController(), { signal } = controller
-  const seen = new Set<string>(), users = new Set<string>()
+  const seen = new Set<string>(), users = new Map<string, OfficeDirectoryMember | null>()
+  let received = 0
   async function load() {
     if (loading.value || signal.aborted || !directory) return
     loading.value = true; directoryError.value = ''
@@ -83,16 +84,12 @@ watch([lookup, () => search.value?.search, composing, () => props.request], ([di
       const page = await directory({ kind: 'mention', search: term, after: nextCursor.value }, signal)
       if (signal.aborted) return
       if (!page) throw new Error('无法查询成员。')
-      if (page.nextAfter && seen.has(page.nextAfter) || seen.size >= 1000 || users.size + page.members.length > 10000) {
+      received += page.members.length
+      if (page.nextAfter && seen.has(page.nextAfter) || seen.size >= 1000 || received > 10000) {
         nextCursor.value = undefined
         throw new Error('请在 @ 后输入更具体的成员名称。')
       }
-      const added = page.members.filter(m => {
-        if (!m.available || users.has(m.userId)) return false
-        users.add(m.userId)
-        return true
-      })
-      candidates.value = [...candidates.value, ...added]
+      candidates.value = appendMentionMembers(users, page.members)
       if (page.nextAfter) seen.add(page.nextAfter)
       nextCursor.value = page.nextAfter ?? undefined
     } catch (error) {

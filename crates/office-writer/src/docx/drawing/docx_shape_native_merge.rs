@@ -47,6 +47,116 @@ fn replace_properties(target: &mut Element, generated: &Element, names: &[&str])
             .collect(),
     );
 }
+
+/// Preserve native camera, bevel and effect extensions outside the edited family.
+fn merge_effects(target: &mut Element, generated: &Element, author: &Value, baseline: &Value) {
+    let before = property(baseline, "effects");
+    let after = property(author, "effects");
+    if before == after {
+        return;
+    }
+    for (field, node) in [("scene3d", "scene3d"), ("shape3d", "sp3d")] {
+        if before.get(field) != after.get(field) {
+            replace_properties(target, generated, &[node]);
+        }
+    }
+    let families: [(&str, &[&str]); 4] = [
+        ("shadow", &["innerShdw", "outerShdw", "prstShdw"]),
+        ("glow", &["glow"]),
+        ("reflection", &["reflection"]),
+        ("softEdge", &["softEdge"]),
+    ];
+    if before.get("list") != after.get("list") || before.get("graph") != after.get("graph") {
+        replace_properties(target, generated, &["effectLst", "effectDag"]);
+        return;
+    }
+    if !families
+        .iter()
+        .any(|(key, _)| before.get(*key) != after.get(*key))
+    {
+        return;
+    }
+    let effect_list = |node: &Element| node.is(shapes::MAIN_NS, "effectLst");
+    let Some(current) = target.children.iter_mut().find(|node| effect_list(node)) else {
+        replace_properties(target, generated, &["effectLst", "effectDag"]);
+        return;
+    };
+    let next = generated.children.iter().find(|node| effect_list(node));
+    for (key, names) in families {
+        if before.get(key) == after.get(key) {
+            continue;
+        }
+        if let Some(list) = next {
+            replace_properties(current, list, names);
+        } else {
+            current.replace_children(
+                |node| names.contains(&node.name.as_str()) && node.namespace == shapes::MAIN_NS,
+                Vec::new(),
+            );
+        }
+    }
+    if current.children.is_empty() {
+        target.replace_children(effect_list, Vec::new());
+    } else {
+        current.order_children(&[
+            "blur",
+            "fillOverlay",
+            "glow",
+            "innerShdw",
+            "outerShdw",
+            "prstShdw",
+            "reflection",
+            "softEdge",
+            "extLst",
+        ]);
+    }
+}
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shadow_edits_preserve_native_glow_extensions_and_three_dimensional_settings() {
+        let properties = |body: &str| {
+            xml::parse(&format!(
+                "<a:spPr xmlns:a=\"{}\" xmlns:x=\"urn:vendor\">{body}</a:spPr>",
+                shapes::MAIN_NS
+            ))
+            .expect("valid shape properties")
+        };
+        let mut native = properties(concat!(
+            "<a:effectLst><a:outerShdw dist=\"1\"/><a:glow rad=\"42\"><x:aux/></a:glow>",
+            "</a:effectLst><a:scene3d><x:camera/></a:scene3d><a:sp3d><x:material/></a:sp3d>"
+        ));
+        let edited = properties("<a:effectLst><a:innerShdw dist=\"2\"/></a:effectLst>");
+        let before = json!({"shapeData":{"effects":{"shadow":{"distance":1}}}});
+        let after = json!({"shapeData":{"effects":{"shadow":{"distance":2}}}});
+        merge_effects(&mut native, &edited, &after, &before);
+        let output = native.render();
+        for tag in ["innerShdw", "glow", "x:aux", "x:camera", "x:material"] {
+            assert!(
+                output.contains(tag),
+                "missing preserved or edited effect {tag}"
+            );
+        }
+        assert!(
+            !output.contains("outerShdw"),
+            "old shadow should be replaced"
+        );
+        merge_effects(&mut native, &properties(""), &json!({}), &after);
+        let output = native.render();
+        assert!(
+            !output.contains("innerShdw"),
+            "removed shadow should stay absent"
+        );
+        assert!(
+            output.contains("x:aux"),
+            "clearing a shadow must preserve the glow extension"
+        );
+    }
+}
+
 pub(super) fn merge(
     context: &mut WriteContext<'_>,
     author: &Value,
@@ -111,13 +221,7 @@ pub(super) fn merge(
             if changed(author, baseline, "stroke") || changed(author, baseline, "connector") {
                 replace_properties(properties, generated, &["ln"]);
             }
-            if changed(author, baseline, "effects") {
-                replace_properties(
-                    properties,
-                    generated,
-                    &["effectLst", "effectDag", "scene3d", "sp3d"],
-                );
-            }
+            merge_effects(properties, generated, author, baseline);
             properties.order_children(&[
                 "xfrm",
                 "prstGeom",
@@ -257,7 +361,8 @@ pub(super) fn merge(
             generated: &Element,
             fill: bool,
             stroke: bool,
-            effects: bool,
+            author: &Value,
+            baseline: &Value,
         ) {
             if node.name == "spPr"
                 && [
@@ -283,13 +388,7 @@ pub(super) fn merge(
                 if stroke {
                     replace_properties(node, generated, &["ln"]);
                 }
-                if effects {
-                    replace_properties(
-                        node,
-                        generated,
-                        &["effectLst", "effectDag", "scene3d", "sp3d"],
-                    );
-                }
+                merge_effects(node, generated, author, baseline);
                 node.order_children(&[
                     "xfrm",
                     "prstGeom",
@@ -309,7 +408,7 @@ pub(super) fn merge(
                 ]);
             }
             for child in &mut node.children {
-                paint_members(child, generated, fill, stroke, effects);
+                paint_members(child, generated, fill, stroke, author, baseline);
             }
         }
         if let Some(properties) = generated_properties {
@@ -318,7 +417,8 @@ pub(super) fn merge(
                 properties,
                 changed(author, baseline, "fill"),
                 changed(author, baseline, "stroke"),
-                changed(author, baseline, "effects"),
+                author,
+                baseline,
             );
         }
         if author.get("selectable") != baseline.get("selectable") {

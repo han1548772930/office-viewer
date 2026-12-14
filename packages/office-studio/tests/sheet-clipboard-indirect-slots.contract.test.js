@@ -97,6 +97,18 @@ test('dynamic suffix copy transports the catalog once and portable paste does no
   assert.equal(target.sheets[0].cells['0:0'].formula, formula)
 })
 
+test('numeric slot pieces include zeros and parenthesized constants without changing display strings', () => {
+  for (const formula of ['=INDIRECT("[1"&0&"]Source!A1")', '=INDIRECT("["&((10))&"]Source!A1")',
+    '=LET(digit,0,INDIRECT("[1"&digit&"]Source!A1"))']) {
+    const seen = []
+    const mapped = mapExternalFormulaSlots(formula, slot => { seen.push(slot); return 2 })
+    assert.deepEqual(seen, [10])
+    assert.match(mapped, /\[2\]Source!A1/)
+    assert.match(mapExternalFormulaSlots(formula, () => null), /#REF!/)
+    assert.equal(mapExternalFormulaSlots(formula, () => undefined), formula)
+  }
+})
+
 test('LET operands resolve only within their own lexical scope and preserve unrelated display text', () => {
   const source = book('src', 11), target = book('dst', 99)
   for (const formula of [

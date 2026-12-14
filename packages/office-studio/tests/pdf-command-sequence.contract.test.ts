@@ -378,6 +378,33 @@ test('cross-PDF source revocation between steps prevents the following publicati
   await expect(target.replayRecordingFrom(take, { pages })).rejects.toThrow()
 })
 
+test('reordered recordings require live pages, links and reply parents before dispatch', () => {
+  const pageId = 'page-1'
+  const note = { id: PDF_COMMANDS.addAnnotation, resultId: 'note', params: { pageId,
+    input: { kind: 'text', content: 'parent', bounds: [.1, .1, .2, .2] } } } as const
+  const reply = { id: PDF_COMMANDS.updateAnnotation, params: { pageId, id: 'reply', patch: { parentId: 'note' } } } as const
+  const remove = { id: PDF_COMMANDS.removeLink, params: { pageId, linkId: 'note' } } as const
+  const move = { id: PDF_COMMANDS.updateLink, params: { pageId, linkId: 'note', position: { x: .1, y: .1 } } } as const
+  const drop = { id: PDF_COMMANDS.changePages, params: { change: { type: 'delete-many', pageIds: [pageId] } } } as const
+  const steps = [note, reply, move, remove, drop]
+  expect(editPdfRecording(steps, [0, 2, 3, 1, 4])).toHaveLength(5)
+  for (const order of [[1], [1, 0], [3, 2], [4, 0], [0, 4, 1]]) {
+    expect(() => editPdfRecording(steps, order)).toThrow()
+  }
+})
+
+test('cross-document replay rejects stale page mappings even without object mappings', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
+  onTestFinished(() => studio.dispose())
+  source.startRecording()
+  source.insertPage(1)
+  source.stopRecording()
+  const take = target.getRecordingSources()[0]!
+  target.insertPage(1)
+  await expect(target.replayRecordingFrom(take, { pages: { 'page-1': 'page-1' } })).rejects.toThrow()
+  expect(target.getPageCount()).toBe(2)
+})
+
 test('queued PDF commands reject a changed sequence before the first step', async ({ onTestFinished }) => {
   const studio = new OfficeStudio(), target = pdfUnitsFor(studio).create()
   onTestFinished(() => studio.dispose())

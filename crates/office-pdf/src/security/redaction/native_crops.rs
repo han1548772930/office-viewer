@@ -65,8 +65,27 @@ impl State {
     }
 }
 
-// A path is independent of q/Q. Apply W only on the following n and reject
-// compound or text clipping rather than approximating them by their bounds.
+// Clipping implicitly closes the subpath. Accept either winding and an
+// optional explicit line back to the start, with no extra subpaths.
+fn polygon_rect(points: &[[f64; 2]]) -> Result<Bounds, PdfError> {
+    let [a, b, c, d] = match points {
+        [a, b, c, d] => [a, b, c, d],
+        [a, b, c, d, end] if a == end => [a, b, c, d],
+        _ => return Err(UNSUPPORTED),
+    };
+    let horizontal = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
+    let vertical = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
+    if !(horizontal || vertical) || a[0] == c[0] || a[1] == c[1] {
+        return Err(UNSUPPORTED);
+    }
+    let mut bounds = None;
+    for &point in points {
+        super::include(&mut bounds, point)?;
+    }
+    bounds.ok_or(UNSUPPORTED)
+}
+
+// Path coordinates use the transform at construction time and survive q/Q.
 fn scan(
     document: &Document,
     page: &Dictionary,
@@ -92,13 +111,20 @@ fn scan(
     };
     let mut stack = Vec::new();
     let mut path = None;
+    let mut points = Vec::with_capacity(5);
+    let mut closed = false;
     let mut complex = false;
     let mut pending = false;
     let mut draws = BTreeMap::new();
     for op in ops {
         let args = &op.operands;
         let code = op.operator.as_str();
-        if pending && code != "n" {
+        if pending
+            && !matches!(
+                code,
+                "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*"
+            )
+        {
             return Err(UNSUPPORTED);
         }
         match code {
@@ -111,23 +137,41 @@ fn scan(
             "Q" if args.is_empty() => state = stack.pop().ok_or(UNSUPPORTED)?,
             "cm" => state.matrix = Transform(super::values(args)?).then(state.matrix)?,
             "re" => {
-                complex |= path.is_some() || !axis_aligned(state.matrix);
+                complex |= path.is_some() || !points.is_empty() || !axis_aligned(state.matrix);
                 if !complex {
                     path = Some(state.rect(super::values(args)?)?);
                 }
             }
+            "m" | "l"
+                if !complex
+                    && !closed
+                    && path.is_none()
+                    && (code == "m") == points.is_empty()
+                    && points.len() < 5 =>
+            {
+                let [x, y] = super::values(args)?;
+                points.push(state.matrix.point(x, y));
+            }
+            "h" if !closed && !points.is_empty() && args.is_empty() => closed = true,
             "m" | "l" | "c" | "v" | "y" | "h" => complex = true,
-            "W" | "W*" if !complex && path.is_some() && args.is_empty() => pending = true,
+            "W" | "W*" if !complex && args.is_empty() => {
+                if !points.is_empty() {
+                    path = Some(polygon_rect(&points)?);
+                }
+                pending = true;
+            }
             "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if args.is_empty() => {
                 if pending {
                     let rect = path.ok_or(UNSUPPORTED)?;
                     state.clip = Some(intersection(state.clip.unwrap_or(rect), rect)?);
                 }
                 pending = false;
+                points.clear();
+                closed = false;
                 complex = false;
                 path = None;
             }
-            "Do" if path.is_none() && !complex => {
+            "Do" if path.is_none() && points.is_empty() && !complex => {
                 let name = super::name_operand(args)?;
                 let source = objects.get_deref(name, document)?.as_stream()?;
                 if source.dict.get_deref(b"Subtype", document)?.as_name()? != b"Image" {
@@ -149,10 +193,58 @@ fn scan(
             _ => return Err(UNSUPPORTED),
         }
     }
-    if !stack.is_empty() || pending || complex || path.is_some() {
+    if !stack.is_empty() || pending || complex || path.is_some() || !points.is_empty() {
         return Err(UNSUPPORTED);
     }
     Ok(draws)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{polygon_rect, scan};
+    use lopdf::{Dictionary, Document, Stream, dictionary};
+
+    #[test]
+    fn explicit_path_and_rectangle_crop_the_same_image_pixels() {
+        for path in [
+            "1 1 2 1 re W n",
+            "1 1 m 1 2 l 3 2 l 3 1 l h W* n",
+            "1 1 m 3 1 l 3 2 l 1 2 l 1 1 l W S",
+        ] {
+            let mut doc = Document::new();
+            let content = format!("q 2 0 0 2 10 20 cm {path} 4 0 0 2 0 0 cm /Im Do Q");
+            let id = doc.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+            let image = doc.add_object(Stream::new(dictionary! {"Subtype" => "Image"}, vec![0]));
+            let page = dictionary! {"Contents" => id};
+            let objects = dictionary! {"Im" => image};
+            let crops = scan(&doc, &page, &objects, 4096).expect("valid rectangular image clip");
+            assert_eq!(
+                crops.get(b"Im".as_slice()),
+                Some(&[0.25, 0., 0.75, 0.5]),
+                "crop must be projected into the original sample grid for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn clips_require_a_single_rectangle_in_perimeter_order() {
+        let (a, b, c, d) = ([1., 2.], [1., 4.], [7., 4.], [7., 2.]);
+        for path in [&[a, b, c, d][..], &[d, c, b, a, d]] {
+            assert_eq!(
+                polygon_rect(path).expect("rectangular path"),
+                [1., 2., 7., 4.],
+                "both windings have the same bounds"
+            );
+        }
+        for path in [
+            &[a, b, c][..],
+            &[a, c, b, d],
+            &[a, b, c, d, b],
+            &[a, a, b, b],
+        ] {
+            assert!(polygon_rect(path).is_err(), "reject non-rectangle {path:?}");
+        }
+    }
 }
 
 pub(in crate::security) fn clean(

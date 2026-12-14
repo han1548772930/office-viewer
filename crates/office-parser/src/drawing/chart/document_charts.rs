@@ -6,7 +6,10 @@ use office_io_common::{chart_native_merge, chart_xml};
 use crate::native_chart::data;
 const CHART_MIME: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
-fn typed_relationship<'a>(transitional: Option<&'a str>, strict: Option<&'a str>) -> Result<&'a str, String> {
+fn typed_relationship<'a>(
+    transitional: Option<&'a str>,
+    strict: Option<&'a str>,
+) -> Result<&'a str, String> {
     match (transitional, strict) {
         (Some(id), None) | (None, Some(id)) if !id.trim().is_empty() => Ok(id),
         _ => Err(invalid("Word chart needs one typed relationship")),
@@ -106,8 +109,11 @@ fn embedded_workbook<'a>(
     root: &chart_xml::Node,
 ) -> Result<Option<&'a native_package::Part>, String> {
     let mut sources = root.children.iter().filter(|node| {
-        node.name == "externalData" && matches!(node.namespace.as_deref(),
-            Some(chart_xml::CHART_NS | chart_native_merge::STRICT_CHART_NS))
+        node.name == "externalData"
+            && matches!(
+                node.namespace.as_deref(),
+                Some(chart_xml::CHART_NS | chart_native_merge::STRICT_CHART_NS)
+            )
     });
     let Some(source) = sources.next() else {
         return Ok(None);
@@ -221,19 +227,35 @@ pub(super) fn read(
     // identifies the active workbook. An edited chart can retain earlier parts.
     let embedded_part_name = embedded.map(|part| part.part_name.clone());
     let chart_part_name = part.part_name.clone();
-    let embedded_relation_id = if embedded.is_some() {
-        root.children.iter().find(|node| node.name == "externalData" && matches!(node.namespace.as_deref(),
-            Some(chart_xml::CHART_NS | chart_native_merge::STRICT_CHART_NS)))
-            .map(|node| typed_relationship(node.attribute_ns(shapes::REL_NS, "id"),
-                node.attribute_ns(native_package::STRICT_REL_NS, "id"))).transpose()?
-    } else { None };
+    let workbook_relation_id = root
+        .children
+        .iter()
+        .find(|node| {
+            node.name == "externalData"
+                && matches!(
+                    node.namespace.as_deref(),
+                    Some(chart_xml::CHART_NS | chart_native_merge::STRICT_CHART_NS)
+                )
+        })
+        .map(|node| {
+            typed_relationship(
+                node.attribute_ns(shapes::REL_NS, "id"),
+                node.attribute_ns(native_package::STRICT_REL_NS, "id"),
+            )
+        })
+        .transpose()?;
     let mut author = json!({"id":id,"type":payload.kind,"data":{"fields":projected.fields,"records":projected.records,"date1904":date1904},
         "geometry":geometry,"placement":placement,"title":payload.title.unwrap_or_default(),"subtitle":payload.subtitle.unwrap_or_default(),"palette":[],
         "options":projected.options,"legend":{"visible":payload.legend,"position":payload.legend_position.unwrap_or_else(|| "bottom".into()),"font":payload.legend_font},
         "categoryField":projected.category_field,"valueFields":projected.value_fields,"seriesToCategory":projected.series_to_category,"xAxis":payload.x_axis,"yAxis":payload.y_axis,"revision":0,
         "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"dataReferences":data_references,"unresolved":diagnostics}}});
-    if let Some(id) = embedded_relation_id {
-        author["metadata"]["officeDocumentChartSource"]["embeddedWorkbookRelationshipId"] = json!(id);
+    if let Some(id) = workbook_relation_id {
+        let key = if embedded.is_some() {
+            "embeddedWorkbookRelationshipId"
+        } else {
+            "linkedWorkbookRelationshipId"
+        };
+        author["metadata"]["officeDocumentChartSource"][key] = json!(id);
     }
     if let Some(name) = embedded_part_name {
         author["metadata"]["officeDocumentChartSource"]["embeddedWorkbookPartName"] = json!(name);
@@ -274,14 +296,28 @@ pub(super) fn read_changed_chart(
     let geometry = serde_json::from_value(previous["geometry"].clone())
         .map_err(|error| invalid(&error.to_string()))?;
     let mut current = read(
-        archive, owner, &graphic, geometry, previous["placement"].clone(), Some(previous), theme_xml,
+        archive,
+        owner,
+        &graphic,
+        geometry,
+        previous["placement"].clone(),
+        Some(previous),
+        theme_xml,
     )?;
     restore_chart_frame(&mut current, previous);
     Ok(current)
 }
 
 fn restore_chart_frame(current: &mut Value, previous: &Value) {
-    for key in ["id", "name", "description", "visible", "selectable", "geometry", "placement"] {
+    for key in [
+        "id",
+        "name",
+        "description",
+        "visible",
+        "selectable",
+        "geometry",
+        "placement",
+    ] {
         if let Some(value) = previous.get(key) {
             current[key] = value.clone();
         }
@@ -296,12 +332,18 @@ fn saved_graphic(drawing: &Element, identity: SavedChartOwner) -> Result<Element
         let id = frame_id.ok_or_else(|| invalid("missing or ambiguous group chart mapping"))?;
         frames = drawing.descendants("graphicFrame");
         let mut matching = frames.iter().filter(|frame| {
-            frame.namespace == contract::WPG_NS && frame.children.iter().any(|node| {
-                node.is(contract::WPG_NS, "cNvPr")
-                    && node.attribute_ns("", "id").and_then(|value| value.parse::<u32>().ok()) == Some(id)
-            })
+            frame.namespace == contract::WPG_NS
+                && frame.children.iter().any(|node| {
+                    node.is(contract::WPG_NS, "cNvPr")
+                        && node
+                            .attribute_ns("", "id")
+                            .and_then(|value| value.parse::<u32>().ok())
+                            == Some(id)
+                })
         });
-        let frame = matching.next().ok_or_else(|| invalid("saved chart frame is missing"))?;
+        let frame = matching
+            .next()
+            .ok_or_else(|| invalid("saved chart frame is missing"))?;
         if matching.next().is_some() {
             return Err(invalid("saved chart has competing native frames"));
         }
@@ -312,9 +354,13 @@ fn saved_graphic(drawing: &Element, identity: SavedChartOwner) -> Result<Element
     let graphics = scope.descendants("graphicData");
     let mut matches = graphics.iter().filter(|graphic| {
         shapes::native::main(graphic, "graphicData")
-            && graphic.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "chart"))
+            && graphic
+                .attribute_ns("", "uri")
+                .is_some_and(|uri| graphic_uri(uri, "chart"))
     });
-    let graphic = matches.next().ok_or_else(|| invalid("saved chart has no native graphic"))?;
+    let graphic = matches
+        .next()
+        .ok_or_else(|| invalid("saved chart has no native graphic"))?;
     if matches.next().is_some() {
         return Err(invalid("saved chart has ambiguous native graphics"));
     }
@@ -336,15 +382,27 @@ fn rebind_saved_source(
     let graphic = saved_graphic(drawing, identity)?;
     let geometry = serde_json::from_value(author["geometry"].clone())
         .map_err(|error| invalid(&error.to_string()))?;
-    let mut current = read(archive, owner, &graphic, geometry, author["placement"].clone(), None, theme_xml)?;
+    let mut current = read(
+        archive,
+        owner,
+        &graphic,
+        geometry,
+        author["placement"].clone(),
+        None,
+        theme_xml,
+    )?;
     let mut source = current["metadata"]["officeDocumentChartSource"].take();
     source["baseline"] = contract::semantic(author);
-    let fields = author.as_object_mut().ok_or_else(|| invalid("invalid chart author"))?;
+    let fields = author
+        .as_object_mut()
+        .ok_or_else(|| invalid("invalid chart author"))?;
     let metadata = fields.entry("metadata").or_insert_with(|| json!({}));
     if metadata.is_null() {
         *metadata = json!({});
     }
-    metadata.as_object_mut().ok_or_else(|| invalid("invalid chart metadata"))?
+    metadata
+        .as_object_mut()
+        .ok_or_else(|| invalid("invalid chart metadata"))?
         .insert("officeDocumentChartSource".into(), source);
     Ok(())
 }
@@ -360,7 +418,8 @@ pub(super) fn restore_saved_source(
 ) {
     if let Err(error) = rebind_saved_source(archive, owner, drawing, identity, author, theme_xml) {
         // Preserve existing replay information but never refresh from obsolete bytes.
-        if let Some(source) = author.get_mut("metadata")
+        if let Some(source) = author
+            .get_mut("metadata")
             .and_then(|metadata| metadata.get_mut("officeDocumentChartSource"))
             .and_then(Value::as_object_mut)
         {
@@ -368,8 +427,10 @@ pub(super) fn restore_saved_source(
             // ID would also prevent replay of the preserved native package.
             source.remove("embeddedWorkbookPartName");
             source.remove("embeddedWorkbookRelationshipId");
+            source.remove("linkedWorkbookRelationshipId");
+            source.remove("linkedWorkbookRefresh");
         }
-        warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {owner}/{}; {error}; embedded refresh unavailable", author["id"]));
+        warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {owner}/{}; {error}; embedded refresh unavailable, linked refresh unavailable", author["id"]));
     }
 }
 

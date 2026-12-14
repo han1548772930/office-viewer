@@ -162,6 +162,24 @@ test('cached document chart link slots resolve the requested file and respect ex
   }
 })
 
+test('chart names with an explicit path never borrow a namesake from the selected file', async () => {
+  const { chart, workbook } = refreshFixture()
+  const points = chart.metadata.officeDocumentChartSource.dataReferences[1]
+  const read = file => refreshDocumentChartFromWorkbook(chart, workbook, file, 'en-US')
+  const prices = linkedPrices('file:///D:/Sales/Metrics.xlsx')
+  prices.definedNames = [{ name: 'LiveValues', refersTo: 'Data!$B$2:$B$3' }]
+  for (const caption of ["'D:\\Sales\\Metrics.xlsx'", "'D:\\Sales\\[Metrics.xlsx]'"]) {
+    points.formula = caption + '!LiveValues'
+    delete workbook.externalLinks
+    await assert.rejects(read('Metrics.xlsx'), /无法解析/)
+    assert.deepEqual((await read('file:///D:/Sales/Metrics.xlsx')).records.map(row => row[1]), [0.75, 0.5])
+    workbook.externalLinks = { links: [prices] }
+    assert.deepEqual((await read('D:/Other/Metrics.xlsx')).records.map(row => row[1]), [41, 57])
+    workbook.externalLinks.links.push(structuredClone(prices))
+    await assert.rejects(read('Metrics.xlsx'), /无法解析/)
+  }
+})
+
 test('3-D aggregate arguments include intervening sheets in formula reads without rewriting native source', async () => {
   const { chart, workbook } = refreshFixture()
   const points = chart.metadata.officeDocumentChartSource.dataReferences[1]
@@ -510,6 +528,8 @@ test('pre-ID workbook refresh honours both the story and chart edges when presen
   assert.equal(can(), true)
 })
 
+import { linkedDocumentChartWorkbook, loadDocumentChartLinkedWorkbookData } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
+
 function editableEmbeddedBook() {
   const { chart, model, workbook } = refreshFixture()
   const source = chart.metadata.officeDocumentChartSource
@@ -524,6 +544,58 @@ function editableEmbeddedBook() {
       relationships: [{ id: 'chart', external: false, kind: base + 'chart', target: 'charts/chart.xml' }] } })
   return { chart, model, workbook, source, root, book }
 }
+
+test('linked chart updates require the exact externalData edge and a current authorized host reader', async () => {
+  const { chart, workbook, source, root } = editableEmbeddedBook()
+  const target = 'https://office.example.test/data/Metrics.xlsx'
+  const edge = root.relationships[0]
+  edge.target = target
+  edge.external = true
+  delete source.embeddedWorkbookPartName
+  delete source.embeddedWorkbookRelationshipId
+  assert.equal(linkedDocumentChartWorkbook(chart), undefined)
+  source.linkedWorkbookRelationshipId = edge.id
+  const file = { name: 'Metrics.xlsx', size: 4, async arrayBuffer() { return Uint8Array.of(1, 2, 3, 4).buffer } }
+  const calls = []
+  const reader = async request => {
+    assert.equal(request.target, target)
+    assert.equal(request.chartId, chart.id)
+    calls.push('host')
+    return file
+  }
+  const parser = () => ({ async parse(input) {
+    calls.push('parse')
+    assert.deepEqual([...new Uint8Array(await input.arrayBuffer())], [1, 2, 3, 4])
+    return { kind: 'workbook', fileName: input.name, model: workbook }
+  }, dispose() { calls.push('dispose') } })
+  const read = (resolve = reader, options) => loadDocumentChartLinkedWorkbookData(chart, resolve, parser, 'en-US', options)
+  assert.equal((await read()).records[0][1], 0.75)
+  assert.deepEqual(calls, ['host', 'parse', 'dispose'])
+  root.relationships.push({ ...edge })
+  await assert.rejects(read(), /绑定无效/)
+  root.relationships.pop()
+  await assert.rejects(read(reader, { signal: AbortSignal.abort() }))
+  const controller = new AbortController()
+  const blocked = read(async () => {
+    controller.abort(new Error('source cancelled'))
+    return new Promise(() => {})
+  }, { signal: controller.signal })
+  await assert.rejects(blocked, /source cancelled/)
+  const waiting = new AbortController()
+  const staleFile = { ...file, arrayBuffer() {
+    waiting.abort(new Error('cancelled during file read'))
+    return new Promise(() => {})
+  } }
+  await assert.rejects(read(async () => staleFile, { signal: waiting.signal }), /cancelled during file read/)
+  await assert.rejects(read(reader, { assertCurrent() { throw new Error('revoked') } }), /revoked/)
+  await assert.rejects(read(async () => { edge.target += '?new'; return file }), /已变化/)
+  edge.target = target
+  assert.deepEqual(calls, ['host', 'parse', 'dispose', 'parse', 'dispose'])
+  await assert.rejects(read(async () => ({ ...file, size: 5 })), /长度/)
+  assert.equal(calls.at(-1), 'dispose')
+  edge.target = 'file:///D:/Metrics.xlsx'
+  assert.equal(linkedDocumentChartWorkbook(chart), undefined)
+})
 
 test('editing an actual XLSX refreshes from the exported bytes and retains original relationship identity', async () => {
   const { chart, workbook, source, book } = editableEmbeddedBook()

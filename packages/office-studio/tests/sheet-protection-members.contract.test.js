@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { addProtectionMembers, protectionCandidates, searchProtectionMembers, validateProtectionGrants } from '../src/features/sheet-protection/sheet-protection-members.ts'
+import { addProtectionMembers, protectionCandidates, protectionDirectoryReady, searchProtectionMembers, validateProtectionGrants } from '../src/features/sheet-protection/sheet-protection-members.ts'
+
+test('a previous directory snapshot cannot authorize a new grant during refresh or failure', () => {
+  const directory = { ready: true, loading: false }
+  assert.equal(protectionDirectoryReady(directory), true)
+  assert.equal(protectionDirectoryReady({ ...directory, loading: true }), false)
+  assert.equal(protectionDirectoryReady({ ...directory, error: 'offline' }), false)
+  assert.equal(protectionDirectoryReady(undefined), false)
+})
 
 test('new grants filter self and duplicates while preserving opaque imported subject IDs', () => {
   const previous = Object.freeze(['group, finance', 'user one', 'a'])

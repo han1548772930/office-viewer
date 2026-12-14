@@ -54,7 +54,13 @@ fn valid_endpoint(name: &str) -> bool {
         && !name.ends_with('\'')
 }
 
-fn compatible(before: &str, after: &str, book: &str) -> bool {
+#[derive(Default)]
+struct SheetBindings {
+    targets: BTreeMap<String, String>,
+    owners: BTreeMap<String, String>,
+}
+
+fn compatible(before: &str, after: &str, book: &str, bindings: &mut SheetBindings) -> bool {
     if before == after
         || before.encode_utf16().count() > 32_768
         || after.encode_utf16().count() > 32_768
@@ -68,8 +74,6 @@ fn compatible(before: &str, after: &str, book: &str) -> bool {
     if original.is_empty() || original.len() != target.len() {
         return false;
     }
-    let mut bindings = BTreeMap::new();
-    let mut owners = BTreeMap::new();
     let (mut left, mut right) = (0, 0);
     for (old_range, new_range) in original.into_iter().zip(target) {
         if before[left..old_range.start] != after[right..new_range.start] {
@@ -117,9 +121,11 @@ fn compatible(before: &str, after: &str, book: &str) -> bool {
             let key = from.to_lowercase();
             let name = to.to_lowercase();
             if bindings
+                .targets
                 .insert(key.clone(), name.clone())
                 .is_some_and(|mapped| mapped != name)
-                || owners
+                || bindings
+                    .owners
                     .insert(name, key.clone())
                     .is_some_and(|owner| owner != key)
             {
@@ -148,6 +154,8 @@ pub(super) fn apply(
         .filter(|list| !list.is_empty() && list.len() <= formulas.len())
         .ok_or_else(|| invalid("invalid chart rename count"))?;
     let mut patches = BTreeMap::new();
+    let mut destinations = BTreeSet::new();
+    let mut bindings = SheetBindings::default();
     for change in changes {
         let original = change["original"]
             .as_str()
@@ -156,7 +164,8 @@ pub(super) fn apply(
             .as_str()
             .ok_or_else(|| invalid("missing renamed chart reference"))?;
         if !formulas.contains(formula)
-            || !compatible(original, formula, book)
+            || !destinations.insert(formula)
+            || !compatible(original, formula, book, &mut bindings)
             || patches.insert(original, formula).is_some()
         {
             return Err(invalid(
@@ -176,7 +185,14 @@ pub(super) fn apply(
             && let Some(formula) = patches.get(node.text.trim())
         {
             applied.insert(node.text.trim().into());
-            node.set_text(*formula);
+            let leading = node.text.len() - node.text.trim_start().len();
+            let trailing = node.text.trim_end().len();
+            let patched = format!(
+                "{}{formula}{}",
+                &node.text[..leading],
+                &node.text[trailing..]
+            );
+            node.set_text(patched);
         }
         for child in &mut node.children {
             update(child, patches, applied);
@@ -192,7 +208,40 @@ pub(super) fn apply(
 
 #[cfg(test)]
 mod tests {
-    use super::compatible;
+    use super::SheetBindings;
+
+    fn compatible(before: &str, after: &str, book: &str) -> bool {
+        super::compatible(before, after, book, &mut SheetBindings::default())
+    }
+
+    #[test]
+    fn embedded_chart_references_use_one_sheet_mapping_across_series() {
+        let book = "Metrics.xlsx";
+        for (source, target) in [
+            ("Data!B2", "'West'!B2"),
+            ("Other!B2", "'East'!B2"),
+            ("SUM(Data:Last!A1)", "SUM('West:Last'!A1)"),
+        ] {
+            let mut bindings = SheetBindings::default();
+            assert!(
+                super::compatible("Data!A1", "'East'!A1", book, &mut bindings),
+                "first series binds its category to East"
+            );
+            assert!(
+                super::compatible(
+                    "[Metrics.xlsx]Data!B1",
+                    "'[Metrics.xlsx]East'!B1",
+                    book,
+                    &mut bindings
+                ),
+                "the same sheet may also use an embedded workbook qualifier"
+            );
+            assert!(
+                !super::compatible(source, target, book, &mut bindings),
+                "conflicting mappings must be refused across formulas: {source} => {target}"
+            );
+        }
+    }
 
     #[test]
     fn compound_chart_rename_replays_all_and_only_internal_captions() {

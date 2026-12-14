@@ -2,7 +2,7 @@ import { assertPdfControlData } from './pdf-control-data.ts'
 import { changePdfPages, type PdfPage } from './pdf-page-plan.ts'
 import { editPdfRecording, pdfSequenceIdentity, type PdfSequenceStep, type RecordedPdfImage } from './pdf-command-sequence.ts'
 import type { PdfRecordingParameter } from './pdf-recording-parameters.ts'
-import type { PdfFormField } from './pdf-form-model.ts'
+import { pdfFieldResetValue, validatePdfFieldValue, type PdfFormField, type PdfFormValue } from './pdf-form-model.ts'
 
 export interface PdfRecordingMapping {
   readonly pages: Readonly<Record<string, string>>
@@ -94,7 +94,18 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
   if (!mapping || Object.keys(mapping).some(key => !['pages', 'fields', 'objects', 'order', 'edits'].includes(key))) throw new TypeError('录制映射格式无效。')
   const steps = editPdfRecording(take.steps, mapping.order ?? take.steps.map((_, i) => i), mapping.edits)
   const pages = mappedIds(mapping.pages, take.pages, new Set(target.map(page => page.id)))
-  const fields = mappedIds(mapping.fields ?? {}, take.fields, new Set(widgets.filter(w => !w.password && !w.noExport && !w.readOnly).map(w => w.fieldId)))
+  const groups = new Map<string, PdfFormField[]>()
+  for (const widget of widgets) {
+    const group = groups.get(widget.fieldId)
+    if (group) group.push(widget)
+    else groups.set(widget.fieldId, [widget])
+  }
+  const writable = new Set<string>()
+  for (const [id, group] of groups) {
+    if (group.every(w => !w.password && !w.noExport) && group.some(w => !w.readOnly)) writable.add(id)
+  }
+  const fields = mappedIds(mapping.fields ?? {}, take.fields, writable)
+  const pending = new Map<string, PdfFormValue>()
   const objects = new Set<string>(), images = new Map<string, RecordedPdfImage>(), assets = new Map<string, string>()
   const original = new Map<string, PdfRecordingCandidate>(), used = new Set<string>()
   const inputs = mapping.objects ?? {}
@@ -185,11 +196,20 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
         if (change.type === 'insert') return { id: 'pdf.command.change-pages', params: { change }, resultId: change.id }
       }
     }
-    if (step.id === 'pdf.command.set-form-field-value') step.params.fieldId = field(step.params.fieldId)
+    if (step.id === 'pdf.command.set-form-field-value') {
+      const id = field(step.params.fieldId)
+      pending.set(id, validatePdfFieldValue(groups.get(id)!, step.params.value, false, pending.get(id)))
+      step.params.fieldId = id
+    }
     if (step.id === 'pdf.command.clear-form-fields' || step.id === 'pdf.command.reset-form-fields') {
       if ('actionId' in step.params && step.params.actionId) throw new RangeError('原始表单动作不能用于其他文件。')
       const fieldIds = (step.params.fieldIds ?? take.fields).map(field)
       if (!fieldIds.length) throw new RangeError('请指定表单字段。')
+      for (const id of fieldIds) {
+        const group = groups.get(id)!
+        const mode = step.id === 'pdf.command.clear-form-fields' ? 'empty' : 'default'
+        pending.set(id, validatePdfFieldValue(group, pdfFieldResetValue(group[0]!, mode), true, pending.get(id)))
+      }
       step.params.fieldIds = fieldIds
     }
     if (step.id === 'pdf.command.add-content-object' || step.id === 'pdf.command.update-content-object') {

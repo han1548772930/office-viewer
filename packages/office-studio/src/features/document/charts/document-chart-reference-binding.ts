@@ -91,9 +91,24 @@ function expandIntervals(formula: string, workbook: WorkbookModel): string {
 export function chartWorkbookFormula(input: string, fileName: string, workbook: WorkbookModel): string {
   let formula = input.trim().replace(/^=/u, '').trimStart()
   const owner = readFormulaSheetQualifier(formula, 0), source = workbookName(fileName)
-  if (owner && !owner.external && workbookName(owner.sheetName) === source) formula = formula.slice(owner.end)
-  if (owner?.external && /^\[[^\]]+\]$/u.test(owner.sheetName)
-    && workbookName(owner.sheetName.slice(1, -1)) === source) formula = formula.slice(owner.end)
+  const selected = (file: string) => sourceKey(file) === sourceKey(fileName)
+    || !/[\\/]/u.test(file) && workbookName(file) === source
+  // A workbook-scoped name may have a path without a bracketed sheet.
+  // Resolve that path against the same link slots as ordinary cell ranges.
+  if (owner) {
+    const qualified = /^((?:[^[]*[\\/])?)\[([^\]]+)\]$/u.exec(owner.sheetName)
+    const file = qualified ? qualified[1]! + qualified[2]! : !owner.external
+      && (selected(owner.sheetName) || /[\\/]/u.test(owner.sheetName) && /\.xls[xmb]?$/iu.test(owner.sheetName))
+      ? owner.sheetName : undefined
+    if (file && !workbookLinkQualifier(owner.sheetName)) {
+      if (selected(file)) formula = formula.slice(owner.end)
+      else {
+        const slot = cachedFileSlot(workbook, file)
+        if (!slot) throw new RangeError('所选工作簿无法解析原生图表引用。')
+        formula = '[' + slot + ']!' + formula.slice(owner.end)
+      }
+    }
+  }
   let interval = false
   formula = mapFormulaSheetQualifiers(formula, qualifier => {
     interval ||= qualifier.threeDimensional
@@ -101,7 +116,7 @@ export function chartWorkbookFormula(input: string, fileName: string, workbook: 
     const link = /^((?:[^[]*[\\/])?)\[([^\]]+)\](.*)$/u.exec(qualifier.sheetName)
     if (!link) return null
     const file = link[1]! + link[2]!
-    if (sourceKey(file) === sourceKey(fileName) || !link[1] && workbookName(file) === source) return link[3] || null
+    if (selected(file)) return link[3] || null
     const slot = cachedFileSlot(workbook, file)
     return slot ? '[' + slot + ']' + link[3] : null
   })

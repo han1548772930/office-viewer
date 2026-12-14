@@ -28,7 +28,7 @@ import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '
 import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 import { isPdfBuiltinStamp, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../features/pdf/pdf-stamps.ts'
-import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
+import { applyPdfFormOverrides, displayedPdfFormField, pdfFieldResetValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
   pdfFormOverrides, pdfFormTabOrder, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
 import { displayedPdfFormActions, hiddenPdfResetFields, nativePdfResetTargets, preparePdfFormSubmission, type NativePdfFormSubmission, type PdfFormAction,
   type PdfFormSubmissionResult } from '../features/pdf/pdf-form-submission.ts'
@@ -517,15 +517,19 @@ const outputCommands = new Set<string>([PDF_COMMANDS.export, PDF_COMMANDS.downlo
 const clipboardCommands = new Set<string>([PDF_COMMANDS.copyContentObject, PDF_COMMANDS.copyContentObjects,
   PDF_COMMANDS.pasteContentObject, PDF_COMMANDS.pasteContentObjects])
 
-/** Capture before the async queue. A successful paste changes the revision itself. */
+const nativeEditCommands = new Set<string>([PDF_COMMANDS.changePageFrame, PDF_COMMANDS.editOutline,
+  PDF_COMMANDS.updateMetadata, PDF_COMMANDS.applyRedactions, PDF_COMMANDS.designFormFields, PDF_COMMANDS.replaceText])
+
+/** Native edits, sequences and pastes advance their own revision on success. */
 export function captureQueuedPdfRequest(studio: OfficeStudio, id: string, params: unknown) {
   const sequence = id === PDF_COMMANDS.runSequence || id === PDF_COMMANDS.runSequenceAsync
-  if (!outputCommands.has(id) && !clipboardCommands.has(id) && !sequence) return
+  const edit = nativeEditCommands.has(id)
+  if (!outputCommands.has(id) && !clipboardCommands.has(id) && !sequence && !edit) return
   const units = registries.get(studio.authority)
   if (!units) throw cancelPdfTask()
   const target = units.capture(id, params)
   const paste = id === PDF_COMMANDS.pasteContentObject || id === PDF_COMMANDS.pasteContentObjects
-  return { ...target, afterDelivery: paste || sequence ? undefined : target.assertCurrent }
+  return { ...target, afterDelivery: paste || sequence || edit ? undefined : target.assertCurrent }
 }
 
 function pdfOutputCapability(options: unknown): 'save' | 'export' {
@@ -2428,7 +2432,7 @@ export class PdfUnits {
     if (!params || typeof params !== 'object' || !('unitId' in params)) {
       throw new TypeError('Invalid PDF command unit.')
     }
-    const output = outputCommands.has(commandId) ? capturePdfOutputRequest(params) : undefined
+    const output = outputCommands.has(commandId) || nativeEditCommands.has(commandId) ? capturePdfOutputRequest(params) : undefined
     const signing = commandId === PDF_COMMANDS.signCopy
     const provider = signing ? officePluginsFor(this.commands).serviceOwner(OFFICE_PLATFORM_SERVICES.pdfSigner) : undefined
     const needsCopy = signing || commandId === PDF_COMMANDS.exportEditableOcr || commandId === PDF_COMMANDS.downloadAs
@@ -2566,11 +2570,12 @@ export class PdfUnits {
       this.assert(source, 'view')
       this.assert(source, 'copy')
       this.assertCommandAvailable(PDF_COMMANDS.stopRecording, source.id)
-      if (source.revision !== revision || this.takes.get(source) !== take || user !== this.commands.currentUserId) throw cancelPdfTask()
+      if (signal?.aborted || source.revision !== revision || this.takes.get(source) !== take || user !== this.commands.currentUserId
+        || this.units.get(source.id) !== source || this.units.get(unit.id) !== unit) throw cancelPdfTask()
     }
     assertCurrent()
     this.assert(unit, 'view')
-    if (mapping.objects && Object.keys(mapping.objects).length && context.targetRevision !== before) throw cancelPdfTask()
+    if (context.targetRevision !== before || unit.revision !== before || user !== this.commands.currentUserId) throw cancelPdfTask()
     const { steps, images } = mapPdfRecording(take, mapping, unit.pages, this.formFields(unit), pdfRecordId, (pageId, layer) => {
       if (layer === 'link') return this.links(unit, pageId)
       if (layer === 'annotation') return this.annotations(unit, pageId).filter(item => !item.readOnly && !item.locked && item.visible !== false)
@@ -3233,8 +3238,7 @@ export class PdfUnits {
     const changes = new Map<string, PdfFormValueSpec>()
     for (const [id, field] of byId) {
       if (!requested.has(id) || field.readOnly) continue
-      const useDefault = mode === 'default' || field.noToggleToOff && field.defaultValue?.kind === 'button' && field.defaultValue.name !== null
-      const value = useDefault ? field.defaultValue ?? emptyPdfFormValue(field.kind) : emptyPdfFormValue(field.kind)
+      const value = pdfFieldResetValue(field, mode)
       changes.set(id, { fieldId: id, value, reset: true })
     }
     for (const [id, field] of hidden ?? []) {

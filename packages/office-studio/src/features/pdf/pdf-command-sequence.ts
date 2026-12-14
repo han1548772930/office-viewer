@@ -122,9 +122,11 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     if (step.resultId) producers.set(pdfSequenceIdentity(step, step.resultId), index)
   }
   const accepted = new Set<number>()
+  const removed = new Set<string>()
   return order.map((index: number) => {
     const step = source[index]!, params = step.params
     function requireProducer(key: string): void {
+      if (removed.has(key)) throw new RangeError(`原第 ${index + 1} 步引用的页面或对象已删除。`)
       const producer = producers.get(key)
       if (producer !== undefined && !accepted.has(producer)) {
         throw new RangeError(`请将原第 ${producer + 1} 步保留在原第 ${index + 1} 步之前。`)
@@ -145,6 +147,20 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     if ('linkId' in params) requireProducer(pdfSequenceIdentity(step, params.linkId))
     if (step.id === 'pdf.command.add-annotation' && step.params.input.parentId) {
       requireProducer(pdfSequenceIdentity(step, step.params.input.parentId))
+    }
+    if (step.id === 'pdf.command.update-annotation' && step.params.patch.parentId) {
+      requireProducer(pdfSequenceIdentity(step, step.params.patch.parentId))
+    }
+    if (step.id === 'pdf.command.change-pages') {
+      const change = step.params.change
+      if (change.type === 'delete') removed.add(pdfSequenceIdentity(step, change.pageId))
+      if (change.type === 'delete-many') {
+        for (const pageId of change.pageIds) removed.add(pdfSequenceIdentity(step, pageId))
+      }
+    } else if (step.id === 'pdf.command.remove-link') {
+      removed.add(pdfSequenceIdentity(step, step.params.linkId))
+    } else if (step.id === 'pdf.command.remove-content-object' || step.id === 'pdf.command.remove-annotation') {
+      removed.add(pdfSequenceIdentity(step, step.params.id))
     }
     accepted.add(index)
     return step

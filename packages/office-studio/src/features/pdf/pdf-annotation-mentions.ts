@@ -1,4 +1,5 @@
 import type { PdfPage } from './pdf-page-plan.ts'
+import type { OfficeDirectoryMember } from '../collaboration/office-external-access.ts'
 
 /** Start is a UTF-16 offset in Contents. A PDF author display name has no intrinsic account ID. */
 export interface PdfAnnotationMention {
@@ -82,11 +83,25 @@ export function pdfMentionTargets(pages: readonly PdfPage[], userId: string): Ma
 }
 
 export function pdfMentionQuery(content: string, caret: number, mentions: readonly PdfAnnotationMention[]) {
-  const match = /@([^@\s]{0,128})$/u.exec(content.slice(Math.max(0, caret - 129), caret))
-  if (!match) return
+  if (!Number.isSafeInteger(caret) || caret < 0 || caret > content.length) return
+  // The search counts code points, while textarea offsets count UTF-16 units.
+  const match = /@([^@\s]{0,128})$/u.exec(content.slice(Math.max(0, caret - 257), caret))
+  if (!match || invalid.test(match[1]!)) return
   const start = caret - match[0].length
   if (mentions.some(x => start < x.start + x.label.length && x.start < caret)) return
   return { start, search: match[1]! }
+}
+
+/** Keep a conflicting identity unavailable for the remainder of the query. */
+export function appendMentionMembers(users: Map<string, OfficeDirectoryMember | null>, page: readonly OfficeDirectoryMember[]) {
+  for (const member of page) {
+    const previous = users.get(member.userId)
+    if (previous === null) continue
+    if (!member.available || previous && (previous.displayName !== member.displayName || previous.external !== member.external)) {
+      users.set(member.userId, null)
+    } else if (!previous) users.set(member.userId, member)
+  }
+  return [...users.values()].filter((value): value is OfficeDirectoryMember => value !== null)
 }
 
 export function insertPdfMention(content: string, mentions: readonly PdfAnnotationMention[], start: number, end: number,

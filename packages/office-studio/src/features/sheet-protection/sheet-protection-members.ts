@@ -1,6 +1,10 @@
 import { formatProtectionUserIds } from './range-protection.ts'
 import type { OfficeDirectoryMember } from '../collaboration/office-external-access.ts'
 
+export function protectionDirectoryReady(state?: { ready: boolean; loading: boolean; error?: string }) {
+  return !!state?.ready && !state.loading && !state.error
+}
+
 /** Parse newly typed IDs only. An existing opaque subject ID must never be split on a delimiter. */
 export function addProtectionMembers(previous: readonly string[], input: string, currentUser: string) {
   const additions = formatProtectionUserIds(input)

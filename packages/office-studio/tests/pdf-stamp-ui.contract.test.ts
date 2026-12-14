@@ -5,7 +5,18 @@ import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
 import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../src/features/pdf/pdf-stamps.ts'
 import { usePdfAnnotations } from '../src/components/pdf/use-pdf-annotations.ts'
-import { insertPdfMention, pdfMentionTargets } from '../src/features/pdf/pdf-annotation-mentions.ts'
+import { appendMentionMembers, insertPdfMention, pdfMentionQuery, pdfMentionTargets } from '../src/features/pdf/pdf-annotation-mentions.ts'
+
+test('mention lookup preserves code points and suppresses conflicting identities across pages', () => {
+  const name = '😀'.repeat(128)
+  expect(pdfMentionQuery('@' + name, 257, [])).toEqual({ start: 0, search: name })
+  expect(pdfMentionQuery('@' + name, 256, [])).toBeUndefined()
+  const member = { userId: 'id', displayName: 'Li', external: false, available: true, role: 1 as const }
+  const users = new Map()
+  expect(appendMentionMembers(users, [member, member])).toEqual([member])
+  expect(appendMentionMembers(users, [{ ...member, displayName: 'Lee' }])).toEqual([])
+  expect(appendMentionMembers(users, [member])).toEqual([])
+})
 
 function fixture(cleanup: (callback: () => void) => void) {
   const studio = new OfficeStudio({ currentUserId: 'stamp-owner' }), pdf = pdfUnitsFor(studio).create({ width: 240, height: 320 })

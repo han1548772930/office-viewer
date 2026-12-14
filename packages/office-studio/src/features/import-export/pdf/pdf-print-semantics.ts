@@ -1,4 +1,4 @@
-import { coveredPrintRuns } from './pdf-print-coverage.ts'
+import { coveredPrintRuns, printedRunBounds } from './pdf-print-coverage.ts'
 import type { RenderScene } from '../../../rendering/contracts.ts'
 import type { ExportOutcome } from '../../../parser/export-contracts.ts'
 import { WasmProtocolError, type WasmTaskMetrics } from '../../../platform/wasm/task-protocol.ts'
@@ -33,16 +33,15 @@ export class PdfPrintSemantics {
     for (const commands of [scene.retainedBackground?.commands ?? [], scene.commands]) for (const command of commands) {
       const run = command.printedRun
       if (!run || !run.text.trim() || !options.searchableText && !run.href) continue
-      const m = command.matrix, clip = command.clip
-      const x = run.x + (m?.e ?? 0), y = run.y + (m?.f ?? 0), right = x + run.width, bottom = y + run.height
+      const frame = printedRunBounds(command), clip = command.clip
+      if (!frame || covered.has(command)) { this.omitted++; continue }
+      const { x, y } = frame, right = x + frame.width, bottom = y + frame.height
       // A clipped run can contain text outside the exported area. Only include
       // complete, upright runs, including translated frozen/print panes.
-      if (covered.has(command) || command.localClip || m && (m.a !== 1 || m.d !== 1 || m.b !== 0 || m.c !== 0)
-        || ![x, y, right, bottom].every(Number.isFinite) || run.width <= 0 || run.height <= 0
-        || x < 0 || y < 0 || right > width || bottom > height
+      if (x < 0 || y < 0 || right > width || bottom > height
         || clip && (x < clip.x || y < clip.y || right > clip.x + clip.width || bottom > clip.y + clip.height)
         || /[\u0000-\u001f\u007f-\u009f]/u.test(run.text)) { this.omitted++; continue }
-      const box = { x: x / width, y: y / height, width: run.width / width, height: run.height / height }
+      const box = { x: x / width, y: y / height, width: frame.width / width, height: frame.height / height }
       if (options.searchableText) {
         if (spans.length >= 4096) throw new RangeError('PDF 单页文字数量超过写出预算。')
         spans.push({ ...box, text: run.text, line: spans.length, order: 0 })

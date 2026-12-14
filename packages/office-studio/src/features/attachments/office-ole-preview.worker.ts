@@ -1,7 +1,7 @@
 import { isWriterWasmResult, loadWriterWasm } from '../../parser/wasm-modules.ts'
 import { isCompleteArrayBufferView, isWasmRecord, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult,
   requireWasmTaskControl, serializeWasmError, type WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
-import { isOleRasterType, OLE_RASTER_BUDGET, validOleRaster, validOleRasterMetrics } from './office-ole-preview-contract.ts'
+import { isOleRasterType, OLE_RASTER_BUDGET, olePngSize, validOleRaster, validOleRasterMetrics } from './office-ole-preview-contract.ts'
 
 const scope = self as unknown as { onmessage: (event: MessageEvent<unknown>) => void; postMessage(data: unknown, transfer?: Transferable[]): void }
 let started = false
@@ -17,6 +17,7 @@ scope.onmessage = async ({ data }) => {
       || context.budget.maxInputBytes > OLE_RASTER_BUDGET.maxInputBytes || context.budget.maxOutputBytes > OLE_RASTER_BUDGET.maxOutputBytes
       || context.budget.maxWorkingBytes !== OLE_RASTER_BUDGET.maxWorkingBytes || !isOleRasterType(mime)
       || typeof moduleUrl !== 'string' || !moduleUrl.trim()) throw new Error('附件预览参数无效。')
+    const size = olePngSize(input)
     const writer = await loadWriterWasm(moduleUrl)
     if (!writer.module.write_ole_preview) throw new Error('写出器未提供附件预览接口。')
     const inputBytes = input.length
@@ -28,7 +29,7 @@ scope.onmessage = async ({ data }) => {
       const metadata = requireMatchingWasmResult(result.metadata(), context)
       const metrics = { elapsedMs: performance.now() - start, boundary: readBoundaryCopyStats(metadata.transfer),
         transport: { inputBytes, inputTransfers: 1, outputBytes: bytes.length, outputTransfers: 1, structuredResultMessages: 0 } }
-      if (!validOleRaster(bytes, mime) || bytes.length !== metadata.byteLength || bytes.length > context.budget.maxOutputBytes
+      if (!validOleRaster(bytes, mime, size) || bytes.length !== metadata.byteLength || bytes.length > context.budget.maxOutputBytes
         || !validOleRasterMetrics(metrics, inputBytes, bytes.length)) throw new Error('附件预览格式、长度或传输计量错误。')
       scope.postMessage({ type: 'success', context, bytes, metrics, mime }, [buffer])
     } finally { result.free() }

@@ -222,6 +222,17 @@ test('print semantics only includes complete printed fragments after pane projec
 })
 
 
+test('positive print scale uses identical page coordinates for visibility, text and links', () => {
+  const run = (text, x) => ({ kind: 'text', printedRun: { text, x, y: 10, width: 10, height: 5, href: 'https://example.org/' + text },
+    matrix: { a: 2, b: 0, c: 0, d: 3, e: 5, f: 10 }, clip: { x: 0, y: 0, width: 80, height: 60 } })
+  const output = new PdfPrintSemantics()
+  output.collect({ retainedBackground: { commands: [run('covered', 5), run('visible', 20), run('clipped', 30)] },
+    commands: [{ kind: 'rect', fill: '#000', x: 32, y: 53, width: 4, height: 2 }] }, 100, 100,
+  { searchableText: true, hyperlinks: true })
+  assert.deepEqual(output.pages[0].spans.map(item => item.text), ['visible'])
+  assert.deepEqual(output.plan[0].links.map(item => item.bounds), [[.45, 1 - .55, .65, .6]])
+})
+
 test('later clipped overlays suppress both searchable data and links, even across retained layers', () => {
   const run = (text, x) => ({ kind: 'text', printedRun: { x, y: 5, width: 20, height: 10, text, href: 'https://example.org/' + text } })
   const mask = { kind: 'rect', fill: '#fff', x: 0, y: 0, width: 100, height: 20, clip: { x: 20, y: 2, width: 20, height: 15 } }

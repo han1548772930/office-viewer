@@ -102,8 +102,10 @@ export interface LayoutGlyph extends LayoutRect {
   text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress
 }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
-  /** Distance from the right edge to the baseline of a clockwise tbRlV line. */
+  /** Logical distance to the vertical baseline before the quarter turn. */
   verticalBaseline?: number
+  bottomToTop?: boolean
+  rotateEastAsian?: boolean
   /** Undo this offset when the owning row is split into physical slices. */
   verticalCellAlignmentShift?: number
   /** A zero-height cell terminator remains addressable by its source range. */
@@ -227,7 +229,7 @@ export interface LayoutPageContent {
   containers?: LayoutContainerDecoration[]
 }
 export const STORY_LINE_HEIGHT = 14
-export type LayoutStoryLine = Pick<LayoutLine, 'hiddenCellEndMark' | 'cellEndCaretExtent' | 'repeatedHeader' | 'verticalBaseline' | 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars' | 'clip'>
+export type LayoutStoryLine = Pick<LayoutLine, 'hiddenCellEndMark' | 'cellEndCaretExtent' | 'repeatedHeader' | 'verticalBaseline' | 'bottomToTop' | 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars' | 'clip'>
 export interface LayoutPageHeaderFooter extends LayoutRect {
   page: number; sectionId: string; pageNumber: number; pageNumberStart: number; isParityBlank: boolean
   headerStory: DocumentPageField['story']; footerStory: DocumentPageField['story']; header: string; footer: string

@@ -1,9 +1,31 @@
 import { expect, test, vi } from 'vitest'
 import { pdfClipboardHtml, pdfObjectFromClipboardHtml, writePdfObjectClipboard } from '../src/components/pdf/pdf-browser-clipboard.ts'
 import { normalizeContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
-import { normalizePdfObjectClipboard, pdfClipboardObjectBounds } from '../src/features/pdf/pdf-object-clipboard.ts'
+import { normalizePdfObjectClipboard, pdfClipboardObjectBounds, pdfClipboardObjectText, pdfSessionClipboard,
+  replacePdfSessionClipboard } from '../src/features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../src/features/pdf/pdf-object-formatting.ts'
 import { newPdfTable } from '../src/features/pdf/pdf-structured-content.ts'
+
+test('clipboard text omits covered cells while the editable table retains them', async () => {
+  const table = newPdfTable(2, 3)
+  const object = normalizeContentObject({ kind: 'table', bounds: [0, 0, 1, 1], body: { ...table,
+    cells: table.cells.map((cell, i) => ({ ...cell, text: String(i) })),
+    merges: [{ top: 0, bottom: 1, left: 1, right: 2 }] } })
+  expect(pdfClipboardObjectText(object)).toBe('0\t1\t\n3\t\t')
+  expect(pdfObjectFromClipboardHtml(await pdfClipboardHtml({ object }))?.object.body).toEqual(object.body)
+})
+
+test.each([true, false])('permission callback replacing the clipboard preserves the replacement (%s)', allowed => {
+  const owner = {}
+  const next = { sourceId: 'b', userId: 'user', data: [], marker: 'abc', frame: { width: 20, height: 20, rotation: 0 as const },
+    lifetime: new AbortController(), mirrored: false, pasted: 0, valid: () => true }
+  replacePdfSessionClipboard(owner, { ...next, sourceId: 'a', lifetime: new AbortController(), valid: () => {
+    replacePdfSessionClipboard(owner, next)
+    return allowed
+  } })
+  expect(pdfSessionClipboard(owner, 'user')).toBeUndefined()
+  expect(pdfSessionClipboard(owner, 'user')).toBe(next)
+})
 
 test('clipboard data preserves editable content and appearance while dropping object identity', async () => {
   const original = { ...normalizeContentObject({ kind: 'text', bounds: [.2, .1, .6, .25],

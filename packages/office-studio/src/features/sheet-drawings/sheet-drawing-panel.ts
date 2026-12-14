@@ -10,7 +10,7 @@ export type SheetDrawingPanelField = keyof ReturnType<typeof sheetDrawingPanelVa
 export function sheetDrawingPanelFrame(frame: SheetDrawingAffineGeometry, field: SheetDrawingPanelField, value: number, keepRatio: boolean) {
   const before = sheetDrawingPanelValues(frame)
   if (!Number.isFinite(value) || field === 'angle' && Math.abs(value) > 360) throw new RangeError('绘图属性值无效。')
-  if (value === before[field]) return frame
+  if (value === before[field] || field === 'angle' && (value - before.angle) % 360 === 0) return frame
   const next = { ...before, [field]: value }
   if (field === 'width' || field === 'height') {
     if (keepRatio) {
@@ -20,7 +20,10 @@ export function sheetDrawingPanelFrame(frame: SheetDrawingAffineGeometry, field:
     if (next.width < 20 && next.width !== before.width || next.height < 20 && next.height !== before.height)
       throw new RangeError('绘图宽度和高度至少为 20 像素。')
   }
-  const angle = (next.angle - before.angle) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle)
+  const degrees = (next.angle - before.angle) % 360
+  const angle = degrees * Math.PI / 180
+  const cos = degrees % 90 === 0 ? Math.round(Math.cos(angle)) : Math.cos(angle)
+  const sin = degrees % 90 === 0 ? Math.round(Math.sin(angle)) : Math.sin(angle)
   const { a, b, c, d } = frame.matrix, sx = next.width / before.width, sy = next.height / before.height
   const matrix = { a: (cos * a - sin * b) * sx, b: (sin * a + cos * b) * sx,
     c: (cos * c - sin * d) * sy, d: (sin * c + cos * d) * sy, e: 0, f: 0 }

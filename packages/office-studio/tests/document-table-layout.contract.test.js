@@ -2601,11 +2601,55 @@ test('tbRlV uses the explicit row height for advances and the right edge for the
     assert.equal(hitTestDocumentLine(line, left + 10, 13).offset, 1)
     assert.equal(hitTestDocumentLine(line, left + 10, 19).offset, 2)
   }
-  for (const direction of ['lrTb', 'tbRl', 'btLr', 'lrTbV', 'tbLrV']) {
+  for (const direction of ['lrTb', 'tbRl', 'lrTbV']) {
     const [line] = measureDocumentTable(verticalTextBlock(direction), 260, new Map(), measurer).lines
     assert.equal(line.verticalBaseline, undefined)
     assert.deepEqual(line.glyphs.map(glyph => glyph.x), [4, 12, 20, 28, 36])
   }
+})
+
+test('btLr uses bottom-up caret, story, keyboard, and drawing coordinates', () => {
+  const model = documentWith([verticalTextBlock('btLr', 'abcdefghij')])
+  const layout = layoutDocument(model, measurer)
+  const [first, second] = layout.lines.filter(line => line.bottomToTop)
+  assert.ok(second.x > first.x)
+  assert.deepEqual(first.glyphs.map(glyph => glyph.y - first.y), [32, 24, 16, 8, 0])
+  const point = hitTestDocumentLine(first, first.x + 6, first.y + 24)
+  assert.equal(point.offset, 2)
+  assert.equal(caretRect(layout, point).y, first.y + 24)
+  assert.equal(documentPhysicalLineNavigation(layout, point, 'down').offset, 7)
+  assert.equal(hitTestDocumentStory([first, second], second.x + 6, second.y + 24), 7)
+  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+  assert.ok(scene.commands.some(item => item.kind === 'text' && item.matrix?.b === -1 && item.matrix.c === 1))
+})
+
+test('lrTbV turns only East Asian ink in a horizontal run', () => {
+  const model = documentWith([verticalTextBlock('lrTbV', 'A漢B')])
+  const layout = layoutDocument(model, measurer)
+  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+  const text = scene.commands.filter(item => item.kind === 'text')
+  assert.ok(text.some(item => item.text === '漢' && item.matrix?.b === -1 && item.matrix.c === 1))
+  assert.ok(text.some(item => item.text === 'A' && !item.matrix))
+  assert.ok(text.some(item => item.text === 'B' && !item.matrix))
+})
+
+test('tbLrV advances columns to the right while glyphs and picture bullets still turn clockwise', () => {
+  for (const [align, left] of [['top', 4], ['center', 30], ['bottom', 56]]) {
+    const block = verticalTextBlock('tbLrV', 'abcdefghij', align)
+    const [first, second] = measureDocumentTable(block, 260, new Map(), measurer).lines
+    assert.deepEqual([first.x, second.x], [left, left + 20])
+    assert.deepEqual(second.glyphs.map(glyph => glyph.y), [4, 12, 20, 28, 36])
+    assert.equal(hitTestDocumentLine(second, second.x + 5, 13).offset, 6)
+    assert.equal(second.x + (second.verticalCellAlignmentShift ?? 0), 24)
+  }
+  const marker = { marker: '', inset: 20, markerIndent: 0, gap: 4, rightIndent: 0, fontFamily: 'Arial',
+    fontSize: 10, bold: false, italic: false, color: '#000000', picture: { src: 'bullet.png', widthPx: 12, heightPx: 8 } }
+  const block = verticalTextBlock('tbLrV', 'ab', 'center')
+  const { lines: [line], images: [picture] } = measureDocumentTable(block, 260, new Map([['rotated-text', marker]]), measurer)
+  assert.equal(line.x, 40)
+  assert.equal(picture.x + picture.width / 2, line.x + line.width / 2)
+  assert.equal(picture.verticalCellAlignmentShift, -36)
+  assert.equal(hitDocumentListMarker({ lines: [line] }, picture.x + 2, picture.y + 1), line)
 })
 
 test('vertical table numbering preserves its logical inset and paints above the first glyph', () => {
