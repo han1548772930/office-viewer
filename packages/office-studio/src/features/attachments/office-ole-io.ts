@@ -7,7 +7,7 @@ import { readOfficeOleResource, writeOfficeOleResource } from './office-ole-reso
 import { officeEmbeddedSnapshotModel, officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor, writeOfficeEmbeddedSnapshotModel } from '../embedding/office-embed-storage'
 import { readOfficeEmbedResource } from '../embedding/office-embed-model'
 import { officeOleNativeMetadata } from './office-ole-carriers'
-import { collectOfficeOleNativeFiles, restoreOfficeOleNativeBytes } from './office-ole-native'
+import { accountOfficeOleNativePackages, collectOfficeOleNativeFiles, restoreOfficeOleNativeBytes } from './office-ole-native'
 
 export interface OfficeOleAttachmentIo {
   read(reference: OfficeOleAttachmentRef, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>>
@@ -104,6 +104,7 @@ export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
 export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentModel>(model: T, mode: 'json' | 'unit' | 'native',
   io?: OfficeOleAttachmentIo, targetUnitId?: string, signal?: AbortSignal): Promise<T> {
   const candidate = cloneModel(model), uploads = new Map<string, OfficeOleAttachmentRef>()
+  const nativeBudget = { objects: 0, bytes: 0 }
   const sharedIo: OfficeOleAttachmentIo | undefined = io && {
     read: (reference, abort) => io.read(reference, abort),
     upload: async (file, unitId, abort) => {
@@ -126,6 +127,7 @@ export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentMo
       // snapshots remain portable and keep their own file directory.
       if (mode === 'native' && current === candidate && current.metadata) delete current.metadata[OFFICE_OLE_RESOURCE]
     }
+    if (mode === 'native') accountOfficeOleNativePackages(current, nativeBudget)
   }, signal)
   return candidate
 }

@@ -64,8 +64,9 @@ function fileReferences(value: unknown, resource?: OfficeOleResource): Record<st
 }
 function fileForPart(part: Record<string, unknown>): OfficeOleFile {
   const data = text(part.dataBase64, '附件 OPC part 缺少原始字节。', Math.ceil(16 * 1024 * 1024 / 3) * 4)
+  const name = partName(part.partName).split('/').at(-1)
   const prior = partFiles.get(part)
-  if (prior?.data === data) return prior.file
+  if (prior?.data === data && prior.file.name === name && prior.file.mimeType === part.contentType) return prior.file
   const size = officeOleBase64Size(data)
   if (size < 0 || size > 16 * 1024 * 1024)
     throw new OfficeOleError('OLE_INVALID_BYTES', '附件 OPC part 的 Base64 无效。')
@@ -77,7 +78,7 @@ function fileForPart(part: Record<string, unknown>): OfficeOleFile {
     hash.update(Uint8Array.from(chunk, character => character.charCodeAt(0)))
   }
   const digest = Array.from(hash.digest(), byte => byte.toString(16).padStart(2, '0')).join('')
-  const file = normalizeOfficeOleFile({ name: partName(part.partName).split('/').at(-1), mimeType: part.contentType,
+  const file = normalizeOfficeOleFile({ name, mimeType: part.contentType,
     size, sha256: digest, dataBase64: data })
   partFiles.set(part, { data, file }); return file
 }
@@ -195,6 +196,44 @@ export function officeOleRetainedPart(source: Record<string, unknown>) {
 export function officeOleRetainedFile(source: Record<string, unknown>) {
   const retained = officeOleRetainedPart(source)
   if (retained) return fileForPart(retained.part)
+}
+
+/** Match the native parser's occurrence and byte limits before serializing
+ * expanded parts. Retained objects have no portable file directory to check. */
+export function accountOfficeOleNativePackages(model: OfficeOleHostModel, budget: { objects: number; bytes: number }) {
+  for (const metadata of officeOleNativeMetadata(model)) {
+    const source = oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY])
+    if (!source) continue
+    if (++budget.objects > 1024) throw new OfficeOleError('OLE_RESOURCE_LIMIT', '原生嵌入对象数量超过 1024。')
+    for (const [field] of packages) {
+      if (source[field] === undefined && field === 'legacyPackage') continue
+      const closure = record(source[field], '原生附件缺少 OPC 依赖。')
+      if (closure.version !== 1 || !Array.isArray(closure.parts) || closure.parts.length > 2048)
+        throw new OfficeOleError('OLE_INVALID_SOURCE', '原生附件 OPC 闭包版本或数量无效。')
+      const paths = new Set<string>(), targets = new Set<string>()
+      const links = (owner: string, relationships: unknown) => {
+        for (const link of publicRelationships(relationships)) {
+          if (!link.external) targets.add(resolveTarget(owner, link.target).toLowerCase())
+        }
+      }
+      links(partName(closure.ownerPart), closure.relationships)
+      for (const entry of closure.parts) {
+        const part = record(entry, '原生附件 OPC 部件无效。'), name = partName(part.partName)
+        const key = name.toLowerCase()
+        if (paths.has(key)) throw new OfficeOleError('OLE_INVALID_SOURCE', '原生附件 OPC 部件路径重复。')
+        paths.add(key)
+        if (part.relationships !== undefined) links(name, part.relationships)
+        if (typeof part.dataBase64 !== 'string') throw new OfficeOleError('OLE_MISSING_BYTES', '原生附件缺少部件内容。')
+        const size = officeOleBase64Size(part.dataBase64)
+        if (size < 0) throw new OfficeOleError('OLE_INVALID_BYTES', '原生附件部件编码无效。')
+        budget.bytes += size
+        if (size > 16 * 1024 * 1024 || budget.bytes > 64 * 1024 * 1024)
+          throw new OfficeOleError('OLE_RESOURCE_LIMIT', '原生附件超过单部件 16 MiB 或累计 64 MiB 的读取预算。')
+      }
+      for (const target of targets) if (!paths.has(target))
+        throw new OfficeOleError('OLE_MISSING_BYTES', `原生附件缺少关系目标 ${target}。`)
+    }
+  }
 }
 
 export function officeOleEditablePart(carrier: OfficeOleCarrier, file: OfficeOleFile): OfficeOleEditablePart | undefined {
