@@ -85,7 +85,7 @@ fn visible_columns(points: &[[f64; 2]], width: usize, height: usize, row: usize)
 
 enum Scrub<'a> {
     Rectangle([usize; 4]),
-    Polygon(&'a [[f64; 2]]),
+    Regions(&'a [Vec<[f64; 2]>]),
     Redaction(&'a [bool]),
 }
 
@@ -128,10 +128,11 @@ fn rewrite_rows(
     let mut emit = |y: usize, row: &mut [u8]| -> Result<(), PdfError> {
         if let Scrub::Redaction(coverage) = &scrub {
             erase_row(row, stride, y, coverage);
+        } else if let Scrub::Regions(regions) = &scrub {
+            scrub_regions(row, stride, height, y, regions);
         } else {
             let (left, right) = match &scrub {
                 Scrub::Rectangle([l, t, r, b]) if (*t..*b).contains(&y) => (*l, *r),
-                Scrub::Polygon(points) => visible_columns(points, width, height, y),
                 _ => (0, 0),
             };
             row[..left * stride].fill(0);
@@ -179,25 +180,44 @@ fn rewrite_rows(
     Ok(Stream::new(dict, bytes))
 }
 
+fn scrub_regions(row: &mut [u8], stride: usize, height: usize, y: usize, regions: &[Vec<[f64; 2]>]) {
+    let mut spans = [(0,0); 16];
+    for (span, region) in spans.iter_mut().zip(regions) {
+        *span = visible_columns(region, row.len()/stride, height, y);
+    }
+    let spans = &mut spans[..regions.len()];
+    spans.sort_unstable();
+    let mut end = 0;
+    for &(left,right) in spans.iter() {
+        if left > end {
+            row[end * stride..left * stride].fill(0);
+        }
+        end = end.max(right);
+    }
+    row[end * stride..].fill(0);
+}
+
 /// Page XObjects use raw image axes. Never attach editable image metadata to them.
 pub(crate) fn clean_native_crop(
     document: &Document,
     id: ObjectId,
-    crop: &[[f64; 2]],
+    crop: &[Vec<[f64; 2]>],
     pixels: &mut usize,
     remaining: &mut usize,
 ) -> Result<(Stream, Option<(ObjectId, Stream)>), PdfError> {
     let stream = document.get_object(id)?.as_stream()?;
     let layout = layout(document, stream)?;
     *pixels -= content_images::pixel_count(layout.width, layout.height, *pixels)?;
-    if !(3..=32).contains(&crop.len()) || crop.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+    if !(1..=16).contains(&crop.len()) || crop.iter().any(|region| {
+        !(3..=32).contains(&region.len()) || region.iter().flatten().any(|v| !(0.0..=1.0).contains(v))
+    }) {
         return Err(INVALID);
     }
     let clean = |source: &Stream, remaining: &mut usize| {
         if source.dict.has(b"OfficeViewerImage") || source.dict.has(b"OfficeViewerOrientation") {
             return Err(INVALID);
         }
-        rewrite_rows(document, source, None, Scrub::Polygon(crop), remaining)
+        rewrite_rows(document, source, None, Scrub::Regions(crop), remaining)
     };
     // Native masks may be unfiltered. rewrite_rows checks the exact raw
     // length or the full end of a Flate stream before releasing either image.
@@ -294,6 +314,19 @@ pub(in crate::content) fn redact_samples(
 mod tests {
     use super::*;
     use crate::content::content_images::PdfContentImageInfo;
+
+    #[test]
+    fn gaps_are_removed_from_color_and_alpha_even_in_reverse_order() {
+        let regions = [
+            vec![[0.75,0.],[1.,0.],[1.,1.],[0.75,1.]],
+            vec![[0.,0.],[0.25,0.],[0.25,1.],[0.,1.]],
+        ];
+        for stride in [1,3,6] {
+            let mut row = vec![17; 4*stride];
+            super::scrub_regions(&mut row, stride, 1, 0, &regions);
+            assert_eq!(row, [vec![17;stride],vec![0;2*stride],vec![17;stride]].concat(), "only the gap is hidden");
+        }
+    }
 
     #[test]
     fn convex_clips_keep_only_visible_columns_for_each_row() {

@@ -21,6 +21,7 @@ const OLE_NS: &str = "urn:schemas-microsoft-com:office:office";
 const VML_NS: &str = "urn:schemas-microsoft-com:vml";
 const STRICT_WORD_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const INLINE_PREFIX: &str = "office_embed_inline_v1_";
+const ATTACHMENT_LIMIT: &str = "OFFICE_NATIVE_EMBED_LIMIT: attachment files exceed 50 MiB";
 
 #[derive(Default)]
 pub(crate) struct Budget {
@@ -28,17 +29,64 @@ pub(crate) struct Budget {
     objects: usize,
     bytes: usize,
     attachment_bytes: usize,
+    native_bytes: usize,
     attachments: BTreeSet<String>,
 }
 
 impl Budget {
+    /// Charge every retained occurrence, including previews and secondary drawings.
+    /// Capture has already validated and encoded each part.
+    pub(crate) fn record_native_package(
+        &mut self,
+        package: &native::Package,
+    ) -> Result<(), String> {
+        let mut total = self.native_bytes;
+        for part in &package.parts {
+            let data = &part.data_base64;
+            let padding = usize::from(data.ends_with('=')) + usize::from(data.ends_with("=="));
+            total = (data.len() / 4 * 3)
+                .checked_sub(padding)
+                .and_then(|size| total.checked_add(size))
+                .filter(|size| *size <= native::MAX_TOTAL_BYTES)
+                .ok_or("OFFICE_NATIVE_EMBED_LIMIT: native object parts exceed 64 MiB")?;
+        }
+        self.native_bytes = total;
+        Ok(())
+    }
+
+    /// Keep the native relationship closure independent of the optional extracted file.
+    pub(crate) fn project_attachment(
+        &mut self,
+        input: &embedded_office_input::AttachmentInput,
+        source: &mut Value,
+        warnings: &mut Vec<String>,
+        owner: &str,
+        relation_id: &str,
+    ) -> Result<bool, String> {
+        match embedded_office_input::attachment_metadata(input, self) {
+            Ok(attachment) => {
+                source["attachment"] = attachment;
+                Ok(true)
+            }
+            Err(error) if error == ATTACHMENT_LIMIT => {
+                source["nativePackageOnly"] = Value::Bool(true);
+                warnings.push(format!(
+                    "OFFICE_NATIVE_ATTACHMENT_RETAINED: {owner}/{relation_id} retained in the \
+                     native package only, extracted files exceed 50 MiB"
+                ));
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn record_attachment(&mut self, hash: &str, size: usize) -> Result<(), String> {
         if !self.attachments.contains(hash) {
             self.attachment_bytes = self
                 .attachment_bytes
                 .checked_add(size)
                 .filter(|bytes| *bytes <= 50 * 1024 * 1024)
-                .ok_or("OFFICE_NATIVE_EMBED_LIMIT: attachment files exceed 50 MiB")?;
+                .ok_or(ATTACHMENT_LIMIT)?;
             // An embedded child can fail and fall back to its native package.
             // A rejected part must still be charged if it reappears later.
             self.attachments.insert(hash.into());
@@ -73,6 +121,50 @@ impl Budget {
 #[cfg(test)]
 mod budget_tests {
     use super::Budget;
+    use crate::embedded_office_input::AttachmentInput;
+    use serde_json::json;
+
+    #[test]
+    fn native_package_survives_rejected_attachment_projection() {
+        let mut budget = Budget::default();
+        budget
+            .record_attachment("full", 50 * 1024 * 1024)
+            .expect("exact quota");
+        let input = AttachmentInput {
+            bytes: vec![0],
+            name: "data.bin".into(),
+            mime_type: "application/octet-stream".into(),
+            office_format: None,
+        };
+        let mut source = json!({"package":{"parts":[{"dataBase64":"AA=="}]}});
+        let mut warnings = Vec::new();
+        let projected = budget
+            .project_attachment(
+                &input,
+                &mut source,
+                &mut warnings,
+                "word/document.xml",
+                "rId5",
+            )
+            .expect("unprojected native package must not abort document import");
+        assert!(
+            !projected,
+            "a rejected file cannot be parsed as an editable child"
+        );
+        assert_eq!(
+            source["nativePackageOnly"], true,
+            "preserve the native-only marker"
+        );
+        assert_eq!(
+            source["package"]["parts"][0]["dataBase64"], "AA==",
+            "retain raw bytes"
+        );
+        assert!(
+            source.get("attachment").is_none(),
+            "avoid dangling attachment metadata"
+        );
+        assert_eq!(warnings.len(), 1, "warn once for the rejected occurrence");
+    }
 
     #[test]
     fn retry_of_an_oversize_child_cannot_bypass_the_shared_quota() {
@@ -231,6 +323,7 @@ fn project(
         let closure = package(
             archive, host.names, host.types, host.owner, node, host.links,
         )?;
+        budget.record_native_package(&closure)?;
         let program = ole.attribute_ns("", "ProgID").unwrap_or("Office Object");
         let prior = bookmarks
             .values()
@@ -264,8 +357,14 @@ fn project(
         let mut source =
             json!({"version":1,"objectXml":node.render(),"package":closure,"program":program});
         let (mime, data) = crate::ole_canvas_preview::select(
-            closure.image_resources()?, &mut source, program, width, height, false,
-        ).ok_or("OFFICE_NATIVE_EMBED_INVALID: missing document presentation")?;
+            closure.image_resources()?,
+            &mut source,
+            program,
+            width,
+            height,
+            false,
+        )
+        .ok_or("OFFICE_NATIVE_EMBED_INVALID: missing document presentation")?;
         let preview = format!("data:{mime};base64,{data}");
         if let Some(prior) = prior {
             source["anchor"] = prior;
@@ -305,9 +404,14 @@ fn project(
                 &host.types.for_part(&part)?,
             ) {
                 Ok(input) => {
-                    source["attachment"] =
-                        embedded_office_input::attachment_metadata(&input, budget)?;
-                    if let Some(format) = input.office_format.filter(|_| parse_child) {
+                    let projected = budget.project_attachment(
+                        &input,
+                        &mut source,
+                        &mut output.warnings,
+                        host.owner,
+                        &relation.id,
+                    )?;
+                    if let Some(format) = input.office_format.filter(|_| parse_child && projected) {
                         match budget.parse_child(&input.bytes, format) {
                             Ok(envelope) => source["childEnvelope"] = envelope,
                             Err(error) => output.warnings.push(format!("OFFICE_NATIVE_EMBED_UNPROJECTED: {}/{}; {error}; complete native source retained", host.owner, relation.id)),
@@ -321,10 +425,16 @@ fn project(
                         mime_type: host.types.for_part(&part)?,
                         office_format: None,
                     };
-                    source["attachment"] =
-                        embedded_office_input::attachment_metadata(&input, budget)?;
-                    source["extractionDiagnostic"] = json!(error);
-                    output.warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {}/{}; {error}; raw file retained for download", host.owner, relation.id));
+                    if budget.project_attachment(
+                        &input,
+                        &mut source,
+                        &mut output.warnings,
+                        host.owner,
+                        &relation.id,
+                    )? {
+                        source["extractionDiagnostic"] = json!(error);
+                        output.warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {}/{}; {error}; raw file retained for download", host.owner, relation.id));
+                    }
                 }
             }
         }

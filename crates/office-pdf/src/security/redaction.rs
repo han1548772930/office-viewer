@@ -1000,7 +1000,7 @@ impl Path {
                 .operations
                 .iter()
                 .all(|command| command.operator == "re")
-            && let Some(inverse) = axis_aligned_inverse(graphics.ctm)
+            && let Some(inverse) = path_inverse(graphics.ctm)
         {
             let mut rectangles = Vec::new();
             if self.operations.len() > MAX_RECTANGLE_FRAGMENTS {
@@ -1018,7 +1018,13 @@ impl Path {
             }
             let mut commands = Vec::new();
             for rectangle in rectangles {
-                commands.extend(subtract_regions(rectangle, inverse, regions)?);
+                let [a,b,c,d,_,_] = graphics.ctm.0;
+                if (b == 0. && c == 0.) || (a == 0. && d == 0.) {
+                    commands.extend(subtract_regions(rectangle, inverse, regions)?);
+                } else {
+                    let cuts = regions.regions.iter().map(|region| region.bbox.map(f64::from));
+                    commands.extend(affine_fragments(rectangle, graphics.ctm, inverse, cuts)?);
+                }
                 if commands.len() > MAX_RECTANGLE_FRAGMENTS {
                     return Err(PdfError::Limit);
                 }
@@ -1035,13 +1041,11 @@ fn areas_overlap(left: [f64; 4], right: [f64; 4]) -> bool {
     left[0].max(right[0]) < left[2].min(right[2]) && left[1].max(right[1]) < left[3].min(right[3])
 }
 
-fn axis_aligned_inverse(transform: Transform) -> Option<Transform> {
+fn path_inverse(transform: Transform) -> Option<Transform> {
     let [a, b, c, d, e, f] = transform.0;
-    if !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
-        return None;
-    }
     let det = a * d - b * c;
-    if det.abs() < 1e-12 {
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    if !det.is_finite() || det.abs() < 1e-12 * (scale * scale).max(1.) {
         return None;
     }
     Some(Transform([
@@ -1052,6 +1056,63 @@ fn axis_aligned_inverse(transform: Transform) -> Option<Transform> {
         (c * f - d * e) / det,
         (b * e - a * f) / det,
     ]))
+}
+
+// Partition the convex subject at each side of the removal box. Only the
+// inside remainder goes to the next side. Discard the final intersection.
+fn affine_fragments(
+    [l,b,r,t]: [f64;4],
+    matrix: Transform,
+    inverse: Transform,
+    cuts: impl Iterator<Item = [f64;4]>,
+) -> Result<Vec<Operation>, PdfError> {
+    let corners = [[l,b],[r,b],[r,t],[l,t]].map(|[x,y]| matrix.point(x,y));
+    let mut polygons = vec![corners.to_vec()];
+    for [left,bottom,right,top] in cuts {
+        let mut pieces = Vec::new();
+        for mut polygon in polygons {
+            for (axis, edge, sign) in [(0,left,1.),(0,right,-1.),(1,bottom,1.),(1,top,-1.)] {
+                let Some(mut previous) = polygon.last().copied() else { break };
+                let mut inside = Vec::new();
+                let mut outside = Vec::new();
+                for current in polygon {
+                    let before = sign * (previous[axis] - edge);
+                    let after = sign * (current[axis] - edge);
+                    if before * after < 0. {
+                        let other = 1 - axis;
+                        let mut hit = [edge;2];
+                        hit[other] = previous[other] + (current[other] - previous[other]) * before / (before - after);
+                        inside.push(hit);
+                        outside.push(hit);
+                    }
+                    if after >= 0. { inside.push(current); }
+                    if after <= 0. { outside.push(current); }
+                    previous = current;
+                }
+                if outside.len() >= 3 {
+                    pieces.push(outside);
+                    if pieces.len() > MAX_RECTANGLE_FRAGMENTS / 4 { return Err(PdfError::Limit); }
+                }
+                polygon = inside;
+                if polygon.len() < 3 { break; }
+            }
+        }
+        polygons = pieces;
+    }
+    let mut result = Vec::new();
+    for polygon in polygons {
+        for (index, [x,y]) in polygon.into_iter().enumerate() {
+            let [u,v] = inverse.point(x,y);
+            let [px,py] = matrix.point(u,v);
+            if !valid_coordinate(u) || !valid_coordinate(v) || (px-x).abs().max((py-y).abs()) > 1e-7 {
+                return Err(PdfError::Invalid("Unstable PDF redaction path transform"));
+            }
+            result.push(Operation::new(if index == 0 { "m" } else { "l" }, vec![Object::Real(u),Object::Real(v)]));
+        }
+        result.push(Operation::new("h", vec![]));
+        if result.len() > MAX_RECTANGLE_FRAGMENTS { return Err(PdfError::Limit); }
+    }
+    Ok(result)
 }
 
 fn subtract_regions(
@@ -2029,6 +2090,20 @@ mod tests {
                 .unwrap()
                 .set_plain_content(bad.to_vec());
             assert!(clean(&mut input.document).is_err());
+        }
+    }
+
+    #[test]
+    fn affine_fill_subtraction_keeps_only_the_two_outer_triangles() {
+        let matrix = super::Transform([1.,1.,-1.,1.,1.,0.]);
+        let inverse = super::path_inverse(matrix).expect("invertible rotation");
+        let result = super::affine_fragments([0.,0.,1.,1.], matrix, inverse,
+            [[0.5,0.,1.5,2.]].into_iter()).expect("cut the middle band");
+        assert_eq!(result.iter().filter(|op| op.operator == "h").count(),2,"separate pieces");
+        for op in result.iter().filter(|op| op.operator != "h") {
+            let [x,y] = super::values(&op.operands).expect("fragment point");
+            let [u,_] = matrix.point(x,y);
+            assert!(u <= 0.5 || u >= 1.5, "no vertices inside the removed band");
         }
     }
 

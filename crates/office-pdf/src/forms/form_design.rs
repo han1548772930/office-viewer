@@ -28,7 +28,7 @@ const RADIO: i64 = 1 << 15;
 const COMBO: i64 = 1 << 17;
 const EDITABLE: i64 = 1 << 18;
 const MULTI_SELECT: i64 = 1 << 21;
-const DO_NOT_SCROLL: i64 = 1 << 23;
+const DO_NOT_SCROLL: i64 = form::FLAG_DO_NOT_SCROLL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +90,9 @@ pub struct PdfFormDesignFieldSpec {
     pub radios_in_unison: bool,
     #[serde(default)]
     pub do_not_spell_check: bool,
+    /// Disallow scrolling beyond the text widget's visible bounds.
+    #[serde(default)]
+    pub do_not_scroll: bool,
     #[serde(default)]
     pub password: bool,
     #[serde(default)]
@@ -303,6 +306,9 @@ fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     if spec.do_not_spell_check {
         flags |= form::FLAG_DO_NOT_SPELL_CHECK;
     }
+    if spec.do_not_scroll {
+        flags |= DO_NOT_SCROLL;
+    }
     if spec.password {
         flags |= form::FLAG_PASSWORD;
     }
@@ -390,6 +396,7 @@ fn validate_field(
         || field.multi_select && field.kind != PdfFormDesignKind::List
         || (field.no_toggle_to_off || field.radios_in_unison)
             && field.kind != PdfFormDesignKind::Radio
+        || field.do_not_scroll && field.kind != PdfFormDesignKind::Text
         || field.do_not_spell_check
             && field.kind != PdfFormDesignKind::Text
             && !(field.kind == PdfFormDesignKind::Dropdown && field.editable)
@@ -1011,7 +1018,11 @@ pub(crate) fn write_form_design(
             .any(|field| field.radios_in_unison || field.comb || field.commit_on_selection)
         {
             Some("1.5")
-        } else if plan.fields.iter().any(|field| field.do_not_spell_check) {
+        } else if plan
+            .fields
+            .iter()
+            .any(|field| field.do_not_spell_check || field.do_not_scroll)
+        {
             Some("1.4")
         } else {
             None
@@ -1062,6 +1073,7 @@ mod tests {
             no_export: false,
             radios_in_unison: false,
             do_not_spell_check: false,
+            do_not_scroll: false,
             password: false,
             commit_on_selection: false,
             read_only: false,
@@ -1231,6 +1243,10 @@ mod tests {
         let widgets = form::read_form_fields(&saved, &pages).expect("read the comb Widget");
         let widget = &widgets[0];
         assert!(widget.comb, "the native Comb flag must survive reopening");
+        assert!(
+            widget.do_not_scroll,
+            "the inherited DoNotScroll flag must survive reopening"
+        );
         assert_eq!(widget.max_length, Some(8));
         let native = native_widget(&saved, pages[0], widget.ordinal);
         let owner = native

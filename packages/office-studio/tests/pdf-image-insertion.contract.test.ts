@@ -107,6 +107,23 @@ test('page Facade defaults, explicit bounds and replacement share native inspect
   expect(f.workers.every(worker => worker.terminated === 1 && worker.onmessage === null)).toBe(true)
 })
 
+test('async replay rejects a changed image before writing and releases the sequence for retry', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  expect(f.pdf.startRecording()).toBe(true)
+  const add = page.addImage(png())
+  f.reply(await f.next())
+  await add
+  const steps = f.pdf.stopRecording(), revision = f.pdf.getRevision()
+  const attempt = f.pdf.runSequenceAsync(steps)
+  f.reply(await f.next(), 13, 8)
+  expect(await attempt).toMatchObject({ result: false, index: 0 })
+  expect(f.pdf.getRevision()).toBe(revision)
+  const retry = f.pdf.runSequenceAsync(steps)
+  f.reply(await f.next())
+  expect(await retry).toEqual({ result: true, index: -1 })
+  expect(page.getContentObjects()).toHaveLength(2)
+})
+
 test('replaying an image replacement uses the retained asset on the new object only', async context => {
   const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
   expect(f.pdf.startRecording()).toBe(true)

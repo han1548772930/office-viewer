@@ -210,7 +210,7 @@ async function exportModel(kind: OfficeKind, model: WorkbookModel | DocumentMode
       const watermarkUser = options.watermarkUser === undefined ? undefined : normalizeSheetWatermarkUser(options.watermarkUser)
       // Capture all content before yielding for fonts/network/raster work.
       // The caller may retain and edit its live model while preparation awaits.
-      const detached = await prepareOfficeOleModel(candidate, 'json', options.attachmentIo, undefined, controller.signal)
+      const detached = await prepareOfficeOleModel(candidate, 'native', options.attachmentIo, undefined, controller.signal)
       checkPreparation()
       options.onProgress?.({ stage: 'loading', message: detached.kind === 'workbook' ? '正在准备工作表图片与水印' : '正在准备文档字体' })
       checkPreparation()

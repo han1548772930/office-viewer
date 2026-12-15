@@ -27,7 +27,7 @@ const scopes = computed(() => [{ label: '全部页面', value: 'all' }, { label:
   ...(props.request?.pageIds ? [{ value: 'selection', label: `所选页面（${props.request.pageIds.length} 页）` }] : []),
   { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
 const defaults = () => ({ format: (props.canCopy ? 'txt' : 'png') as PdfDownloadFormat, scope: (props.request?.pageIds ? 'selection' : 'all') as PdfPageExportSelection['scope'], ranges: '',
-  tagged: false, language: '', descriptions: new Map<string, string>(), descriptionPage: '',
+  tagged: false, language: '', descriptions: new Map<string, string>(), actualTexts: new Map<string, string>(), descriptionPage: '',
   dpi: Math.max(props.minimumDpi, Math.min(150, props.maximumDpi)) as number | null, quality: 90 as number | null, includeAnnotations: true })
 const draft = ref(defaults())
 const validation = ref(''), composing = ref(false)
@@ -49,6 +49,10 @@ const description = computed({
   get: () => draft.value.descriptions.get(descriptionId.value ?? '') ?? '',
   set: (value: string) => { if (descriptionId.value) draft.value.descriptions.set(descriptionId.value, value) },
 })
+const actualText = computed({
+  get: () => draft.value.actualTexts.get(descriptionId.value ?? '') ?? '',
+  set: (value: string) => { if (descriptionId.value) draft.value.actualTexts.set(descriptionId.value, value) },
+})
 watch(() => props.request, () => { draft.value = defaults(); validation.value = ''; composing.value = false })
 watch(() => props.canCopy, allowed => { if (!allowed && pdfDownloadRequiresCopy(draft.value.format)) { draft.value = defaults(); validation.value = '' } })
 
@@ -69,7 +73,10 @@ function confirm(): void {
     if (format === 'pdfa' && draft.value.tagged) {
       const missing = pageIds.find(pageId => !draft.value.descriptions.get(pageId)?.trim())
       if (missing) { descriptionId.value = missing; throw new TypeError('请填写当前归档页的替代文本。') }
-      archiveTags = { language: draft.value.language.trim(), pages: pageIds.map(pageId => ({ pageId, altText: draft.value.descriptions.get(pageId)! })) }
+      archiveTags = { language: draft.value.language.trim(), pages: pageIds.map(pageId => {
+        const text = draft.value.actualTexts.get(pageId)
+        return { pageId, altText: draft.value.descriptions.get(pageId)!, ...(text && { actualText: text }) }
+      }) }
       nativePdfDownload(format, request.pages, { pageIds, archiveTags })
     }
     validation.value = ''
@@ -100,6 +107,7 @@ function confirm(): void {
           <FormItem label="归档语言"><Input v-model:value="draft.language" :maxlength="63" placeholder="zh-CN" aria-label="归档语言" /></FormItem>
           <FormItem label="描述页面" :html-for="`${id}-description`"><Select :id="`${id}-description`" v-model:value="descriptionId" :options="descriptionOptions" /></FormItem>
           <FormItem label="替代文本"><Input.TextArea :key="descriptionId" v-model:value="description" :disabled="busy || !descriptionId" :maxlength="8192" :rows="3" aria-label="替代文本" /></FormItem>
+          <FormItem label="页面正文（可选）"><Input.TextArea :key="'text-' + descriptionId" v-model:value="actualText" :disabled="busy || !descriptionId" :maxlength="8192" :rows="3" aria-label="页面正文" /></FormItem>
         </template>
       </template>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />

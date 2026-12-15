@@ -474,6 +474,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.commitOnSelection !== undefined && (typeof field.commitOnSelection !== 'boolean'
         || field.commitOnSelection && field.kind !== 'dropdown' && field.kind !== 'list')
       || field.doNotSpellCheck !== undefined && typeof field.doNotSpellCheck !== 'boolean'
+      || field.doNotScroll !== undefined && (typeof field.doNotScroll !== 'boolean' || field.doNotScroll && field.kind !== 'text')
       || field.radiosInUnison !== undefined && typeof field.radiosInUnison !== 'boolean'
       || field.noExport !== undefined && typeof field.noExport !== 'boolean'
       || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)

@@ -1,5 +1,6 @@
 //! Page objects, images, text editing, extraction, search, and OCR text layers.
 mod authored_fonts;
+pub(crate) mod convex_clip;
 pub(crate) mod chart;
 
 pub(crate) mod content_image_extract;

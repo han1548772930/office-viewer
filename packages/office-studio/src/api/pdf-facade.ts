@@ -54,7 +54,7 @@ import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfContentObjectTransformPreview, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageSourceOptions } from '../features/pdf/pdf-image-source.ts'
 import { detectPdfImageFormat } from '../features/pdf/pdf-image-bytes.ts'
-import { applyPdfSignerPins } from '../features/pdf/pdf-signature-verification.ts'
+import { applyPdfSignerPins, checkPdfRevocation } from '../features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
 import { clearPdfSessionClipboard, normalizePdfClipboardBatch, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
@@ -1138,8 +1138,13 @@ export class PdfUnits {
         const iterator = this.sequenceSteps(pdfSequenceSnapshot(request), true, this.menuOwners.get(request), this.sequenceSignals.get(request), this.crossReplays.get(request))
         let next = iterator.next()
         while (!next.done) {
-          await new Promise<void>(resolve => setTimeout(resolve, 0))
-          next = iterator.next()
+          try {
+            if (next.value) await next.value
+            else await new Promise<void>(resolve => setTimeout(resolve, 0))
+            next = iterator.next()
+          } catch (error) {
+            next = iterator.throw(error)
+          }
         }
         return next.value
       }, { asynchronous: true }),
@@ -2189,8 +2194,21 @@ export class PdfUnits {
         { formats: service.formats, supportsPdfGetBody: service.supportsPdfGetBody, allowField: this.formFieldPermission(unit), widgetPoint })
       if (!ready.ok) throw new Error(ready.issue.message)
       check()
+      const chained = unit.formSubmission?.actions.find(entry => entry.id === actionId)?.resetSteps?.length
+      const targets = chained ? this.resetActionTargets(unit, actionId, true) : []
+      if (targets.length) this.assertCommandAvailable(PDF_COMMANDS.resetFormFields, unit.id)
+      check()
       const response = await service.submit(pdf ? Object.freeze({ ...ready.request, pdf }) : ready.request, { signal, unitId: unit.id })
       check()
+      if (targets.length && (response.status === undefined || response.status >= 200 && response.status < 300)) {
+        this.assertCommandAvailable(PDF_COMMANDS.resetFormFields, unit.id)
+        const current = this.resetActionTargets(unit, actionId, true)
+        check()
+        if (current.length !== targets.length || current.some((id, index) => targets[index] !== id)) {
+          throw new Error('表单已提交，字段权限已变化，未重置。')
+        }
+        this.resetFormValues(unit, current, 'default', true)
+      }
       return response
     } finally {
       unit.tasks.delete(controller)
@@ -2347,8 +2365,11 @@ export class PdfUnits {
         type: 'signatures', source: signed.file, authorityPins, supplemental: this.commands.pdfAuthorityCertificates,
       }, { ...options, signal })
       check()
-      assertSignedPdf(applyPdfSignerPins(reports, pins, undefined, authorityPins, this.commands.pdfBlockedCertificateFingerprints),
-        signed, !!(pins.length || authorityPins.length))
+      const verified = await checkPdfRevocation(
+        applyPdfSignerPins(reports, pins, undefined, authorityPins, this.commands.pdfBlockedCertificateFingerprints),
+        this.commands.pdfRevocationProvider, signal, check)
+      check()
+      assertSignedPdf(verified, signed, !!(pins.length || authorityPins.length))
       return signed.file
     } finally {
       release.dispose()
@@ -2386,8 +2407,17 @@ export class PdfUnits {
       this.assert(unit, 'view')
       this.assertCommandAvailable(PDF_COMMANDS.inspectSignatures, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
-      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints, undefined, this.commands.pdfTrustedAuthorityFingerprints,
-        this.commands.pdfBlockedCertificateFingerprints)
+      const check = () => {
+        signal.throwIfAborted()
+        this.assert(unit, 'view')
+        this.assertCommandAvailable(PDF_COMMANDS.inspectSignatures, unit.id)
+        if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
+      }
+      const verified = await checkPdfRevocation(applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints,
+        undefined, this.commands.pdfTrustedAuthorityFingerprints, this.commands.pdfBlockedCertificateFingerprints),
+        this.commands.pdfRevocationProvider, signal, check)
+      check()
+      return verified
     } finally { unit.tasks.delete(controller) }
   }
 
@@ -2627,7 +2657,7 @@ export class PdfUnits {
   }
 
   private *sequenceSteps({ unitId, steps }: PdfSequenceRequest, cooperative: boolean, assertOwner?: () => void,
-    signal?: AbortSignal, cross?: CrossPdfReplay): Generator<void, PdfSequenceResult, void> {
+    signal?: AbortSignal, cross?: CrossPdfReplay): Generator<void | Promise<void>, PdfSequenceResult, void> {
     const unit = this.requireUnit(unitId), user = this.commands.currentUserId
     if (this.sequences.has(unit) || unit.recording.value) throw new Error('A PDF sequence is running or being recorded.')
     this.sequences.add(unit)
@@ -2636,6 +2666,7 @@ export class PdfUnits {
       this.assertCommandAvailable(PDF_COMMANDS.runSequence, unitId)
       cross?.assertCurrent()
       const images = cross ? cross.images : this.takes.get(unit)?.images
+      const checkedImages = new Set<string>()
       const bindings = new PdfSequenceBindings()
       const currentHost = this.workbench.prepareSequence(unitId)
       if (!currentHost) return { result: false, index: -1 }
@@ -2667,6 +2698,25 @@ export class PdfUnits {
           }
           this.assert(unit, 'view')
           assertStep()
+          if (cooperative && record && resource && !checkedImages.has(resource.id)) {
+            const controller = new AbortController()
+            const taskSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+            unit.tasks.add(controller)
+            try {
+              yield this.inspectImageSource(unit, resource.blob, revision, { signal: taskSignal }, assertStep).then(info => {
+                if (info.format !== resource.format || record.kind !== 'stamp'
+                  && (record.width !== info.width || record.height !== info.height)) {
+                  throw new TypeError('录制图片的格式或尺寸发生变化。')
+                }
+              })
+              taskSignal.throwIfAborted()
+              this.assert(unit, 'view')
+              assertStep()
+              checkedImages.add(resource.id)
+            } finally {
+              unit.tasks.delete(controller)
+            }
+          }
           const params = bindings.prepare(step, unitId, () => pdfRecordId('pdf-page'))
           if (record && ('input' in params || 'replacementAssetId' in params)) {
             this.replayImages.set(params, { unit, pageId: params.pageId, record, check: assertStep })
@@ -3235,10 +3285,10 @@ export class PdfUnits {
     return true
   }
 
-  resetActionTargets(unit: PdfUnit, actionId: string): readonly string[] {
+  resetActionTargets(unit: PdfUnit, actionId: string, afterSubmit = false): readonly string[] {
     this.assert(unit, 'fill')
     const pages = unit.pages, revision = unit.revision, user = this.commands.currentUserId
-    const targets = nativePdfResetTargets(unit.formSubmission, pages, actionId)
+    const targets = nativePdfResetTargets(unit.formSubmission, pages, actionId, afterSubmit)
     if (!targets?.length) return []
     const retained = new Set(pages.map(page => page.sourceIndex))
     const available = new Set(unit.fields.filter(field => !field.readOnly && retained.has(field.sourceIndex)).map(field => field.fieldId))
@@ -4677,7 +4727,7 @@ export class PdfUnits {
     options.signal?.throwIfAborted()
     const edit = normalizePdfTextEdit({ query, replacement, matchCase: options.matchCase ?? false,
       wholeWord: options.wholeWord ?? false, occurrence: options.occurrence,
-      joinAdjacentShows: true, joinFontChanges: true, ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
+      joinAdjacentShows: true, joinFontChanges: true, joinTextStyles: true, ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
     const base = unit.pages, revision = unit.revision, userId = this.commands.currentUserId
     const ids = options.pageIds
     const selected = ids === undefined ? undefined : new Set(pdfSelectedPageIndices(base, ids))

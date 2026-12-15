@@ -19,6 +19,7 @@ function signerCertificate(value: unknown): value is PdfSignerCertificate {
 }
 
 export interface PdfNativeSignatureReport {
+  readonly revocation?: 'good' | 'revoked' | 'unknown'
   readonly certificate?: PdfSignerCertificate
   /** Issuer proof is evaluated against the host's configured pins before publication. */
   readonly authorityFingerprint?: string
@@ -40,6 +41,47 @@ export interface PdfNativeSignatureReport {
 }
 
 const MAX_PDF_SIGNATURES = 32
+
+/** The host verifies issuer evidence for this exact certificate. Times are UTC epoch seconds. */
+export type PdfRevocationProvider = (request: Readonly<{ fingerprintSha256: string; signal: AbortSignal }>) =>
+  Promise<Readonly<{ fingerprintSha256: string; status: 'good' | 'revoked' | 'unknown'; thisUpdate: number; nextUpdate: number }>>
+
+export async function checkPdfRevocation(reports: readonly PdfNativeSignatureReport[],
+  provider: PdfRevocationProvider | undefined, signal: AbortSignal, check: () => void): Promise<readonly PdfNativeSignatureReport[]> {
+  if (!provider) return reports
+  const results = new Map<string, Awaited<ReturnType<PdfRevocationProvider>>>()
+  for (const report of reports) {
+    const key = report.certificate?.fingerprintSha256
+    if (!key || !report.cryptographicValid || !report.digestValid || report.trust === 'blocked' || results.has(key)) continue
+    check()
+    signal.throwIfAborted()
+    let rejectAbort: () => void = () => {}
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', rejectAbort, { once: true })
+    })
+    try {
+      const result = await Promise.race([provider(Object.freeze({ fingerprintSha256: key, signal })), aborted])
+      if (result?.fingerprintSha256 === key && (result.status === 'good' || result.status === 'revoked')
+        && Number.isSafeInteger(result.thisUpdate) && Number.isSafeInteger(result.nextUpdate)) {
+        results.set(key, { ...result })
+      }
+    } catch {
+      signal.throwIfAborted()
+    } finally {
+      signal.removeEventListener('abort', rejectAbort)
+    }
+    check()
+  }
+  signal.throwIfAborted()
+  const now = Math.floor(Date.now() / 1000)
+  return reports.map(report => {
+    const result = results.get(report.certificate?.fingerprintSha256 ?? '')
+    const revocation = result && result.thisUpdate >= 0 && result.thisUpdate <= now && result.nextUpdate > now
+      ? result.status : 'unknown'
+    return { ...report, revocation }
+  })
+}
 type Metadata = Omit<PdfNativeSignatureReport, 'status' | 'cryptographicValid' | 'trust'>
 type RecordStatus = Exclude<PdfNativeSignatureReport['status'], 'valid'> | 'pending'
 

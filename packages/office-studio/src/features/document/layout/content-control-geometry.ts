@@ -49,7 +49,17 @@ function fragmentForLine(control: DocumentContentControl, line: LayoutLine, layo
   const page = layout.pages.find(page => page.index === line.page)
   const clip = line.clip && page ? intersectContentControlRect(line.clip, page) : line.clip ?? page
   if (line.clip && page && !clip) return undefined
-  return { x: left, y: line.y, width: Math.max(right - left, control.startOffset === control.endOffset ? 12 : 1), height: line.height,
+  const minimum = control.startOffset === control.endOffset ? 12 : 1
+  let bounds = { x: left, y: line.y, width: Math.max(right - left, minimum), height: line.height }
+  if (line.verticalBaseline != null) {
+    const previous = line.glyphs.findLast(glyph => glyph.end <= startOffset)
+    const edge = previous ? previous.y + (line.bottomToTop ? 0 : previous.height)
+      : line.y + (line.bottomToTop ? line.height : 0)
+    const top = glyphs.length ? Math.min(...glyphs.map(glyph => glyph.y)) : edge - (line.bottomToTop ? minimum : 0)
+    const bottom = glyphs.length ? Math.max(...glyphs.map(glyph => glyph.y + glyph.height)) : top + minimum
+    bounds = { x: line.x, y: top, width: line.width, height: Math.max(minimum, bottom - top) }
+  }
+  return { ...bounds,
     page: line.page, startOffset, endOffset, first: startOffset === control.startOffset, last: endOffset === control.endOffset,
     ...(clip ? { clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } } : {}) }
 }

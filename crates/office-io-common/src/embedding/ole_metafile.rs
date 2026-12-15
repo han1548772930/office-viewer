@@ -173,30 +173,39 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     let w = word(4);
     let signed_height = word(8) as i32;
     let h = signed_height.unsigned_abs();
-    let bytes_per_pixel = match word(12) {
-        0x0018_0001 => 3,
-        0x0020_0001 => 4,
+    let depth = word(12) >> 16;
+    if word(12) & 0xffff != 1 || !matches!(depth, 1 | 4 | 8 | 24 | 32) {
+        return None;
+    }
+    let colors = match (depth, word(32)) {
+        (1..=8, 0) => 1 << depth,
+        (1..=8, count) if count <= 1 << depth => count,
+        (_, 0) => 0,
         _ => return None,
     };
+    let palette_bytes = colors * 4;
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
         return None;
     }
-    let stride = (w * bytes_per_pixel).next_multiple_of(4);
+    let stride = (w * depth).div_ceil(32) * 4;
     let bits = stride * h;
-    if data.len() != dib + 40 + bits as usize
+    let offset = dib + 40 + palette_bytes as usize;
+    if data.len() != offset + bits as usize
         || word(0) != 40
         || word(16) != 0
         || word(20) != 0 && word(20) != bits
-        || word(32) != 0
-        || word(36) != 0
+        || word(36) > colors
     {
         return None;
     }
     let mut expected = Vec::with_capacity(dib + header_start);
     if emf {
-        emf_header(&mut expected, w, h, bits);
+        emf_header(&mut expected, w, h, bits + palette_bytes);
+        expected[140..144].copy_from_slice(&(40 + palette_bytes).to_le_bytes());
+        expected[144..148].copy_from_slice(&(120 + palette_bytes).to_le_bytes());
+        expected[148..152].copy_from_slice(&bits.to_le_bytes());
     } else {
-        wmf_header(&mut expected, w as u16, h as u16, bits);
+        wmf_header(&mut expected, w as u16, h as u16, bits + palette_bytes);
     }
     if data[..dib] != expected[header_start..] {
         return None;
@@ -204,6 +213,10 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     // Use a positive height and remove the reserved high byte in BGRX.
     let out_stride = (w * 3).next_multiple_of(4);
     let size = out_stride * h;
+    if size > 3 * 1024 * 1024 {
+        return None;
+    }
+    let palette = &data[dib + 40..offset];
     let mut bmp = Vec::with_capacity(54 + size as usize);
     bmp.extend_from_slice(b"BM");
     dwords(
@@ -226,10 +239,18 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     );
     for y in 0..h {
         let row = if signed_height < 0 { h - y - 1 } else { y };
-        let start = dib + 40 + (stride * row) as usize;
-        let pixels = &data[start..start + (w * bytes_per_pixel) as usize];
+        let start = offset + (stride * row) as usize;
+        let pixels = &data[start..start + (w * depth).div_ceil(8) as usize];
         let end = bmp.len() + out_stride as usize;
-        if bytes_per_pixel == 3 {
+        if depth <= 8 {
+            for x in 0..w {
+                let bit = x * depth;
+                let shift = 8 - depth - bit % 8;
+                let index = (pixels[(bit / 8) as usize] >> shift) & (255 >> (8 - depth));
+                let at = usize::from(index) * 4;
+                bmp.extend_from_slice(palette.get(at..at + 3)?);
+            }
+        } else if depth == 24 {
             bmp.extend_from_slice(pixels);
         } else {
             for pixel in pixels.chunks_exact(4) {
@@ -244,6 +265,45 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{bitmap, encode};
+    #[test]
+    fn indexed_previews_use_high_bits_first_and_validate_palette_indices() {
+        for (mime, dib) in [("image/emf", 168), ("image/wmf", 96)] {
+            for depth in [1u8, 4, 8] {
+                let mut file = Vec::new();
+                if dib == 168 {
+                    super::emf_header(&mut file, 3, 1, 12);
+                    file[140..152].copy_from_slice(&[48, 0, 0, 0, 128, 0, 0, 0, 4, 0, 0, 0]);
+                } else {
+                    super::wmf_header(&mut file, 3, 1, 12);
+                }
+                super::dwords(
+                    &mut file,
+                    &[40, 3, 1, 1 + (u32::from(depth) << 16), 0, 4, 0, 0, 2, 0],
+                );
+                file.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+                file.extend_from_slice(match depth {
+                    1 => &[0xa0, 0, 0, 0],
+                    4 => &[0x10, 0x10, 0, 0],
+                    _ => &[1, 0, 1, 0],
+                });
+                if dib == 168 {
+                    super::dwords(&mut file, &[14, 20, 0, 0, 20]);
+                } else {
+                    super::words(&mut file, &[3, 0, 0]);
+                }
+                let bmp = bitmap(&file, mime).expect("indexed DIB");
+                assert_eq!(
+                    &bmp[54..],
+                    &[4, 5, 6, 1, 2, 3, 4, 5, 6, 0, 0, 0],
+                    "RGBQUAD indices"
+                );
+                if depth != 1 {
+                    file[dib + 48] = 255;
+                    assert!(bitmap(&file, mime).is_none(), "palette index overflow");
+                }
+            }
+        }
+    }
     #[test]
     fn unprefixed_wmf_and_emf_accept_top_down_rgbx_with_implicit_image_size() {
         for (mime, dib, skip) in [("image/wmf", 96, 22), ("image/emf", 168, 0)] {

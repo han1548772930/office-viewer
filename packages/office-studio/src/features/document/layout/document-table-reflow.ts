@@ -1,7 +1,7 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
-import { documentTableEndMarkAnchor, type DocumentTableMeasurement } from './document-table-measurement'
+import { documentTableEndMarkAnchor, documentTablePaginationContent, type DocumentTableMeasurement } from './document-table-measurement'
 import { documentBlockChildContainers, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import type { DocumentTableSourceContinuation } from './document-block-continuation'
@@ -50,8 +50,14 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
       }
       if (isDocumentTextBlock(child)) {
         const lines = measurement.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === child.id)
-        const placed = (line: DocumentTableMeasurement['lines'][number]) => line.hiddenCellEndMark
-          ? documentTableEndMarkAnchor(line) < offset - EPSILON : before(line)
+        const placed = (line: DocumentTableMeasurement['lines'][number]) => {
+          if (line.hiddenCellEndMark) return documentTableEndMarkAnchor(line) < offset - EPSILON
+          if (line.verticalBaseline == null && !line.embedded) return before(line)
+          // The physical slice uses the visible band for oversized and
+          // reverse-advance lines. A clipped tail cannot start another run.
+          const band = documentTablePaginationContent(line)
+          return band.height > 0 && band.width > 0 ? before(band) : before(line)
+        }
         const remaining = lines.filter(line => !placed(line))
         if (lines.length && !remaining.length) { complete.add(child.id); paragraphs.delete(child.id); continue }
         const consumed = lines.filter(placed)
@@ -60,7 +66,7 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
           paragraphs.set(child.id, { offset: Math.min(...remaining.map(line => line.start)),
             lineIndex: base + new Set(consumed.map(line => line.rowKey ?? line)).size })
           started.add(child.id)
-        } else if (remaining.length && !remaining[0]!.hiddenCellEndMark && remaining[0]!.y >= offset - EPSILON
+        } else if (remaining.length && !remaining[0]!.hiddenCellEndMark && remaining[0]!.verticalBaseline == null && remaining[0]!.y >= offset - EPSILON
           && remaining[0]!.y - (remaining[0]!.paragraphBorderOpeningHeight ?? 0) <= offset + EPSILON) {
           // A cut inside top clearance has not consumed the first text line.
           // Keep only the remaining derived inset when the new column rewraps.

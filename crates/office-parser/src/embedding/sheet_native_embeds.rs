@@ -265,6 +265,10 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                 .or_else(|| author.and_then(|author| author.author.metadata.as_ref()?.get("officeEmbeddedSheetDrawing").cloned()));
             let parse_child = prior.as_ref().map(|value| office_io_common::office_embed::EmbeddedAnchor::from_metadata(
                 &json!({"officeEmbeddedSheetDrawing":value}), "officeEmbeddedSheetDrawing")).transpose()?.flatten().is_some();
+            budget.record_native_package(&package)?;
+            if let Some((_, legacy_package)) = &legacy {
+                budget.record_native_package(legacy_package)?;
+            }
             let mut source = json!({"version":1,"objectXml":object.render(),"package":package,"program":program,
                 "nativeShapeId":native_id,"partName":owner});
             if let Some(prior) = prior { source["anchor"] = prior; }
@@ -281,9 +285,10 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                     .ok_or("OFFICE_NATIVE_EMBED_INVALID: worksheet Office child is missing")?;
                 match embedded_office_input::attachment(&bytes, target.rsplit('/').next().unwrap_or("attachment.bin"), &types.for_part(&target)?) {
                     Ok(input) => {
-                        source["attachment"] =
-                            embedded_office_input::attachment_metadata(&input, budget)?;
-                        if let Some(format) = input.office_format.filter(|_| parse_child) {
+                        let projected = budget.project_attachment(
+                            &input, &mut source, &mut warnings, &owner, relation_id,
+                        )?;
+                        if let Some(format) = input.office_format.filter(|_| projected && parse_child) {
                             match budget.parse_child(&input.bytes, format) {
                                 Ok(envelope) => source["childEnvelope"] = envelope,
                                 Err(error) => warnings.push(format!("OFFICE_NATIVE_EMBED_UNPROJECTED: {owner}/{relation_id}; {error}; complete source retained")),
@@ -293,10 +298,12 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
                     Err(error) => {
                         let input = embedded_office_input::AttachmentInput { bytes, name: target.rsplit('/').next().unwrap_or("attachment.bin").into(),
                             mime_type: types.for_part(&target)?, office_format: None };
-                        source["attachment"] =
-                            embedded_office_input::attachment_metadata(&input, budget)?;
+                        if budget.project_attachment(
+                            &input, &mut source, &mut warnings, &owner, relation_id,
+                        )? {
+                            warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {owner}/{relation_id}; {error}; raw file retained for download"));
+                        }
                         source["extractionDiagnostic"] = json!(error);
-                        warnings.push(format!("OFFICE_NATIVE_ATTACHMENT_OPAQUE: {owner}/{relation_id}; {error}; raw file retained for download"));
                     }
                 }
             }

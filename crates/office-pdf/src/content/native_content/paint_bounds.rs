@@ -3,20 +3,21 @@
 use lopdf::content::Operation;
 
 use super::{numeric, point};
+use crate::content::convex_clip;
 use crate::document::page_boxes;
 
 type Rect = [f64; 4];
 type Quad = [[f64; 2]; 4];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Visibility {
-    clip: Option<Rect>,
+    clip: Option<Vec<[f64; 2]>>,
 }
 
 impl Default for Visibility {
     fn default() -> Self {
         Self {
-            clip: Some([0.0, 0.0, 1.0, 1.0]),
+            clip: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
         }
     }
 }
@@ -48,13 +49,12 @@ impl PaintBounds {
                 return None;
             }
             let quad = rectangle(transform, frame, x, y, right - x, top - y)?;
-            // A skewed clipping polygon cannot be represented by its AABB.
-            if !axis_aligned(quad) {
-                return None;
-            }
-            clipped(quad, self.state.clip?)
+            clipped(quad, self.state.clip.as_deref()?)
         });
-        Self { state: Visibility { clip }, ..Self::default() }
+        Self {
+            state: Visibility { clip },
+            ..Self::default()
+        }
     }
 
     pub(super) fn merge_form(&mut self, child: Self) {
@@ -66,7 +66,7 @@ impl PaintBounds {
     pub(super) fn observe(&mut self, op: &Operation, transform: [f64; 6], frame: Rect) {
         match op.operator.as_str() {
             // PageReader enforces a 256-level q/Q nesting limit.
-            "q" => self.stack.push(self.state),
+            "q" => self.stack.push(self.state.clone()),
             "Q" => {
                 if let Some(saved) = self.stack.pop() {
                     self.state = saved;
@@ -109,17 +109,16 @@ impl PaintBounds {
             "f" | "F" | "f*" | "n" | "B" | "B*" | "b" | "b*" | "S" | "s" => {
                 let quad = self.rectangle.take().filter(|_| !self.complex_path);
                 let visible = quad
-                    .zip(self.state.clip)
+                    .zip(self.state.clip.as_deref())
                     .and_then(|(quad, clip)| clipped(quad, clip));
                 if self.suppressed_at.is_none()
                     && matches!(op.operator.as_str(), "f" | "F" | "f*")
-                    && let Some(rect) = visible
+                    && let Some(rect) = visible.as_deref().and_then(bounds)
                 {
                     self.include(rect);
                 }
                 if self.pending_clip {
-                    self.state.clip = visible
-                        .filter(|_| self.suppressed_at.is_none() && quad.is_some_and(axis_aligned));
+                    self.state.clip = visible.filter(|_| self.suppressed_at.is_none());
                 }
                 self.pending_clip = false;
                 self.complex_path = false;
@@ -130,9 +129,9 @@ impl PaintBounds {
 
     pub(super) fn image(&mut self, transform: [f64; 6], frame: Rect) {
         if self.suppressed_at.is_none()
-            && let Some(clip) = self.state.clip
+            && let Some(clip) = self.state.clip.as_deref()
             && let Some(quad) = rectangle(transform, frame, 0.0, 0.0, 1.0, 1.0)
-            && let Some(bounds) = clipped(quad, clip)
+            && let Some(bounds) = clipped(quad, clip).as_deref().and_then(bounds)
         {
             self.include(bounds);
         }
@@ -160,65 +159,42 @@ fn rectangle(transform: [f64; 6], frame: Rect, x: f64, y: f64, w: f64, h: f64) -
         .then_some(corners)
 }
 
-fn axis_aligned([a, b, c, d]: Quad) -> bool {
-    (a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1])
-        || (a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0])
+fn clipped(quad: Quad, clip: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
+    let subject = convex_clip::contour(&quad).ok()?;
+    convex_clip::clipped(subject, clip, |point| point).ok()
 }
 
-/// Intersect the transformed perimeter, not its bounding box. Each clipping
-/// half-plane can add at most one vertex to a convex polygon.
-fn clipped(quad: Quad, [left, top, right, bottom]: Rect) -> Option<Rect> {
-    let mut points = [[0.0; 2]; 8];
-    points[..4].copy_from_slice(&quad);
-    let mut count = 4;
-    for (axis, edge, lower) in [
-        (0, left, true),
-        (1, top, true),
-        (0, right, false),
-        (1, bottom, false),
-    ] {
-        let mut next = [[0.0; 2]; 8];
-        let mut size = 0;
-        let inside = |v: f64| if lower { v >= edge } else { v <= edge };
-        let mut prev = points[count - 1];
-        for &cur in &points[..count] {
-            if inside(prev[axis]) != inside(cur[axis]) {
-                let t = (edge - prev[axis]) / (cur[axis] - prev[axis]);
-                let mut crossing = [edge; 2];
-                let other = 1 - axis;
-                crossing[other] = prev[other] + t * (cur[other] - prev[other]);
-                if !crossing[other].is_finite() {
-                    return None;
-                }
-                *next.get_mut(size)? = crossing;
-                size += 1;
-            }
-            if inside(cur[axis]) {
-                *next.get_mut(size)? = cur;
-                size += 1;
-            }
-            prev = cur;
-        }
-        if size < 3 {
-            return None;
-        }
-        count = size;
-        points = next;
+fn bounds(points: &[[f64; 2]]) -> Option<Rect> {
+    let &[x, y] = points.first()?;
+    let mut edges = [x, y, x, y];
+    for &[u, v] in points {
+        edges[0] = edges[0].min(u);
+        edges[1] = edges[1].min(v);
+        edges[2] = edges[2].max(u);
+        edges[3] = edges[3].max(v);
     }
-    let mut bounds = [right, bottom, left, top];
-    for &[x, y] in &points[..count] {
-        bounds[0] = bounds[0].min(x);
-        bounds[1] = bounds[1].min(y);
-        bounds[2] = bounds[2].max(x);
-        bounds[3] = bounds[3].max(y);
-    }
-    (bounds[0] < bounds[2] && bounds[1] < bounds[3]).then_some(bounds)
+    (edges[0] < edges[2] && edges[1] < edges[3]).then_some(edges)
 }
 
 #[cfg(test)]
 mod tests {
     use super::PaintBounds;
     use lopdf::content::Operation;
+
+    #[test]
+    fn skewed_form_clips_images_at_its_actual_sides() {
+        let frame = [0., 0., 1., 1.];
+        let parent = PaintBounds::default();
+        let mut child = parent.form([0.5, 0.5, -0.5, 0.5, 0.5, 0.], frame, Some(frame));
+        child.image([0.125, 0., 0., 0.125, 0., 0.], frame);
+        assert!(child.bounds.is_none(), "corner outside the diamond");
+        child.image([0.25, 0., 0., 0.5, 0., 0.], frame);
+        assert_eq!(
+            child.finish(),
+            Some([0., 0.5, 0.25, 0.75]),
+            "only the triangle is visible"
+        );
+    }
 
     #[test]
     fn crop_and_reflection_are_resolved_before_rotation() {

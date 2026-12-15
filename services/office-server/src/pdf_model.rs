@@ -534,6 +534,8 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 }) || edit.get("joinFontChanges").is_some_and(|flag| {
                     flag.as_bool() != Some(true)
                         || edit["joinAdjacentShows"].as_bool() != Some(true)
+                }) || edit.get("joinTextStyles").is_some_and(|flag| {
+                    flag.as_bool() != Some(true) || edit["joinFontChanges"].as_bool() != Some(true)
                 })
             }) {
                 return Err(ApiError::invalid("Invalid PDF source text edit scope."));

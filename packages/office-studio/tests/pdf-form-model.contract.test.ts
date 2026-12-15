@@ -180,6 +180,8 @@ describe('AcroForm field-specific flags', () => {
     const combo = { ...shared, kind: 'dropdown' as const, doNotSpellCheck: true, options: [{ value: 'v', label: 'Value' }] }
     expect(() => nativePdfFormDesign({ fields: [combo] }, pages)).toThrow()
     expect(nativePdfFormDesign({ fields: [{ ...combo, editable: true }] }, pages).fields[0]?.doNotSpellCheck).toBe(true)
+    expect(nativePdfFormDesign({ fields: [{ ...shared, kind: 'text', doNotScroll: true }] }, pages).fields[0]?.doNotScroll).toBe(true)
+    expect(() => nativePdfFormDesign({ fields: [{ ...combo, editable: true, doNotScroll: true }] }, pages)).toThrow()
     expect(() => nativePdfFormDesign({ fields: [{ ...shared, kind: 'text', radiosInUnison: true }] }, pages)).toThrow()
   })
   it('keeps button export text distinct from the appearance and rejects ambiguous links', () => {

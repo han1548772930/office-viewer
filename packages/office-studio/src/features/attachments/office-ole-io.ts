@@ -1,4 +1,4 @@
-import { OFFICE_OLE_MAX_BYTES, OfficeOleError, normalizeOfficeOleFile, type OfficeOleAttachmentRef,
+import { OFFICE_OLE_MAX_BYTES, OFFICE_OLE_RESOURCE, OfficeOleError, normalizeOfficeOleFile, type OfficeOleAttachmentRef,
   type OfficeOleFile, type OfficeOleResource } from '../../domain/office-ole-attachment'
 import { normalizeOfficeOleResource } from '../../domain/office-ole-attachment'
 import { cloneModel } from '../../domain/serialization'
@@ -28,8 +28,13 @@ export async function readOfficeOleFile(input: OfficeOleFile, io?: OfficeOleAtta
   const file = normalizeOfficeOleFile(input)
   let bytes: Uint8Array<ArrayBuffer>
   if (file.dataBase64 !== undefined) {
-    const binary = atob(file.dataBase64)
-    bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
+    bytes = new Uint8Array(file.size)
+    let cursor = 0
+    for (let offset = 0; offset < file.dataBase64.length; offset += 32768) {
+      signal?.throwIfAborted()
+      const binary = atob(file.dataBase64.slice(offset, offset + 32768))
+      for (let index = 0; index < binary.length; index++) bytes[cursor++] = binary.charCodeAt(index)
+    }
   } else if (file.attachment && io) {
     let abort: (() => void) | undefined
     try {
@@ -64,7 +69,7 @@ export async function prepareOfficeOleResource(resource: OfficeOleResource, mode
         file.attachment = reference
       }
       delete file.dataBase64
-    } else { file.dataBase64 = officeOleBase64(bytes); delete file.attachment }
+    } else { file.dataBase64 ??= officeOleBase64(bytes); delete file.attachment }
   }
   return normalizeOfficeOleResource(candidate)
 }
@@ -96,7 +101,7 @@ export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
   }
   await prepare(model)
 }
-export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentModel>(model: T, mode: 'json' | 'unit',
+export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentModel>(model: T, mode: 'json' | 'unit' | 'native',
   io?: OfficeOleAttachmentIo, targetUnitId?: string, signal?: AbortSignal): Promise<T> {
   const candidate = cloneModel(model), uploads = new Map<string, OfficeOleAttachmentRef>()
   const sharedIo: OfficeOleAttachmentIo | undefined = io && {
@@ -114,9 +119,12 @@ export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentMo
     const resource = readOfficeOleResource(current)
     for (const metadata of officeOleNativeMetadata(current)) collectOfficeOleNativeFiles(metadata, resource.files, mode === 'unit')
     if (Object.keys(resource.files).length) {
-      const prepared = await prepareOfficeOleResource(resource, mode, sharedIo, targetUnitId, signal)
+      const prepared = await prepareOfficeOleResource(resource, mode === 'native' ? 'json' : mode, sharedIo, targetUnitId, signal)
       writeOfficeOleResource(current, prepared)
-      if (mode === 'json') restoreOfficeOleNativeBytes(current, prepared)
+      if (mode !== 'unit') restoreOfficeOleNativeBytes(current, prepared)
+      // The native writer consumes OPC parts on the carriers. Embedded child
+      // snapshots remain portable and keep their own file directory.
+      if (mode === 'native' && current === candidate && current.metadata) delete current.metadata[OFFICE_OLE_RESOURCE]
     }
   }, signal)
   return candidate

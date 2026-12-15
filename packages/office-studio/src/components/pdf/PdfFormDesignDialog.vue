@@ -15,7 +15,7 @@ const rotations = [0, 90, 180, 270].map(value => ({ value, label: `${value}°` }
 const alignments = ['左对齐', '居中', '右对齐'].map((label, value) => ({ label, value }))
 const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | undefined,
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
-  radiosInUnison: false, doNotSpellCheck: false, password: false, commitOnSelection: false, radioValues: [] as string[],
+  radiosInUnison: false, doNotSpellCheck: false, doNotScroll: false, password: false, commitOnSelection: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   exportValue: '', radioExports: [] as string[], options: '', choices: [] as string[] })
 const fields = ref(defaults())
@@ -96,6 +96,7 @@ function confirm(): void {
     ...(draft.mappingName.trim() ? { mappingName: draft.mappingName.trim() } : {}),
     required: draft.required, noExport: draft.noExport, readOnly: draft.readOnly, defaultValue,
     ...(design.kind === 'text' && draft.password ? { password: true } : {}),
+    ...(design.kind === 'text' && draft.doNotScroll ? { doNotScroll: true } : {}),
     ...(choice.value && draft.commitOnSelection ? { commitOnSelection: true } : {}),
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff, radiosInUnison: draft.radiosInUnison } : {}),
@@ -131,6 +132,7 @@ function confirm(): void {
         <FormItem><Checkbox v-model:checked="fields.multiline" :disabled="fields.comb || fields.password">多行</Checkbox></FormItem>
         <FormItem label="最大字符数"><InputNumber v-model:value="fields.maxLength" :min="1" :max="65536" :precision="0" aria-label="最大字符数" /></FormItem>
         <FormItem><Checkbox v-model:checked="fields.comb" :disabled="fields.multiline || fields.password">按字符分格</Checkbox></FormItem>
+        <FormItem><Checkbox :checked="fields.doNotScroll || fields.comb" :disabled="fields.comb" @update:checked="fields.doNotScroll = $event">禁止滚动</Checkbox></FormItem>
         <FormItem v-if="!fields.password" label="默认值"><Input.TextArea v-if="fields.multiline" v-model:value="fields.text" :rows="2" :maxlength="65536" aria-label="默认值" />
           <Input v-else v-model:value="fields.text" aria-label="默认值" :maxlength="65536" /></FormItem>
       </template>

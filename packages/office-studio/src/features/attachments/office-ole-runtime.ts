@@ -11,7 +11,7 @@ import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
 import { requestSheetPrintScreenshot } from '../../api/sheet-print-editors'
 import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
 import { isOleRasterType } from './office-ole-preview-contract'
-import { officeOleEditablePart, officeOlePresentationTypes, type BrowserPresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
+import { officeOleEditablePart, officeOlePresentationTypes, officeOleRetainedFile, type BrowserPresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
 import { assertOfficeOleAccess, commitOfficeOleEditable, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
 import type { OfficeOleTarget } from './office-ole-carriers'
@@ -93,6 +93,10 @@ export class OfficeOleRuntime implements Disposable {
     if (this.disposed || this.studio.isDisposed) throw new OfficeOleError('OLE_HOST_CLOSED', '附件工作台已关闭。')
     assertOfficeOleAccess(this.studio, target, action)
     const { model, carrier } = requireOfficeOleCarrier(this.studio, target), id = carrier.occurrence.attachmentId
+    if (carrier.nativeSource?.nativePackageOnly === true && action !== 'edit') {
+      const file = officeOleRetainedFile(carrier.nativeSource)
+      if (file) return { carrier, file, attachmentId: file.sha256, name: carrier.occurrence.fileName ?? file.name }
+    }
     const file = id && readOfficeOleResource(model).files[id]
     if (!id || !file) throw new OfficeOleError('OLE_FILE_UNAVAILABLE', carrier.occurrence.status === 'external-unavailable'
       ? '链接附件的原文件不可用。' : '附件缺少保留的原文件。')
@@ -112,7 +116,7 @@ export class OfficeOleRuntime implements Disposable {
       try { this.source(target, 'export'); download = true } catch { /* View and export are independent capabilities. */ }
       const collaborative = this.config.isCollaborative?.(target.unitId)
         ?? !!officeServerPluginForUnit(this.studio.authority, target.unitId)
-      convert = edit && !!this.config.getLink && collaborative && officeOleOfficeType(source.file.mimeType) !== undefined && !source.carrier.occurrence.onlineUnit
+      convert = edit && source.carrier.nativeSource?.nativePackageOnly !== true && !!this.config.getLink && collaborative && officeOleOfficeType(source.file.mimeType) !== undefined && !source.carrier.occurrence.onlineUnit
       if (edit) editable = officeOleEditablePart(source.carrier, source.file)?.kind
     } catch (error) { reason = error instanceof Error ? error.message : '附件不可用。' }
     return { preview, download, edit, editWorkbook: editable === 'workbook', editDocument: editable === 'document', convert, open, reason }

@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { cloneModel } from '../../domain/serialization'
 import { canonicalDocumentCustomXmlPartName } from '../../domain/document-custom-xml'
 import { OFFICE_NATIVE_EMBED_SOURCE_KEY, OFFICE_OLE_DRAWING, OFFICE_OLE_MAX_BYTES, OfficeOleError,
-  normalizeOfficeOleFile, oleRecord, readOfficeOleOccurrence, type OfficeOleFile, type OfficeOleResource } from '../../domain/office-ole-attachment'
+  normalizeOfficeOleFile, officeOleBase64Size, oleRecord, readOfficeOleOccurrence, type OfficeOleFile, type OfficeOleResource } from '../../domain/office-ole-attachment'
 import { officeOleCarriers, officeOleNativeMetadata, type OfficeOleCarrier } from './office-ole-carriers'
 import type { OfficeOleHostModel } from './office-ole-resource'
 import { officeOleLegacyShapeTypes, officeOleRelationshipsFromFile, officeOleRelationshipsPart,
@@ -66,9 +66,10 @@ function fileForPart(part: Record<string, unknown>): OfficeOleFile {
   const data = text(part.dataBase64, '附件 OPC part 缺少原始字节。', Math.ceil(16 * 1024 * 1024 / 3) * 4)
   const prior = partFiles.get(part)
   if (prior?.data === data) return prior.file
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(data))
+  const size = officeOleBase64Size(data)
+  if (size < 0 || size > 16 * 1024 * 1024)
     throw new OfficeOleError('OLE_INVALID_BYTES', '附件 OPC part 的 Base64 无效。')
-  const size = data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0), hash = sha256.create()
+  const hash = sha256.create()
   // Public getSnapshot is synchronous. Hash its immutable native parts in
   // bounded chunks; async export preparation uses the browser SHA-256 path.
   for (let offset = 0; offset < data.length; offset += 8192) {
@@ -84,7 +85,7 @@ function fileForPart(part: Record<string, unknown>): OfficeOleFile {
  * as extracted original files. Native XML keeps its actual OPC graph. */
 export function collectOfficeOleNativeFiles(metadata: Record<string, unknown>, files: Record<string, OfficeOleFile>, releaseBytes = false): void {
   const source = oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY])
-  if (!source || source.version !== 1) return
+  if (!source || source.version !== 1 || source.nativePackageOnly === true) return
   for (const [field, references] of packages) {
     if (source[field] === undefined) continue
     const closure = record(source[field], '附件 OPC 依赖闭包无效。'), parts = closure.parts
@@ -113,7 +114,7 @@ export function collectOfficeOleNativeFiles(metadata: Record<string, unknown>, f
 export function restoreOfficeOleNativeBytes(model: OfficeOleHostModel, resource: OfficeOleResource): void {
   for (const metadata of officeOleNativeMetadata(model)) {
     const source = oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY])
-    if (!source) continue
+    if (!source || source.nativePackageOnly === true) continue
     for (const [field, references] of packages) {
       const closure = oleRecord(source[field]), refs = oleRecord(source[references])
       if (!closure || !refs || !Array.isArray(closure.parts)) continue
@@ -157,6 +158,43 @@ function resolveTarget(owner: string, target: string): string {
     else parts.push(part)
   }
   return partName(parts.join('/'))
+}
+
+const officeRelationshipNamespaces = [
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships',
+]
+
+/** Only the OLE object's own relationship identifies its raw file. A picture,
+ * an unrelated child, or an external target must never substitute for it. */
+export function officeOleRetainedPart(source: Record<string, unknown>) {
+  if (source.nativePackageOnly !== true || source.linkedTarget !== undefined || typeof source.objectXml !== 'string') return
+  const closure = oleRecord(source.package)
+  if (closure?.version !== 1 || !Array.isArray(closure.parts) || closure.parts.length > 2048) return
+  const xml = parseOfficeOleXml(source.objectXml), root = xml.documentElement
+  if (!root) return
+  const objects = xml.getElementsByTagNameNS('urn:schemas-microsoft-com:office:office', 'OLEObject')
+  const sheet = root.localName === 'oleObject'
+    && ['http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'http://purl.oclc.org/ooxml/spreadsheetml/main'].includes(root.namespaceURI ?? '')
+  const word = root.localName === 'object'
+    && ['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main'].includes(root.namespaceURI ?? '')
+  const object = sheet ? root : word && objects.length === 1 ? objects.item(0) : undefined
+  if (!object || object.getAttribute('Type') === 'Link' || object.hasAttribute('link')) return
+  const ids = officeRelationshipNamespaces.map(namespace => object.getAttributeNS(namespace, 'id')).filter(Boolean)
+  if (ids.length !== 1) return
+  const link = publicRelationships(closure.relationships).find(entry => entry.id === ids[0])
+  if (!link || link.external || !officeRelationshipNamespaces.some(namespace =>
+    link.relationshipType === namespace + '/oleObject' || link.relationshipType === namespace + '/package')) return
+  const path = resolveTarget(partName(closure.ownerPart), link.target)
+  const matches = closure.parts.map(oleRecord).filter(item => item && partName(item.partName).toLowerCase() === path.toLowerCase())
+  const part = matches.length === 1 ? matches[0] : undefined
+  if (!part || typeof part.dataBase64 !== 'string' || typeof part.contentType !== 'string') return
+  return { name: path.split('/').at(-1)!, mimeType: part.contentType, part, relationshipId: link.id }
+}
+
+export function officeOleRetainedFile(source: Record<string, unknown>) {
+  const retained = officeOleRetainedPart(source)
+  if (retained) return fileForPart(retained.part)
 }
 
 export function officeOleEditablePart(carrier: OfficeOleCarrier, file: OfficeOleFile): OfficeOleEditablePart | undefined {
@@ -318,6 +356,7 @@ export function restorePublicOfficeOlePartRelationships(source: Record<string, u
 export function publicOfficeOleObjects(model: OfficeOleHostModel, resource: OfficeOleResource): Record<string, OfficeOlePublicObject> {
   const objects: Record<string, OfficeOlePublicObject> = Object.create(null)
   for (const carrier of officeOleCarriers(model)) {
+    if (carrier.nativeSource?.nativePackageOnly === true) continue
     const metadata = cloneModel(carrier.metadata)
     collectOfficeOleNativeFiles(metadata, resource.files)
     const source = oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY]), occurrence = carrier.occurrence

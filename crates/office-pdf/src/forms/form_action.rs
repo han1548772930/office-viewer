@@ -292,7 +292,7 @@ fn describe_action(
         Err(problem) => action.diagnostic = Some(problem),
     }
     if source.has(b"Next") {
-        if action.action_type != "ResetForm" || action.diagnostic.is_some() || action.flags > 1 {
+        if action.diagnostic.is_some() || action.action_type == "ResetForm" && action.flags > 1 {
             action.diagnostic = Some(PdfFormActionProblem::ActionChain);
             return;
         }
@@ -594,7 +594,7 @@ pub(super) fn inspect(
         })
         .collect();
     let mut fields = Vec::new();
-    let supports_reset = actions.iter().any(|action| action.action_type == "ResetForm" && action.diagnostic.is_none());
+    let supports_reset = actions.iter().any(|action| (action.action_type == "ResetForm" || !action.reset_steps.is_empty()) && action.diagnostic.is_none());
     let mut exports_left = form::MAX_WIDGETS;
     for &id in &tree.order {
         if tree

@@ -14,6 +14,7 @@ import { readDocumentBodyLatexRanges } from './document-body-latex'
 import { DOCUMENT_LATEX_ATOM } from '../features/document/latex/latex-formula'
 import { documentImageFromDrawing } from './document-image-body'
 import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '../features/document/images/document-image-atom'
+import { OFFICE_OLE_DRAWING_TYPE } from '../domain/office-ole-attachment'
 import { DOCUMENT_BODY_TOKENS as T, documentBodyArray, documentBodyIdentity, documentBodyOffset,
   type DocumentBodyDecodeOptions, type DocumentBodyParagraphPosition, type DocumentBodyStructureIndex, type DocumentBodyTextSpan, type UniverDocumentBodyResources } from './document-body-types'
 
@@ -401,7 +402,9 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           if (drawingIds.has(id)) throw new TypeError(`文档绘图标识重复：${id}`)
           drawingIds.add(id)
           const source = typeof drawing.source === 'string' ? drawing.source : typeof drawing.src === 'string' ? drawing.src : undefined
-          if (!source || drawing.drawingType !== undefined && drawing.drawingType !== 0) {
+          const extension = bodyRecord(raw.officeStudio)
+          const oleImage = drawing.drawingType === OFFICE_OLE_DRAWING_TYPE && extension.version === 1 && extension.imageAtom === true
+          if (!source || drawing.drawingType !== undefined && drawing.drawingType !== 0 && !oleImage) {
             append('\uFFFC', from, cursor, { univerBodyCustomBlock: cloneModel(raw), univerBodyDrawingSource: cloneModel(drawing) })
             diagnostics.push(`绘图 ${id} 的 ${String(drawing.drawingType)} 类型保留在模型，尚未接入该 body 宿主的图形适配。`); continue
           }
@@ -409,7 +412,6 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const width = bodyNumber(dimensions.width ?? bodyRecord(drawing.transform).width) ?? 160, height = bodyNumber(dimensions.height ?? bodyRecord(drawing.transform).height) ?? 120
           if (width <= 0 || height <= 0) throw new RangeError('文档图片尺寸必须为正。')
           const image = documentImageFromDrawing(drawing, source, width, height, resources.drawingsOrder?.indexOf(id) ?? 0)
-          const extension = bodyRecord(raw.officeStudio)
           if ((extension.blockType ?? extension.type) !== 'image' || extension.imageAtom === true) {
             append(DOCUMENT_IMAGE_ATOM, from, cursor, { imageAtom: { version: 1, imageId: id, image },
               ...bodyRecord(extension.metadata),

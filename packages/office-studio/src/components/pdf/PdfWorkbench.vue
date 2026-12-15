@@ -1545,7 +1545,8 @@ onBeforeUnmount(cancelFormSubmission)
 
 function formActionTitle(action: PdfFormAction): string {
   if (action.diagnostic) return pdfFormSubmissionMessage(action.diagnostic)
-  return action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
+  const label = action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
+  return action.resetAfterSubmission ? `${label}，成功后恢复指定字段默认值` : label
 }
 
 function canResetAction(id: string): boolean {
@@ -3461,7 +3462,7 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || !editableFields.value.length || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || !editableFields.value.length || fieldComposing.value, true)] },
       { id: 'pdf-form-submit', hidden: !submitActions.value.length, items: [
         { ...item(actions.submitForm, '提交表单', FileOutput, !canFillForms.value || formSubmitting.value || fieldComposing.value, true), type: 'menu',
-          children: submitActions.value.map(action => ({ ...item(actions.submitForm, action.label, FileOutput, formActionDisabled(action) || !!action.requiresCoordinates),
+          children: submitActions.value.map(action => ({ ...item(actions.submitForm, action.resetAfterSubmission ? `${action.label}（提交后重置）` : action.label, FileOutput, formActionDisabled(action) || !!action.requiresCoordinates),
             id: action.id, tooltip: action.requiresCoordinates ? pdfFormSubmissionMessage('missingCoordinates') : formActionTitle(action), params: { unitId: unitId.value, value: action.id } })) },
       ] },
       { id: 'pdf-form-properties', items: [{ ...item(actions.formProperties, '字段属性', Info, !fillMode.value, true), activated: formProperties.value && fillMode.value }] },

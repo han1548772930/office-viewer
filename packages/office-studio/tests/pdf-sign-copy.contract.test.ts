@@ -3,6 +3,7 @@ import { OfficeStudio } from '../src/api/office-studio.ts'
 import { OFFICE_PLATFORM_SERVICES } from '../src/api/office-platform-services.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
 import { assertSignedPdf, preparedPdfSignature, signPdfReservation } from '../src/features/pdf/pdf-certificate-signing.ts'
+import { checkPdfRevocation } from '../src/features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../src/features/pdf/pdf-signature-verification.ts'
 
 const fingerprint = 'be'.repeat(32)
@@ -39,13 +40,25 @@ test('signer receives just the two immutable byte ranges and can only fill the r
     fingerprintSha256: fingerprint }), request, () => {})).rejects.toThrow()
 })
 
-test('signature validation binds the whole revision, certificate, key use, validity interval and configured trust', () => {
+test('signature validation binds the whole revision, certificate, key use, validity interval and configured trust', async () => {
   const certificate = { fingerprintSha256: fingerprint, digitalSignatureAllowed: true, supportedConstraints: true, notBefore: 1, notAfter: 10 }
   const report: PdfNativeSignatureReport = { id: 'sig', fieldName: 'OfficeSignature', signerName: null, certSubject: null, certIssuer: null,
     subFilter: 'adbe.pkcs7.detached', signingTime: null, detail: '', signedBytes: 27, certificate, trust: 'pinned', currentRevision: true,
     digestValid: true, cryptographicValid: true, status: 'valid' }
   const expected = { fingerprint, signedBytes: 27 }
   assertSignedPdf([report], expected, true, 5)
+  const signal = new AbortController().signal
+  const status = { fingerprintSha256: fingerprint, status: 'good' as const, thisUpdate: 1, nextUpdate: 253402300799 }
+  const good = await checkPdfRevocation([report], async () => status, signal, () => {})
+  assertSignedPdf(good, expected, true, 5)
+  for (const patch of [{ status: 'revoked' }, { nextUpdate: 2 }, { fingerprintSha256: '11'.repeat(32) }] as const) {
+    const checked = await checkPdfRevocation([report], async () => ({ ...status, ...patch }), signal, () => {})
+    expect(() => assertSignedPdf(checked, expected, false, 5)).toThrow()
+  }
+  const controller = new AbortController()
+  const pending = checkPdfRevocation([report], () => new Promise(() => {}), controller.signal, () => {})
+  controller.abort()
+  await expect(pending).rejects.toThrow()
   for (const patch of [{ signedBytes: 26 }, { trust: 'untrusted' }, { currentRevision: false }, { cryptographicValid: false },
     { certificate: { ...certificate, digitalSignatureAllowed: false } }, { certificate: { ...certificate, fingerprintSha256: '00'.repeat(32) } }] as const) {
     expect(() => assertSignedPdf([{ ...report, ...patch }], expected, true, 5)).toThrow()

@@ -15,96 +15,21 @@ use crate::security::redaction_xobjects::{Replacements, RewrittenXObject};
 const UNSUPPORTED: PdfError =
     PdfError::Invalid("Cannot verify convex PDF image crop or its other uses");
 type Point = [f64; 2];
+type Regions = Vec<Vec<Point>>;
 const FULL: [Point; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
 
 #[derive(Clone)]
 struct State {
     matrix: Transform,
-    clip: Option<Vec<Point>>,
+    clip: Option<Regions>,
 }
 
-fn cross([x, y]: Point, [u, v]: Point, [a, b]: Point) -> f64 {
-    (u - x) * (b - y) - (v - y) * (a - x)
-}
-
-// Only accept simple convex contours. For every directed edge all other
-// vertices must be strictly on the same side, excluding stars and retracing.
-fn contour(points: &[Point]) -> Result<Vec<Point>, PdfError> {
-    let mut points = points.to_vec();
-    if !points.is_empty() && points.first() == points.last() {
-        points.pop();
-    }
-    if !(3..=16).contains(&points.len()) {
-        return Err(UNSUPPORTED);
-    }
-    let mut bounds = None;
-    for &point in &points {
-        super::include(&mut bounds, point)?;
-    }
-    let orientation = cross(points[0], points[1], points[2]);
-    for (i, &a) in points.iter().enumerate() {
-        let j = (i + 1) % points.len();
-        for (k, &point) in points.iter().enumerate() {
-            if k != i && k != j && orientation * cross(a, points[j], point) <= 0. {
-                return Err(UNSUPPORTED);
-            }
-        }
-    }
-    if orientation < 0. {
-        points.reverse();
-    }
-    Ok(points)
-}
-
-// Keep vertices in the subject coordinate system. Only distance tests use
-// page space, so a reflected image never changes the winding of the clip.
-fn clipped(
-    mut polygon: Vec<Point>,
-    mask: &[Point],
-    project: impl Fn(Point) -> Point,
-) -> Result<Vec<Point>, PdfError> {
-    for (index, &a) in mask.iter().enumerate() {
-        let b = mask[(index + 1) % mask.len()];
-        let mut previous = *polygon.last().ok_or(UNSUPPORTED)?;
-        let mut before = cross(a, b, project(previous));
-        let mut output = Vec::with_capacity(polygon.len() + 1);
-        for point in polygon {
-            let after = cross(a, b, project(point));
-            if !before.is_finite() || !after.is_finite() {
-                return Err(UNSUPPORTED);
-            }
-            if (before < 0. && after > 0.) || (before > 0. && after < 0.) {
-                let t = before / (before - after);
-                output.push([
-                    previous[0] + (point[0] - previous[0]) * t,
-                    previous[1] + (point[1] - previous[1]) * t,
-                ]);
-            }
-            if after >= 0. {
-                output.push(point);
-            }
-            previous = point;
-            before = after;
-        }
-        if output.len() > 32 {
-            return Err(PdfError::Limit);
-        }
-        polygon = output;
-    }
-    if polygon.len() < 3
-        || !polygon[1..]
-            .windows(2)
-            .any(|pair| cross(polygon[0], pair[0], pair[1]) > 0.)
-    {
-        return Err(UNSUPPORTED);
-    }
-    Ok(polygon)
-}
+use crate::content::convex_clip::{clipped, contour};
 
 impl State {
-    fn crop(&self) -> Result<Vec<Point>, PdfError> {
+    fn crop(&self) -> Result<Regions, PdfError> {
         let Some(clip) = &self.clip else {
-            return Ok(FULL.to_vec());
+            return Ok(vec![FULL.to_vec()]);
         };
         let Transform([a, b, c, d, _, _]) = self.matrix;
         let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
@@ -112,8 +37,19 @@ impl State {
         if !determinant.is_finite() || determinant.abs() <= f64::EPSILON * scale * scale {
             return Err(UNSUPPORTED);
         }
-        clipped(FULL.to_vec(), clip, |[x, y]| self.matrix.point(x, 1. - y))
+        clip.iter()
+            .map(|mask| clipped(FULL.to_vec(), mask, |[x, y]| self.matrix.point(x, 1. - y)))
+            .collect()
     }
+}
+
+// Disjoint subpaths have the same interior under both winding rules.
+fn separate(a: &[Point], b: &[Point]) -> bool {
+    (0..2).any(|axis| {
+        let before =
+            |p: &[Point], q: &[Point]| p.iter().all(|x| q.iter().all(|y| x[axis] < y[axis]));
+        before(a, b) || before(b, a)
+    })
 }
 
 // Path coordinates use the transform at construction time and survive q/Q.
@@ -122,7 +58,7 @@ fn scan(
     page: &Dictionary,
     objects: &Dictionary,
     limit: usize,
-) -> Result<BTreeMap<Vec<u8>, Vec<Point>>, PdfError> {
+) -> Result<BTreeMap<Vec<u8>, Regions>, PdfError> {
     let mut data = Vec::new();
     for id in super::content_streams(document, page, &mut BTreeSet::new())? {
         let stream = document.get_object(id)?.as_stream()?;
@@ -141,7 +77,7 @@ fn scan(
         clip: None,
     };
     let mut stack = Vec::new();
-    let mut path: Option<Vec<Point>> = None;
+    let mut path = Regions::new();
     let mut points = Vec::with_capacity(5);
     let mut closed = false;
     let mut complex = false;
@@ -168,10 +104,10 @@ fn scan(
             "Q" if args.is_empty() => state = stack.pop().ok_or(UNSUPPORTED)?,
             "cm" => state.matrix = Transform(super::values(args)?).then(state.matrix)?,
             "re" => {
-                complex |= path.is_some() || !points.is_empty();
+                complex |= path.len() >= 16 || !points.is_empty();
                 if !complex {
                     let [x, y, w, h] = super::values(args)?;
-                    path = Some(
+                    path.push(
                         FULL.map(|[u, v]| state.matrix.point(x + w * u, y + h * v))
                             .to_vec(),
                     );
@@ -180,7 +116,7 @@ fn scan(
             "m" | "l"
                 if !complex
                     && !closed
-                    && path.is_none()
+                    && path.is_empty()
                     && (code == "m") == points.is_empty()
                     && points.len() < 17 =>
             {
@@ -191,25 +127,44 @@ fn scan(
             "m" | "l" | "c" | "v" | "y" | "h" => complex = true,
             "W" | "W*" if !complex && args.is_empty() => {
                 if !points.is_empty() {
-                    path = Some(std::mem::take(&mut points));
+                    path.push(std::mem::take(&mut points));
                 }
                 pending = true;
             }
             "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if args.is_empty() => {
                 if pending {
-                    let mask = contour(&path.ok_or(UNSUPPORTED)?)?;
+                    if path.is_empty() {
+                        return Err(UNSUPPORTED);
+                    }
+                    let masks = path
+                        .iter()
+                        .map(|p| contour(p))
+                        .collect::<Result<Regions, _>>()?;
+                    for (index, mask) in masks.iter().enumerate() {
+                        if masks[..index].iter().any(|old| !separate(old, mask)) {
+                            return Err(UNSUPPORTED);
+                        }
+                    }
                     state.clip = Some(match state.clip.take() {
-                        Some(old) => clipped(old, &mask, |point| point)?,
-                        None => mask,
+                        Some(old) if masks.len() == 1 => old
+                            .into_iter()
+                            .map(|polygon| clipped(polygon, &masks[0], |p| p))
+                            .collect::<Result<_, _>>()?,
+                        Some(old) if old.len() == 1 => masks
+                            .into_iter()
+                            .map(|mask| clipped(old[0].clone(), &mask, |p| p))
+                            .collect::<Result<_, _>>()?,
+                        Some(_) => return Err(UNSUPPORTED),
+                        None => masks,
                     });
                 }
                 pending = false;
                 points.clear();
                 closed = false;
                 complex = false;
-                path = None;
+                path.clear();
             }
-            "Do" if path.is_none() && points.is_empty() && !complex => {
+            "Do" if path.is_empty() && points.is_empty() && !complex => {
                 let name = super::name_operand(args)?;
                 let source = objects.get_deref(name, document)?.as_stream()?;
                 if source.dict.get_deref(b"Subtype", document)?.as_name()? != b"Image" {
@@ -231,7 +186,7 @@ fn scan(
             _ => return Err(UNSUPPORTED),
         }
     }
-    if !stack.is_empty() || pending || complex || path.is_some() || !points.is_empty() {
+    if !stack.is_empty() || pending || complex || !path.is_empty() || !points.is_empty() {
         return Err(UNSUPPORTED);
     }
     Ok(draws)
@@ -246,7 +201,7 @@ mod tests {
     fn a_nearly_singular_image_transform_cannot_prove_pixel_visibility() {
         let state = super::State {
             matrix: super::Transform([1., 1., 1., 1. + f64::EPSILON, 0., 0.]),
-            clip: Some(super::FULL.to_vec()),
+            clip: Some(vec![super::FULL.to_vec()]),
         };
         assert!(state.crop().is_err());
     }
@@ -265,10 +220,30 @@ mod tests {
             let page = dictionary! {"Contents" => id};
             let objects = dictionary! {"Im" => image};
             let crops = scan(&doc, &page, &objects, 4096).expect("valid rectangular image clip");
-            let polygon = &crops[b"Im".as_slice()];
+            let polygon = &crops[b"Im".as_slice()][0];
             assert_eq!(polygon.len(), 4, "four projected corners");
             for corner in [[0.25, 0.], [0.75, 0.], [0.75, 0.5], [0.25, 0.5]] {
                 assert!(polygon.contains(&corner), "missing {corner:?} for {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn disjoint_subpaths_preserve_gaps_and_reject_overlapping_windows() {
+        for (x, expected) in [(3, true), (1, false)] {
+            let mut doc = Document::new();
+            let ops = format!("0 0 2 1 re {x} 0 1 1 re W* n 4 0 0 1 0 0 cm /Im Do");
+            let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
+            let image = doc.add_object(Stream::new(dictionary! {"Subtype" => "Image"}, vec![0]));
+            let found = scan(
+                &doc,
+                &dictionary! {"Contents"=>content},
+                &dictionary! {"Im"=>image},
+                4096,
+            );
+            assert_eq!(found.is_ok(), expected, "disjointness at x={x}");
+            if let Ok(draws) = found {
+                assert_eq!(draws[b"Im".as_slice()].len(), 2, "preserve the central gap");
             }
         }
     }
@@ -322,7 +297,7 @@ pub(in crate::security) fn clean(
             if uses.insert(id, crop.clone()).is_some_and(|old| old != crop) {
                 return Err(UNSUPPORTED);
             }
-            if crop == FULL {
+            if crop.len() == 1 && crop[0] == FULL {
                 continue;
             }
             let (image, mask) = content_image_extract::clean_native_crop(

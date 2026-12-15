@@ -181,6 +181,10 @@ test('native reset targets honor field groups, exclusion, NoExport and page remo
   ] })).toEqual(['local', 'other'])
   expect(() => data({ resetSteps: Array.from({ length: 65 }, () => ({ flags: 0 as const, selectors: null })) })).toThrow()
   expect(() => data({ actionType: 'SubmitForm', resetSteps: [{ flags: 0, selectors: null }] })).toThrow()
+  const mixed = data({ actionType: 'SubmitForm', target: 'https://example.test/submit',
+    resetSteps: [{ flags: 0, selectors: [{ kind: 'field', value: 'other' }] }] })
+  expect(nativePdfResetTargets(mixed, [page], 'submit')).toBeNull()
+  expect(nativePdfResetTargets(mixed, [page], 'submit', true)).toEqual(['other'])
   expect(select({ event: 'pageOpen' })).toBeNull()
   expect(select({ flags: 2 })).toBeNull()
   expect(select({ diagnostic: 'actionChain' })).toBeNull()

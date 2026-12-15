@@ -43,6 +43,9 @@ pub struct PdfTextEdit {
     /// Preserve the old run boundaries when replaying earlier snapshots.
     #[serde(default)]
     pub join_font_changes: bool,
+    /// Permit non-positioning style changes and same-direction vertical fonts.
+    #[serde(default)]
+    pub join_text_styles: bool,
 }
 
 impl PdfTextEdit {
@@ -57,6 +60,7 @@ impl PdfTextEdit {
             unmanaged_source_only: false,
             join_adjacent_shows: false,
             join_font_changes: false,
+            join_text_styles: false,
         }
     }
 
@@ -68,6 +72,7 @@ impl PdfTextEdit {
             || self.unmanaged_source_only && self.occurrence.is_some()
             || self.join_adjacent_shows && !self.unmanaged_source_only && self.occurrence.is_none()
             || self.join_font_changes && !self.join_adjacent_shows
+            || self.join_text_styles && !self.join_font_changes
             || self
                 .occurrence
                 .is_some_and(|index| index >= MAX_REPLACEMENTS)
@@ -354,12 +359,30 @@ fn replace_strings<'a, 'b: 'a>(
     Ok(replacements)
 }
 
-fn horizontal_font(font: &Dictionary) -> bool {
+fn writing_direction(font: &Dictionary, styles: bool) -> Option<bool> {
     match font.get(b"Subtype").and_then(Object::as_name) {
-        Ok(b"Type1" | b"TrueType" | b"MMType1") => true,
-        Ok(b"Type0") => font.get(b"Encoding").and_then(Object::as_name).ok() == Some(b"Identity-H"),
-        _ => false,
+        Ok(b"Type1" | b"TrueType" | b"MMType1") => Some(false),
+        Ok(b"Type0") => match font.get(b"Encoding").and_then(Object::as_name) {
+            Ok(b"Identity-H") => Some(false),
+            Ok(b"Identity-V") if styles => Some(true),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+fn text_style(op: &Operation) -> bool {
+    let n = match op.operator.as_str() {
+        "g" | "G" | "Tc" | "Tw" => 1,
+        "rg" | "RG" => 3,
+        "k" | "K" => 4,
+        _ => return false,
+    };
+    op.operands.len() == n
+        && op
+            .operands
+            .iter()
+            .all(|v| v.as_float_f64().is_ok_and(f64::is_finite))
 }
 
 /// Font selections keep their original slot and never enter the text operands.
@@ -381,6 +404,7 @@ fn replace_run(
         let length = match (op.operator.as_str(), op.operands.as_slice()) {
             ("Tj", [Object::String(_, _)]) => 1,
             ("Tf", [Object::Name(_), Object::Integer(_) | Object::Real(_)]) => 0,
+            _ if edit.join_text_styles && text_style(op) => 0,
             ("TJ", [Object::Array(items)])
                 if items.iter().all(|item| {
                     matches!(
@@ -412,6 +436,8 @@ fn replace_run(
             active = encodings
                 .get(op.operands[0].as_name()?)
                 .ok_or(PdfError::Invalid("Missing PDF run font"))?;
+        } else if text_style(op) {
+            // Keep the style's operand list in the source slot.
         } else if let [Object::Array(array)] = op.operands.as_mut_slice() {
             items.append(array);
         } else {
@@ -431,7 +457,7 @@ fn replace_run(
     )?;
     let mut items = items.into_iter();
     for op in run {
-        if op.operator == "Tf" {
+        if op.operator == "Tf" || text_style(op) {
             if !matches!(items.next(), Some(Object::Null)) {
                 return Err(PdfError::Invalid("Missing PDF font boundary"));
             }
@@ -863,28 +889,11 @@ fn prepare_text_edits(
                     "Do" if edit.join_font_changes && edit.occurrence.is_some() => {
                         // Even a protected paint consumes its ordinal. Only an exact live
                         // object may receive an edit; a shared Form is never rewritten here.
-                        for record in form_records.get(&index).into_iter().flatten() {
-                            for hit in pattern.find_iter(&record.text) {
-                                let ordinal = seen;
-                                seen += 1;
-                                if seen > MAX_REPLACEMENTS {
-                                    return Err(PdfError::Limit);
-                                }
-                                if edit.occurrence == Some(ordinal)
-                                    && edit_index + 1 == edits.len()
-                                    && hit.as_str() != edit.replacement
-                                    && let Some(scope) = modeled.as_mut()
-                                    && !scope.protected.contains(&record.id)
-                                    && let Some(&object) = scope.targets.get(record.id.as_str())
-                                    && object.text == record.text
-                                {
-                                    append_object_edits(
-                                        &mut scope.replacements,
-                                        vec![(object, hit.range())],
-                                        &edit.replacement,
-                                    )?;
-                                }
-                            }
+                        if let Some(records) = form_records.get(&index) {
+                            let live = modeled
+                                .as_deref_mut()
+                                .filter(|_| edit_index + 1 == edits.len());
+                            match_form_text(records, edit, &pattern, &mut seen, live)?;
                         }
                     }
                     "q" => {
@@ -925,9 +934,41 @@ fn prepare_text_edits(
                         }
                         if edit.join_font_changes
                             && matches!(run[0].operator.as_str(), "Tj" | "TJ")
-                            && fonts.get(font).is_some_and(|dict| horizontal_font(dict))
+                            && let Some(direction) = fonts
+                                .get(font)
+                                .and_then(|dict| writing_direction(dict, edit.join_text_styles))
                         {
                             while let Some(op) = group.operations.get(cursor) {
+                                if edit.join_text_styles && text_style(op) {
+                                    let mut end = cursor + 1;
+                                    while end < group.operations.len()
+                                        && text_style(&group.operations[end])
+                                    {
+                                        end += 1;
+                                    }
+                                    if end >= group.operations.len()
+                                        || !matches!(
+                                            group.operations[end].operator.as_str(),
+                                            "Tj" | "TJ" | "Tf"
+                                        )
+                                        || edit.unmanaged_source_only
+                                            && managed_operations.contains_key(&(offset + end))
+                                    {
+                                        break;
+                                    }
+                                    cursor = end;
+                                    while cursor < group.operations.len()
+                                        && matches!(
+                                            group.operations[cursor].operator.as_str(),
+                                            "Tj" | "TJ"
+                                        )
+                                        && !(edit.unmanaged_source_only
+                                            && managed_operations.contains_key(&(offset + cursor)))
+                                    {
+                                        cursor += 1;
+                                    }
+                                    continue;
+                                }
                                 if op.operator != "Tf" {
                                     break;
                                 }
@@ -940,12 +981,20 @@ fn prepare_text_edits(
                                 {
                                     break;
                                 }
-                                let Some(dict) =
-                                    fonts.get(name).filter(|dict| horizontal_font(dict))
-                                else {
+                                let Some(dict) = fonts.get(name).filter(|dict| {
+                                    writing_direction(dict, edit.join_text_styles)
+                                        == Some(direction)
+                                }) else {
                                     break;
                                 };
                                 let mut end = cursor + 1;
+                                while edit.join_text_styles
+                                    && end < group.operations.len()
+                                    && text_style(&group.operations[end])
+                                {
+                                    end += 1;
+                                }
+                                let first_show = end;
                                 while end < group.operations.len()
                                     && matches!(
                                         group.operations[end].operator.as_str(),
@@ -956,7 +1005,7 @@ fn prepare_text_edits(
                                 {
                                     end += 1;
                                 }
-                                if end == cursor + 1 {
+                                if end == first_show {
                                     break;
                                 }
                                 if !encodings.contains_key(name) {
@@ -1132,6 +1181,61 @@ pub(crate) struct PageTextEditResult {
     objects: Vec<ObjectTextReplacement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_content_objects: Option<Vec<PdfNativeContentObject>>,
+}
+
+fn match_form_text(
+    records: &[form_text::Record],
+    edit: &PdfTextEdit,
+    pattern: &Regex,
+    seen: &mut usize,
+    mut live: Option<&mut ModeledOccurrence<'_>>,
+) -> Result<(), PdfError> {
+    let mut start = 0;
+    while start < records.len() {
+        let mut end = start + 1;
+        let mut text = records[start].text.clone();
+        while edit.join_text_styles
+            && end < records.len()
+            && records[end].join_previous
+            && text.len() + records[end].text.len() <= MAX_EDIT_BYTES
+        {
+            text.push_str(&records[end].text);
+            end += 1;
+        }
+        for hit in pattern.find_iter(&text) {
+            let ordinal = *seen;
+            *seen += 1;
+            if *seen > MAX_REPLACEMENTS {
+                return Err(PdfError::Limit);
+            }
+            if edit.occurrence != Some(ordinal) || hit.as_str() == edit.replacement {
+                continue;
+            }
+            let Some(scope) = live.as_deref_mut() else {
+                continue;
+            };
+            let mut authors = Vec::new();
+            let mut base = 0;
+            for record in &records[start..end] {
+                let next = base + record.text.len();
+                let left = base.max(hit.start());
+                let right = next.min(hit.end());
+                if left < right {
+                    let Some(&object) = scope.targets.get(record.id.as_str()) else {
+                        return Ok(());
+                    };
+                    if scope.protected.contains(&record.id) || object.text != record.text {
+                        return Ok(());
+                    }
+                    authors.push((object, left - base..right - base));
+                }
+                base = next;
+            }
+            append_object_edits(&mut scope.replacements, authors, &edit.replacement)?;
+        }
+        start = end;
+    }
+    Ok(())
 }
 
 struct SourceInspectionPage {
@@ -1391,6 +1495,66 @@ mod tests {
     const MEMORY: usize = 32 * 1024 * 1024;
 
     #[test]
+    fn adjacent_form_records_keep_utf16_offsets_and_require_all_owners() {
+        let records = [
+            super::form_text::Record {
+                id: "a".into(),
+                text: "😀ab".into(),
+                join_previous: false,
+            },
+            super::form_text::Record {
+                id: "b".into(),
+                text: "cd尾".into(),
+                join_previous: true,
+            },
+        ];
+        let mut edit = PdfTextEdit::new("abcd".into(), "替".into(), true, false);
+        edit.occurrence = Some(0);
+        edit.join_adjacent_shows = true;
+        edit.join_font_changes = true;
+        edit.join_text_styles = true;
+        for (locked, stale) in [(false, false), (true, false), (false, true)] {
+            let a = super::ObjectText {
+                id: "one".into(),
+                text: "😀ab".into(),
+                source_object_id: None,
+            };
+            let b = super::ObjectText {
+                id: "two".into(),
+                text: if stale { "旧" } else { "cd尾" }.into(),
+                source_object_id: None,
+            };
+            let protected = if locked {
+                vec!["b".to_string()]
+            } else {
+                Vec::new()
+            };
+            let mut live = super::ModeledOccurrence {
+                protected: &protected,
+                targets: [("a", &a), ("b", &b)].into_iter().collect(),
+                replacements: Vec::new(),
+            };
+            let mut seen = 0;
+            super::match_form_text(
+                &records,
+                &edit,
+                &edit.pattern().expect("query"),
+                &mut seen,
+                Some(&mut live),
+            )
+            .expect("form search");
+            assert_eq!(seen, 1, "even a protected match consumes one ordinal");
+            if locked || stale {
+                assert!(live.replacements.is_empty(), "no partial updates");
+            } else {
+                assert_eq!(live.replacements[0].edits[0].start, 2, "UTF-16 offset");
+                assert_eq!(live.replacements[0].text, "😀替", "preserve prefix");
+                assert_eq!(live.replacements[1].text, "尾", "preserve suffix");
+            }
+        }
+    }
+
+    #[test]
     fn joined_ordinal_keeps_two_owners_and_rejects_a_protected_tail() {
         let first = super::ObjectText {
             id: "first".to_owned(),
@@ -1541,6 +1705,33 @@ mod tests {
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
         document.trailer.set("Root", catalog);
         (document, first, second)
+    }
+
+    #[test]
+    fn style_boundaries_are_versioned_and_do_not_join_across_positions() {
+        let (mut doc, page, _) = fixture();
+        let data = b"BT /F1 10 Tf (ab) Tj 1 0 0 rg 2 Tc (cd) Tj (ab) Tj 0 5 Td (cd) Tj ET";
+        let id = doc.add_object(Stream::new(dictionary! {}, data.to_vec()));
+        doc.get_dictionary_mut(page)
+            .expect("page")
+            .set("Contents", id);
+        let mut edit = PdfTextEdit::new("abcd".into(), "updated".into(), true, false);
+        edit.join_adjacent_shows = true;
+        edit.join_font_changes = true;
+        edit.unmanaged_source_only = true;
+        let old = apply_text_edits(&mut doc, page, &[edit.clone()], MEMORY).expect("old edit");
+        assert_eq!(old, [0], "old snapshots stop at colors");
+        edit.join_text_styles = true;
+        let new = apply_text_edits(&mut doc, page, &[edit], MEMORY).expect("styled edit");
+        assert_eq!(new, [1], "a position change starts a new run");
+        let data = doc
+            .get_page_content_with_limit(page, MEMORY)
+            .expect("reopen");
+        let ops = lopdf::content::Content::decode(&data)
+            .expect("operators")
+            .operations;
+        assert_eq!(ops[3].operator, "rg", "keep color operator");
+        assert_eq!(ops[4].operands, vec![Object::Integer(2)], "keep spacing");
     }
 
     #[test]

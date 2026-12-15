@@ -9,6 +9,7 @@ use super::{NativeFonts, PdfContentObjectKind, PdfError};
 pub(in crate::content) struct Record {
     pub(in crate::content) id: String,
     pub(in crate::content) text: String,
+    pub(in crate::content) join_previous: bool,
 }
 
 pub(in crate::content) fn instances<'a>(
@@ -20,24 +21,51 @@ pub(in crate::content) fn instances<'a>(
     let mut fonts = NativeFonts::new(working_bytes);
     let mut remaining = working_bytes / 8;
     let mut paints = BTreeMap::<_, Vec<Record>>::new();
+    let frame = crate::document::page_tree::visible_page_box(document, page)?;
+    let geometry = crate::document::page_tree::page_geometry(document, page)?;
+    let unit = geometry.width / (frame[2] - frame[0]);
+    let mut previous = None;
     for target in super::read_page(document, page, None, working_bytes, &mut fonts)? {
         if target.object.kind != PdfContentObjectKind::Text {
+            previous = None;
             continue;
         }
         let Some(source) = target.sources.first() else {
             continue;
         };
         if source.path.operations.len() < 2 {
+            previous = None;
             continue;
         }
         let mut path = source.path.clone();
         path.operations.truncate(1);
+        let [left, _, right, top] =
+            super::physical_text_box(target.object.bounds, frame, geometry.rotation);
+        let aligned =
+            (target.object.angle - f64::from(geometry.rotation) + 180.).rem_euclid(360.) - 180.;
+        let join_previous = previous.take().is_some_and(
+            |(parent, end, baseline, size): (super::SourcePath, f64, f64, f64)| {
+                let gap = (left - end) * unit;
+                parent == path
+                    && aligned.abs() < 1e-5
+                    && (top - baseline).abs() * unit < size * 0.1
+                    && gap >= -size * 0.1
+                    && gap <= size * 0.2
+            },
+        );
+        if aligned.abs() < 1e-5 {
+            previous = Some((path.clone(), right, top, target.object.font_size));
+        }
         let id = target.object.id;
         let text = target.object.text;
         remaining = remaining
             .checked_sub(id.len() + text.len() + path.root.len() + 192)
             .ok_or(PdfError::Limit)?;
-        paints.entry(path).or_default().push(Record { id, text });
+        paints.entry(path).or_default().push(Record {
+            id,
+            text,
+            join_previous,
+        });
     }
     let mut result = BTreeMap::new();
     if paints.is_empty() {

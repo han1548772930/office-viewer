@@ -81,7 +81,15 @@ fn filter<'stream>(
     document: &'stream Document,
     stream: &'stream Stream,
 ) -> Result<&'stream [u8], PdfError> {
-    Ok(stream.dict.get_deref(b"Filter", document)?.as_name()?)
+    if !stream.dict.has(b"Filter") {
+        return Ok(b"");
+    }
+    match stream.dict.get_deref(b"Filter", document)? {
+        Object::Array(filters) if filters.len() == 1 => {
+            Ok(document.dereference(&filters[0])?.1.as_name()?)
+        }
+        value => Ok(value.as_name()?),
+    }
 }
 
 fn validated_mask<'source>(
@@ -110,14 +118,61 @@ fn decode_mask<'source>(
     document: &'source Document,
     image: &'source Stream,
     image_layout: ImageLayout,
-) -> Result<Option<&'source [u8]>, PdfError> {
+) -> Result<Option<Samples<'source>>, PdfError> {
     let Some(mask) = validated_mask(document, image, image_layout)? else {
         return Ok(None);
     };
-    if filter(document, mask)? != b"FlateDecode" {
-        return Err(PdfError::Invalid("Invalid authored PDF image soft mask"));
+    Samples::new(document, mask).map(Some)
+}
+
+struct Samples<'a> {
+    bytes: &'a [u8],
+    compressed: bool,
+}
+
+impl<'a> Samples<'a> {
+    fn new(document: &'a Document, source: &'a Stream) -> Result<Self, PdfError> {
+        let compressed = match filter(document, source)? {
+            b"" => false,
+            b"FlateDecode" => true,
+            _ => return Err(PdfError::Invalid("Unsupported PDF image sample encoding")),
+        };
+        Ok(Self {
+            bytes: &source.content,
+            compressed,
+        })
     }
-    Ok(Some(&mask.content))
+
+    fn reader(self) -> SampleReader<'a> {
+        if self.compressed {
+            SampleReader::Flate(ZlibDecoder::new(self.bytes))
+        } else {
+            SampleReader::Raw(self.bytes)
+        }
+    }
+}
+
+enum SampleReader<'a> {
+    Flate(ZlibDecoder<&'a [u8]>),
+    Raw(&'a [u8]),
+}
+
+impl SampleReader<'_> {
+    fn row(&mut self, row: &mut [u8]) -> Result<(), PdfError> {
+        match self {
+            Self::Flate(source) => source.read_exact(row),
+            Self::Raw(source) => source.read_exact(row),
+        }
+        .map_err(|_| PdfError::Invalid("Incomplete PDF image row"))
+    }
+
+    fn finish(&mut self) -> Result<(), PdfError> {
+        match self {
+            Self::Flate(source) => stream_end(source),
+            Self::Raw(bytes) if bytes.is_empty() => Ok(()),
+            Self::Raw(_) => Err(PdfError::Invalid("Extra PDF image samples")),
+        }
+    }
 }
 
 fn stream_end(decoder: &mut ZlibDecoder<&[u8]>) -> Result<(), PdfError> {
@@ -162,8 +217,8 @@ fn exif_orientation(orientation: u8) -> [u8; 26] {
 
 fn encode_png(
     output: &mut BoundedFile,
-    source: &[u8],
-    mask: Option<&[u8]>,
+    source: Samples<'_>,
+    mask: Option<Samples<'_>>,
     layout: ImageLayout,
     orientation: u8,
 ) -> Result<(), PdfError> {
@@ -187,8 +242,8 @@ fn encode_png(
     let width = layout.width as usize;
     let sample_bytes = layout.sample_bytes();
     let pixel_bytes = layout.components * sample_bytes;
-    let mut colors = ZlibDecoder::new(source);
-    let mut opacity = mask.map(ZlibDecoder::new);
+    let mut colors = source.reader();
+    let mut opacity = mask.map(Samples::reader);
     let mut color_row = vec![0; width * pixel_bytes];
     let mut mask_row = if opacity.is_some() {
         vec![0; width * sample_bytes]
@@ -197,10 +252,10 @@ fn encode_png(
     };
     let mut packed = Vec::with_capacity(width * (pixel_bytes + sample_bytes));
     for _ in 0..layout.height {
-        colors.read_exact(&mut color_row).map_err(sample_error)?;
+        colors.row(&mut color_row)?;
         packed.clear();
         let row = if let Some(opacity) = &mut opacity {
-            opacity.read_exact(&mut mask_row).map_err(sample_error)?;
+            opacity.row(&mut mask_row)?;
             for (pixel, alpha) in color_row
                 .chunks_exact(pixel_bytes)
                 .zip(mask_row.chunks_exact(sample_bytes))
@@ -222,9 +277,9 @@ fn encode_png(
         };
         rows.write_all(row).map_err(sample_error)?;
     }
-    stream_end(&mut colors)?;
+    colors.finish()?;
     if let Some(opacity) = &mut opacity {
-        stream_end(opacity)?;
+        opacity.finish()?;
     }
     rows.finish().map_err(encode_error)?;
     writer.finish().map_err(encode_error)
@@ -266,12 +321,12 @@ pub(super) fn extract(
                 bytes: stream.content.clone(),
             })
         }
-        b"FlateDecode" => {
+        b"FlateDecode" | b"" => {
             let mask = decode_mask(document, stream, layout)?;
             if stream
                 .content
                 .len()
-                .saturating_add(mask.map_or(0, <[u8]>::len))
+                .saturating_add(mask.as_ref().map_or(0, |samples| samples.bytes.len()))
                 > limit
             {
                 return Err(PdfError::Limit);
@@ -279,7 +334,7 @@ pub(super) fn extract(
             let mut output = BoundedFile::new(output_limit);
             let encoded = encode_png(
                 &mut output,
-                &stream.content,
+                Samples::new(document, stream)?,
                 mask,
                 layout,
                 native.orientation,
@@ -292,5 +347,56 @@ pub(super) fn extract(
             })
         }
         _ => Err(PdfError::Invalid("Unsupported authored PDF image filter")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NativeImage, PdfContentImageFormat};
+    use crate::content::content_images::PdfContentImageInfo;
+    use lopdf::{Document, Stream, dictionary};
+
+    #[test]
+    fn raw_image_with_alpha_requires_exact_rows_for_both_streams() {
+        for (rgb, alpha) in [(3, 1), (2, 1), (4, 1), (3, 0), (3, 2)] {
+            let mut doc = Document::new();
+            let mask = doc.add_object(Stream::new(
+                dictionary! {
+                    "Subtype" => "Image", "Width"=>1, "Height"=>1, "BitsPerComponent"=>8,
+                    "ColorSpace"=>"DeviceGray"
+                },
+                vec![127; alpha],
+            ));
+            let id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Subtype" => "Image", "Width"=>1, "Height"=>1, "BitsPerComponent"=>8,
+                    "ColorSpace"=>"DeviceRGB", "SMask"=>mask
+                },
+                vec![87; rgb],
+            ));
+            let image = NativeImage {
+                id,
+                orientation: 1,
+                info: PdfContentImageInfo {
+                    width: 1,
+                    height: 1,
+                },
+            };
+            let result = super::extract(&doc, image, 64 << 20, 1 << 20);
+            if (rgb, alpha) == (3, 1) {
+                let data = result.expect("raw image with alpha is recoverable");
+                assert_eq!(
+                    data.format,
+                    PdfContentImageFormat::Png,
+                    "PNG carries the soft mask"
+                );
+                assert_eq!(data.bytes[25], 6, "RGBA color type");
+            } else {
+                assert!(
+                    result.is_err(),
+                    "reject invalid row sizes {rgb} and {alpha}"
+                );
+            }
+        }
     }
 }

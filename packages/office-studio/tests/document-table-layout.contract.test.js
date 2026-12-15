@@ -2620,6 +2620,41 @@ function verticalTextBlock(direction = 'tbRlV', text = 'abcde', align = 'top') {
   return block
 }
 
+test('vertical comb geometry keeps editable UTF-16 cell boundaries in both advance directions', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, '12')
+    const controls = new Map([['rotated-text', [{ id: 'comb', type: 'text', blockId: 'rotated-text',
+      startOffset: 0, endOffset: 2, textForm: { maxCharacters: 2, comb: { widthTwips: 300, widthRule: 'exact' } } }]]])
+    const [line] = measureDocumentTable(block, 260, new Map(), measurer, 0, 400, { combControls: controls }).lines
+    assert.ok(line.verticalBaseline != null)
+    assert.equal(line.glyphs[0].height, 40)
+    assert.equal(logicalTableLine(line).glyphs[0].comb.controlId, 'comb')
+    assert.equal(hitTestDocumentLine(line, line.x + 5, line.y + 20).offset, 1)
+    assert.equal(hitTestDocumentLine(line, line.x + 5, line.y + 1).offset, direction === 'btLr' ? 2 : 0)
+  }
+})
+
+test('embedded editors and decorated frames retain independent bounds around vertical text', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'ab'), row = tableForBlock(block).rows[0]
+    row.heightRule = 'atLeast'
+    const editor = paragraph('child', 'embedded')
+    editor.metadata.officeEmbeddedDocBlock = { version: 1, embeddingId: 'embedding', childId: 'unit' }
+    const quote = { ...paragraph('quote', ''), type: 'quote', children: [paragraph('inside', 'cd')] }
+    row.cells[0].blocks.push(editor, quote, paragraph('after', 'ef'))
+    const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 400)
+    const [before, embedded, inner, after] = result.lines
+    assert.ok(before.verticalBaseline != null && inner.verticalBaseline != null && after.verticalBaseline != null)
+    assert.equal(embedded.embedded, true)
+    assert.equal(embedded.verticalBaseline, undefined)
+    assert.ok(before.y + before.height <= embedded.y && embedded.y + embedded.height <= inner.y)
+    assert.ok(inner.y + inner.height <= after.y)
+    const frame = result.containers.find(item => item.blockId === 'quote')
+    assert.ok(inner.x >= frame.x && inner.x + inner.width <= frame.x + frame.width)
+    assert.ok(inner.y >= frame.y && inner.y + inner.height <= frame.y + frame.height)
+  }
+})
+
 test('tbRlV uses the explicit row height for advances and the right edge for the first column', () => {
   for (const [align, left] of [['top', 76], ['center', 40], ['bottom', 4]]) {
     const [line] = measureDocumentTable(verticalTextBlock('tbRlV', 'abcde', align), 260, new Map(), measurer).lines
@@ -2940,6 +2975,27 @@ test('an oversized split row uses the original right margin and retains vertical
   assert.equal(resumed.lines[0].x, 76)
   assert.equal(resumed.lines[0].y, 0)
   assert.deepEqual(resumed.lines[0].glyphs.map(item => item.y), [0, 8, 16])
+})
+
+test('a clipped vertical or embedded line is consumed once at its visible edge during column reflow', () => {
+  for (const kind of ['tbRlV', 'tbLrV', 'btLr', 'embedded']) {
+    const block = verticalTextBlock(kind === 'embedded' ? 'tbRlV' : kind, 'abcde')
+    const row = tableForBlock(block).rows[0]
+    row.heightRule = 'atLeast'
+    row.height = 200
+    if (kind === 'embedded') {
+      row.cells[0].blocks[0].metadata.officeEmbeddedDocBlock = { version: 1, embeddingId: 'embedded', childId: 'doc' }
+    }
+    const measured = measureDocumentTable(block, 260, new Map(), measurer, 0, 120)
+    const [line] = measured.lines
+    const edge = line.y + line.height / 2
+    line.clip = { x: line.x, y: line.y, width: line.width, height: line.height / 2 }
+    assert.equal(captureMarkContinuation(block, measured, edge - 1).content.complete.has('rotated-text'), false)
+    const continuation = captureMarkContinuation(block, measured, edge)
+    assert.equal(continuation.content.complete.has('rotated-text'), true)
+    const resumed = measureDocumentTable(block, 180, new Map(), measurer, 0, 120, undefined, undefined, continuation)
+    assert.ok(!resumed.lines.some(candidate => candidate.target.cellBlockId === 'rotated-text'))
+  }
 })
 
 test('repeated vertical headers translate with their clips, without gaining a second editable target', () => {

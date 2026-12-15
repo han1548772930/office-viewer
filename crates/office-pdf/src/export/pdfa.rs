@@ -32,6 +32,9 @@ const COMPRESSION_WORK_BYTES: usize = 512 * 1024;
 pub struct PdfArchiveTags {
     pub language: String,
     pub descriptions: Vec<String>,
+    /// Optional replacement text for each page in the selected physical order.
+    #[serde(default)]
+    pub actual_texts: Option<Vec<Option<String>>>,
 }
 
 impl PdfArchiveTags {
@@ -44,11 +47,13 @@ impl PdfArchiveTags {
             || parts.any(|part| !(2..=8).contains(&part.len()) || !part.bytes().all(|c| c.is_ascii_alphanumeric()))
             || self.descriptions.is_empty()
             || self.descriptions.len() > MAX_PAGES
+            || self.actual_texts.as_ref().is_some_and(|pages| pages.len() != self.descriptions.len())
         {
             return Err(PdfError::Invalid("Invalid PDF archive language or page count"));
         }
         let mut size = 0;
-        for alt in &self.descriptions {
+        let texts = self.actual_texts.iter().flatten().flatten();
+        for alt in self.descriptions.iter().chain(texts) {
             if !alt.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
                 || alt.encode_utf16().count() > 8192
                 || alt.chars().any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r'))
@@ -290,6 +295,9 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
             "Type" => "StructElem", "S" => "Figure", "P" => document,
             "Pg" => page, "K" => 0, "Alt" => lopdf::text_string(&alt),
         })?;
+        if let Some(Some(text)) = tags.actual_texts.as_ref().and_then(|pages| pages.get(index)) {
+            archive.get_dictionary_mut(figure)?.set("ActualText", lopdf::text_string(text));
+        }
         children.push(Object::Reference(figure));
         parents.push(Object::Integer(key));
         parents.push(Object::Array(vec![Object::Reference(figure)]));
@@ -644,6 +652,7 @@ mod tests {
         let tags = PdfArchiveTags {
             language: "zh-CN".into(),
             descriptions: vec!["蓝色页".into(), "红色页".into()],
+            actual_texts: Some(vec![Some("正文第一行\n正文第二行".into()), None]),
         };
         let mut output = PdfArchiveDownload::with_tags(
             source(), TITLE.into(), 72, false, WORKING, OUTPUT, Some(tags),
@@ -668,6 +677,8 @@ mod tests {
             let figure = pdf.get_dictionary(figures[index].as_reference().unwrap()).unwrap();
             assert_eq!(figure.get(b"Pg").unwrap().as_reference().unwrap(), page);
             assert_eq!(lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(), ["蓝色页", "红色页"][index]);
+            let actual = figure.get(b"ActualText").ok().map(|value| lopdf::decode_text_string(value).expect("Unicode text"));
+            assert_eq!(actual.as_deref(), [Some("正文第一行\n正文第二行"), None][index], "page transcript");
             let content = pdf.get_page_content_with_limit(page, 16 * 1024 * 1024).unwrap();
             let content = String::from_utf8_lossy(&content);
             assert!(content.contains("/Figure <</MCID 0>> BDC"));
@@ -684,10 +695,10 @@ mod tests {
             ("en", "a\0b"),
             ("zh-CN", "\u{feff}\u{85}\t"),
         ] {
-            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()] };
+            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()], actual_texts: None };
             assert!(tags.budget().is_err());
         }
-        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)] };
+        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)], actual_texts: None };
         assert!(tags.budget().is_err());
         tags.descriptions = vec!["page".into(), "extra".into()];
         let mut output = PdfArchiveDownload::with_tags(

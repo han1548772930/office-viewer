@@ -37,7 +37,7 @@ const statuses = {
   invalid: { title: '签名校验失败', color: 'red' },
   unsupported: { title: '签名格式无法校验', color: 'default' },
 }
-const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查吊销与可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）',
+const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链）',
   blocked: '宿主已停用签署证书或颁发机构证书', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
 
 watch(() => props.request, (request, _previous, cleanup) => {
@@ -78,6 +78,7 @@ watch(() => props.request, (request, _previous, cleanup) => {
         <DescriptionsItem v-if="item.signerName || item.certSubject" label="签署人">{{ item.signerName || item.certSubject }}</DescriptionsItem>
         <DescriptionsItem v-if="item.certIssuer" label="颁发者">{{ item.certIssuer }}</DescriptionsItem>
         <template v-if="item.certificate">
+          <DescriptionsItem label="签署证书吊销状态">{{ item.revocation === 'good' ? '宿主确认未吊销' : item.revocation === 'revoked' ? '已吊销' : item.revocation === 'unknown' ? '无法确认' : '未检查' }}</DescriptionsItem>
           <DescriptionsItem label="证书 SHA-256">{{ item.certificate.fingerprintSha256 }}</DescriptionsItem>
           <DescriptionsItem label="证书有效期">{{ new Date(item.certificate.notBefore * 1000).toLocaleString() }} – {{ new Date(item.certificate.notAfter * 1000).toLocaleString() }}</DescriptionsItem>
         </template>

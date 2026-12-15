@@ -22,6 +22,7 @@ import type { measureDocumentTable, measureDocumentTableSteps, MeasuredDocumentT
 import type { DocumentBlockSourceContinuation } from './document-block-continuation'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { appendDocumentParagraphBorders, bindDocumentParagraphBorderFrame, documentParagraphBorderPlan } from './document-paragraph-border'
+import { appendVerticalTableContent } from './document-table-vertical'
 
 export interface DocumentCellPageBreak { blockId: string; at: number }
 export interface DocumentBlockContentMeasurement {
@@ -35,6 +36,12 @@ export interface DocumentBlockContentMeasurement {
 }
 export interface DocumentBlockMeasurementOptions {
   width: number
+  verticalCell?: {
+    direction: 'tbRlV' | 'btLr' | 'tbLrV'
+    inline: number
+    accepts: (block: DocumentBlock) => boolean
+    height: (content: DocumentBlockContentMeasurement, inline: number) => number | undefined
+  }
   markers: Map<string, ParagraphListMarker>
   measurer: LayoutMeasurer
   measureTable: typeof measureDocumentTable
@@ -94,9 +101,29 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
     obstacles: DocumentImageObstacle[] = [], tableCellEnd = false): Generator<DocumentPaginationProgress, void> {
     if (nesting > 64) throw new RangeError('文档高级块嵌套超过预算。')
     const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
-    for (const [index, paragraph] of blocks.entries()) {
+    for (let index = 0; index < blocks.length; index++) {
+      const paragraph = blocks[index]!
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
+      // Preserve the independent physical frames of nested editors, columns
+      // and decorated blocks. Rotate only the adjacent text in their own inset.
+      const band = options.verticalCell
+      if (band && !parentCode && band.accepts(paragraph)) {
+        let end = index + 1
+        while (end < blocks.length && !anchorIds.has(blocks[end]!.id) && band.accepts(blocks[end]!)) end++
+        const part = yield* measureDocumentBlockCollectionSteps([blocks.slice(index, end)], {
+          ...options, width: band.inline, verticalCell: undefined,
+          hideCellEndMark: options.hideCellEndMark && tableCellEnd && end === blocks.length,
+        })
+        const height = band.height(part, band.inline)
+        if (height !== undefined) {
+          const clip = { x: left, y: cursor, width: contentWidth, height: Math.max(1, height) }
+          appendVerticalTableContent(part, output, clip, band.direction, 0, clip)
+          cursor += clip.height
+          index = end - 1
+          continue
+        }
+      }
       const markerFor = (x: number, width: number) => {
         const count = options.continuation?.noteLabelCounts?.get(paragraph.id) ?? 0
         const source = display?.positionedNoteLabels?.get(paragraph.id)

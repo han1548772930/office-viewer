@@ -35,6 +35,7 @@ export interface PdfFormField {
   readonly radiosInUnison?: boolean
   /** Native DoNotSpellCheck for text or editable combo boxes. */
   readonly doNotSpellCheck?: boolean
+  readonly doNotScroll?: boolean
   readonly multiline: boolean
   readonly password: boolean
   readonly commitOnSelection?: boolean
@@ -84,6 +85,7 @@ export interface PdfFormDesignField {
   readonly radiosInUnison?: boolean
   /** Native DoNotSpellCheck for text or editable combo boxes. */
   readonly doNotSpellCheck?: boolean
+  readonly doNotScroll?: boolean
   readonly readOnly?: boolean
   readonly password?: boolean
   readonly commitOnSelection?: boolean
@@ -200,9 +202,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field
-    const { password = false, commitOnSelection = false } = field
+    const { password = false, commitOnSelection = false, doNotScroll = false } = field
     if (![password, commitOnSelection, required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
-      || comb !== undefined && typeof comb !== 'boolean') {
+      || typeof doNotScroll !== 'boolean' || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
     if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
@@ -215,6 +217,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       || password && (kind !== 'text' || multiline || comb || defaultValue !== undefined)
       || commitOnSelection && kind !== 'dropdown' && kind !== 'list'
       || (noToggleToOff || radiosInUnison) && kind !== 'radio'
+      || doNotScroll && kind !== 'text'
       || doNotSpellCheck && kind !== 'text' && !(kind === 'dropdown' && editable)
       || choices.length && kind !== 'dropdown' && kind !== 'list') {
       throw new TypeError('Invalid properties for this PDF field type.')
@@ -235,6 +238,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
       widgets: placements, ...(radiosInUnison && { radiosInUnison }), ...(doNotSpellCheck && { doNotSpellCheck }),
       ...(password && { password }), ...(commitOnSelection && { commitOnSelection }),
+      ...(doNotScroll && { doNotScroll }),
       ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })

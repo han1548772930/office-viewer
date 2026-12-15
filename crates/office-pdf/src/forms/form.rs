@@ -38,6 +38,7 @@ pub(super) const FLAG_FILE_SELECT: i64 = 1 << 20;
 const FLAG_MULTI_SELECT: i64 = 1 << 21;
 pub(crate) const FLAG_COMB: i64 = 1 << 24;
 pub(super) const FLAG_DO_NOT_SPELL_CHECK: i64 = 1 << 22;
+pub(super) const FLAG_DO_NOT_SCROLL: i64 = 1 << 23;
 pub(super) const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 pub(super) const FLAG_COMMIT_ON_SELECTION: i64 = 1 << 26;
 
@@ -151,6 +152,7 @@ pub struct PdfNativeFormField {
     pub no_export: bool,
     pub radios_in_unison: bool,
     pub do_not_spell_check: bool,
+    pub do_not_scroll: bool,
     pub commit_on_selection: bool,
     pub multiline: bool,
     pub password: bool,
@@ -791,6 +793,8 @@ pub(crate) fn inspect_forms(
                 no_export: field.flags & FLAG_NO_EXPORT != 0,
                 radios_in_unison: field.kind == PdfFormWidgetKind::Radio
                     && field.flags & FLAG_RADIOS_IN_UNISON != 0,
+                do_not_scroll: field.kind == PdfFormWidgetKind::Text
+                    && field.flags & FLAG_DO_NOT_SCROLL != 0,
                 do_not_spell_check: field.flags & FLAG_DO_NOT_SPELL_CHECK != 0
                     && (field.kind == PdfFormWidgetKind::Text
                         || field.kind == PdfFormWidgetKind::Dropdown
@@ -1362,6 +1366,18 @@ fn text_appearance(
     };
     if multiline {
         lines = wrapped_lines(&lines[0], width, size);
+    }
+    if field.kind == PdfFormWidgetKind::Text
+        && field.flags & FLAG_DO_NOT_SCROLL != 0
+        && comb_cells.is_none()
+        && (lines
+            .iter()
+            .any(|line| approximate_width(line) * size > width + 1e-6)
+            || size * (1.0 + 1.2 * lines.len().saturating_sub(1) as f64) > height + 1e-6)
+    {
+        return Err(PdfError::Invalid(
+            "Text exceeds non-scrolling PDF field bounds",
+        ));
     }
     let (font, encoded) = appearance_font(
         document,
@@ -2696,6 +2712,24 @@ mod tests {
             [0, 1, 0]
         );
         assert_eq!(steps[0].selectors.as_ref().unwrap().len(), 1);
+        doc.get_dictionary_mut(widget)
+            .expect("button")
+            .set("A", action);
+        doc.get_dictionary_mut(action)
+            .expect("submit")
+            .set("Next", reset);
+        let (_, mixed) = super::inspect_forms(&doc, &pages).expect("submit then reset");
+        assert_eq!(
+            mixed.actions[0].reset_steps.len(),
+            4,
+            "only reset descendants execute after submit"
+        );
+        doc.get_dictionary_mut(action)
+            .expect("submit")
+            .remove(b"Next");
+        doc.get_dictionary_mut(widget)
+            .expect("button")
+            .set("A", reset);
         for invalid in [reset, extra, action] {
             doc.get_dictionary_mut(extra).unwrap().set("Next", invalid);
             let (_, rejected) = super::inspect_forms(&doc, &pages).unwrap();

@@ -51,6 +51,7 @@ export interface NativePdfFormSubmission {
 }
 
 export interface PdfFormAction {
+  readonly resetAfterSubmission?: boolean
   readonly requiresCoordinates?: boolean
   readonly id: string
   readonly pageId: string
@@ -178,7 +179,8 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     total += 128 + encoder.encode(entry.id + entry.label + (entry.coordinateName ?? '') + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
     let resetSteps: NativePdfFormAction['resetSteps']
     if (action.resetSteps !== undefined) {
-      if (action.actionType !== 'ResetForm' || !Array.isArray(action.resetSteps) || !action.resetSteps.length
+      if (action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target && !action.diagnostic)
+        || !Array.isArray(action.resetSteps) || !action.resetSteps.length
         || action.resetSteps.length > Math.min(64, remainingSteps)) throw invalid()
       remainingSteps -= action.resetSteps.length
       total += 32 * action.resetSteps.length
@@ -191,7 +193,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     return Object.freeze({ ...entry, bounds: Object.freeze([...entry.bounds]) as PdfAnnotationBounds,
       selectors, ...(resetSteps && { resetSteps }) })
   })
-  const canReset = actions.some(action => action.actionType === 'ResetForm' && !action.diagnostic)
+  const canReset = actions.some(action => (action.actionType === 'ResetForm' || action.resetSteps?.length) && !action.diagnostic)
   const fieldIds = new Set<string>()
   let widgets = 0
   const fields = input.fields.map((field): NativePdfSubmissionField => {
@@ -271,6 +273,7 @@ function presentation(action: NativePdfFormAction, page: PdfPage, supportsPdfGet
     : (flags & ~KNOWN_FLAGS) || requiresCoordinates && action.coordinateName === undefined ? 'unsupportedFlags' : null)
   return Object.freeze({
     ...(requiresCoordinates ? { requiresCoordinates: true } : {}),
+    ...(submit && action.resetSteps?.length ? { resetAfterSubmission: true } : {}),
     id: action.id, pageId: page.id, bounds: Object.freeze(rotateContentBounds(action.bounds, action.rotation, page.rotation)),
     label: action.label || (action.actionType === 'ResetForm' ? '恢复默认值' : '提交表单'), actionType: action.actionType, event: action.event, target, format, method, diagnostic,
   })
@@ -310,16 +313,17 @@ function selectedFields(action: NativePdfFormAction, fields: readonly NativePdfS
 
 /** Native ResetForm selectors use qualified /T names and field references.
  * NoExport only affects transmission. Reset is local and never calls a service. */
-export function nativePdfResetTargets(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], actionId: string): readonly string[] | null {
-  const action = submission?.actions.find(entry => entry.id === actionId && entry.actionType === 'ResetForm')
+export function nativePdfResetTargets(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], actionId: string, afterSubmit = false): readonly string[] | null {
+  const action = submission?.actions.find(entry => entry.id === actionId && (afterSubmit
+    ? entry.actionType === 'SubmitForm' && entry.resetSteps?.length : entry.actionType === 'ResetForm'))
   const page = action && pages.find(candidate => candidate.sourceIndex === action.sourceIndex)
-  if (!submission || !page || !action || presentation(action, page).diagnostic) return null
+  if (!submission || !page || !action || presentation(action, page, afterSubmit).diagnostic) return null
   const live = new Set(pages.map(candidate => candidate.sourceIndex))
   // Every step restores the same native default. Resolve selectors independently
   // so an exclusion in one step cannot cancel an earlier inclusion.
-  const targets = new Set(selectedFields(action, submission.fields, live).map(field => field.fieldId))
+  const targets = new Set<string>(afterSubmit ? [] : selectedFields(action, submission.fields, live).map(field => field.fieldId))
   for (const step of action.resetSteps ?? []) {
-    for (const field of selectedFields({ ...action, ...step }, submission.fields, live)) targets.add(field.fieldId)
+    for (const field of selectedFields({ ...action, actionType: 'ResetForm', ...step }, submission.fields, live)) targets.add(field.fieldId)
   }
   return [...targets]
 }

@@ -58,7 +58,7 @@ function commit(): void { if (control.current()) emit('commit') }
 
 <template>
   <div ref="host" class="pdf-form-editor" :style="position" :data-pdf-widget="field.id" @pointerdown.stop @pointermove.stop @pointerup.stop @click.stop @contextmenu.stop>
-    <Form :spellcheck="field.doNotSpellCheck ? false : undefined" class="pdf-form-control" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
+    <Form :spellcheck="field.doNotSpellCheck ? false : undefined" class="pdf-form-control" :class="{ 'pdf-no-scroll': field.doNotScroll }" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
       @keydown="control.keydown" @submit.prevent="commit" @compositionstart="control.composition(true)" @compositionend="control.composition(false)">
       <label v-if="field.kind === 'dropdown' || field.kind === 'list'" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
       <FormItem :validate-status="error ? 'error' : undefined">
@@ -88,6 +88,7 @@ function commit(): void { if (control.current()) emit('commit') }
 .pdf-form-control :deep(.ant-input), .pdf-form-control :deep(.ant-select) { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .pdf-form-control :deep(input.ant-input), .pdf-form-control :deep(textarea) { text-align: v-bind('textAlignment'); }
 .pdf-form-control :deep(textarea) { resize: none; }
+.pdf-no-scroll :deep(textarea), .pdf-no-scroll :deep(input.ant-input) { overflow: hidden; }
 .pdf-form-control :deep(.ant-form-item-control-input-content:has(input[type='checkbox'],input[type='radio'])) { display: flex; align-items: center; justify-content: center; }
 .pdf-form-control :deep(.ant-radio-wrapper), .pdf-form-control :deep(.ant-checkbox-wrapper) { margin: 0; }
 </style>

@@ -22,6 +22,10 @@ describe('PDF organizer selected-page movement', () => {
     const archiveTags = { language: 'zh-CN', pages: [first, last] }
     const output = nativePdfDownload('pdfa', pages, { pageIds, archiveTags })
     expect(output.archiveTags).toEqual({ language: 'zh-CN', descriptions: ['尾页', '首页'] })
+    const transcribed = { ...archiveTags, pages: archiveTags.pages.map(page => page.altText === '首页'
+      ? { ...page, actualText: '正文第一行\n正文第二行' } : page) }
+    expect(nativePdfDownload('pdfa', pages, { pageIds, archiveTags: transcribed }).archiveTags?.actualTexts)
+      .toEqual([null, '正文第一行\n正文第二行'])
     for (const altText of ['\u0085', '\uFEFF \t\u0085']) {
       expect(() => nativePdfDownload('pdfa', pages, { pageIds, archiveTags: {
         language: 'en', pages: [last, { ...first, altText }],

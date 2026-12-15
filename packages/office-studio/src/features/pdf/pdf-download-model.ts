@@ -9,7 +9,7 @@ export function pdfDownloadRequiresCopy(format: PdfDownloadFormat): boolean {
 /** One description per selected page. Page IDs are resolved in the exported order. */
 export interface PdfArchiveTags {
   readonly language: string
-  readonly pages: readonly { readonly pageId: string; readonly altText: string }[]
+  readonly pages: readonly { readonly pageId: string; readonly altText: string; readonly actualText?: string }[]
 }
 export interface PdfDownloadSettings {
   readonly archiveTags?: PdfArchiveTags
@@ -26,7 +26,7 @@ export interface NativePdfDownload {
   readonly quality?: number
   readonly includeAnnotations: boolean
   readonly title?: string
-  readonly archiveTags?: { readonly language: string; readonly descriptions: readonly string[] }
+  readonly archiveTags?: { readonly language: string; readonly descriptions: readonly string[]; readonly actualTexts?: readonly (string | null)[] }
 }
 
 export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly PdfPage[], settings: PdfDownloadSettings): NativePdfDownload {
@@ -45,6 +45,7 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
     || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tags.language) || !Array.isArray(tags.pages)
     || !selected.length || tags.pages.length !== selected.length || tags.pages.length > 4000) throw new TypeError('请填写有效的归档语言和每页替代文本。')
   const descriptions = new Map<string, string>()
+  const actual = new Map<string, string>()
   let total = 0
   for (const entry of tags.pages) {
     if (!entry || typeof entry.pageId !== 'string' || descriptions.has(entry.pageId) || typeof entry.altText !== 'string'
@@ -53,10 +54,19 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
       throw new TypeError('请为每个归档页提供唯一、有效的替代文本。')
     }
     total += new TextEncoder().encode(entry.altText).byteLength
+    if (entry.actualText !== undefined) {
+      const text = entry.actualText
+      if (typeof text !== 'string' || !text.trim() || text.length > 8192 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(text)) {
+        throw new TypeError('归档页正文无效。')
+      }
+      total += new TextEncoder().encode(text).byteLength
+      actual.set(entry.pageId, text)
+    }
     if (total > 1024 * 1024) throw new RangeError('归档替代文本总量超过 1 MiB。')
     descriptions.set(entry.pageId, entry.altText)
   }
-  return { ...output, archiveTags: { language: tags.language, descriptions: selected.map(({ sourceIndex }) => {
+  const actualTexts = selected.map(({ sourceIndex }) => actual.get(pages[sourceIndex]!.id) ?? null)
+  return { ...output, archiveTags: { language: tags.language, ...(actual.size && { actualTexts }), descriptions: selected.map(({ sourceIndex }) => {
     const description = descriptions.get(pages[sourceIndex]!.id)
     if (!description) throw new TypeError(`请填写第 ${sourceIndex + 1} 页的替代文本。`)
     return description

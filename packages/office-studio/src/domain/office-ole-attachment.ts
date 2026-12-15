@@ -6,6 +6,14 @@ export const OFFICE_OLE_DRAWING_TYPE = 12
 export const OFFICE_OLE_MAX_BYTES = 50 * 1024 * 1024
 export const OFFICE_NATIVE_EMBED_SOURCE_KEY = 'officeNativeEmbeddedSource'
 
+/** Do not grow the regular-expression stack with multi-megabyte binary parts. */
+export function officeOleBase64Size(data: string): number {
+  if (data.length % 4 !== 0) return -1
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  if (/[^A-Za-z0-9+/]/u.test(data.slice(0, data.length - padding))) return -1
+  return data.length / 4 * 3 - padding
+}
+
 export interface OfficeOleAttachmentRef {
   unitId: string
   mediaId: string
@@ -55,8 +63,7 @@ export function normalizeOfficeOleFile(value: unknown, expectedId?: string, defa
   const file: OfficeOleFile = { name: input.name, mimeType: input.mimeType, sha256: input.sha256, size: Number(input.size) }
   const data = input.dataBase64 ?? input.data
   if (data !== undefined) {
-    if (typeof data !== 'string' || data.length !== Math.ceil(file.size / 3) * 4
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(data)) {
+    if (typeof data !== 'string' || data.length !== Math.ceil(file.size / 3) * 4 || officeOleBase64Size(data) !== file.size) {
       throw new OfficeOleError('OLE_INVALID_BYTES', '附件 Base64 或字节长度无效。')
     }
     file.dataBase64 = data
@@ -72,6 +79,11 @@ export function normalizeOfficeOleFile(value: unknown, expectedId?: string, defa
   if (file.dataBase64 === undefined && !file.attachment) throw new OfficeOleError('OLE_MISSING_BYTES', '附件缺少原文件或持久存储引用。')
   return file
 }
+/** Validated Base64 contains only ASCII characters that JSON does not escape. */
+export function officeOleDirectoryEntryBytes(id: string, file: OfficeOleFile): number {
+  const header = file.dataBase64 === undefined ? file : { ...file, dataBase64: '' }
+  return new TextEncoder().encode(JSON.stringify([id, header])).byteLength + (file.dataBase64?.length ?? 0)
+}
 export function normalizeOfficeOleResource(value: unknown, defaultUnitId?: string): OfficeOleResource {
   const input = oleRecord(value), raw = input && oleRecord(input.files)
   if (!input || input.version !== undefined && input.version !== 1 || !raw || Object.keys(raw).length > 10000) {
@@ -82,7 +94,7 @@ export function normalizeOfficeOleResource(value: unknown, defaultUnitId?: strin
   for (const [id, value] of Object.entries(raw)) {
     const file = normalizeOfficeOleFile(value, id, defaultUnitId)
     bytes += file.size
-    encoded += new TextEncoder().encode(JSON.stringify([id, file])).byteLength
+    encoded += officeOleDirectoryEntryBytes(id, file)
     if (bytes > OFFICE_OLE_MAX_BYTES || encoded > OFFICE_OLE_MAX_BYTES) throw new OfficeOleError('OLE_RESOURCE_LIMIT', '附件资源超过 50 MiB（含 JSON/Base64）。')
     files[id] = file
   }
