@@ -79,6 +79,7 @@ export type PdfFilePermissionSettings = { -readonly [Key in Exclude<keyof PdfFil
 export interface NativePdfRedactionPage {
   /** Requires edit and annotate. Only supported standalone annotations inside a single area mark are removed. */
   readonly removeCoveredAnnotations?: boolean
+  readonly removeIntersectingObjects?: boolean
   readonly sourceIndex: number
   readonly rotation: PdfPage['rotation']
   readonly regions: readonly (PdfSearchRectangle & { readonly fill?: readonly [number, number, number]; readonly textSelection?: boolean })[]

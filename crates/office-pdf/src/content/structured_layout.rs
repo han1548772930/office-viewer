@@ -32,6 +32,7 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct LayoutBudget {
+    overflow: bool,
     rich_lines: usize,
     fragments: usize,
     glyphs: usize,
@@ -1046,6 +1047,7 @@ impl<'spec> Layout<'spec> {
             })
             .collect();
         let used = steps.iter().sum::<f64>();
+        self.budget.overflow |= used > if vertical { frame.width } else { frame.height };
         if let Some(cell) = cell {
             let extent = if vertical {
                 cell.rect.width
@@ -1110,6 +1112,7 @@ impl<'spec> Layout<'spec> {
                 .sum::<f64>();
             let available = (if vertical { frame.height } else { frame.width }) - indent;
             let remaining = available - measured;
+            self.budget.overflow |= remaining < -1e-8;
             let aligned_remaining = if vertical || self.spec.kind == PdfContentObjectKind::Text {
                 remaining.max(0.0)
             } else {
@@ -1528,6 +1531,7 @@ impl<'spec> Layout<'spec> {
         let mut sequence = ListSequence::default();
         for block in blocks {
             if bottom <= frame.y {
+                self.budget.overflow = true;
                 break;
             }
             let style = self.font(match &block.text_runs {
@@ -1572,7 +1576,8 @@ impl<'spec> Layout<'spec> {
                 ..frame
             };
             if content.width > 0.0 && content.height > 0.0 {
-                if block.text_runs.is_some()
+                if self.spec.auto_fit == Some(PdfTextAutoFit::ShrinkText)
+                    || block.text_runs.is_some()
                     || !style.spacing.is_default()
                     || self.spec.kind == PdfContentObjectKind::Text
                     || style.baseline != PdfTextBaseline::Normal
@@ -1629,10 +1634,12 @@ impl<'spec> Layout<'spec> {
                 self.attach_record_markers(&block.id, marker_frame, false, markers);
                 bottom -= used;
             } else {
+                self.budget.overflow = true;
                 bottom -= line_height;
             }
             bottom -= paragraph.spacing_after.unwrap_or(0.0) / self.unit;
         }
+        self.budget.overflow |= bottom < frame.y;
         Ok((frame.y + frame.height - bottom).max(0.0))
     }
 
@@ -1700,6 +1707,7 @@ impl<'spec> Layout<'spec> {
             let paragraph = block.style.as_ref().unwrap_or(&defaults);
             width -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
             if width <= 0.0 {
+                self.budget.overflow = true;
                 break;
             }
             let mut top = paragraph.indent.unwrap_or(0.0) / self.unit;
@@ -1736,8 +1744,9 @@ impl<'spec> Layout<'spec> {
                 first_indent: paragraph.first_line_indent.unwrap_or(0.0) / self.unit,
                 alignment: paragraph.align.unwrap_or(self.spec.alignment),
             };
-            let columns = vertical.columns(&block.text, self.spec.wrap, style)?;
-            if block.text_runs.is_some()
+            self.budget.overflow |= vertical.rect.height <= 0.0;
+            if self.spec.auto_fit == Some(PdfTextAutoFit::ShrinkText)
+                || block.text_runs.is_some()
                 || !style.spacing.is_default()
                 || self.spec.kind == PdfContentObjectKind::Text
                 || style.baseline != PdfTextBaseline::Normal
@@ -1756,6 +1765,7 @@ impl<'spec> Layout<'spec> {
                 self.attach_record_markers(&block.id, marker_frame, true, markers);
                 continue;
             }
+            let columns = vertical.columns(&block.text, self.spec.wrap, style)?;
             let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
             self.records.push(RecordLayout {
                 cell_style: None,
@@ -1778,6 +1788,7 @@ impl<'spec> Layout<'spec> {
             width -= columns.len().max(1) as f64 * column_step
                 + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
         }
+        self.budget.overflow |= width < 0.0;
         Ok(())
     }
 
@@ -2820,24 +2831,51 @@ fn layout_body<'spec>(
     frame: Rect,
 ) -> Result<(), PdfError> {
     let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
-    match body {
-        PdfStructuredContent::Paragraph { blocks } => layout
-            .blocks(blocks, frame.inset([padding; 4]), None)
-            .map(|_| ()),
+    let content = frame.inset([padding; 4]);
+    let (blocks, list) = match body {
+        PdfStructuredContent::Paragraph { blocks } => (blocks, None),
         PdfStructuredContent::List {
             items,
             preset,
             start_number,
             ..
-        } => layout
-            .blocks(
-                items,
-                frame.inset([padding; 4]),
-                Some((*preset, *start_number)),
-            )
-            .map(|_| ()),
-        PdfStructuredContent::Table { .. } => table(layout, body, false, frame),
+        } => (items, Some((*preset, *start_number))),
+        PdfStructuredContent::Table { .. } => return table(layout, body, false, frame),
+    };
+    if layout.spec.auto_fit == Some(PdfTextAutoFit::ShrinkText) {
+        // The edit frame and padding stay fixed. Reflow in scaled text units,
+        // discarding each probe before allocating the next one.
+        let unit = layout.unit;
+        let mut lower = 0.0;
+        let mut upper = 1.0;
+        for pass in 0..=16 {
+            let factor = if pass == 0 {
+                1.0
+            } else {
+                (lower + upper) / 2.0
+            };
+            layout.unit = unit / factor;
+            layout.blocks(blocks, content, list)?;
+            if !layout.budget.overflow {
+                if pass == 0 {
+                    return Ok(());
+                }
+                lower = factor;
+            } else {
+                upper = factor;
+            }
+            layout.records.clear();
+            layout.commands.clear();
+            layout.texts_by_font.clear();
+            layout.lines = 0;
+            layout.budget = LayoutBudget::default();
+        }
+        if lower == 0.0 {
+            return Err(PdfError::Limit);
+        }
+        layout.unit = unit / lower;
     }
+    layout.blocks(blocks, content, list).map(|_| ())
 }
 
 pub(super) fn paint(

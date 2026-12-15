@@ -6,6 +6,10 @@ import { documentTableContextContains as axisContextContains } from '../src/feat
 import { documentTableDesktopSelectionSlices, documentTableControlSlices as desktopControlSlices } from '../src/features/document/layout/document-table-controls.ts'
 import { documentTableColumnOffsets, documentTableColumnScroll, reconcileDocumentTableOffsets, documentTableCaretOffsets } from '../src/features/document/layout/document-table-viewport.ts'
 import assert from 'node:assert/strict'
+import { DocumentSectionFlow } from '../src/features/document/layout/document-section-flow.ts'
+import { layoutDocumentTableSteps } from '../src/features/document/layout/document-table-layout.ts'
+import { completeDocumentLayout } from '../src/features/document/layout/document-layout-types.ts'
+import { createDocumentFlowResult } from '../src/features/document/layout/document-note-layout-common.ts'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
@@ -2623,6 +2627,30 @@ function verticalTextBlock(direction = 'tbRlV', text = 'abcde', align = 'top') {
   return block
 }
 
+test('vertical cell divider labels preserve direction and form an indivisible page band', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'abc')
+    const cell = tableForBlock(block).rows[0].cells[0]
+    cell.blocks.unshift({ ...paragraph('rule', ''), type: 'divider' })
+    const display = { leadingLabels: new Map([['rule', { noteKind: 'footnote', noteId: 'n', label: '2' }]]) }
+    const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 400, display)
+    const carrier = result.dividers.find(item => item.noteBodyLabel)
+    assert.equal(carrier.noteBodyLabel.vertical, direction === 'btLr' ? 'up' : 'down')
+    assert.ok(result.lines[0].verticalBaseline != null)
+    assert.equal(carrier.width, 0)
+    assert.ok(carrier.height > 0)
+    assert.equal(direction === 'btLr' ? carrier.y + carrier.height : carrier.y, direction === 'btLr' ? 44 : 4)
+    assert.ok(result.indivisible.some(item => item.kind === 'line' && item.cellId === cell.id
+      && item.start === carrier.y && item.end === carrier.y + carrier.height))
+    assert.ok(result.dividers.some(item => !item.noteBodyLabel && item.vertical))
+    cell.blocks.pop()
+    cell.style.verticalAlign = 'center'
+    const only = measureDocumentTable(block, 260, new Map(), measurer, 0, 400, display)
+    assert.ok(only.dividers.every(item => item.tableCellId === cell.id))
+    assert.ok(only.dividers.some(item => item.noteBodyLabel))
+  }
+})
+
 test('vertical comb geometry keeps editable UTF-16 cell boundaries in both advance directions', () => {
   for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
     const block = verticalTextBlock(direction, '12')
@@ -3153,6 +3181,21 @@ test('a clipped vertical or embedded line is consumed once at its visible edge d
     const resumed = measureDocumentTable(block, 180, new Map(), measurer, 0, 120, undefined, undefined, continuation)
     assert.ok(!resumed.lines.some(candidate => candidate.target.cellBlockId === 'rotated-text'))
   }
+})
+
+test('vertical dividers recur on repeated headers without duplicating their note label', () => {
+  const block = tableBlock('note-label-table', 10, 1), table = tableForBlock(block)
+  table.rows.forEach(row => { row.height = 40; row.heightRule = 'exact'; row.allowSplit = false })
+  table.headerRowCount = 1
+  const header = table.rows[0].cells[0]
+  header.style = { textDirection: 'btLr', verticalAlign: 'center' }
+  header.blocks = [{ ...paragraph('header-rule', ''), type: 'divider' }, paragraph('header-text', 'Top')]
+  const flow = new DocumentSectionFlow(documentWith([block])), result = createDocumentFlowResult(flow)
+  const display = { leadingLabels: new Map([['header-rule', { noteKind: 'footnote', noteId: 'n', label: '1' }]]) }
+  completeDocumentLayout(layoutDocumentTableSteps(block, new Map(), flow, result, measurer, display))
+  const rules = result.dividers.filter(item => item.blockId === 'header-rule')
+  assert.ok(new Set(rules.filter(item => item.vertical).map(item => item.page)).size > 1)
+  assert.deepEqual(rules.filter(item => item.noteBodyLabel).map(item => item.page), [0])
 })
 
 test('repeated vertical headers translate with their clips, without gaining a second editable target', () => {

@@ -1416,11 +1416,11 @@ fn replace_page_runs<'a>(
     output: &mut Vec<ObjectTextReplacement>,
 ) -> Result<BTreeSet<&'a str>, PdfError> {
     let mut targets = BTreeMap::new();
-    for object in &page.objects {
+    for (index, object) in page.objects.iter().enumerate() {
         if let Some(id) = object.source_object_id.as_deref()
             && (!id.starts_with("native-text-")
                 || id.len() > 256
-                || targets.insert(id, object).is_some())
+                || targets.insert(id, (index, object)).is_some())
         {
             return Err(PdfError::Invalid("Invalid PDF source text object"));
         }
@@ -1437,16 +1437,21 @@ fn replace_page_runs<'a>(
         run.clear();
         Ok(())
     };
+    let mut expected = None;
     for record in records {
         let target = targets
             .get(record.id.as_str())
             .copied()
-            .filter(|object| !object.text.is_empty() && object.text == record.text);
-        if !record.join_previous || target.is_none() || bytes + record.text.len() > MAX_EDIT_BYTES {
+            .filter(|(_, object)| !object.text.is_empty() && object.text == record.text);
+        if !record.join_previous
+            || target.is_none_or(|(index, _)| expected != Some(index))
+            || bytes + record.text.len() > MAX_EDIT_BYTES
+        {
             flush(&mut run)?;
             bytes = 0;
         }
-        if let Some(target) = target {
+        expected = target.map(|(index, _)| index + 1);
+        if let Some((_, target)) = target {
             bytes += target.text.len();
             run.push(target);
         }
@@ -1730,6 +1735,22 @@ mod tests {
             "each joined edit is distinguishable from a complete match"
         );
         assert_eq!(json[2]["text"], "!", "last suffix preserved");
+        page.objects.swap(0, 2);
+        let mut reordered = Vec::new();
+        let handled = super::replace_page_runs(
+            &records,
+            &page,
+            &pattern,
+            "X",
+            &mut remaining,
+            &mut reordered,
+        )
+        .expect("reordered targets fall back to individual replacement");
+        assert!(
+            handled.is_empty() && reordered.is_empty(),
+            "never join across changed paint order"
+        );
+        page.objects.swap(0, 2);
         page.objects[1].source_object_id = None;
         let mut output = Vec::new();
         let handled =

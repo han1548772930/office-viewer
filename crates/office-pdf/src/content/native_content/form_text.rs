@@ -15,7 +15,7 @@ pub(in crate::content) struct Record {
 
 #[derive(Default)]
 struct TextFlow {
-    previous: Option<(f64, f64, f64)>,
+    previous: Option<(f64, f64, f64, f64)>,
 }
 
 impl TextFlow {
@@ -27,16 +27,23 @@ impl TextFlow {
         unit: f64,
     ) -> bool {
         let object = &target.object;
-        let [left, _, right, top] = super::physical_text_box(object.bounds, frame, rotation);
-        let aligned = (object.angle - f64::from(rotation) + 180.).rem_euclid(360.) - 180.;
+        let [left, bottom, right, top] = super::physical_text_box(object.bounds, frame, rotation);
+        let angle = (f64::from(rotation) - object.angle).to_radians();
+        let (sin, cos) = angle.sin_cos();
+        // Project the centre, not the corners of the unrotated editor bounds.
+        let x = (left + right) * 0.5;
+        let y = (bottom + top) * 0.5;
+        let along = x * cos + y * sin;
+        let across = y * cos - x * sin + (top - bottom) * 0.5;
+        let half = (right - left) * 0.5;
         let previous = self.previous.take();
-        if aligned.abs() >= 1e-5 {
-            return false;
-        }
-        self.previous = Some((right, top, object.font_size));
-        previous.is_some_and(|(end, baseline, size)| {
-            let gap = (left - end) * unit;
-            (top - baseline).abs() * unit < size * 0.1 && gap >= -size * 0.1 && gap <= size * 0.2
+        self.previous = Some((along + half, across, object.font_size, angle));
+        previous.is_some_and(|(end, baseline, size, prior)| {
+            let gap = (along - half - end) * unit;
+            (angle - prior).cos() > 1.0 - 1e-12
+                && (across - baseline).abs() * unit < size * 0.1
+                && gap >= -size * 0.1
+                && gap <= size * 0.2
         })
     }
 }
@@ -155,6 +162,35 @@ mod tests {
     use crate::content::text_edit;
     use crate::document::page_tree;
     use serde_json::{self, json};
+
+    #[test]
+    fn rotated_run_joins_only_on_the_same_writing_axis() {
+        const SOURCE: &[u8] = include_bytes!(
+            "../../../../../tests/fixtures/pdf-native-import-editing/native-import.pdf"
+        );
+        let document = page_tree::load_pdf(SOURCE, 64 * 1024 * 1024).expect("source document");
+        let page = document.get_pages()[&1];
+        let mut fonts = super::NativeFonts::new(64 * 1024 * 1024);
+        let mut target =
+            super::super::read_page(&document, page, None, 64 * 1024 * 1024, &mut fonts)
+                .expect("read target")
+                .remove(0);
+        let mut flow = super::TextFlow::default();
+        let frame = [0., 0., 100., 100.];
+        target.object.angle = 90.0;
+        target.object.bounds = [0.2, 0.25, 0.4, 0.35];
+        assert!(!flow.push(&target, frame, 0, 1.), "start of a text run");
+        target.object.bounds = [0.2, 0.45, 0.4, 0.55];
+        assert!(
+            flow.push(&target, frame, 0, 1.),
+            "adjacent on the rotated baseline"
+        );
+        target.object.angle = 270.;
+        assert!(
+            !flow.push(&target, frame, 0, 1.),
+            "opposite directions are distinct runs"
+        );
+    }
 
     #[test]
     fn ordinal_in_reused_form_only_updates_the_matching_live_instance() {

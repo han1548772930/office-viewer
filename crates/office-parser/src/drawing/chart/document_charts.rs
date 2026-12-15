@@ -1,7 +1,8 @@
 //! Actual Word charts and their current embedded workbook/cache own the model.
 //! Untouched OPC parts remain available for exact replay and selective updates.
-use super::*;
+use super::{DrawingArchive, Element, contract, graphic_uri, invalid, native_package, opc, shapes};
 use office_io_common::{chart_native_merge, chart_xml};
+use serde_json::{Value, json};
 
 use crate::native_chart::data;
 const CHART_MIME: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
@@ -151,7 +152,7 @@ fn embedded_workbook<'a>(
 }
 
 pub(super) fn read(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     owner: &str,
     graphic: &Element,
     geometry: shapes::Affine,
@@ -286,7 +287,7 @@ pub(super) enum SavedChartOwner {
 /// A chart can be the sole member of an affine Word wrapper. Changes to its
 /// dependency bytes do not change the identity or position of that wrapper.
 pub(super) fn read_changed_chart(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     owner: &str,
     drawing: &Element,
     previous: &Value,
@@ -372,7 +373,7 @@ fn saved_graphic(drawing: &Element, identity: SavedChartOwner) -> Result<Element
 /// A standalone chart may be wrapped by a Word affine group. Actual multi-chart
 /// groups identify each frame through the saved native child ID.
 fn rebind_saved_source(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     owner: &str,
     drawing: &Element,
     identity: SavedChartOwner,
@@ -408,7 +409,7 @@ fn rebind_saved_source(
 }
 
 pub(super) fn restore_saved_source(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     owner: &str,
     drawing: &Element,
     identity: SavedChartOwner,

@@ -1547,7 +1547,8 @@ function formActionTitle(action: PdfFormAction): string {
   if (action.diagnostic) return pdfFormSubmissionMessage(action.diagnostic)
   const label = action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
   const message = action.resetAfterSubmission ? `${label}，成功后恢复指定字段默认值` : label
-  const destination = action.navigation && { first: '首页', previous: '上一页', next: '下一页', last: '末页' }[action.navigation]
+  const destination = action.navigation ? { first: '首页', previous: '上一页', next: '下一页', last: '末页' }[action.navigation]
+    : action.navigationPageId ? '指定页' : undefined
   return destination ? `${message}，成功后转到${destination}` : message
 }
 
@@ -3983,6 +3984,7 @@ defineExpose({ save, saveCopy, focus })
         @submit="outlineEdit.apply" @close="outlineEdit.close()" @closed="outlineEdit.closed" />
       <PdfRedactionDialog :mode="redactionDialogMode" :pages="pages" :page-id="currentId" :marks="redactionMarks.length"
         :can-remove-annotations="canEditAnnotations && redactionMarks.some(mark => !mark.region.textSelection)"
+        :areas-only="redactionMarks.length > 0 && redactionMarks.every(mark => !mark.region.textSelection)"
         :busy="redactionBusy" :error="redactionError" @range="pageIds => execute(actions.redactPageRange, { pageIds })" @apply="redactions.apply" @close="closeRedactionDialog" @closed="redactionDialogClosed" />
       <WorkbenchExtensionHost :unit-id="unitId" />
     </section>

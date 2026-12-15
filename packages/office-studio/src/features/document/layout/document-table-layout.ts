@@ -103,10 +103,12 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     const image = translateTableRect(source, dx + shift, dy)
     if (shift && image.tableInnerClip) image.tableInnerClip = { ...image.tableInnerClip, left: image.tableInnerClip.left - shift }
     delete image.verticalCellAlignmentShift
+    if (repeatedHeader) delete image.noteBodyLabel
     result.images.push({ ...image, ...location, repeatedHeader,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
   for (const source of measurement.dividers) {
+    if (repeatedHeader && source.noteBodyLabel) continue
     const from = source.vertical ? Math.max(start, source.y) : source.y
     const to = source.vertical ? Math.min(end, source.y + source.height) : source.y
     if (source.vertical ? to <= from + EPSILON : source.y < start - EPSILON || source.y >= end - EPSILON) continue

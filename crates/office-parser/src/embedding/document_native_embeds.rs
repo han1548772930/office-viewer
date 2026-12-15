@@ -314,14 +314,15 @@ mod preview_tests {
             "word/_rels/document.xml.rels",
             format!(
                 r#"<Relationships xmlns="{links}">
-                <Relationship Id="one" Type="{rel}/header" Target="HEADER1.xml"/>
-                <Relationship Id="two" Type="{rel}/header" Target="header1.xml"/>
+                <Relationship Id="one" Type="{rel}/header" Target="HEADER%201.xml"/>
+                <Relationship Id="two" Type="{rel}/header" Target="header%201.xml"/>
+                <Relationship Id="three" Type="{rel}/header" Target="header%25201.xml"/>
             </Relationships>"#
             )
             .as_bytes(),
         );
         write(
-            "word/Header1.xml",
+            "word/Header%201.xml",
             format!(
                 r#"<w:hdr xmlns:w="{word}" xmlns:o="{OLE_NS}" xmlns:v="{VML_NS}"
                 xmlns:r="{rel}"><w:p><w:r><w:object>
@@ -333,7 +334,7 @@ mod preview_tests {
             .as_bytes(),
         );
         write(
-            "word/_rels/Header1.xml.rels",
+            "word/_rels/Header%201.xml.rels",
             format!(
                 r#"<Relationships xmlns="{links}">
                 <Relationship Id="a" Type="{rel}/image" Target="media/second.png"/>
@@ -357,10 +358,12 @@ mod preview_tests {
         let projected = output
             .sanitized_package
             .expect("replacement in the original ZIP");
+        crate::document_shapes::prepare(&projected)
+            .expect("subsequent drawing preparation must resolve the same header aliases");
         let mut archive = ZipArchive::new(Cursor::new(projected)).expect("read edited package");
         let mut header = String::new();
         archive
-            .by_name("word/Header1.xml")
+            .by_name("word/Header%201.xml")
             .expect("original case retained")
             .read_to_string(&mut header)
             .expect("read header");
@@ -655,11 +658,14 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
                 .any(|kind| opc::relationship_is(&link.kind, kind))
     }) {
         let part = opc::resolve_target(&main, &link.target)?;
-        parts.entry(opc::part_name_key(&part)?).or_insert(part);
+        if names.index(&part)?.is_some() {
+            parts.entry(opc::part_name_key(&part)?).or_insert(part);
+        }
     }
+    let stories = names.stories(parts.into_values())?;
     let mut output = Restoration::default();
     let mut replacements = BTreeMap::new();
-    for (key, part) in parts {
+    for (index, part) in stories {
         let Some(data) =
             document_custom_xml::bytes(&mut archive, &names, &part, native::MAX_PART_BYTES)?
         else {
@@ -690,7 +696,7 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
             &mut BTreeMap::new(),
         )? {
             root.set_attr("xmlns:osDocShape", document_shape::SOURCE_NS);
-            replacements.insert(key, root.render().into_bytes());
+            replacements.insert(index, root.render().into_bytes());
         }
     }
     if replacements.is_empty() {
@@ -708,15 +714,7 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
             .name()
             .map_err(|error| error.to_string())?
             .into_owned();
-        let keys = [
-            opc::part_name_from_zip(&name),
-            opc::canonical_part_name(&name),
-        ];
-        let replacement = keys
-            .into_iter()
-            .filter_map(Result::ok)
-            .find_map(|key| replacements.remove(&key.to_ascii_lowercase()));
-        let data = if let Some(data) = replacement {
+        let data = if let Some(data) = replacements.remove(&index) {
             data
         } else {
             if entry.size() > 256 * 1024 * 1024 {

@@ -192,6 +192,11 @@ test('native reset targets honor field groups, exclusion, NoExport and page remo
     navigation: 'next', navigationPageId: 'second', resetAfterSubmission: true,
   })
   expect(displayedPdfFormActions(next, [second, page])[0]?.navigationPageId).toBe(page.id)
+  const fixed = data({ navigationSourceIndex: 1 })
+  expect(displayedPdfFormActions(fixed, [second, page])[0]?.navigationPageId).toBe('second')
+  expect(displayedPdfFormActions(fixed, [page])[0]?.navigationPageId).toBeUndefined()
+  expect(() => data({ navigation: 'next', navigationSourceIndex: 1 })).toThrow()
+  expect(() => data({ navigationSourceIndex: 2 })).toThrow()
   expect(displayedPdfFormActions(data({ navigation: 'previous' }), [second, page])[0]?.navigationPageId).toBe('second')
   expect(() => data({ navigation: 'last', resetSteps: Array.from({ length: 64 }, () => ({ flags: 0 as const, selectors: null })) })).toThrow()
   expect(() => normalizeNativePdfFormSubmission({ fields, actions: [{ ...action, navigation: 'Print' }] }, 2)).toThrow()

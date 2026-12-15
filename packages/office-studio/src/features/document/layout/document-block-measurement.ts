@@ -149,7 +149,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         if (!label || !options.tableCellId || !count && !documentNoteLabelOverflows(paragraph, label, maximumImageHeight)) return label
         for (let index = 0; index + 1 < label.rows; index++) {
           const row = label.row(index), band = documentNoteLabelBand(x, cursor, width, row, obstacles)
-          output.dividers.push({ blockId: paragraph.id, ...(paragraph.type === 'image' ? { noteLabelImageId: paragraph.id } : {}),
+          output.dividers.push({ blockId: paragraph.id, tableCellId: options.tableCellId, ...(paragraph.type === 'image' ? { noteLabelImageId: paragraph.id } : {}),
             x: band.x, y: band.y, width: 0, height: row.height, page: 0, noteBodyLabel: row.place(0, 0, row.height) })
           output.indivisible.push({ start: band.y, end: band.y + row.height, kind: 'line' })
           cursor += band.height
@@ -162,7 +162,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       if (structuralLabel && (paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak')) {
         const band = documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, obstacles)
         cursor = band.y
-        output.dividers.push({ blockId: paragraph.id, x: band.x, y: cursor, width: 0, height: structuralLabel.height,
+        output.dividers.push({ blockId: paragraph.id, ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
+          x: band.x, y: cursor, width: 0, height: structuralLabel.height,
           page: 0, noteBodyLabel: structuralLabel.place(0, 0, structuralLabel.height) })
         output.indivisible.push({ start: cursor, end: cursor + structuralLabel.height, kind: 'line' })
         cursor += structuralLabel.height
@@ -308,7 +309,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}) }
           if (label) {
             if (marker) {
-              output.dividers.push({ blockId: paragraph.id, noteLabelImageId: paragraph.id, x: marker.x, y: marker.y,
+              output.dividers.push({ blockId: paragraph.id, noteLabelImageId: paragraph.id,
+                ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}), x: marker.x, y: marker.y,
                 width: 0, height: label.height, page: 0, noteBodyLabel: label.place(0, 0, label.height) })
             } else positioned.noteBodyLabel = label.place(stacked ? band.x - position.x : -labelWidth, band.y - position.y, metrics.labelHeight)
             output.indivisible.push({ start: floated ? cursor + occupied - label.height : band.y, end: cursor + occupied, kind: 'line' })
@@ -331,7 +333,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         const labelHeight = marker?.height ?? 0
         const { border, bands, height } = documentDividerMetrics(paragraph, labelHeight)
         if (structuralLabel && marker) {
-          output.dividers.push({ blockId: paragraph.id, x: marker.x, y: marker.y, width: 0, height: structuralLabel.height,
+          output.dividers.push({ blockId: paragraph.id, ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
+            x: marker.x, y: marker.y, width: 0, height: structuralLabel.height,
             page: 0, noteBodyLabel: structuralLabel.place(0, 0, structuralLabel.height) })
           output.indivisible.push({ start: marker.y, end: cursor + height, kind: 'line' })
         }

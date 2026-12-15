@@ -136,7 +136,7 @@ export function usePdfRedactions(options: {
     if (request && !confirming.value && current(request.owner)) request.focus()
   }
 
-  async function apply(removeCoveredAnnotations = false): Promise<void> {
+  async function apply(removeCoveredAnnotations = false, removeIntersectingObjects = false): Promise<void> {
     const context = owner
     if (!context || !current(context) || !confirming.value || !marks.value.length || task) return
     const byPage = new Map<string, RedactionRegion[]>()
@@ -147,6 +147,7 @@ export function usePdfRedactions(options: {
     }
     const selections = [...byPage].map(([pageId, regions]) => ({ pageId, regions,
       ...(removeCoveredAnnotations && regions.some(region => !region.textSelection) ? { removeCoveredAnnotations: true } : {}),
+      ...(removeIntersectingObjects ? { removeIntersectingObjects: true } : {}),
     }))
     const execution = new AbortController(), { signal } = execution
     task = execution

@@ -79,6 +79,7 @@ export function assertSignedPdf(reports: readonly PdfNativeSignatureReport[], ex
     || cert.fingerprintSha256 !== expected.fingerprint || !cert.digitalSignatureAllowed || !cert.supportedConstraints
     || report.trust === 'blocked' || report.revocation !== undefined && report.revocation !== 'good'
     || report.authorityRevocation !== undefined && report.authorityRevocation !== 'good'
+    || report.timestamp === 'unknown'
     || report.trust === 'authorityPinned' && report.revocation !== undefined && report.authorityRevocation !== 'good'
     || now < cert.notBefore || now > cert.notAfter
     || requirePin && report.trust !== 'pinned' && report.trust !== 'authorityPinned') {

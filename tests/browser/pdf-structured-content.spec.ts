@@ -56,6 +56,40 @@ test('PDF fixed-version insertion defaults survive history and native reopening'
   expect(result.afterRevision).toBe(result.revision + 3)
 })
 
+test('PDF fixed-frame shrink keeps the final glyph and authored size through history and reopening', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ name: 'Fit text', width: 400, height: 600, makeCurrent: false })
+    try {
+      const target = pdf.getPageByIndex(0)!
+      const text = 'Long paragraph with a visible final character. '.repeat(6).trim()
+      const paragraph = target.insertParagraph({ text, width: 100, height: 40 })
+      const id = paragraph.getId(), before = paragraph.getData()
+      if (!pdf.updateContentObject(target.getId(), id, { autoFit: 'shrinkText' })) throw new Error('Set fixed frame')
+      const runs = (await target.getContentLayout(id))[0]!.textRuns!
+      if (!pdf.undo()) throw new Error('Undo fit')
+      const undone = paragraph.getData().autoFit
+      if (!pdf.redo()) throw new Error('Redo fit')
+      const reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+      try {
+        const first = reopened.getPageByIndex(0)!
+        const item = first.getContentObjects().find(candidate => candidate.id === id)!
+        const saved = (await first.getContentLayout(id))[0]!.textRuns!
+        return { before, item, undone, length: text.length, end: runs.at(-1)!.end, savedEnd: saved.at(-1)!.end,
+          size: runs[0]!.fontSize, savedSize: saved[0]!.fontSize }
+      } finally { officeAPI.closePdf(reopened.getId()) }
+    } finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(result.undone).toBe('resizeShape')
+  expect(result.item).toMatchObject({ autoFit: 'shrinkText', fontSize: result.before.fontSize, body: result.before.body })
+  expect(result.end).toBe(result.length)
+  expect(result.savedEnd).toBe(result.length)
+  expect(result.size).toBeLessThan(result.before.fontSize)
+  expect(result.savedSize).toBeCloseTo(result.size, 3)
+  result.item.bounds.forEach((value, i) => expect(value).toBeCloseTo(result.before.bounds[i]!, 5))
+})
+
 for (const direction of ['ltr', 'vertical'] as const) test(`PDF ${direction} paragraph auto-fit commits native text and frame together and survives reopening`, async ({ page }) => {
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()

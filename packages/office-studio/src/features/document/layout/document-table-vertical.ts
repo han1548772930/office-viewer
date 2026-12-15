@@ -30,7 +30,7 @@ interface VerticalCellContent {
 
 /** Geometry remains relative to the carrier. Baselines stay logical so
  * raster and native text can use the same quarter turn as the picture. */
-function verticalPictureLabels(image: LayoutImage, fromLeft: boolean, reverse: boolean) {
+function verticalObjectLabels(image: Pick<LayoutImage, 'width' | 'height' | 'noteBodyLabel'>, fromLeft: boolean, reverse: boolean) {
   const label = image.noteBodyLabel!
   const turn = ({ glyph, baseline }: Pick<typeof label, 'glyph' | 'baseline'>) => ({
     glyph: { ...glyph, x: fromLeft ? glyph.y : image.height - glyph.y - glyph.height,
@@ -56,6 +56,19 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
   const tableCellId = source.lines[0]?.tableCellId ?? source.images[0]?.tableCellId ?? source.dividers[0]?.tableCellId
   const alignment = shift ? { tableCellId, verticalCellAlignmentShift: shift } : {}
   for (const divider of source.dividers) {
+    if (divider.noteBodyLabel) {
+      // A marker has a zero-width carrier. Preserve that non-painting
+      // width and use its glyphs to determine the physical page interval.
+      const label = divider.noteBodyLabel
+      let extent = label.glyph.x + label.glyph.width
+      for (const { glyph } of label.following ?? []) extent = Math.max(extent, glyph.x + glyph.width)
+      const height = Math.min(extent, label.clipWidth ?? Infinity)
+      output.dividers.push({ ...divider, ...alignment, tableCellId,
+        x: frameX(divider.y, divider.height), y: frameY(divider.x, height),
+        width: 0, height, clip: { ...clip },
+        noteBodyLabel: verticalObjectLabels({ ...divider, width: height }, fromLeft, reverse) })
+      continue
+    }
     // Divider origins are stroke centres. Only the length changes the
     // origin when the corresponding axis is reversed.
     const { vertical, clip: _, ...rule } = divider
@@ -76,7 +89,7 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
   }
   for (const image of source.images) {
     const placed = verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse)
-    if (image.noteBodyLabel) placed.noteBodyLabel = verticalPictureLabels(image, fromLeft, reverse)
+    if (image.noteBodyLabel) placed.noteBodyLabel = verticalObjectLabels(image, fromLeft, reverse)
     const glyph = image.anchor && image.wrappingStyle === 'inline' && anchors.get(image.blockId)
     if (glyph) {
       placed.x = glyph.x

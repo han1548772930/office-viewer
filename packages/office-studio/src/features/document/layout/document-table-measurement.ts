@@ -90,10 +90,17 @@ function verticalBlock(block: DocumentBlock, depth = 0): boolean {
 function verticalCellHeight(part: DocumentBlockContentMeasurement, inline: number): number | undefined {
   if (part.tables.length || part.pageBreaks?.length || part.images.some(image =>
     !image.listMarkerTarget && !image.anchor && !(image.objectImage && image.wrappingStyle === 'inline'))
-    || part.dividers.some(rule => rule.noteBodyLabel) || part.containers.some(frame => frame.kind === 'columns')) return
+    || part.containers.some(frame => frame.kind === 'columns')) return
   // Frames and rules span the logical measure, even when their text is
   // shorter. Unwrapped code scrolls inside that measure.
-  let height = part.dividers.length || part.containers.length ? inline : 0
+  let height = part.dividers.some(divider => !divider.noteBodyLabel) || part.containers.length ? inline : 0
+  for (const divider of part.dividers) {
+    const label = divider.noteBodyLabel
+    if (!label) continue
+    for (const { glyph } of [label, ...(label.following ?? [])]) {
+      height = Math.max(height, Math.min(inline, divider.x + glyph.x + glyph.width))
+    }
+  }
   for (const line of part.lines) if (line.height > 0 && !line.codeBlock?.containerId) {
     height = Math.max(height, line.x + line.width + (line.codeBlock ? 8 : 0))
   }
@@ -448,6 +455,12 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
         ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: Math.min(end, Math.max(start, interval.firstLineEnd + dy)) }) })
     }
     if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
+  }
+  for (const divider of result.dividers) {
+    if (!divider.noteBodyLabel?.vertical) continue
+    const start = Math.max(divider.y, divider.clip?.y ?? divider.y)
+    const end = Math.min(divider.y + divider.height, divider.clip ? divider.clip.y + divider.clip.height : Infinity)
+    if (end > start + EPSILON) result.indivisible.push({ start, end, kind: 'line', cellId: divider.tableCellId })
   }
   const alignedLines = new Map<number, CellAlignment>()
   for (const group of result.pendingAlignments?.values() ?? []) for (const alignment of group) {

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use lopdf::{Dictionary, Document, ObjectId, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use super::{NativeTarget, read_page};
 use crate::content::content_objects;
@@ -86,14 +86,18 @@ fn reused_images_preserve_per_invocation_opacity_and_state_restore() {
     let (mut document, pages) = fixture();
     let content = document.add_object(Stream::new(
         Dictionary::new(),
-        b"q /Fade gs 60 0 0 40 42 326 cm /Im1 Do Q q 60 0 0 40 42 226 cm /Im1 Do Q".to_vec(),
+        b"q 60 0 0 40 42 326 cm /Special gs /Im1 Do /Normal gs /Im1 Do /Fade gs /Im1 Do Q q 60 0 0 40 42 226 cm /Im1 Do Q".to_vec(),
     ));
     let page = document.get_dictionary_mut(pages[0]).expect("source page");
     page.set("Contents", content);
     page.get_mut(b"Resources")
         .and_then(|value| value.as_dict_mut())
         .expect("page resources")
-        .set("ExtGState", dictionary! { "Fade" => dictionary! { "ca" => 0.25_f32 } });
+        .set("ExtGState", dictionary! {
+            "Special" => dictionary! { "BM" => "Multiply", "SMask" => dictionary! { "S" => "Alpha" } },
+            "Normal" => dictionary! { "BM" => vec![Object::Name(b"Normal".to_vec())] },
+            "Fade" => dictionary! { "SMask" => "None", "ca" => 0.25_f32 }
+        });
     let images: Vec<_> = targets(&document, pages[0])
         .into_iter()
         .filter_map(|target| target.object.image)

@@ -52,6 +52,61 @@ fn separate(a: &[Point], b: &[Point]) -> bool {
     })
 }
 
+fn same_winding(path: &[Vec<Point>]) -> bool {
+    let positive = |p: &[Point]| {
+        let [x, y] = p[0];
+        let [u, v] = p[1];
+        let [r, t] = p[2];
+        (u - x) * (t - y) > (v - y) * (r - x)
+    };
+    path.iter().all(|p| positive(p) == positive(&path[0]))
+}
+
+// Cut the subject against successive directed edges of a convex mask. Each
+// outside piece can be emitted immediately, leaving a convex remainder.
+fn outside_pieces(subject: &[Point], mask: &[Point], output: &mut Regions) -> Result<(), PdfError> {
+    let mut remaining = subject.to_vec();
+    for (index, &[x, y]) in mask.iter().enumerate() {
+        let [u, v] = mask[(index + 1) % mask.len()];
+        let side = |[a, b]: Point| (u - x) * (b - y) - (v - y) * (a - x);
+        let mut last = *remaining.last().ok_or(UNSUPPORTED)?;
+        let mut before = side(last);
+        let mut inside = Vec::new();
+        let mut outside = Vec::new();
+        for point in remaining {
+            let after = side(point);
+            if before * after < 0.0 {
+                let t = before / (before - after);
+                let edge = [
+                    last[0] + t * (point[0] - last[0]),
+                    last[1] + t * (point[1] - last[1]),
+                ];
+                inside.push(edge);
+                outside.push(edge);
+            }
+            if after >= 0.0 {
+                inside.push(point);
+            }
+            if after <= 0.0 {
+                outside.push(point);
+            }
+            before = after;
+            last = point;
+        }
+        if outside.len() >= 3 {
+            if output.len() == 16 {
+                return Err(PdfError::Limit);
+            }
+            output.push(contour(&outside)?);
+        }
+        if inside.len() < 3 {
+            break;
+        }
+        remaining = inside;
+    }
+    Ok(())
+}
+
 // Partition overlapping rectangles at their exact edges. The winding must
 // come from the input path, before contour() normalizes the vertex order.
 fn clip_masks(path: &[Vec<Point>], even_odd: bool) -> Result<Regions, PdfError> {
@@ -69,19 +124,34 @@ fn clip_masks(path: &[Vec<Point>], even_odd: bool) -> Result<Regions, PdfError> 
     {
         return Ok(masks);
     }
+    let rectangular = masks.iter().all(|polygon| {
+        polygon.len() == 4
+            && (0..4).all(|i| {
+                let [x, y] = polygon[i];
+                let [u, v] = polygon[(i + 1) % 4];
+                x == u || y == v
+            })
+    });
+    if !rectangular {
+        if !even_odd && same_winding(path) {
+            return Ok(masks);
+        }
+        let [a, b] = masks.as_slice() else {
+            return Err(UNSUPPORTED);
+        };
+        let mut pieces = Regions::new();
+        outside_pieces(a, b, &mut pieces)?;
+        outside_pieces(b, a, &mut pieces)?;
+        return if pieces.is_empty() {
+            Err(UNSUPPORTED)
+        } else {
+            Ok(pieces)
+        };
+    }
     let mut rectangles = Vec::new();
     let mut xs = Vec::new();
     let mut ys = Vec::new();
-    for (source, polygon) in path.iter().zip(masks) {
-        if polygon.len() != 4
-            || (0..4).any(|i| {
-                let [x, y] = polygon[i];
-                let [u, v] = polygon[(i + 1) % 4];
-                x != u && y != v
-            })
-        {
-            return Err(UNSUPPORTED);
-        }
+    for source in path {
         let [x, y] = source[0];
         let [u, v] = source[1];
         let [r, t] = source[2];
@@ -356,6 +426,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn triangular_hole_respects_source_orientation_and_even_odd_clip() {
+        let mut hole = vec![[0.25, 0.25], [0.75, 0.25], [0.5, 0.75]];
+        let outer = super::FULL.to_vec();
+        let parity = super::clip_masks(&[outer.clone(), hole.clone()], true).expect("cut triangle");
+        let area: f64 = parity
+            .iter()
+            .map(|p| {
+                p.iter()
+                    .enumerate()
+                    .map(|(i, [x, y])| {
+                        let [u, v] = p[(i + 1) % p.len()];
+                        x * v - y * u
+                    })
+                    .sum::<f64>()
+                    * 0.5
+            })
+            .sum();
+        assert!(
+            (area - 0.875).abs() < 1e-10,
+            "only the triangular hole is removed"
+        );
+        hole.reverse();
+        assert_eq!(
+            super::clip_masks(&[outer, hole], false).expect("opposite winding"),
+            parity,
+            "nonzero cut agrees"
+        );
     }
 
     #[test]

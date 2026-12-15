@@ -49,12 +49,20 @@ fn stock(id: usize) -> Option<Tool> {
     }
 }
 
-struct Drawing {
-    tools: Vec<Option<Tool>>,
+#[derive(Clone)]
+struct DrawingState {
     fill: String,
     stroke: String,
     width: i32,
     cursor: (i32, i32),
+    transform: Option<[f32; 6]>,
+    winding: bool,
+}
+
+struct Drawing {
+    tools: Vec<Option<Tool>>,
+    state: DrawingState,
+    saved: Vec<DrawingState>,
     origin: (i32, i32),
     extent: (i32, i32),
     svg: String,
@@ -90,6 +98,38 @@ impl Drawing {
         };
         let header = if emf { 4 } else { 0 };
         match (emf, op) {
+            (true, 33) | (false, 0x001e) if data.is_empty() && self.saved.len() < 128 => {
+                self.saved.push(self.state.clone());
+            }
+            (true, 34) | (false, 0x0127) if data.len() == step => {
+                let relative = coord(0)?;
+                if relative >= 0 {
+                    return None;
+                }
+                let index = self
+                    .saved
+                    .len()
+                    .checked_sub(relative.unsigned_abs() as usize)?;
+                self.state = self.saved.get(index)?.clone();
+                self.saved.truncate(index);
+            }
+            (true, 35) if data.len() == 24 => {
+                let mut matrix = [0.0; 6];
+                for (value, bytes) in matrix.iter_mut().zip(data.chunks_exact(4)) {
+                    *value = f32::from_le_bytes(bytes.try_into().ok()?);
+                    if !value.is_finite() || value.abs() > 1e6 {
+                        return None;
+                    }
+                }
+                self.state.transform = Some(matrix);
+            }
+            (true, 19) | (false, 0x0106) if data.len() == step => {
+                self.state.winding = match coord(0)? {
+                    1 => false,
+                    2 => true,
+                    _ => return None,
+                };
+            }
             (true, 39) | (false, 0x02fc) if data.len() == 4 * step => {
                 let style = if emf {
                     dword(data, header)?
@@ -137,24 +177,28 @@ impl Drawing {
                     self.tools.get(index as usize)?.clone()?
                 };
                 match tool {
-                    Tool::Brush(fill) => self.fill = fill,
+                    Tool::Brush(fill) => self.state.fill = fill,
                     Tool::Pen(stroke, width) => {
-                        self.stroke = stroke;
-                        self.width = width;
+                        self.state.stroke = stroke;
+                        self.state.width = width;
                     }
                 }
             }
             (false, 0x0103) if data.len() == 2 && matches!(word(data, 0)?, 1 | 8) => {}
             (true, 17) if data.len() == 4 && dword(data, 0)? == 1 => {}
-            (false, 0x020b) if data.len() == 4 && self.svg.is_empty() => self.origin = pair()?,
-            (false, 0x020c) if data.len() == 4 && self.svg.is_empty() => self.extent = pair()?,
-            (true, 27) | (false, 0x0214) if data.len() == step * 2 => self.cursor = pair()?,
+            (false, 0x020b) if data.len() == 4 && self.svg.is_empty() && self.saved.is_empty() => {
+                self.origin = pair()?
+            }
+            (false, 0x020c) if data.len() == 4 && self.svg.is_empty() && self.saved.is_empty() => {
+                self.extent = pair()?
+            }
+            (true, 27) | (false, 0x0214) if data.len() == step * 2 => self.state.cursor = pair()?,
             (true, 54) | (false, 0x0213) if data.len() == step * 2 => {
-                let (x, y) = self.cursor;
+                let (x, y) = self.state.cursor;
                 let (x2, y2) = pair()?;
                 write!(self.svg, r#"<line x1="{x}" y1="{y}" x2="{x2}" y2="{y2}""#).ok()?;
                 self.finish(false)?;
-                self.cursor = (x2, y2);
+                self.state.cursor = (x2, y2);
             }
             (true, 42 | 43) | (false, 0x0418 | 0x041b) if data.len() == step * 4 => {
                 let (x, y, right, bottom) = if emf {
@@ -197,7 +241,9 @@ impl Drawing {
                     return None;
                 }
                 let polygon = matches!(op, 3 | 86 | 0x0324);
-                self.svg.push_str(if polygon {
+                self.svg.push_str(if polygon && self.state.winding {
+                    r#"<polygon fill-rule="nonzero" points=""#
+                } else if polygon {
                     r#"<polygon fill-rule="evenodd" points=""#
                 } else {
                     r#"<polyline points=""#
@@ -220,11 +266,18 @@ impl Drawing {
     }
 
     fn finish(&mut self, closed: bool) -> Option<()> {
-        let fill = if closed { self.fill.as_str() } else { "none" };
+        let fill = if closed {
+            self.state.fill.as_str()
+        } else {
+            "none"
+        };
+        if let Some([a, b, c, d, e, f]) = self.state.transform {
+            write!(self.svg, r#" transform="matrix({a} {b} {c} {d} {e} {f})""#).ok()?;
+        }
         write!(
             self.svg,
             r#" fill="{fill}" stroke="{}" stroke-width="{}"/>"#,
-            self.stroke, self.width
+            self.state.stroke, self.state.width
         )
         .ok()?;
         (self.svg.len() < MAX_BYTES).then_some(())
@@ -297,10 +350,15 @@ pub(crate) fn project(data: &[u8], mime: &str) -> Option<Vec<u8>> {
     }
     let mut drawing = Drawing {
         tools: vec![None; usize::from(handles)],
-        fill: "#ffffff".into(),
-        stroke: "#000000".into(),
-        width: 1,
-        cursor: (0, 0),
+        saved: Vec::new(),
+        state: DrawingState {
+            fill: "#ffffff".into(),
+            stroke: "#000000".into(),
+            width: 1,
+            cursor: (0, 0),
+            transform: None,
+            winding: false,
+        },
         origin,
         extent,
         svg: String::new(),
@@ -348,6 +406,69 @@ pub(crate) fn project(data: &[u8], mime: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn emf_transform_and_cursor_are_scoped_to_the_saved_context() {
+        let mut header = [0_u32; 22];
+        header[..6].copy_from_slice(&[1, 88, 0, 0, 79, 39]);
+        let records = [
+            33,
+            8,
+            35,
+            32,
+            1_f32.to_bits(),
+            0,
+            0,
+            1_f32.to_bits(),
+            4_f32.to_bits(),
+            0,
+            54,
+            16,
+            8,
+            9,
+            34,
+            12,
+            u32::MAX,
+            54,
+            16,
+            7,
+            8,
+            14,
+            20,
+            0,
+            0,
+            20,
+        ];
+        header[10..15].copy_from_slice(&[
+            0x464d_4520,
+            0x10000,
+            88 + 4 * records.len() as u32,
+            7,
+            1,
+        ]);
+        let mut data: Vec<_> = header
+            .into_iter()
+            .chain(records)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let svg = String::from_utf8(super::project(&data, "image/emf").expect("valid EMF"))
+            .expect("UTF-8");
+        assert_eq!(
+            svg.matches("matrix(1 0 0 1 4 0)").count(),
+            1,
+            "only the first line is translated"
+        );
+        assert_eq!(
+            svg.matches(r#"x1="0" y1="0""#).count(),
+            2,
+            "cursor is restored"
+        );
+        data[104..108].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(
+            super::project(&data, "image/emf").is_none(),
+            "invalid matrix falls back"
+        );
+    }
+
     #[test]
     fn emf_records_are_all_or_nothing() {
         let mut header = [0_u32; 22];

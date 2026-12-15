@@ -2748,6 +2748,19 @@ mod tests {
         let (_, ordered) = super::inspect_forms(&doc, &pages).expect("terminal page action");
         assert_eq!(ordered.actions[0].navigation, Some("next"), "terminal action retained");
         assert_eq!(ordered.actions[0].reset_steps.len(), 4, "nested resets remain in order");
+        let fixed = doc.add_object(dictionary! {
+            "S" => "GoTo", "D" => vec![Object::Reference(pages[0]), Object::Name(b"Fit".to_vec())]
+        });
+        doc.get_dictionary_mut(action)
+            .expect("submit")
+            .set("Next", fixed);
+        let (_, explicit) =
+            super::inspect_forms(&doc, &pages).expect("terminal explicit destination");
+        assert_eq!(
+            explicit.actions[0].navigation_source_index,
+            Some(0),
+            "bind the retained page"
+        );
         doc.get_dictionary_mut(action).expect("submit").set(
             "Next",
             vec![Object::Reference(next_page), Object::Reference(reset)],

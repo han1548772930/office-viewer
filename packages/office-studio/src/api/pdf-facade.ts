@@ -54,7 +54,7 @@ import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfContentObjectTransformPreview, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageSourceOptions } from '../features/pdf/pdf-image-source.ts'
 import { detectPdfImageFormat } from '../features/pdf/pdf-image-bytes.ts'
-import { applyPdfSignerPins, checkPdfRevocation } from '../features/pdf/pdf-signature-verification.ts'
+import { applyPdfSignerPins, checkPdfRevocation, checkPdfTimestamps } from '../features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
 import { clearPdfSessionClipboard, normalizePdfClipboardBatch, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
@@ -181,7 +181,9 @@ export interface PdfProtectionOptions extends PdfProtectionOutputOptions, PdfFil
   ownerPassword: string
 }
 export interface PdfRedactionSelection {
-  /** Requires edit and annotate. Only supported standalone annotations inside a single area mark are removed. */
+  /** Delete entire author objects intersecting area marks, including content outside the marks. */
+  readonly removeIntersectingObjects?: boolean
+  /** Requires edit and annotate. Only supported, fully covered annotations and complete reply chains are removed. */
   readonly removeCoveredAnnotations?: boolean
   readonly pageId: string
   readonly regions: NativePdfRedactionPage['regions']
@@ -319,6 +321,7 @@ interface PdfUnit extends PdfContentState {
   closeListeners: Set<() => void>
   writeGuards: Set<(before: PdfSnapshot, after: PdfSnapshot) => void>
   formGuards: Set<(fieldId: string, pageIds: readonly string[]) => boolean>
+  permissionRevision: number
 }
 
 interface PdfHistoryEntry {
@@ -2378,7 +2381,9 @@ export class PdfUnits {
         applyPdfSignerPins(reports, pins, undefined, authorityPins, this.commands.pdfBlockedCertificateFingerprints),
         this.commands.pdfRevocationProvider, signal, check)
       check()
-      assertSignedPdf(verified, signed, !!(pins.length || authorityPins.length))
+      const timed = await checkPdfTimestamps(verified, this.commands.pdfTimestampProvider, signal, check)
+      check()
+      assertSignedPdf(timed, signed, !!(pins.length || authorityPins.length))
       return signed.file
     } finally {
       release.dispose()
@@ -2426,7 +2431,9 @@ export class PdfUnits {
         undefined, this.commands.pdfTrustedAuthorityFingerprints, this.commands.pdfBlockedCertificateFingerprints),
         this.commands.pdfRevocationProvider, signal, check)
       check()
-      return verified
+      const timed = await checkPdfTimestamps(verified, this.commands.pdfTimestampProvider, signal, check)
+      check()
+      return timed
     } finally { unit.tasks.delete(controller) }
   }
 
@@ -2648,8 +2655,15 @@ export class PdfUnits {
     if (before !== unit.revision) throw cancelPdfTask()
     const request = pdfSequenceSnapshot({ unitId: unit.id, steps })
     this.crossReplays.set(request, { images, assertCurrent })
-    try { return await this.sequenceThroughCommand(unit, request, signal) }
-    finally { this.crossReplays.delete(request) }
+    const lifetime = new AbortController()
+    source.tasks.add(lifetime)
+    try {
+      const combined = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
+      return await this.sequenceThroughCommand(unit, request, combined)
+    } finally {
+      source.tasks.delete(lifetime)
+      this.crossReplays.delete(request)
+    }
   }
 
   private readonly sequenceSignals = new WeakMap<PdfSequenceRequest, AbortSignal>()
@@ -2863,6 +2877,7 @@ export class PdfUnits {
   refreshPermission(id: string): void { this.permissionChanged(this.requireUnit(id)) }
 
   private permissionChanged(unit: PdfUnit): void {
+    unit.permissionRevision++
     clearPdfSessionClipboard(this.commands, unit.id)
     unit.recording.value = undefined
     this.takes.delete(unit)
@@ -3260,6 +3275,14 @@ export class PdfUnits {
 
   private formFieldPermission(unit: PdfUnit): ((fieldId: string) => boolean) | undefined {
     if (!unit.formGuards.size) return
+    const { permissionRevision, revision } = unit
+    const user = this.commands.currentUserId
+    const guards = [...unit.formGuards]
+    const assertCurrent = () => {
+      if (permissionRevision !== unit.permissionRevision || revision !== unit.revision
+        || user !== this.commands.currentUserId || this.units.get(unit.id) !== unit
+        || guards.length !== unit.formGuards.size || guards.some(guard => !unit.formGuards.has(guard))) throw cancelPdfTask()
+    }
     const pageIds = new Map(unit.pages.map(page => [page.sourceIndex, page.id]))
     const targets = new Map<string, Set<string>>()
     for (const field of [...unit.fields, ...(unit.formSubmission?.fields ?? [])]) {
@@ -3273,10 +3296,15 @@ export class PdfUnits {
     }
     const decisions = new Map<string, boolean>()
     return fieldId => {
+      assertCurrent()
       const previous = decisions.get(fieldId)
       if (previous !== undefined) return previous
       const ids = [...targets.get(fieldId) ?? []]
-      const allowed = [...unit.formGuards].every(guard => guard(fieldId, ids))
+      const allowed = guards.every(guard => {
+        const accepted = guard(fieldId, ids)
+        assertCurrent()
+        return accepted
+      })
       decisions.set(fieldId, allowed)
       return allowed
     }
@@ -4024,7 +4052,7 @@ export class PdfUnits {
     this.availableId(id)
     this.validateBlank(paperSize)
     const unit: PdfUnit = { id, name, ...inspectedState(source, pages, inspection, assets), revision: 0,
-      before: [], after: [], tasks: new Set(), permissions: new Set(), listeners: new Set(), recording: shallowRef<PdfCommandRecording>(), closeListeners: new Set(), writeGuards: new Set(), formGuards: new Set(),
+      before: [], after: [], tasks: new Set(), permissions: new Set(), permissionRevision: 0, listeners: new Set(), recording: shallowRef<PdfCommandRecording>(), closeListeners: new Set(), writeGuards: new Set(), formGuards: new Set(),
       paperSize: Object.freeze({ width: paperSize.width, height: paperSize.height }) }
     if (inspection?.information.permissions) this.credentials.set(unit, pdfPassword(password ?? ''))
     this.units.set(id, unit)
@@ -4521,7 +4549,7 @@ export class PdfUnits {
     const indexed = new Map(base.pages.map((page, index) => [page.id, { index, rotation: page.rotation }]))
     const used = new Set<string>()
     let count = 0
-    const pages = (selections as readonly PdfRedactionSelection[]).map(({ pageId, regions, removeCoveredAnnotations }): NativePdfRedactionPage => {
+    const pages = (selections as readonly PdfRedactionSelection[]).map(({ pageId, regions, removeCoveredAnnotations, removeIntersectingObjects }): NativePdfRedactionPage => {
       if (removeCoveredAnnotations !== undefined && typeof removeCoveredAnnotations !== 'boolean') {
         throw new TypeError('Invalid PDF annotation redaction option.')
       }
@@ -4532,7 +4560,10 @@ export class PdfUnits {
       used.add(pageId)
       count += regions.length
       if (count > 4096) throw new RangeError('PDF redaction region limit exceeded.')
-      return { sourceIndex: page.index, rotation: page.rotation, ...(removeCoveredAnnotations ? { removeCoveredAnnotations } : {}), regions: regions.map(region => {
+      if (removeIntersectingObjects !== undefined && (typeof removeIntersectingObjects !== 'boolean'
+        || removeIntersectingObjects && regions.some(region => region?.textSelection))) throw new TypeError('Whole object removal requires area marks.')
+      return { sourceIndex: page.index, rotation: page.rotation, ...(removeCoveredAnnotations ? { removeCoveredAnnotations } : {}),
+        ...(removeIntersectingObjects ? { removeIntersectingObjects } : {}), regions: regions.map(region => {
         if (!region) throw new TypeError('Invalid PDF redaction region.')
         const { x, y, width, height, fill, textSelection } = region
         if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0

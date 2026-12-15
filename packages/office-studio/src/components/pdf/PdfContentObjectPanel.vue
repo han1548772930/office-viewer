@@ -75,6 +75,8 @@ const tableAxesSwapped = computed(() => props.object && (props.page.rotation - p
 const cropLabels = ['左侧裁剪', '顶部裁剪', '右侧裁剪', '底部裁剪']
 const alignmentOptions = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const directionOptions = [{ value: 'ltr', label: '从左到右' }, { value: 'rtl', label: '从右到左' }, { value: 'vertical', label: '竖排' }]
+const fixedFrameOptions = [{ value: 'none', label: '不自动适配' }, { value: 'shrinkText', label: '缩小文字' }]
+const paragraphFitOptions = [...fixedFrameOptions, { value: 'resizeShape', label: '调整框高' }]
 
 interface Draft {
   x: number | null; y: number | null; width: number | null; height: number | null; angle: number | null
@@ -85,6 +87,7 @@ interface Draft {
   crop: [number | null, number | null, number | null, number | null]
   imageOpacity: number | null
   body?: PdfStructuredContent
+  autoFit: NonNullable<PdfContentObject['autoFit']>
   wordArt?: PdfWordArtStyle
   dividerStyle?: PdfDividerStrokeStyle
 }
@@ -142,6 +145,7 @@ function resetDraft(value = context()): void {
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
     imageOpacity: (object.image?.opacity ?? 1) * 100,
     body: object.body,
+    autoFit: object.autoFit ?? 'none',
     wordArt: object.wordArt,
     dividerStyle: object.dividerStyle,
   }
@@ -269,6 +273,7 @@ function commitDraft(): boolean {
   if (value.underline !== before.underline) patch.underline = value.underline
   if (value.strikeout !== before.strikeout) patch.strikeout = value.strikeout
   if (value.wrap !== before.wrap) patch.wrap = value.wrap
+  if (value.autoFit !== before.autoFit) patch.autoFit = value.autoFit
   if (value.alignment !== before.alignment) patch.alignment = value.alignment
   if (value.direction !== before.direction) patch.direction = value.direction
   if (value.flipX !== before.flipX) patch.flipX = value.flipX
@@ -459,6 +464,10 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
         <div v-if="!draft.wordArt" class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.underline">下划线</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.strikeout">删除线</Checkbox></FormItem></div>
         <FormItem label="对齐" :html-for="`${fieldsId}-alignment`"><Select :id="`${fieldsId}-alignment`" v-model:value="draft.alignment" :options="alignmentOptions" :virtual="false" size="small" /></FormItem>
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
+        <FormItem v-if="draft.body?.kind === 'paragraph' || draft.body?.kind === 'list'" label="文字适配" :html-for="`${fieldsId}-auto-fit`">
+          <Select :id="`${fieldsId}-auto-fit`" v-model:value="draft.autoFit" aria-label="文字适配"
+            :options="draft.body.kind === 'paragraph' ? paragraphFitOptions : fixedFrameOptions" :virtual="false" size="small" />
+        </FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
       <Button v-if="conflicted" size="small" block :disabled="composing" @click="reloadDraft">重新载入属性</Button>

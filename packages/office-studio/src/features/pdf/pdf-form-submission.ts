@@ -20,6 +20,7 @@ export interface NativePdfFormAction {
   readonly actionType: string
   readonly event: string
   readonly navigation?: PdfNamedNavigation
+  readonly navigationSourceIndex?: number
   readonly target: string | null
   readonly baseUrl: string | null
   readonly flags: number
@@ -182,8 +183,10 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     const entry = action as unknown as NativePdfFormAction
     total += 128 + encoder.encode(entry.id + entry.label + (entry.coordinateName ?? '') + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
     let resetSteps: NativePdfFormAction['resetSteps']
-    if (action.navigation !== undefined) {
-      if (!['first', 'last', 'previous', 'next'].some(name => name === action.navigation)
+    const hasNavigation = action.navigation !== undefined || action.navigationSourceIndex !== undefined
+    if (hasNavigation) {
+      if ((action.navigationSourceIndex === undefined ? !['first', 'last', 'previous', 'next'].some(name => name === action.navigation)
+        : action.navigation !== undefined || !isSourceIndex(action.navigationSourceIndex, pageCount))
         || action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target)
         || remainingSteps < 1) throw invalid()
       remainingSteps--
@@ -192,7 +195,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     if (action.resetSteps !== undefined) {
       if (action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target)
         || !Array.isArray(action.resetSteps) || !action.resetSteps.length
-        || action.resetSteps.length > Math.min(action.navigation === undefined ? 64 : 63, remainingSteps)) throw invalid()
+        || action.resetSteps.length > Math.min(hasNavigation ? 63 : 64, remainingSteps)) throw invalid()
       remainingSteps -= action.resetSteps.length
       total += 32 * action.resetSteps.length
       resetSteps = Object.freeze(action.resetSteps.map((step): NonNullable<NativePdfFormAction['resetSteps']>[number] => {
@@ -300,10 +303,11 @@ export function displayedPdfFormActions(submission: NativePdfFormSubmission | un
     const base = presentation(action, pages[index]!, supportsPdfGetBody)
     const name = action.navigation
     const last = pages.length - 1
-    const destination = name === 'first' ? 0 : name === 'last' ? last
-      : name === 'next' ? Math.min(index + 1, last) : Math.max(index - 1, 0)
-    const result = name && !base.diagnostic
-      ? Object.freeze({ ...base, navigation: name, navigationPageId: pages[destination]!.id }) : base
+    const destination = action.navigationSourceIndex !== undefined ? retained.get(action.navigationSourceIndex)
+      : name === 'first' ? 0 : name === 'last' ? last : name === 'next' ? Math.min(index + 1, last)
+        : name === 'previous' ? Math.max(index - 1, 0) : undefined
+    const result = destination !== undefined && !base.diagnostic
+      ? Object.freeze({ ...base, ...(name ? { navigation: name } : {}), navigationPageId: pages[destination]!.id }) : base
     if (result.format && formats && !formats.includes(result.format) && !result.diagnostic) {
       return [Object.freeze({ ...result, diagnostic: 'unsupportedFormat' as const })]
     }

@@ -107,6 +107,7 @@ impl RedactionLayer {
         page: ObjectId,
         retired: &mut BTreeSet<ObjectId>,
         budget: &mut usize,
+        remove_intersecting_objects: bool,
         image_budget: &mut ImageBudget,
         regions: &RegionSet,
         mut output_limit: usize,
@@ -208,9 +209,21 @@ impl RedactionLayer {
                 bbox
             };
             let bounds = transformed_bounds(matrix, bbox, &placement)?;
-            let action = hit(bounds)?;
+            let mut action = hit(bounds)?;
+            if matches!(action, AuthorHit::Partial)
+                && spec.angle.rem_euclid(90.0) != 0.0
+                && regions.regions.iter().all(|area| {
+                    let cut = area.bbox.map(f64::from);
+                    separated_form(matrix, bbox, cut) && separated_form(placement.matrix, bbox, cut)
+                })
+            {
+                action = AuthorHit::Keep;
+            }
             if !matches!(action, AuthorHit::Keep) && spec.locked {
                 return Err(PdfError::Invalid("PDF redaction covers a locked object"));
+            }
+            if remove_intersecting_objects && matches!(action, AuthorHit::Partial) {
+                action = AuthorHit::Remove;
             }
             if matches!(action, AuthorHit::Partial) && spec.kind == PdfContentObjectKind::Rectangle {
                 if spec.angle.rem_euclid(90.0) != 0.0 || (spec.stroke.is_none() && spec.fill.is_none())
@@ -501,6 +514,57 @@ fn clipped_form_bounds(
         return Err(INVALID);
     }
     Ok(bounds)
+}
+
+// The axis-aligned test in hit() includes empty corners of rotated forms.
+// A strict separating axis must hold for both persisted and author matrices.
+fn separated_form(
+    [a, b, c, d, e, f]: [f64; 6],
+    [left, bottom, right, top]: [f64; 4],
+    [x, y, r, t]: [f64; 4],
+) -> bool {
+    let project = |[u, v]: [f64; 2]| [a * u + c * v + e, b * u + d * v + f];
+    let shape = [[left, bottom], [right, bottom], [right, top], [left, top]].map(project);
+    let mark = [[x, y], [r, y], [r, t], [x, t]];
+    [[1.0, 0.0], [0.0, 1.0], [-b, a], [-d, c]]
+        .into_iter()
+        .any(|[i, j]| {
+            let length = i.hypot(j);
+            if !length.is_finite() || length <= 1e-12 {
+                return false;
+            }
+            let range = |points: [[f64; 2]; 4]| {
+                let values = points.map(|[u, v]| (i * u + j * v) / length);
+                (
+                    values.into_iter().fold(f64::INFINITY, f64::min),
+                    values.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            let (start, end) = range(shape);
+            let (near, far) = range(mark);
+            end + 0.001 < near || far + 0.001 < start
+        })
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    #[test]
+    fn empty_corner_is_separate_but_touching_edges_are_not() {
+        let matrix = [1., 1., -1., 1., 10., 0.];
+        let bbox = [0., 0., 10., 10.];
+        assert!(
+            super::separated_form(matrix, bbox, [0., 0., 3., 3.]),
+            "empty bounding corner"
+        );
+        assert!(
+            !super::separated_form(matrix, bbox, [0., 0., 5., 5.]),
+            "touching edge"
+        );
+        assert!(
+            !super::separated_form(matrix, bbox, [9., 9., 11., 11.]),
+            "inside"
+        );
+    }
 }
 
 fn transformed_bounds(

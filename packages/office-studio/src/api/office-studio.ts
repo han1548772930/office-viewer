@@ -1,5 +1,5 @@
 import type { PdfSigner } from '../features/pdf/pdf-certificate-signing.ts'
-import type { PdfRevocationProvider } from '../features/pdf/pdf-signature-verification.ts'
+import type { PdfRevocationProvider, PdfTimestampProvider } from '../features/pdf/pdf-signature-verification.ts'
 import { isDocumentNoteTableCommand, type DocumentNoteTableCommand } from '../features/document/commands/table-command-types.ts'
 import { CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, captureNoteObjectRequest, editNoteTable, type DocumentNoteTableCommandRequest, editNoteImage, EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteTableRequest, type DocumentNoteObjectRequest } from './document-note-object.ts'
 import { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, SET_DOCUMENT_NOTE_TABLE_FOCUS_OPERATION, sameDocumentNoteTableFocus, type DocumentNoteTableFocus, type DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
@@ -445,6 +445,8 @@ export interface OfficeStudioOptions {
   pdfSigner?: PdfSigner
   /** When configured, signed delivery requires a current positive status from this provider. */
   pdfRevocationProvider?: PdfRevocationProvider
+  /** When configured, a signed copy also requires independently verified time evidence. */
+  pdfTimestampProvider?: PdfTimestampProvider
   pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
@@ -573,6 +575,7 @@ export class OfficeStudio {
   readonly pdfTrustedAuthorityFingerprints: readonly string[]
   readonly pdfBlockedCertificateFingerprints: readonly string[]
   readonly pdfRevocationProvider?: PdfRevocationProvider
+  readonly pdfTimestampProvider?: PdfTimestampProvider
   readonly pdfAuthorityCertificates?: Blob
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
@@ -728,6 +731,8 @@ export class OfficeStudio {
     this.pdfBlockedCertificateFingerprints = pdfCertificatePins(options.pdfBlockedCertificateFingerprints)
     if (options.pdfRevocationProvider !== undefined && typeof options.pdfRevocationProvider !== 'function') throw new TypeError('Invalid PDF revocation provider.')
     this.pdfRevocationProvider = options.pdfRevocationProvider
+    if (options.pdfTimestampProvider !== undefined && typeof options.pdfTimestampProvider !== 'function') throw new TypeError('Invalid PDF timestamp provider.')
+    this.pdfTimestampProvider = options.pdfTimestampProvider
     const supplemental = options.pdfAuthorityCertificates
     if (supplemental !== undefined) {
       if (!(supplemental instanceof Blob) || !supplemental.size || supplemental.size > 256 * 1024 || !this.pdfTrustedAuthorityFingerprints.length) {

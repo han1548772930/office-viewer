@@ -19,6 +19,9 @@ function signerCertificate(value: unknown): value is PdfSignerCertificate {
 }
 
 export interface PdfNativeSignatureReport {
+  readonly signatureSha256?: string
+  readonly timestamp?: 'verified' | 'unknown'
+  readonly verifiedAtMs?: number
   readonly revocation?: 'good' | 'revoked' | 'unknown'
   readonly authorityRevocation?: 'good' | 'revoked' | 'unknown'
   readonly certificate?: PdfSignerCertificate
@@ -44,6 +47,52 @@ export interface PdfNativeSignatureReport {
 }
 
 const MAX_PDF_SIGNATURES = 32
+
+/** A configured host verifies its timestamp evidence against this signature value (UTC milliseconds). */
+export type PdfTimestampProvider = (request: Readonly<{
+  id: string; signatureSha256: string; fingerprintSha256: string; signal: AbortSignal
+}>) => Promise<Readonly<{ signatureSha256: string; fingerprintSha256: string; generatedAtMs: number }> | null>
+
+export async function checkPdfTimestamps(reports: readonly PdfNativeSignatureReport[], provider: PdfTimestampProvider | undefined,
+  signal: AbortSignal, check: () => void): Promise<readonly PdfNativeSignatureReport[]> {
+  if (!provider) return reports
+  const checked: PdfNativeSignatureReport[] = []
+  for (const report of reports) {
+    check()
+    signal.throwIfAborted()
+    const { certificate, signatureSha256, id } = report
+    if (!certificate || !signatureSha256 || !report.cryptographicValid || !report.digestValid || report.trust === 'blocked') {
+      checked.push({ ...report, timestamp: 'unknown' })
+      continue
+    }
+    const { fingerprintSha256 } = certificate
+    let cancel!: () => void
+    const aborted = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+    try {
+      const result = await Promise.race([aborted, Promise.resolve().then(() => {
+        signal.throwIfAborted()
+        return provider(Object.freeze({ id, signatureSha256, fingerprintSha256, signal }))
+      })])
+      const time = result?.generatedAtMs
+      if (result && result.signatureSha256 === signatureSha256 && result.fingerprintSha256 === fingerprintSha256
+        && typeof time === 'number' && Number.isSafeInteger(time) && time <= Date.now()
+        && time >= certificate.notBefore * 1000 && time < (certificate.notAfter + 1) * 1000) {
+        checked.push({ ...report, timestamp: 'verified', verifiedAtMs: time })
+      } else checked.push({ ...report, timestamp: 'unknown' })
+    } catch {
+      signal.throwIfAborted()
+      checked.push({ ...report, timestamp: 'unknown' })
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+    signal.throwIfAborted()
+    check()
+  }
+  return checked
+}
 
 /** The host verifies issuer evidence for this exact certificate. Times are UTC epoch seconds. */
 export type PdfRevocationProvider = (request: Readonly<{ fingerprintSha256: string; signal: AbortSignal }>) =>
@@ -124,6 +173,9 @@ function isReport(value: unknown, sourceBytes: number): value is PdfNativeSignat
       && /^[a-f0-9]{64}$/.test(value.authorityFingerprint) && value.certificate !== undefined
       && value.authorityFingerprint !== value.certificate.fingerprintSha256 && value.cryptographicValid === true && value.trust === 'untrusted')
     // A Worker may supply proof, never a host trust decision.
+    && value.timestamp === undefined && value.verifiedAtMs === undefined
+    && (value.signatureSha256 === undefined || typeof value.signatureSha256 === 'string'
+      && /^[a-f0-9]{64}$/.test(value.signatureSha256) && value.cryptographicValid === true)
     && (value.intermediateFingerprints === undefined || value.authorityFingerprint !== undefined
       && Array.isArray(value.intermediateFingerprints) && value.intermediateFingerprints.length <= 30
       && new Set(value.intermediateFingerprints).size === value.intermediateFingerprints.length
@@ -242,6 +294,10 @@ export async function verifyNativePdfSignatureRecords(
     try {
       const valid = await verifyOfficeSignatureKey(crypto, { publicKeyAlgorithm: proof.publicKeyAlgorithm, namedCurve: proof.namedCurve },
         proof.algorithm, data(proof.publicKey), data(proof.signature), data(proof.signedAttributes))
+      if (valid) {
+        const digest = await crypto.digest('SHA-256', data(proof.signature))
+        Object.assign(base, { signatureSha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') })
+      }
       if (valid && authorities.size && certificates.length > 1) {
         const roots = certificates.slice(1).filter(({ material: { info } }) =>
           info.isCa && info.certificateSigningAllowed && authorities.has(info.fingerprintSha256))

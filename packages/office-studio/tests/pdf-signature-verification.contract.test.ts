@@ -31,12 +31,15 @@ test('PDF signature proof verifies a real RSA signature and reports certificate 
   assert.equal(current[0]?.cryptographicValid, true)
   assert.equal(current[0]?.trust, 'untrusted')
   assert.equal(isPdfNativeSignatureReports(current, 1000), true)
+  assert.match(current[0]!.signatureSha256!, /^[a-f0-9]{64}$/)
+  assert.equal(isPdfNativeSignatureReports([{ ...current[0], timestamp: 'verified', verifiedAtMs: 10 }], 1000), false)
 
   const prior = await verifyNativePdfSignatureRecords([{ ...record, currentRevision: false }], bytes, 1000, subtle)
   assert.equal(prior[0]?.status, 'modified')
   assert.equal(prior[0]?.digestValid, true)
   assert.equal(prior[0]?.cryptographicValid, true)
   assert.equal(prior[0]?.currentRevision, false)
+  assert.equal(prior[0]?.signatureSha256, current[0]?.signatureSha256)
 
   const damaged = bytes.slice()
   damaged[record.proof.signature.byteOffset] = damaged[record.proof.signature.byteOffset]! ^ 1

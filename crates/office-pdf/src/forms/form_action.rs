@@ -49,6 +49,9 @@ pub struct PdfNativeFormAction {
     pub reset_steps: Vec<PdfResetStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub navigation: Option<&'static str>,
+    /// Document-local explicit GoTo destination, resolved against retained pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_source_index: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,10 +188,12 @@ fn selectors(
 struct FormActionChain {
     resets: Vec<PdfResetStep>,
     navigation: Option<&'static str>,
+    navigation_source_index: Option<usize>,
 }
 
 fn action_chain(
     document: &Document,
+    pages: &BTreeMap<ObjectId, usize>,
     tree: &FieldTree,
     source: &Dictionary,
     root_selectors: usize,
@@ -208,14 +213,37 @@ fn action_chain(
         }
         ancestors.push(node);
         if depth != 0 {
-            if let Some(name) = links::named_navigation(document, node) {
+            let name = links::named_navigation(document, node);
+            let goto = node
+                .get_deref(b"S", document)
+                .and_then(Object::as_name)
+                .ok()
+                == Some(b"GoTo");
+            if name.is_some() || goto {
                 // A view change is only representable after all content changes.
                 if node.has(b"Next") || !pending.is_empty() {
                     return Err(invalid);
                 }
+                let navigation_source_index = if goto {
+                    let destination = node
+                        .get_deref(b"D", document)
+                        .and_then(Object::as_array)
+                        .map_err(|_| invalid)?;
+                    let [Object::Reference(page_id), Object::Name(view)] = destination.as_slice()
+                    else {
+                        return Err(invalid);
+                    };
+                    if !matches!(view.as_slice(), b"Fit" | b"FitB") {
+                        return Err(invalid);
+                    }
+                    Some(*pages.get(page_id).ok_or(invalid)?)
+                } else {
+                    None
+                };
                 return Ok(FormActionChain {
                     resets: result,
-                    navigation: Some(name),
+                    navigation: name,
+                    navigation_source_index,
                 });
             }
             let kind = node.get_deref(b"S", document).and_then(Object::as_name);
@@ -260,6 +288,7 @@ fn action_chain(
     Ok(FormActionChain {
         resets: result,
         navigation: None,
+        navigation_source_index: None,
     })
 }
 
@@ -271,6 +300,7 @@ fn selection_bytes(entries: Option<&[PdfSubmissionSelector]>) -> usize {
 
 fn describe_action(
     document: &Document,
+    pages: &BTreeMap<ObjectId, usize>,
     tree: &FieldTree,
     source: Option<&Dictionary>,
     action: &mut PdfNativeFormAction,
@@ -317,10 +347,11 @@ fn describe_action(
             return;
         }
         let count = action.selectors.as_ref().map_or(0, Vec::len);
-        match action_chain(document, tree, source, count, remaining) {
+        match action_chain(document, pages, tree, source, count, remaining) {
             Ok(chain) => {
                 action.reset_steps = chain.resets;
                 action.navigation = chain.navigation;
+                action.navigation_source_index = chain.navigation_source_index;
             }
             Err(problem) => action.diagnostic = Some(problem),
         }
@@ -469,8 +500,16 @@ fn inspect_actions(
                     diagnostic: None,
                     reset_steps: Vec::new(),
                     navigation: None,
+                    navigation_source_index: None,
                 };
-                describe_action(document, tree, source, &mut action, &mut remaining_steps);
+                describe_action(
+                    document,
+                    &page_indices,
+                    tree,
+                    source,
+                    &mut action,
+                    &mut remaining_steps,
+                );
                 if action.action_type == "SubmitForm" && action.flags & 0x14 == 0x14 {
                     let mapping = document.get_dictionary(owner)?.get_deref(b"TM", document).ok()
                         .map(|value| form::text(value, MAX_NAME_BYTES)).transpose()?;
@@ -487,11 +526,17 @@ fn inspect_actions(
                         action.diagnostic = Some(PdfFormActionProblem::ReadOnly);
                     }
                 }
-                let selector_cost = action.navigation.map_or(0, |_| 32)
-                    + selection_bytes(action.selectors.as_deref())
-                    + action.reset_steps.iter().map(|step| {
-                        32 + selection_bytes(step.selectors.as_deref())
-                    }).sum::<usize>();
+                let selector_cost =
+                    (if action.navigation.is_some() || action.navigation_source_index.is_some() {
+                        32
+                    } else {
+                        0
+                    }) + selection_bytes(action.selectors.as_deref())
+                        + action
+                            .reset_steps
+                            .iter()
+                            .map(|step| 32 + selection_bytes(step.selectors.as_deref()))
+                            .sum::<usize>();
                 form::charge(
                     budget,
                     128 + action.id.len()

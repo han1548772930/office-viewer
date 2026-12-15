@@ -85,7 +85,8 @@ watch(() => props.request, (request, _previous, cleanup) => {
           <DescriptionsItem label="证书有效期">{{ new Date(item.certificate.notBefore * 1000).toLocaleString() }} – {{ new Date(item.certificate.notAfter * 1000).toLocaleString() }}</DescriptionsItem>
         </template>
         <DescriptionsItem v-if="item.trust === 'authorityPinned'" label="颁发机构 SHA-256">{{ item.authorityFingerprint }}</DescriptionsItem>
-        <DescriptionsItem v-if="item.signingTime" label="签署时间">{{ item.signingTime }}</DescriptionsItem>
+        <DescriptionsItem v-if="item.signingTime" label="声明签署时间">{{ item.signingTime }}</DescriptionsItem>
+        <DescriptionsItem v-if="item.timestamp" label="宿主验证时间戳">{{ item.timestamp === 'verified' && item.verifiedAtMs !== undefined ? new Date(item.verifiedAtMs).toLocaleString() : '无法确认' }}</DescriptionsItem>
         <DescriptionsItem v-if="item.detail" label="详情">{{ item.detail }}</DescriptionsItem>
       </Descriptions>
     </div>

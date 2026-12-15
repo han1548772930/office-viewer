@@ -3,7 +3,7 @@ import { OfficeStudio } from '../src/api/office-studio.ts'
 import { OFFICE_PLATFORM_SERVICES } from '../src/api/office-platform-services.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
 import { assertSignedPdf, preparedPdfSignature, signPdfReservation } from '../src/features/pdf/pdf-certificate-signing.ts'
-import { checkPdfRevocation } from '../src/features/pdf/pdf-signature-verification.ts'
+import { checkPdfRevocation, checkPdfTimestamps } from '../src/features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../src/features/pdf/pdf-signature-verification.ts'
 
 const fingerprint = 'be'.repeat(32)
@@ -48,6 +48,19 @@ test('signature validation binds the whole revision, certificate, key use, valid
   const expected = { fingerprint, signedBytes: 27 }
   assertSignedPdf([report], expected, true, 5)
   const signal = new AbortController().signal
+  const digest = 'ac'.repeat(32)
+  const timed = await checkPdfTimestamps([{ ...report, signatureSha256: digest },
+    { ...report, id: 'other', signatureSha256: '01'.repeat(32) }], async () => ({
+    signatureSha256: digest, fingerprintSha256: fingerprint, generatedAtMs: 3000,
+  }), signal, () => {})
+  expect(timed[0]).toMatchObject({ timestamp: 'verified', verifiedAtMs: 3000 })
+  expect(timed[1]?.timestamp).toBe('unknown')
+  expect(() => assertSignedPdf(timed.slice(1), expected, true, 5)).toThrow()
+  const abort = new AbortController()
+  const stalled = checkPdfTimestamps(timed.slice(0, 1), async () => new Promise<never>(() => {}), abort.signal, () => {})
+  await Promise.resolve()
+  abort.abort()
+  await expect(stalled).rejects.toMatchObject({ name: 'AbortError' })
   const status = { fingerprintSha256: fingerprint, status: 'good' as const, thisUpdate: 1, nextUpdate: 253402300799 }
   const good = await checkPdfRevocation([report], async () => status, signal, () => {})
   assertSignedPdf(good, expected, true, 5)

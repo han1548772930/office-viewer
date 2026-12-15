@@ -303,6 +303,7 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
     let mut children = Vec::with_capacity(pages.len());
     let mut parents = Vec::with_capacity(2 * pages.len());
     let mut section = None;
+    let mut bookmarks = Vec::new();
     for (index, (page, alt)) in pages.into_values().zip(tags.descriptions).enumerate() {
         let key = index as i64;
         if let Some(Some(title)) = tags.section_titles.as_ref().and_then(|values| values.get(index)) {
@@ -312,6 +313,7 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
             })?;
             children.push(Object::Reference(id));
             section = Some(id);
+            bookmarks.push((page, title.as_str(), id));
         }
         let figure = archive.try_add_object(dictionary! {
             "Type" => "StructElem", "S" => "Figure", "P" => section.unwrap_or(document),
@@ -363,6 +365,34 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
         "ParentTreeNextKey" => count,
     }.into());
     let catalog = archive.trailer.get(b"Root")?.as_reference()?;
+    if !bookmarks.is_empty() {
+        let outlines = archive.new_object_id();
+        let mut first = None;
+        let mut previous = None;
+        for &(page, title, structure) in &bookmarks {
+            let mut entry = dictionary! {
+                "Title" => lopdf::text_string(title), "Parent" => outlines, "SE" => structure,
+                "Dest" => vec![Object::Reference(page), Object::Name(b"Fit".to_vec())],
+            };
+            if let Some(id) = previous {
+                entry.set("Prev", id);
+            }
+            let id = archive.try_add_object(entry)?;
+            if let Some(old) = previous {
+                archive.get_dictionary_mut(old)?.set("Next", id);
+            }
+            first.get_or_insert(id);
+            previous = Some(id);
+        }
+        if let (Some(first), Some(last)) = (first, previous) {
+            archive.objects.insert(outlines, dictionary! {
+                "Type" => "Outlines", "Count" => bookmarks.len() as i64, "First" => first, "Last" => last,
+            }.into());
+            archive
+                .get_dictionary_mut(catalog)?
+                .set("Outlines", outlines);
+        }
+    }
     let catalog = archive.get_dictionary_mut(catalog)?;
     catalog.set("StructTreeRoot", root);
     catalog.set("MarkInfo", dictionary! { "Marked" => true });
@@ -742,6 +772,38 @@ mod tests {
         let chapters = group.get(b"K").and_then(|value| value.as_array()).expect("chapters");
         assert_eq!(chapters.len(), 1, "two pages share one section");
         let id = chapters[0].as_reference().expect("section identity");
+        let outline = pdf
+            .catalog()
+            .expect("catalog")
+            .get_deref(b"Outlines", &pdf)
+            .and_then(Object::as_dict)
+            .expect("archive bookmarks");
+        let bookmark = outline
+            .get_deref(b"First", &pdf)
+            .and_then(Object::as_dict)
+            .expect("chapter bookmark");
+        assert_eq!(
+            bookmark
+                .get(b"SE")
+                .and_then(Object::as_reference)
+                .expect("section"),
+            id,
+            "same section identity"
+        );
+        let destination = bookmark
+            .get(b"Dest")
+            .and_then(Object::as_array)
+            .expect("fit destination");
+        assert_eq!(
+            destination[0].as_reference().expect("page"),
+            pdf.get_pages()[&1],
+            "use output page order"
+        );
+        assert_eq!(
+            outline.get(b"First").expect("first"),
+            outline.get(b"Last").expect("last"),
+            "one chapter"
+        );
         let section = pdf.get_dictionary(id).expect("section");
         let title = section.get(b"T").expect("section title");
         assert_eq!(lopdf::decode_text_string(title).expect("Unicode"), "第一章", "preserve author title");

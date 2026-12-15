@@ -125,6 +125,29 @@ fn vertical_fit_uses_longest_explicit_column_and_keeps_native_geometry() {
 }
 
 #[test]
+fn shrink_text_retains_last_line_and_authored_font_in_both_directions() {
+    for vertical in [false, true] {
+        let mut spec = paragraph("first\nsecond\nlast");
+        spec.auto_fit = Some(office_pdf::PdfTextAutoFit::ShrinkText);
+        if vertical {
+            spec.direction = office_pdf::PdfContentDirection::Vertical;
+        }
+        let records = office_pdf::layout_content_records(&spec, 30.0, 30.0)
+            .expect("shrunken layout in a fixed box");
+        let record = serde_json::to_value(&records[0]).expect("wire layout");
+        let fragments = record["textRuns"].as_array().expect("shrunken fragments");
+        assert!(
+            fragments.iter().any(|run| run["end"] == 17),
+            "final line stays editable"
+        );
+        assert_eq!(
+            spec.font_size, 12.0,
+            "fit scale does not modify author styles"
+        );
+    }
+}
+
+#[test]
 fn fit_rejects_invalid_dimensions_and_modes() {
     let spec = paragraph("A");
     for (width, height, maximum) in [

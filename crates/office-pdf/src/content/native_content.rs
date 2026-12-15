@@ -429,6 +429,8 @@ struct GraphicsState {
     rise: f64,
     render_mode: i64,
     nonstroking_alpha: f64,
+    normal_blend: bool,
+    unmasked: bool,
     color: [f64; 3],
     editable: bool,
 }
@@ -447,6 +449,8 @@ impl Default for GraphicsState {
             rise: 0.0,
             render_mode: 0,
             nonstroking_alpha: 1.0,
+            normal_blend: true,
+            unmasked: true,
             color: [0.0; 3],
             editable: true,
         }
@@ -829,6 +833,8 @@ impl PageReader<'_, '_> {
         if text.active
             && text.known
             && state.editable
+            && state.normal_blend
+            && state.unmasked
             && state.nonstroking_alpha == 1.0
             && state.render_mode == 0
             && state.scale > 0.0
@@ -1030,14 +1036,26 @@ impl PageReader<'_, '_> {
                         })
                         .and_then(|value| value.as_dict().ok())
                     {
-                        if settings
-                            .get_deref(b"SMask", self.document)
-                            .is_ok_and(|value| value.as_name().ok() != Some(b"None"))
-                            || settings.get_deref(b"BM", self.document).is_ok_and(|value| {
-                                !matches!(value.as_name().ok(), Some(b"Normal" | b"Compatible"))
-                            })
-                        {
-                            state.editable = false;
+                        if settings.has(b"SMask") {
+                            state.unmasked = settings
+                                .get_deref(b"SMask", self.document)
+                                .is_ok_and(|value| value.as_name().ok() == Some(b"None"));
+                        }
+                        if settings.has(b"BM") {
+                            state.normal_blend =
+                                settings.get_deref(b"BM", self.document).is_ok_and(|value| {
+                                    let first = match value {
+                                        Object::Array(values) => values
+                                            .first()
+                                            .and_then(|item| self.document.dereference(item).ok())
+                                            .map(|(_, item)| item),
+                                        value => Some(value),
+                                    };
+                                    matches!(
+                                        first.and_then(|item| item.as_name().ok()),
+                                        Some(b"Normal" | b"Compatible")
+                                    )
+                                });
                         }
                         if settings.has(b"ca") {
                             match settings.get_deref(b"ca", self.document).ok().and_then(numeric) {
@@ -1135,9 +1153,17 @@ impl PageReader<'_, '_> {
                             self.paint.merge_form(child_paint);
                             self.active_forms.remove(&id);
                         }
-                        Some(b"Image") if state.editable && state.nonstroking_alpha > 0.0 => {
-                            if !child.dict.has(b"Mask") && !child.dict.has(b"SMask")
-                                && !child.dict.has(b"ImageMask") && !child.dict.has(b"SMaskInData") && !child.dict.has(b"OC")
+                        Some(b"Image")
+                            if state.editable
+                                && state.normal_blend
+                                && state.unmasked
+                                && state.nonstroking_alpha > 0.0 =>
+                        {
+                            if !child.dict.has(b"Mask")
+                                && !child.dict.has(b"SMask")
+                                && !child.dict.has(b"ImageMask")
+                                && !child.dict.has(b"SMaskInData")
+                                && !child.dict.has(b"OC")
                             {
                                 self.paint.image(state.transform, self.box_);
                             }

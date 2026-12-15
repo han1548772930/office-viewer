@@ -416,7 +416,7 @@ test('cross-PDF replay maps insertions, links and page identities before publish
   expect(target.getPageCount()).toBe(2)
 })
 
-test('cross-PDF source revocation between steps prevents the following publication', async ({ onTestFinished }) => {
+for (const reason of ['copy', 'field']) test(`cross-PDF ${reason} permission refresh interrupts replay between steps`, async ({ onTestFinished }) => {
   const studio = new OfficeStudio(), units = pdfUnitsFor(studio), source = units.create(), target = units.create()
   onTestFinished(() => studio.dispose())
   source.startRecording()
@@ -425,7 +425,10 @@ test('cross-PDF source revocation between steps prevents the following publicati
   source.stopRecording()
   const take = target.getRecordingSources()[0]!, pages = { 'page-1': 'page-1' }
   const observer = studio.events.addEvent('CommandExecuted', e => {
-    if (e.id === rotate.id) queueMicrotask(() => units.providePermission(source.getId(), grant => grant.operation !== 'copy'))
+    if (e.id === rotate.id) queueMicrotask(() => {
+      if (reason === 'field') source.refreshFormFieldPermissions()
+      else units.providePermission(source.getId(), grant => grant.operation !== 'copy')
+    })
   })
   expect(await target.replayRecordingFrom(take, { pages })).toMatchObject({ result: false, index: 1 })
   observer.dispose()

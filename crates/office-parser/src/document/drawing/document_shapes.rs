@@ -1,5 +1,6 @@
 //! Native shape preparation before the one Duke parse. Actual WPS/WPG content
 //! is verified first; its replacement is a real reference atom, not author text.
+use crate::document_custom_xml::{self, ContentTypes, PackageNames};
 use crate::document_math;
 use crate::document_story_source::{self, SourceAddress};
 use duke_pages::{BlockDetails, DocModel, DocumentBlock, StructuredDocument};
@@ -63,87 +64,69 @@ fn graphic_uri(value: &str, kind: &str) -> bool {
 fn invalid(message: &str) -> String {
     format!("DOCUMENT_SHAPE_NATIVE_INVALID: {message}")
 }
-fn read(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
-    path: &str,
-    maximum: usize,
-) -> Result<Vec<u8>, String> {
-    let file = archive
-        .by_name(path)
-        .map_err(|e| invalid(&format!("{path}: {e}")))?;
-    if file.size() > maximum as u64 {
-        return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(maximum as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| invalid(&e.to_string()))?;
-    if bytes.len() > maximum {
-        return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());
-    }
-    Ok(bytes)
+struct DrawingArchive<'a> {
+    zip: ZipArchive<Cursor<&'a [u8]>>,
+    names: PackageNames,
+    types: Option<ContentTypes>,
 }
-fn text(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<String, String> {
+
+impl<'a> DrawingArchive<'a> {
+    fn open(bytes: &'a [u8]) -> Result<Self, String> {
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(&e.to_string()))?;
+        let names = PackageNames::read(&mut zip)?;
+        Ok(Self {
+            zip,
+            names,
+            types: None,
+        })
+    }
+}
+
+fn read(archive: &mut DrawingArchive<'_>, path: &str, maximum: usize) -> Result<Vec<u8>, String> {
+    document_custom_xml::bytes(&mut archive.zip, &archive.names, path, maximum)?
+        .ok_or_else(|| invalid(&format!("missing native part {path}")))
+}
+fn text(archive: &mut DrawingArchive<'_>, path: &str) -> Result<String, String> {
     opc::decode_xml_text(&read(archive, path, 16 * 1024 * 1024)?, 16 * 1024 * 1024)
         .map(|value| value.0)
 }
 fn relations(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     part: &str,
 ) -> Result<Vec<opc::CustomXmlRelationship>, String> {
     let name = opc::relationship_part(part);
-    let exists = match archive.by_name(&name) {
-        Ok(_) => true,
-        Err(zip::result::ZipError::FileNotFound) => false,
-        Err(e) => return Err(invalid(&e.to_string())),
-    };
-    if exists {
+    if archive.names.index(&name)?.is_some() {
         opc::relationships(&text(archive, &name)?)
     } else {
         Ok(Vec::new())
     }
 }
 fn package(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     part: &str,
     drawing: &Element,
     relationships: &[opc::CustomXmlRelationship],
 ) -> Result<native_package::Package, String> {
-    let types = xml::parse(&text(archive, "[Content_Types].xml")?)?;
+    if archive.types.is_none() {
+        archive.types = Some(ContentTypes::read(&mut archive.zip, &archive.names)?);
+    }
     let relationships = relationships
         .iter()
         .cloned()
         .map(native_package::Relationship::from)
         .collect::<Vec<_>>();
     native_package::capture(part, drawing, &relationships, |path| {
-        let mime = types
-            .children
-            .iter()
-            .find(|node| {
-                node.name == "Override"
-                    && node
-                        .attribute_ns("", "PartName")
-                        .is_some_and(|name| name.trim_start_matches('/') == path)
-            })
-            .or_else(|| {
-                types.children.iter().find(|node| {
-                    node.name == "Default"
-                        && node.attribute_ns("", "Extension").is_some_and(|extension| {
-                            path.rsplit('.')
-                                .next()
-                                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
-                        })
-                })
-            })
-            .and_then(|node| node.attribute_ns("", "ContentType"))
-            .ok_or_else(|| invalid("native dependency has no MIME content type"))?;
-        let zip_name = opc::zip_part_name(path)?;
-        let bytes = read(archive, &zip_name, native_package::MAX_PART_BYTES)?;
+        let mime = archive
+            .types
+            .as_ref()
+            .ok_or_else(|| invalid("missing content type index"))?
+            .for_part(path)?;
+        let bytes = read(archive, path, native_package::MAX_PART_BYTES)?;
         let relationships = relations(archive, path)?
             .into_iter()
             .map(native_package::Relationship::from)
             .collect();
-        Ok((mime.into(), bytes, relationships))
+        Ok((mime, bytes, relationships))
     })
 }
 fn native_position(node: &Element, vertical: bool) -> Result<Value, String> {
@@ -797,7 +780,7 @@ fn current_group(
     id: u32,
     resources: Vec<shapes::Resource>,
     previous: Option<&contract::GroupProjection>,
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     theme_xml: Option<&String>,
     relationships: &[opc::CustomXmlRelationship],
 ) -> Result<shapes::native_groups::GroupRead, String> {
@@ -871,7 +854,7 @@ fn current_group(
                 .ok_or_else(|| invalid("Word diagram frame conversion is missing"))?;
             let geometry = chart_frame(&transformed)?;
             if let Some(diagram) = crate::smart_art_package::read(
-                archive,
+                &mut archive.zip,
                 part,
                 data,
                 (geometry.width, geometry.height),
@@ -1393,7 +1376,7 @@ mod archived_picture_frame_tests {
 fn archived_picture(
     node: &Element,
     part: &str,
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut DrawingArchive<'_>,
     relations: &[opc::CustomXmlRelationship],
     scope: &BTreeMap<String, String>,
     output: &mut Restoration,
@@ -1644,7 +1627,7 @@ fn current_author(
     Ok(value)
 }
 pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(&e.to_string()))?;
+    let mut archive = DrawingArchive::open(bytes)?;
     let root = opc::relationships(&text(&mut archive, "_rels/.rels")?)?;
     let main = root
         .iter()
@@ -1675,13 +1658,16 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             theme_xml = Some(source);
         }
         if opc::relationship_is(&relation.kind, "customXml") {
-            let mut file = match archive.by_name(&target) {
-                Ok(file) => file,
-                Err(zip::result::ZipError::FileNotFound) if target != contract::SOURCE_PART => {
-                    continue;
+            let Some(index) = archive.names.index(&target)? else {
+                if target == contract::SOURCE_PART {
+                    return Err(invalid("missing declared document shape source"));
                 }
-                Err(error) => return Err(invalid(&format!("{target}: {error}"))),
+                continue;
             };
+            let mut file = archive
+                .zip
+                .by_index(index)
+                .map_err(|error| invalid(&error.to_string()))?;
             let mut prefix = [0u8; 4096];
             let length = file
                 .read(&mut prefix)
@@ -1706,9 +1692,10 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
     }
     let mut restoration = Restoration::default();
     let mut replacements = BTreeMap::new();
-    for part in parts {
+    for (index, part) in archive.names.stories(parts)? {
         let file = archive
-            .by_name(&part)
+            .zip
+            .by_index(index)
             .map_err(|e| invalid(&format!("{part}: {e}")))?;
         if file.size() > 512 * 1024 * 1024 {
             return Err("DOCUMENT_SHAPE_LIMIT: native story scan exceeds 512 MiB".into());
@@ -1749,7 +1736,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         fn walk(
             node: &mut Element,
             part: &str,
-            archive: &mut ZipArchive<Cursor<&[u8]>>,
+            archive: &mut DrawingArchive<'_>,
             relations: &[opc::CustomXmlRelationship],
             saved: Option<&contract::Source>,
             theme: Option<&String>,
@@ -2366,7 +2353,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                             author["geometry"]["height"].as_f64().unwrap_or(1.0),
                         );
                         if let Some(diagram) = crate::smart_art_package::read(
-                            archive,
+                            &mut archive.zip,
                             part,
                             data,
                             viewport,
@@ -2506,7 +2493,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             // while hoisting their bindings only from the owning story root.
             // Keep the temporary reference vocabulary valid in those fragments.
             root.set_attr("xmlns:osDocShape", contract::SOURCE_NS);
-            replacements.insert(part, root.render().into_bytes());
+            replacements.insert(index, root.render().into_bytes());
         }
     }
     if replacements.is_empty() {
@@ -2533,8 +2520,9 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = FileOptions::<()>::default().compression_method(zip::CompressionMethod::Deflated);
     let mut total = 0usize;
-    for index in 0..archive.len() {
+    for index in 0..archive.zip.len() {
         let mut file = archive
+            .zip
             .by_index(index)
             .map_err(|e| invalid(&e.to_string()))?;
         if file.is_dir() {
@@ -2544,7 +2532,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             .name()
             .map_err(|e| invalid(&e.to_string()))?
             .into_owned();
-        let bytes = if let Some(bytes) = replacements.remove(&name) {
+        let bytes = if let Some(bytes) = replacements.remove(&index) {
             bytes
         } else {
             if file.size() > 256 * 1024 * 1024 {
@@ -2796,6 +2784,57 @@ fn attach_marker(item: &mut Value, token: &str, restoration: &Restoration) -> Re
 #[cfg(test)]
 mod tests {
     use super::{contract, marker_atom, native_package, whole_native_author, xml};
+
+    #[test]
+    fn drawing_resources_use_opc_name_keys_for_parts_and_types() {
+        use std::io::{Cursor, Write};
+
+        use zip::write::FileOptions;
+        use zip::ZipWriter;
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let rel = native_package::REL_NS;
+        let links = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="poster" Type="{rel}/image" Target="Media/file%20A.PNG"/>
+            </Relationships>"#
+        );
+        let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Override PartName="/WORD/media/file%20a.png" ContentType="image/png"/>
+        </Types>"#;
+        for (name, data) in [
+            ("[Content_Types].xml", types.as_bytes()),
+            ("word/_rels/Header.xml.rels", links.as_bytes()),
+            ("word/MEDIA/File A.png", &[1u8, 2, 3][..]),
+        ] {
+            writer
+                .start_file(name, FileOptions::<()>::default())
+                .expect("open ZIP entry");
+            writer.write_all(data).expect("write test entry");
+        }
+        let source = writer.finish().expect("complete ZIP").into_inner();
+        let mut archive = super::DrawingArchive::open(&source).expect("valid drawing package");
+        let part = "word/header.xml";
+        let owner = xml::parse(&format!(r#"<image xmlns:r="{rel}" r:id="poster"/>"#))
+            .expect("valid image reference");
+        let relations = super::relations(&mut archive, part).expect("header relationships");
+        let package = super::package(&mut archive, part, &owner, &relations)
+            .expect("escaped URI and literal ZIP entry address one resource");
+        let images = package
+            .image_resources()
+            .expect("image by current relationship");
+        assert_eq!(images.len(), 1, "one referenced image");
+        assert_eq!(
+            images[0].mime_type.as_deref(),
+            Some("image/png"),
+            "override MIME"
+        );
+        assert_eq!(
+            images[0].data_base64.as_deref(),
+            Some("AQID"),
+            "preserve native bytes"
+        );
+    }
 
     fn drawing_package() -> native_package::Package {
         native_package::Package {

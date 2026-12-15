@@ -138,6 +138,19 @@ test('field permission changes recheck previously authorized history and release
   lease.dispose()
   expect(pdf.undo()).toBe(true)
   expect(pdf.getFormFields()[0]?.value).toEqual({ kind: 'text', text: '' })
+  let stale = false
+  const refreshed = pdf.registerFormFieldPermissionProvider(() => {
+    if (stale) {
+      stale = false
+      pdf.refreshFormFieldPermissions()
+    }
+    return true
+  })
+  stale = true
+  expect(() => pdf.setFormFieldValue('field-2-0', { kind: 'text', text: 'stale' })).toThrow()
+  expect(pdf.getFormFields()[0]?.value).toEqual({ kind: 'text', text: '' })
+  refreshed.dispose()
+  expect(pdf.redo()).toBe(true)
 })
 
 test('ordinary native inspection exposes text and real-image targets without authoring content or history', async context => {

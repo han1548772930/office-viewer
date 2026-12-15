@@ -26,11 +26,93 @@ impl PackageNames {
         }
         Ok(Self { entries })
     }
+
+    /// Both URI-escaped and literal spellings can name the same ZIP entry.
+    pub(crate) fn index(&self, name: &str) -> Result<Option<usize>, String> {
+        match self.entries.get(&contract::part_name_key(name)?) {
+            Some(Some(index)) => Ok(Some(*index)),
+            Some(None) => Err(format!(
+                "DOCX_CUSTOM_XML_DUPLICATE_PART: ambiguous package URI {name}"
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// Return each physical story in its first requested position, preferring
+    /// the URI with an actual relationships part when spellings differ.
+    pub(crate) fn stories(
+        &self,
+        parts: impl IntoIterator<Item = String>,
+    ) -> Result<Vec<(usize, String)>, String> {
+        let mut stories = Vec::new();
+        let mut owners: BTreeMap<usize, (usize, Option<usize>)> = BTreeMap::new();
+        for part in parts {
+            let Some(index) = self.index(&part)? else {
+                return Err(format!(
+                    "DOCX_CUSTOM_XML_MISSING_PART: missing story {part}"
+                ));
+            };
+            let links = self.index(&contract::relationship_part(&part))?;
+            if let Some((position, previous)) = owners.get_mut(&index) {
+                if links.is_some() && previous.is_some() && links != *previous {
+                    return Err(format!(
+                        "DOCX_CUSTOM_XML_DUPLICATE_PART: conflicting relationships for {part}"
+                    ));
+                }
+                if previous.is_none() && links.is_some() {
+                    *previous = links;
+                    stories[*position] = (index, part);
+                }
+            } else {
+                owners.insert(index, (stories.len(), links));
+                stories.push((index, part));
+            }
+        }
+        Ok(stories)
+    }
+}
+
+#[cfg(test)]
+mod story_alias_tests {
+    use super::PackageNames;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn one_story_cannot_select_two_relationship_lists() {
+        let mut names = PackageNames {
+            entries: BTreeMap::from([
+                ("word/h%201.xml".into(), Some(0)),
+                ("word/h%25201.xml".into(), Some(0)),
+                ("word/_rels/h%25201.xml.rels".into(), Some(1)),
+            ]),
+        };
+        let parts = || {
+            [
+                String::from("word/h%201.xml"),
+                String::from("word/h%25201.xml"),
+            ]
+        };
+        let unique = names
+            .stories(parts())
+            .expect("single physical relationship list");
+        assert_eq!(
+            unique,
+            [(0, parts()[1].clone())],
+            "use the spelling with links"
+        );
+        names
+            .entries
+            .insert("word/_rels/h%201.xml.rels".into(), Some(2));
+        assert!(
+            names.stories(parts()).is_err(),
+            "competing owners are ambiguous"
+        );
+    }
 }
 
 pub(crate) fn bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, name: &str, maximum: usize) -> Result<Option<Vec<u8>>, String> {
-    let index = match names.entries.get(&contract::part_name_key(name)?) {
-        Some(Some(index)) => *index, Some(None) => return Err(format!("DOCX_CUSTOM_XML_DUPLICATE_PART: ambiguous package URI {name}")), None => return Ok(None),
+    let Some(index) = names.index(name)? else {
+        return Ok(None);
     };
     let entry = archive.by_index(index).map_err(|error| error.to_string())?;
     if entry.size() > maximum as u64 { return Err(format!("DOCX_CUSTOM_XML_RESOURCE_LIMIT: {name} exceeds its source budget")); }

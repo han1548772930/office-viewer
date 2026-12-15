@@ -1,5 +1,8 @@
 //! Draft typed graphical ownership and relationship contracts.
 use super::*;
+use office_io_common::conditional_format_xml as xml;
+use std::io::{Cursor, Read};
+use zip::ZipArchive;
 fn package(main_ns: &str, chart_ns: &str, rel_ns: &str) -> (native_package::Package, Element) {
     let graphic = xml::parse(&format!("<a:graphicData xmlns:a=\"{main_ns}\" xmlns:c=\"{chart_ns}\" xmlns:r=\"{rel_ns}\" uri=\"{chart_ns}\"><c:chart r:id=\"actual\"/></a:graphicData>")).unwrap();
     let package = native_package::Package {
@@ -236,7 +239,7 @@ fn missing_group_mapping_cannot_borrow_the_only_other_graphic() {
         .into_iter()
         .chain([0; 18])
         .collect::<Vec<_>>();
-    let mut archive = ZipArchive::new(Cursor::new(empty_zip.as_slice())).unwrap();
+    let mut archive = DrawingArchive::open(&empty_zip).expect("empty chart package");
     let mut author = json!({"id":"missing","metadata":{"officeDocumentChartSource":{
         "embeddedWorkbookPartName":"old.xlsx","embeddedWorkbookRelationshipId":"oldId","version":1,
         "linkedWorkbookRelationshipId":"retired","linkedWorkbookRefresh":{"version":1}
@@ -322,8 +325,9 @@ fn standalone_frame_resolution_accepts_one_affine_chart_and_rejects_competing_fr
 /// Replace only physical chart resources, leaving the original drawing and
 /// author snapshot intact, as when another editor updates an existing chart.
 fn replace_chart_parts(original: &[u8], replacement: &[u8], parts: &[&str]) -> Vec<u8> {
-    use std::io::{Read, Write};
-    use zip::{ZipWriter, write::SimpleFileOptions};
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
     let mut archive = ZipArchive::new(Cursor::new(original)).unwrap();
     let mut edited = ZipArchive::new(Cursor::new(replacement)).unwrap();
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -438,7 +442,7 @@ fn unavailable_group_binding_keeps_a_replayable_package_until_the_next_native_re
         .into_iter()
         .chain([0; 18])
         .collect::<Vec<_>>();
-    let mut archive = ZipArchive::new(Cursor::new(empty.as_slice())).unwrap();
+    let mut archive = DrawingArchive::open(&empty).expect("empty chart package");
     let mut warnings = Vec::new();
     restore_saved_source(
         &mut archive,

@@ -81,6 +81,9 @@ pub struct PdfRedactionPage {
     /// Remove supported independent annotations completely covered by an area mark.
     #[serde(default)]
     pub remove_covered_annotations: bool,
+    /// Explicitly remove intersecting author objects, including portions outside area marks.
+    #[serde(default)]
+    pub remove_intersecting_objects: bool,
 }
 
 impl PdfRedactionPage {
@@ -91,6 +94,7 @@ impl PdfRedactionPage {
             rotation,
             regions,
             remove_covered_annotations: false,
+            remove_intersecting_objects: false,
         }
     }
 }
@@ -409,6 +413,7 @@ fn rewrite_page(
     let author_cuts: Vec<_> = rewrite.area_regions.regions.iter()
         .map(|region| region.bbox.map(f64::from)).collect();
     let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget,
+        page.remove_intersecting_objects && rewrite.text_regions.is_empty(),
         image_budget, &rewrite.area_regions, output_limit, |bounds| {
         if !bounds.iter().all(|&value| valid_coordinate(value)) {
             return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));
