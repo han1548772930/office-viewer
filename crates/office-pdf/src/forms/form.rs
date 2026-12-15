@@ -33,6 +33,7 @@ const FLAG_NO_TOGGLE_TO_OFF: i64 = 1 << 14;
 const FLAG_RADIO: i64 = 1 << 15;
 const FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FLAG_COMBO: i64 = 1 << 17;
+pub(super) const FLAG_SORT_OPTIONS: i64 = 1 << 19;
 const FLAG_EDITABLE: i64 = 1 << 18;
 pub(super) const FLAG_FILE_SELECT: i64 = 1 << 20;
 const FLAG_MULTI_SELECT: i64 = 1 << 21;
@@ -157,6 +158,8 @@ pub struct PdfNativeFormField {
     pub do_not_spell_check: bool,
     pub do_not_scroll: bool,
     pub commit_on_selection: bool,
+    /// ISO 32000-1 Table 230. Readers preserve the stored /Opt order.
+    pub sort_options: bool,
     pub multiline: bool,
     pub password: bool,
     pub comb: bool,
@@ -804,6 +807,11 @@ pub(crate) fn inspect_forms(
                     && (field.kind == PdfFormWidgetKind::Text
                         || field.kind == PdfFormWidgetKind::Dropdown
                             && field.flags & FLAG_EDITABLE != 0),
+                sort_options: field.flags & FLAG_SORT_OPTIONS != 0
+                    && matches!(
+                        field.kind,
+                        PdfFormWidgetKind::Dropdown | PdfFormWidgetKind::List
+                    ),
                 commit_on_selection: field.flags & FLAG_COMMIT_ON_SELECTION != 0
                     && matches!(
                         field.kind,
@@ -2731,6 +2739,25 @@ mod tests {
             mixed.actions[0].reset_steps.len(),
             4,
             "only reset descendants execute after submit"
+        );
+        let next_page = doc.add_object(dictionary! { "S" => "Named", "N" => "NextPage" });
+        doc.get_dictionary_mut(action).expect("submit").set(
+            "Next",
+            vec![Object::Reference(reset), Object::Reference(next_page)],
+        );
+        let (_, ordered) = super::inspect_forms(&doc, &pages).expect("terminal page action");
+        assert_eq!(ordered.actions[0].navigation, Some("next"), "terminal action retained");
+        assert_eq!(ordered.actions[0].reset_steps.len(), 4, "nested resets remain in order");
+        doc.get_dictionary_mut(action).expect("submit").set(
+            "Next",
+            vec![Object::Reference(next_page), Object::Reference(reset)],
+        );
+        let (_, invalid) = super::inspect_forms(&doc, &pages).expect("non-final navigation");
+        assert!(
+            invalid.actions[0].diagnostic.is_some()
+                && invalid.actions[0].reset_steps.is_empty()
+                && invalid.actions[0].navigation.is_none(),
+            "unsupported order must not publish a partial action"
         );
         doc.get_dictionary_mut(action)
             .expect("submit")

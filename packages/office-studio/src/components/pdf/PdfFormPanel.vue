@@ -48,6 +48,7 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id, dis
         <dt>允许多选</dt><dd>{{ selected.multiSelect ? '是' : '否' }}</dd>
         <dt>允许输入</dt><dd>{{ selected.editable ? '是' : '否' }}</dd>
         <dt>选择后立即提交</dt><dd>{{ selected.commitOnSelection ? '是' : '否' }}</dd>
+        <dt>按显示名称排序</dt><dd>{{ selected.sortOptions ? '是' : '否' }}</dd>
         <template v-if="selected.topIndex !== undefined"><dt>首个可见项</dt><dd>{{ selected.topIndex + 1 }}</dd></template>
       </template>
     </dl>

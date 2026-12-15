@@ -318,6 +318,24 @@ describe('PDF source-indexed page label inspection protocol', () => {
 })
 
 describe('PDF structured replacement Worker boundary', () => {
+  it.each(['valid', 'missing', 'wrong query', 'intervening object', 'second insertion'])('split replacement %s', async mode => {
+    const h = workerHarness()
+    const objects = [{ id: '1', sourceObjectId: 'native-text-a', text: '😀ab' },
+      ...(mode === 'intervening object' ? [{ id: '3', text: 'gap' }] : []),
+      { id: '2', sourceObjectId: 'native-text-b', text: 'cd!' }]
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'replace', source: new Blob(), pages: [{ sourceIndex: 0,
+      edits: [{ query: mode === 'wrong query' ? 'abce' : 'abcd', replacement: 'Z', matchCase: true, wholeWord: false,
+        unmanagedSourceOnly: true, joinAdjacentShows: true, joinFontChanges: true, joinTextStyles: true }], objects }] }, {})
+    const extra = mode === 'second insertion' ? 'Z' : ''
+    const response = [{ count: 0, objects: [
+      { id: '1', text: '😀Z', count: 1, edits: [{ start: 2, end: 4, text: 'Z', joinId: 1 }] },
+      ...(mode === 'missing' ? [] : [{ id: '2', text: extra + '!', count: 1, edits: [{ start: 0, end: 2, text: extra, joinId: 1 }] }]),
+    ] }]
+    const checked = mode === 'valid' ? expect(result).resolves.toEqual(response)
+      : expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.replyReplacement(await h.sent, response)
+    await checked
+  })
   const source = '😀a middle a'
   const edits = [{ start: 2, end: 3, text: 'Z' }, { start: 11, end: 12, text: 'Z' }]
   it.each([

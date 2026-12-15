@@ -56,23 +56,25 @@ test('PDF fixed-version insertion defaults survive history and native reopening'
   expect(result.afterRevision).toBe(result.revision + 3)
 })
 
-test('PDF paragraph auto-fit commits the native text preview and frame together and survives reopening', async ({ page }) => {
+for (const direction of ['ltr', 'vertical'] as const) test(`PDF ${direction} paragraph auto-fit commits native text and frame together and survives reopening`, async ({ page }) => {
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
   const workbench = page.locator('.pdf-workbench')
   const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
-  const original = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+  const original = await evaluateWorkbench(page, ({ officeAPI, studio }, writingDirection) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
     const paragraph = first.insertParagraph({ text: 'Before', left: 60, top: 60, width: 160, height: 54 })
+    paragraph.setDirection(writingDirection)
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return { object: paragraph.getData(), revision: pdf.getRevision() }
-  })
+  }, direction)
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const rect = (await paper.boundingBox())!, bounds = original.object.bounds
-  await paper.dblclick({ position: { x: (bounds[0] + bounds[2]) / 2 * rect.width, y: (bounds[1] + bounds[3]) / 2 * rect.height } })
+  const x = direction === 'vertical' ? bounds[2] - (bounds[2] - bounds[0]) * 0.07 : (bounds[0] + bounds[2]) / 2
+  await paper.dblclick({ position: { x: x * rect.width, y: (bounds[1] + bounds[3]) / 2 * rect.height } })
   const input = paper.getByRole('textbox', { name: '编辑页内文字' })
   await expect(input).toBeFocused()
-  const value = Array.from({ length: 8 }, (_, index) => `Paragraph line ${index + 1}`).join('\n')
+  const value = direction === 'vertical' ? 'Vertical text\nABC' : Array.from({ length: 8 }, (_, index) => `Paragraph line ${index + 1}`).join('\n')
   await input.fill(value)
   await input.press('ControlOrMeta+Enter')
   await expect(input).toBeHidden()
@@ -106,7 +108,7 @@ test('PDF paragraph auto-fit commits the native text preview and frame together 
   expect(result.redone.bounds).toEqual(committed.object.bounds)
   expect(result.redone.body).toEqual(committed.object.body)
   expect(result.revision).toBe(original.revision + 3)
-  expect(result.reopened).toMatchObject({ autoFit: 'resizeShape', autoFitMinHeight: 54, body: committed.object.body })
+  expect(result.reopened).toMatchObject({ direction, autoFit: 'resizeShape', autoFitMinHeight: 54, body: committed.object.body })
   for (let index = 0; index < 4; index++) expect(result.reopened.bounds[index]).toBeCloseTo(committed.object.bounds[index]!, 5)
   expect(result.layout.appliedHeight).toBeCloseTo(committed.layout.appliedHeight, 4)
 })

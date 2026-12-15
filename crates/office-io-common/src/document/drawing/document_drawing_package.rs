@@ -63,18 +63,42 @@ fn validate_relationships(owner: &str, relationships: &[Relationship]) -> Result
     Ok(())
 }
 impl Package {
+    /// Resolve local aliases with the OPC key used when capturing the closure.
+    /// Relationship IDs and external URLs keep their original spelling.
     pub fn image_resources(&self) -> Result<Vec<crate::sheet_shape::Resource>, String> {
+        let mut parts = BTreeMap::new();
+        for part in &self.parts {
+            let key = opc::part_name_key(&part.part_name)?;
+            if parts.insert(key, part).is_some() {
+                return Err(invalid("duplicate native image part"));
+            }
+        }
         let mut resources = Vec::new();
         for relation in &self.relationships {
             let kind = relation.kind.rsplit('/').next().unwrap_or("");
-            if !["image", "hyperlink"].contains(&kind) { continue; }
-            let (target, mime_type, data_base64) = if relation.external { (Some(relation.target.clone()), None, None) }
-                else {
-                    let target = opc::resolve_target(&self.owner_part, &relation.target)?;
-                    let part = self.parts.iter().find(|part| part.part_name == target).ok_or_else(|| invalid("native image part is missing"))?;
-                    (None, Some(part.content_type.clone()), Some(part.data_base64.clone()))
-                };
-            resources.push(crate::sheet_shape::Resource { id: relation.id.clone(), kind: kind.into(), target, mime_type, data_base64 });
+            if !["image", "hyperlink"].contains(&kind) {
+                continue;
+            }
+            let (target, mime_type, data_base64) = if relation.external {
+                (Some(relation.target.clone()), None, None)
+            } else {
+                let target = opc::resolve_target(&self.owner_part, &relation.target)?;
+                let part = parts
+                    .get(&opc::part_name_key(&target)?)
+                    .ok_or_else(|| invalid("native image part is missing"))?;
+                (
+                    None,
+                    Some(part.content_type.clone()),
+                    Some(part.data_base64.clone()),
+                )
+            };
+            resources.push(crate::sheet_shape::Resource {
+                id: relation.id.clone(),
+                kind: kind.into(),
+                target,
+                mime_type,
+                data_base64,
+            });
         }
         Ok(resources)
     }
@@ -244,6 +268,57 @@ mod tests {
             },
         )
         .expect("cyclic native part graph with two binary resources")
+    }
+
+    #[test]
+    fn image_aliases_share_one_part_and_keep_independent_references() {
+        let relation = |id: &str, target: &str, external: bool| Relationship {
+            id: id.into(),
+            kind: format!("{}/image", drawing::REL_NS),
+            target: target.into(),
+            external,
+        };
+        let url = "https://example.org/Preview.PNG";
+        let mut package = drawing::capture_relationships(
+            "word/header1.xml",
+            vec![
+                relation("a", "MEDIA/PREVIEW.PNG", false),
+                relation("b", "media/preview.png", false),
+                relation("c", url, true),
+            ],
+            |_| Ok(("image/png".into(), vec![1, 2], Vec::new())),
+        )
+        .expect("two internal spellings resolve to one native image");
+        assert_eq!(
+            package.parts.len(),
+            1,
+            "capture keeps a single physical part"
+        );
+        let resources = package
+            .image_resources()
+            .expect("both aliases must resolve");
+        assert_eq!(resources.len(), 3, "keep each relationship in source order");
+        assert_eq!(resources[0].id, "a", "uppercase target keeps its own id");
+        assert_eq!(resources[1].id, "b", "lowercase target keeps its own id");
+        for resource in &resources[..2] {
+            assert_eq!(
+                resource.data_base64.as_deref(),
+                Some("AQI="),
+                "aliases must point to the captured bytes"
+            );
+        }
+        assert_eq!(
+            resources[2].target.as_deref(),
+            Some(url),
+            "keep external URL"
+        );
+        let mut duplicate = package.parts[0].clone();
+        duplicate.part_name = "word/MEDIA/Preview.PNG".into();
+        package.parts.push(duplicate);
+        assert!(
+            package.image_resources().is_err(),
+            "two actual parts with the same canonical key are ambiguous"
+        );
     }
 
     #[test]

@@ -47,9 +47,101 @@ impl State {
 fn separate(a: &[Point], b: &[Point]) -> bool {
     (0..2).any(|axis| {
         let before =
-            |p: &[Point], q: &[Point]| p.iter().all(|x| q.iter().all(|y| x[axis] < y[axis]));
+            |p: &[Point], q: &[Point]| p.iter().all(|x| q.iter().all(|y| x[axis] <= y[axis]));
         before(a, b) || before(b, a)
     })
+}
+
+// Partition overlapping rectangles at their exact edges. The winding must
+// come from the input path, before contour() normalizes the vertex order.
+fn clip_masks(path: &[Vec<Point>], even_odd: bool) -> Result<Regions, PdfError> {
+    if !(1..=16).contains(&path.len()) {
+        return Err(UNSUPPORTED);
+    }
+    let masks = path
+        .iter()
+        .map(|p| contour(p))
+        .collect::<Result<Regions, _>>()?;
+    if masks
+        .iter()
+        .enumerate()
+        .all(|(i, mask)| masks[..i].iter().all(|old| separate(old, mask)))
+    {
+        return Ok(masks);
+    }
+    let mut rectangles = Vec::new();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for (source, polygon) in path.iter().zip(masks) {
+        if polygon.len() != 4
+            || (0..4).any(|i| {
+                let [x, y] = polygon[i];
+                let [u, v] = polygon[(i + 1) % 4];
+                x != u && y != v
+            })
+        {
+            return Err(UNSUPPORTED);
+        }
+        let [x, y] = source[0];
+        let [u, v] = source[1];
+        let [r, t] = source[2];
+        let sign = if (u - x) * (t - y) > (v - y) * (r - x) {
+            1
+        } else {
+            -1
+        };
+        rectangles.push(([x.min(r), y.min(t), x.max(r), y.max(t)], sign));
+        xs.extend([x, r]);
+        ys.extend([y, t]);
+    }
+    for axis in [&mut xs, &mut ys] {
+        axis.sort_by(f64::total_cmp);
+        axis.dedup();
+    }
+    let mut regions = Regions::new();
+    for row in ys.windows(2) {
+        let (y, t) = (row[0], row[1]);
+        let mut start = None;
+        for col in xs.windows(2) {
+            let (x, r) = (col[0], col[1]);
+            let mut winding = 0_i32;
+            for &([left, bottom, right, top], sign) in &rectangles {
+                if x >= left && r <= right && y >= bottom && t <= top {
+                    winding += sign;
+                }
+            }
+            let visible = if even_odd {
+                winding % 2 != 0
+            } else {
+                winding != 0
+            };
+            if visible {
+                start.get_or_insert(x);
+                if Some(&r) != xs.last() {
+                    continue;
+                }
+            }
+            if let Some(left) = start.take() {
+                let right = if visible { r } else { x };
+                if let Some(old) = regions
+                    .iter_mut()
+                    .find(|p| p[3] == [left, y] && p[2] == [right, y])
+                {
+                    old[2][1] = t;
+                    old[3][1] = t;
+                } else {
+                    if regions.len() == 16 {
+                        return Err(PdfError::Limit);
+                    }
+                    regions.push(vec![[left, y], [right, y], [right, t], [left, t]]);
+                }
+            }
+        }
+    }
+    if regions.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    Ok(regions)
 }
 
 // Path coordinates use the transform at construction time and survive q/Q.
@@ -82,6 +174,7 @@ fn scan(
     let mut closed = false;
     let mut complex = false;
     let mut pending = false;
+    let mut even_odd = false;
     let mut draws = BTreeMap::new();
     for op in ops {
         let args = &op.operands;
@@ -133,21 +226,11 @@ fn scan(
                     path.push(std::mem::take(&mut points));
                 }
                 pending = true;
+                even_odd = code == "W*";
             }
             "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if args.is_empty() => {
                 if pending {
-                    if path.is_empty() {
-                        return Err(UNSUPPORTED);
-                    }
-                    let masks = path
-                        .iter()
-                        .map(|p| contour(p))
-                        .collect::<Result<Regions, _>>()?;
-                    for (index, mask) in masks.iter().enumerate() {
-                        if masks[..index].iter().any(|old| !separate(old, mask)) {
-                            return Err(UNSUPPORTED);
-                        }
-                    }
+                    let masks = clip_masks(&path, even_odd)?;
                     state.clip = Some(match state.clip.take() {
                         Some(old) => {
                             let mut intersections = Regions::new();
@@ -241,10 +324,16 @@ mod tests {
     }
 
     #[test]
-    fn disjoint_subpaths_preserve_gaps_and_reject_overlapping_windows() {
-        for (x, expected) in [(3, true), (1, false)] {
+    fn compound_rectangle_clips_respect_winding_and_parity() {
+        for (path, spans) in [
+            ("3 0 1 1 re W*", vec![(0., 0.5), (0.75, 1.)]),
+            ("1 0 1 1 re W*", vec![(0., 0.25)]),
+            ("1 0 2 1 re W", vec![(0., 0.75)]),
+            ("1 0 2 1 re W*", vec![(0., 0.25), (0.5, 0.75)]),
+            ("3 0 -2 1 re W", vec![(0., 0.25), (0.5, 0.75)]),
+        ] {
             let mut doc = Document::new();
-            let ops = format!("0 0 2 1 re {x} 0 1 1 re W* n 4 0 0 1 0 0 cm /Im Do");
+            let ops = format!("0 0 2 1 re {path} n 4 0 0 1 0 0 cm /Im Do");
             let content = doc.add_object(Stream::new(Dictionary::new(), ops.into_bytes()));
             let image = doc.add_object(Stream::new(dictionary! {"Subtype" => "Image"}, vec![0]));
             let found = scan(
@@ -253,11 +342,42 @@ mod tests {
                 &dictionary! {"Im"=>image},
                 4096,
             );
-            assert_eq!(found.is_ok(), expected, "disjointness at x={x}");
-            if let Ok(draws) = found {
-                assert_eq!(draws[b"Im".as_slice()].len(), 2, "preserve the central gap");
+            let draws = found.expect("bounded compound crop");
+            let polygons = &draws[b"Im".as_slice()];
+            assert_eq!(
+                polygons.len(),
+                spans.len(),
+                "number of visible regions for {path}"
+            );
+            for (polygon, (left, right)) in polygons.iter().zip(spans) {
+                assert!(
+                    polygon.contains(&[left, 0.]) && polygon.contains(&[right, 1.]),
+                    "visible endpoints for {path}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_hole_must_not_retain_inner_pixels() {
+        let outer = super::FULL.to_vec();
+        let inner = vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
+        let pieces = super::clip_masks(&[outer.clone(), inner], true).expect("hole");
+        assert_eq!(
+            pieces.len(),
+            4,
+            "four non-overlapping bands around the hole"
+        );
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p[2][0] <= 0.25 || p[2][1] <= 0.25 || p[0][0] >= 0.75 || p[0][1] >= 0.75),
+            "none of the crop bands intersects the hole"
+        );
+        assert!(
+            super::clip_masks(&[outer.clone(), outer], true).is_err(),
+            "an entirely cancelled path cannot preserve a source"
+        );
     }
 
     #[test]

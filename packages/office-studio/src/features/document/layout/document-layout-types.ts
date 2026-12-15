@@ -158,6 +158,8 @@ export interface LayoutCell extends LayoutRect, Partial<LayoutFlowLocation> {
   borders?: Record<DocumentTableBorderSide, DocumentTableBorder>; continuedBefore?: boolean; continuedAfter?: boolean; repeatedHeader?: boolean
 }
 export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Page/margin floating anchors ignore the owning cell's text alignment. */
+  fixedCellAnchor?: true
   /** Removed when a split vertical cell restores its first-column alignment. */
   verticalCellAlignmentShift?: number
   drawingGroupId?:string

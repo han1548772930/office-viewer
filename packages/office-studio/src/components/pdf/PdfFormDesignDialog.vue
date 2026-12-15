@@ -15,7 +15,7 @@ const rotations = [0, 90, 180, 270].map(value => ({ value, label: `${value}°` }
 const alignments = ['左对齐', '居中', '右对齐'].map((label, value) => ({ label, value }))
 const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | undefined,
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
-  radiosInUnison: false, doNotSpellCheck: false, doNotScroll: false, password: false, commitOnSelection: false, radioValues: [] as string[],
+  radiosInUnison: false, doNotSpellCheck: false, doNotScroll: false, password: false, commitOnSelection: false, sortOptions: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   exportValue: '', radioExports: [] as string[], options: '', choices: [] as string[], firstRow: null as number | null })
 const fields = ref(defaults())
@@ -101,6 +101,7 @@ function confirm(): void {
     ...(design.kind === 'text' && draft.password ? { password: true } : {}),
     ...(design.kind === 'text' && draft.doNotScroll ? { doNotScroll: true } : {}),
     ...(choice.value && draft.commitOnSelection ? { commitOnSelection: true } : {}),
+    ...(choice.value && draft.sortOptions ? { sortOptions: true } : {}),
     ...(design.kind === 'list' && draft.firstRow !== null ? { topIndex: draft.firstRow - 1 } : {}),
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff, radiosInUnison: draft.radiosInUnison } : {}),
@@ -161,6 +162,7 @@ function confirm(): void {
       </template>
       <template v-else-if="choice">
         <FormItem><Checkbox v-model:checked="fields.commitOnSelection">选择后立即提交字段值</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.sortOptions">写入时按显示名称升序排列</Checkbox></FormItem>
         <FormItem label="选项"><Input.TextArea v-model:value="fields.options" :rows="3" :maxlength="65536" aria-label="选项"
           aria-description="每行一个选项，制表符可分隔选项值和标签。" /></FormItem>
         <FormItem v-if="kind === 'dropdown'"><Checkbox v-model:checked="fields.editable">允许输入其他值</Checkbox></FormItem>

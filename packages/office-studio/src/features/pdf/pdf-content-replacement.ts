@@ -1,4 +1,4 @@
-import { normalizeContentObject, type PdfContentObject } from './pdf-content-object-model.ts'
+import { normalizeContentObject, type NativePdfContentObject, type PdfContentObject } from './pdf-content-object-model.ts'
 import type { PdfParagraphBlock, PdfTableContent } from './pdf-structured-content.ts'
 import { replacePdfTextRecordRanges, updatePdfTextRecord } from './pdf-structured-records.ts'
 
@@ -74,14 +74,48 @@ function visitEditableText(objects: readonly PdfContentObject[], visit: (id: str
 }
 
 /** Numeric task-local ids avoid combining arbitrary source IDs into oversized strings. */
-export function pdfObjectReplacementTargets(objects: readonly PdfContentObject[], bindSourceOperations = false): readonly PdfObjectReplacementTarget[] {
+export function pdfObjectReplacementTargets(objects: readonly PdfContentObject[], bindSourceOperations: boolean | readonly NativePdfContentObject[] = false): readonly PdfObjectReplacementTarget[] {
   const targets: PdfObjectReplacementTarget[] = []
+  // An imported object's original neighbours are only meaningful until it moves or changes.
+  const eligible = new Set<string>()
+  if (typeof bindSourceOperations !== 'boolean') {
+    const source = new Map(bindSourceOperations.map((object, index) => [object.id, { object, index }]))
+    objects.forEach((object, index) => {
+      const native = source.get(object.id)
+      if (native?.index !== index || object.kind !== 'text') return
+      const original = native.object
+      if (object.text === original.text && object.angle === original.angle && object.direction === original.direction
+        && object.basisRotation === (original.basisRotation ?? original.rotation)
+        && object.bounds.every((value, position) => value === original.bounds[position])
+        && object.flipX === original.flipX && !!object.flipY === !!original.flipY
+        && object.fontName === original.fontName && object.fontSize === original.fontSize
+        && object.charSpacing === original.charSpacing && object.horizontalScale === original.horizontalScale
+        && object.bold === original.bold && object.italic === original.italic) eligible.add(object.id)
+    })
+  }
   visitEditableText(objects, (id, text, sourceObjectId) => {
-    targets.push({ id, text, ...(bindSourceOperations && sourceObjectId ? { sourceObjectId } : {}) })
+    targets.push({ id, text, ...(sourceObjectId && (bindSourceOperations === true || eligible.has(sourceObjectId)) ? { sourceObjectId } : {}) })
     return text
   })
   if (targets.length > MAX_PDF_TEXT_REPLACEMENT_TARGETS) throw new RangeError('PDF text replacement target budget exceeded.')
   return targets
+}
+
+/** A split hit has one range per participating object but only one logical replacement. */
+export function countPdfObjectReplacements(objects: readonly {
+  count: number; edits?: readonly { joinId?: number; start: number }[]
+}[]): number {
+  const joined = new Set<number>()
+  let total = 0
+  for (const object of objects) {
+    total += object.count
+    for (const edit of object.edits ?? []) {
+      if (edit.joinId === undefined) continue
+      if (joined.has(edit.joinId)) total--
+      else joined.add(edit.joinId)
+    }
+  }
+  return total
 }
 
 export function applyPdfObjectReplacements(objects: readonly PdfContentObject[], replacements: ReadonlyMap<string, string | PdfObjectTextReplacement>): readonly PdfContentObject[] {

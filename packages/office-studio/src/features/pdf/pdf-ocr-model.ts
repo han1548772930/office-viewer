@@ -29,6 +29,26 @@ export interface PdfOcrService {
   dispose(): void
 }
 
+/** Stop awaiting the host even if its recognizer ignores cancellation. */
+export async function recognizePdfPage(service: PdfOcrService, png: Blob, signal: AbortSignal): Promise<readonly PdfOcrSpan[]> {
+  signal.throwIfAborted()
+  let cancel!: () => void
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+  })
+  try {
+    const result = await Promise.race([aborted, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return service.recognize(png, signal)
+    })])
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 export type PdfOcrServiceFactory = (options: Readonly<{
   unitId: string; languages: readonly string[]; dpi: number
 }>) => PdfOcrService

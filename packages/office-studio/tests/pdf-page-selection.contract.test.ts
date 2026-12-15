@@ -23,6 +23,13 @@ describe('PDF organizer selected-page movement', () => {
     const output = nativePdfDownload('pdfa', pages, { pageIds, archiveTags })
     expect(output.archiveTags).toEqual({ language: 'zh-CN', descriptions: ['尾页', '首页'] })
     const multilingual = { ...archiveTags, pages: [{ ...first, language: 'zh-Hant' }, last] }
+    const sections = { ...archiveTags, pages: [first, { ...last, sectionTitle: '第一章' }] }
+    expect(nativePdfDownload('pdfa', pages, { pageIds, archiveTags: sections }).archiveTags?.sectionTitles).toEqual(['第一章', null])
+    for (const sectionTitle of [' ', '\u0085', 'a\0b', 'x'.repeat(8193)]) {
+      expect(() => nativePdfDownload('pdfa', pages, { pageIds, archiveTags: {
+        ...archiveTags, pages: [first, { ...last, sectionTitle }],
+      } })).toThrow()
+    }
     expect(nativePdfDownload('pdfa', pages, { pageIds, archiveTags: multilingual }).archiveTags?.pageLanguages)
       .toEqual([null, 'zh-Hant'])
     expect(() => nativePdfDownload('pdfa', pages, { pageIds, archiveTags: {

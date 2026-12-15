@@ -4,7 +4,7 @@ use office_io_common::document_custom_xml as opc;
 use office_io_common::office_ole;
 use office_io_common::ole_metafile;
 use office_io_common::sheet_shape::Resource;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Prefer a decodable local relationship over a placeholder, including when
 /// the only bitmap is carried by the legacy VML shape. Bind any generated
@@ -49,6 +49,13 @@ pub(crate) fn select(
             source["previewProjection"] = json!({"original":office_ole::native_payload_sha256(&original),"display":office_ole::native_payload_sha256(&bmp)});
             return Some(("image/bmp".into(), opc::encode_resource(&bmp)));
         }
+        if let Some(svg) = crate::ole_vector_preview::project(&original, &mime) {
+            source["previewProjection"] = json!({
+                "original":office_ole::native_payload_sha256(&original),
+                "display":office_ole::native_payload_sha256(&svg)
+            });
+            return Some(("image/svg+xml".into(), opc::encode_resource(&svg)));
+        }
         unavailable.get_or_insert_with(|| office_ole::native_payload_sha256(&original));
     }
     if sheet && unavailable.is_none() {
@@ -76,6 +83,48 @@ mod tests {
             data_base64: Some(opc::encode_resource(data)),
         }
     }
+    #[test]
+    fn vector_wmf_preview_keeps_original_binding_in_sheets_and_docs() {
+        let words: [u16; 35] = [
+            1, 9, 0x300, 35, 0, 1, 7, 0, 0, 5, 0, 0x020c, 40, 80, 7, 0, 0x02fc, 0, 255, 0, 0, 4, 0,
+            0x012d, 0, 7, 0, 0x041b, 30, 60, 5, 10, 3, 0, 0,
+        ];
+        let bytes: Vec<_> = words.into_iter().flat_map(u16::to_le_bytes).collect();
+        for sheet in [true, false] {
+            let mut source = json!({});
+            let (mime, data) = select(
+                [image("image/wmf", &bytes)],
+                &mut source,
+                "Package",
+                80.,
+                40.,
+                sheet,
+            )
+            .expect("vector relationship");
+            let output = opc::decode_resource(&data).expect("read SVG");
+            let svg = std::str::from_utf8(&output).expect("numeric SVG");
+            assert_eq!(
+                mime, "image/svg+xml",
+                "both products receive a Canvas image"
+            );
+            assert!(
+                svg.contains(r#"<rect x="10" y="5" width="50" height="25""#)
+                    && svg.contains("fill=\"#ff0000\""),
+                "WMF reverses box coordinates and uses COLORREF"
+            );
+            assert_eq!(
+                source["previewProjection"]["original"],
+                office_ole::native_payload_sha256(&bytes),
+                "original WMF remains associated"
+            );
+            assert_eq!(
+                source["previewProjection"]["display"],
+                office_ole::native_payload_sha256(&output),
+                "display digest identifies the projection"
+            );
+        }
+    }
+
     #[test]
     fn placeholder_is_bound_only_when_no_raster_relationship_is_available() {
         for sheet in [false, true] {

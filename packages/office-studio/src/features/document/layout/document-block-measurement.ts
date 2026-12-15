@@ -23,6 +23,8 @@ import type { DocumentBlockSourceContinuation } from './document-block-continuat
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { appendDocumentParagraphBorders, bindDocumentParagraphBorderFrame, documentParagraphBorderPlan } from './document-paragraph-border'
 import { appendVerticalTableContent } from './document-table-vertical'
+import { alignDocumentCellPages, fixedCellAnchor, translateDocumentLine, translateDocumentRect } from './document-cell-pages'
+export { intersectDocumentRect, translateDocumentLine, translateDocumentRect } from './document-cell-pages'
 
 export interface DocumentCellPageBreak { blockId: string; at: number }
 export interface DocumentBlockContentMeasurement {
@@ -61,24 +63,31 @@ export interface DocumentBlockMeasurementOptions {
   continuation?: DocumentBlockSourceContinuation
 }
 
-export function intersectDocumentRect(a: LayoutRect, b: LayoutRect): LayoutRect {
-  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
-  return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x),
-    height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) }
+function emptyMeasurement(): DocumentBlockContentMeasurement {
+  return { height: 0, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
 }
-export function translateDocumentLine(line: LayoutLine, dx: number, dy: number): LayoutLine {
-  return { ...line, x: line.x + dx, y: line.y + dy, baseline: line.baseline + dy,
-    ...(line.tabBars ? { tabBars: line.tabBars.map(position => position + dx) } : {}),
-    ...(line.clip ? { clip: translateDocumentRect(line.clip, dx, dy) } : {}),
-    ...(line.markerStyle ? { markerStyle: { ...line.markerStyle, x: line.markerStyle.x + dx } } : {}),
-    ...(line.codeBlock ? { codeBlock: { ...line.codeBlock,
-      ...(line.codeBlock.gutterX === undefined ? {} : { gutterX: line.codeBlock.gutterX + dx }),
-      ...(line.codeBlock.gutterClip ? { gutterClip: translateDocumentRect(line.codeBlock.gutterClip, dx, dy) } : {}) } } : {}),
-    glyphs: line.glyphs.map(glyph => ({ ...glyph, x: glyph.x + dx, y: glyph.y + dy })) }
+
+function appendColumnPages(output: DocumentBlockContentMeasurement, pages: DocumentBlockContentMeasurement[],
+  origin: number, maximum: number): number {
+  if (pages.some(page => page.pageBreaks?.length)) {
+    alignDocumentCellPages(pages.map(content => ({ content, margin: { top: 0, bottom: 0 } })), maximum, origin)
+    const boundaries = pages.flatMap(page => page.pageBreaks ?? []).sort((a, b) => a.at - b.at)
+    for (const boundary of boundaries) (output.pageBreaks ??= []).push(boundary)
+  }
+  let end = origin
+  for (const page of pages) {
+    end = Math.max(end, page.height)
+    for (const line of page.lines) output.lines.push(line)
+    for (const image of page.images) output.images.push(image)
+    for (const divider of page.dividers) output.dividers.push(divider)
+    for (const frame of page.containers) output.containers.push(frame)
+    for (const table of page.tables) output.tables.push(table)
+    for (const cell of page.cells) output.cells.push(cell)
+    for (const interval of page.indivisible) output.indivisible.push(interval)
+  }
+  return end
 }
-export function translateDocumentRect<T extends LayoutRect>(rect: T, dx: number, dy: number): T {
-  return { ...rect, x: rect.x + dx, y: rect.y + dy }
-}
+
 const assertSpace = (value: number): number => {
   if (!Number.isFinite(value) || value < 0) throw new RangeError('文档内容间距必须是非负 CSS px')
   return value
@@ -95,11 +104,11 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
   const { markers, measurer, display } = options, target = options.target ?? ((blockId: string): TextTarget => ({ blockId }))
   const maximumObjectHeight = options.maximumObjectHeight ?? Number.POSITIVE_INFINITY
   const maximumImageHeight = options.maximumImageHeight ?? maximumObjectHeight
-  const output: DocumentBlockContentMeasurement = { height: 0, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
+  const output = emptyMeasurement()
   const containerDepth = options.tableDepth === undefined ? {} : { tableDepth: options.tableDepth }
   let cursor = 0
   const rootObstacles: DocumentImageObstacle[] = []
-  const appendBlocks = function* (blocks: readonly DocumentBlock[], left: number, contentWidth: number, nesting = 0, parentCode?: DocumentCodeConfig,
+  const appendBlocks = function* (output: DocumentBlockContentMeasurement, blocks: readonly DocumentBlock[], left: number, contentWidth: number, nesting = 0, parentCode?: DocumentCodeConfig,
     obstacles: DocumentImageObstacle[] = [], tableCellEnd = false): Generator<DocumentPaginationProgress, void> {
     if (nesting > 64) throw new RangeError('文档高级块嵌套超过预算。')
     const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
@@ -175,18 +184,32 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       if (isDocumentStructuredBlock(paragraph)) {
         const top = cursor, firstLine = output.lines.length
         if (paragraph.type === 'columns') {
-          const dimensions = documentColumnWidths(paragraph.columns!, contentWidth), metrics = documentColumnMetrics(paragraph.columns!), endings: number[] = []
-          let x = left
+          const dimensions = documentColumnWidths(paragraph.columns!, contentWidth), metrics = documentColumnMetrics(paragraph.columns!)
+          const pages: DocumentBlockContentMeasurement[] = []
+          let x = left, placed = false, tallest = top
           for (const [index, column] of paragraph.columns!.columns.entries()) {
-            if (!dimensions.stacked) cursor = top
-            else if (index) cursor += dimensions.gap
-            const begin = cursor, width = dimensions.widths[index]!
+            const width = dimensions.widths[index]!
             const inner = documentInsetFrame(dimensions.stacked ? left : x, width, metrics.horizontalPadding, metrics.horizontalPadding)
-            yield* appendBlocks(column.blocks, inner.x, inner.width, nesting + 1, parentCode)
-            cursor = Math.max(cursor, begin + metrics.minHeight); endings.push(cursor)
             if (!dimensions.stacked) x += width + dimensions.gap
+            if (started && column.blocks.length && column.blocks.every(child => options.continuation?.complete.has(child.id))) continue
+            if (!dimensions.stacked) cursor = top
+            else if (placed) cursor += dimensions.gap
+            placed = true
+            const begin = cursor
+            // A sibling's last break must not suppress an earlier one here.
+            const page = !dimensions.stacked && options.tableCellId ? emptyMeasurement() : output
+            yield* appendBlocks(page, column.blocks, inner.x, inner.width, nesting + 1, parentCode)
+            const continued = started && column.blocks.some(child => options.continuation?.started.has(child.id)
+              || options.continuation?.complete.has(child.id))
+            if (!continued) cursor = Math.max(cursor, begin + metrics.minHeight)
+            tallest = Math.max(tallest, cursor)
+            if (page !== output) {
+              page.height = cursor
+              if (page.pageBreaks) page.pageBreaks = page.pageBreaks.filter(item => item.at > begin + 1e-6 && item.at < cursor - 1e-6)
+              pages.push(page)
+            }
           }
-          if (!dimensions.stacked) cursor = Math.max(top, ...endings)
+          if (!dimensions.stacked) cursor = pages.length ? appendColumnPages(output, pages, top, maximumObjectHeight) : tallest
           output.containers.push({ blockId: paragraph.id, kind: 'columns', x: left, y: top, width: contentWidth,
             height: Math.max(1, cursor - top), page: 0, first: true, last: true, ...containerDepth,
             columnGroup: { columnIds: paragraph.columns!.columns.map(column => column.id), ...dimensions, ...metrics } })
@@ -194,7 +217,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           const config = paragraph.callout, { left: paddingLeft, right: paddingRight, top: paddingTop, bottom: paddingBottom } = documentDecoratedBlockInsets(paragraph)
           const inner = documentInsetFrame(left, contentWidth, paddingLeft, paddingRight)
           if (!started) cursor += paddingTop
-          yield* appendBlocks(paragraph.children!, inner.x, inner.width, nesting + 1, paragraph.code ?? parentCode, [], atCellEnd)
+          yield* appendBlocks(output, paragraph.children!, inner.x, inner.width, nesting + 1, paragraph.code ?? parentCode, [], atCellEnd)
           cursor += paddingBottom
           output.containers.push({ blockId: paragraph.id, kind: paragraph.type as 'quote' | 'callout' | 'code', x: left, y: top, width: contentWidth,
             height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
@@ -281,6 +304,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             style.spaceAfter, maximumObjectHeight, place, true, options.continuation?.complete) : place(obstacles)
           const positioned: LayoutImage = { blockId: paragraph.id, src: image.src, alt: image.alt, ...position, ...box, page: 0,
             objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0,
+            ...(options.tableCellId && fixedCellAnchor(image) ? { fixedCellAnchor: true as const } : {}),
             ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}) }
           if (label) {
             if (marker) {
@@ -345,6 +369,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             const positioned: LayoutImage = { ...positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box), ...box,
               blockId: atom.imageId, src: image.src, alt: image.alt, page: 0, objectImage: true,
               angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle, layer: image.layer ?? 0,
+              ...(options.tableCellId && fixedCellAnchor(image) ? { fixedCellAnchor: true as const } : {}),
               ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
               anchor: { target: target(paragraph.id), startOffset: sourceOffset, endOffset: sourceOffset + run.text.length } }
             if(!imageGroup)output.images.push(positioned)
@@ -496,7 +521,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       cursor += after
     }
   }
-  for (const [index, blocks] of collections.entries()) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles,
+  for (const [index, blocks] of collections.entries()) yield* appendBlocks(output, blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles,
     options.tableCellId !== undefined && index === collections.length - 1)
   if (output.pageBreaks) output.pageBreaks = output.pageBreaks.filter(boundary => boundary.at < cursor - 1e-6)
   output.height = output.images.reduce((height, image) => image.objectImage ? Math.max(height, image.y + image.height) : height, cursor)

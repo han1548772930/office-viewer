@@ -96,7 +96,36 @@ fn page_bottom_caps_height_and_zoom_controls_the_half_pixel_overflow_tolerance()
 }
 
 #[test]
-fn fit_rejects_invalid_dimensions_modes_and_unverified_vertical_measurement() {
+fn vertical_fit_uses_longest_explicit_column_and_keeps_native_geometry() {
+    let mut vertical = paragraph("ABCDE\r\nAB");
+    vertical.direction = office_pdf::PdfContentDirection::Vertical;
+    let layout = office_pdf::layout_content_auto_fit(&vertical, 200.0, 54.0, &request(400.0, 1.0))
+        .expect("measure upright glyphs with a column break");
+    assert!(
+        (layout.required_height - 78.0).abs() < 0.0001,
+        "five 14.4 point advances plus the two insets determine the frame"
+    );
+    let records = office_pdf::layout_content_records(&vertical, 200.0, layout.applied_height)
+        .expect("lay out final frame");
+    assert_eq!(
+        serde_json::to_value(records).expect("serialize records"),
+        serde_json::to_value(layout.records).expect("serialize preview"),
+        "preview and writing use the same columns"
+    );
+    let capped = office_pdf::layout_content_auto_fit(&vertical, 200.0, 120.0, &request(60.0, 1.0))
+        .expect("limit height to page bottom");
+    assert!(
+        capped.overflow && capped.applied_height == 60.0,
+        "only the physical page caps the requested height"
+    );
+    assert_eq!(
+        capped.required_height, layout.required_height,
+        "measurement is independent of the prior frame"
+    );
+}
+
+#[test]
+fn fit_rejects_invalid_dimensions_and_modes() {
     let spec = paragraph("A");
     for (width, height, maximum) in [
         (0.0, 54.0, 400.0),
@@ -111,12 +140,6 @@ fn fit_rejects_invalid_dimensions_modes_and_unverified_vertical_measurement() {
             "invalid dimensions are rejected before measuring"
         );
     }
-    let mut vertical = paragraph("A");
-    vertical.direction = office_pdf::PdfContentDirection::Vertical;
-    assert!(
-        office_pdf::layout_content_auto_fit(&vertical, 200.0, 54.0, &request(400.0, 1.0)).is_err(),
-        "vertical growth remains an explicit unsupported measurement"
-    );
     let mut legacy = paragraph("A");
     legacy.auto_fit = None;
     assert!(

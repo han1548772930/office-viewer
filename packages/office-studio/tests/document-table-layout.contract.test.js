@@ -10,7 +10,8 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { layoutDocument, caretRect, hitTestDocument, hitTestDocumentLine, documentStoryCaretRect, hitTestDocumentStory, documentPhysicalLineNavigation, documentVisualHorizontalNavigation } from '../src/features/document/layout/document-layout.ts'
-import { documentTablePaginationContent, measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
+import { documentTablePaginationContent, measureDocumentTable, insertDocumentTablePageGap, topAlignDocumentTableRow } from '../src/features/document/layout/document-table-measurement.ts'
+import { alignCellDrawings } from '../src/features/document/layout/document-cell-pages.ts'
 import { documentTableKeyboardDestination, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
   documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableCornerAt, documentTableCornerSelection, documentTableSelectionFrame, documentTableInertiaStep,
@@ -3424,6 +3425,125 @@ test('manual table boundaries join by cell page ordinal and survive a narrower c
   assert.deepEqual(block, source)
 })
 
+test('manual breaks keep a picture, its input anchor and a decorated sibling on the same physical continuation', () => {
+  const block = tableBlock('mixed-breaks', 1, 2), row = tableForBlock(block).rows[0]
+  const picture = { ...paragraph('photo', ''), type: 'image', runs: [], metadata: {
+    pictureInputAnchor: true, anchorBlockId: 'input', anchorOffset: 0,
+    image: { src: 'test-picture', alt: 'Photo', width: 30, height: 24, wrappingStyle: 'inline' } } }
+  const quote = { ...paragraph('quoted', ''), type: 'quote', children: [paragraph('inside', 'D')] }
+  row.cells[0].blocks = [paragraph('first', 'A'), cellPageBoundary('left-break'), paragraph('input', ''), picture]
+  row.cells[1].blocks = [paragraph('second', 'B'), paragraph('third', 'C'), cellPageBoundary('right-break'), quote]
+  const source = copy(block)
+  const measured = measureDocumentTable(block, 260, new Map(), measurer, 0, 120)
+  assert.deepEqual(measured.pageBreaks.map(item => item.at), [48, 48])
+  const layout = layoutDocument(documentWith([block]), measurer)
+  assert.deepEqual(layout.tableFragments.map(item => item.page), [0, 1])
+  assert.equal(rendered(layout.lines.filter(line => !line.page)), 'ABC')
+  const [image] = layout.images
+  const anchor = layout.lines.find(line => line.pictureInputAnchorImageId === picture.id)
+  assert.deepEqual([image.page, image.width, image.height], [1, 30, 24])
+  assert.equal(anchor.page, image.page)
+  assert.ok(anchor.y >= image.y && anchor.y + anchor.height <= image.y + image.height)
+  assert.equal(layout.containers.find(frame => frame.blockId === quote.id).page, 1)
+  assert.deepEqual(block, source)
+})
+
+test('coincident nested cell breaks keep all source markers but consume a single parent page', () => {
+  const outer = tableBlock('enclosing', 1, 2), inner = tableBlock('child', 1, 2)
+  const [nested, peer] = tableForBlock(outer).rows[0].cells
+  tableForBlock(inner).columnWidths = [42, 42]
+  nested.blocks = [inner]
+  for (const [index, cell] of tableForBlock(inner).rows[0].cells.entries()) {
+    cell.blocks = [paragraph(`open-${index}`, 'x'), cellPageBoundary(`child-${index}`), paragraph(`end-${index}`, String(index))]
+  }
+  peer.blocks = [paragraph('peer-open', 'A'), paragraph('peer-more', 'B'), cellPageBoundary('peer-break'), paragraph('peer-end', 'C')]
+  const source = copy(outer)
+  const measured = measureDocumentTable(outer, 260, new Map(), measurer, 0, 120)
+  assert.deepEqual(measured.pageBreaks.map(item => item.at), [48, 48, 48])
+  const { rows, height } = measured.tables.find(table => table.tableId === inner.id)
+  assert.equal(rows[0].height, height)
+  const cursor = captureMarkContinuation(outer, measured, 48)
+  const child = cursor.content.tables.get(inner.id)
+  assert.ok(cursor.content.complete.has('peer-break'))
+  assert.ok(child.content.complete.has('child-0') && child.content.complete.has('child-1'))
+  const next = measureDocumentTable(outer, 220, new Map(), measurer, 0, 120, undefined, undefined, cursor)
+  assert.equal(next.pageBreaks?.length ?? 0, 0)
+  assert.equal(rendered(next.lines), '01C')
+  const layout = layoutDocument(documentWith([outer]), measurer)
+  for (const id of [outer.id, inner.id]) {
+    assert.deepEqual(layout.tableFragments.filter(item => item.tableId === id).map(item => item.page), [0, 1])
+  }
+  assert.equal(rendered(layout.lines.filter(line => !line.page)), 'xxAB')
+  assert.equal(rendered(layout.lines.filter(line => line.page === 1)), '01C')
+  assert.deepEqual(outer, source)
+})
+
+test('cell column breaks start a common page even if the later column has the shorter prefix', () => {
+  const block = tableBlock('page-columns', 1, 1), table = tableForBlock(block)
+  table.columnWidths = [230]
+  const columns = [
+    { id: 'left', widthRatio: 1, blocks: [paragraph('left-a', 'A'), paragraph('left-b', 'B'),
+      cellPageBoundary('left-page'), paragraph('left-end', 'C')] },
+    { id: 'right', widthRatio: 1, blocks: [paragraph('right-a', 'D'),
+      cellPageBoundary('right-page'), paragraph('right-end', 'E')] },
+  ]
+  table.rows[0].cells[0].blocks = [paragraph('opening', 'P'), { ...paragraph('columns', ''), type: 'columns',
+    columns: { version: 1, gap: 4, horizontalPadding: 0, minHeight: 0, layout: 'fixed', responsive: 'shrink', columns } }]
+  const source = copy(block)
+  const measure = (width, cursor) => measureDocumentTable(block, width, new Map(), measurer, 0, 120, undefined, undefined, cursor)
+  const measured = measure(260)
+  assert.deepEqual(measured.pageBreaks, [{ blockId: 'left-page', at: 68 }, { blockId: 'right-page', at: 68 }])
+  const cursor = captureMarkContinuation(block, measured, 68)
+  assert.ok(cursor.content.complete.has('left-page') && cursor.content.complete.has('right-page'))
+  const next = measure(180, cursor)
+  assert.equal(next.pageBreaks?.length ?? 0, 0)
+  assert.equal(rendered(next.lines), 'CE')
+  assert.equal(next.lines[0].y, next.lines[1].y)
+  const layout = layoutDocument(documentWith([block]), measurer)
+  assert.deepEqual(layout.tableFragments.map(item => item.page), [0, 1])
+  assert.equal(rendered(layout.lines.filter(line => !line.page)), 'PABD')
+  assert.equal(rendered(layout.lines.filter(line => line.page === 1)), 'CE')
+  assert.deepEqual(block, source)
+})
+
+test('a completed stacked column leaves no repeated minimum height or leading gap on reflow', () => {
+  const block = tableBlock('stacked-columns', 1, 1), table = tableForBlock(block)
+  const columns = [
+    { id: 'top', minWidth: 90, widthRatio: 1, blocks: [paragraph('first-stack', 'A')] },
+    { id: 'lower', minWidth: 90, widthRatio: 1, blocks: [paragraph('next-stack', 'B'),
+      cellPageBoundary('stack-break'), paragraph('stack-tail', 'C')] },
+  ]
+  table.rows[0].cells[0].blocks = [{ ...paragraph('stack', ''), type: 'columns',
+    columns: { version: 1, gap: 8, horizontalPadding: 0, minHeight: 32, layout: 'fixed', responsive: 'stack', columns } }]
+  const measured = measureDocumentTable(block, 240, new Map(), measurer, 0, 120)
+  const cursor = captureMarkContinuation(block, measured, measured.pageBreaks[0].at)
+  const next = measureDocumentTable(block, 160, new Map(), measurer, 0, 120, undefined, undefined, cursor)
+  assert.equal(rendered(next.lines), 'C')
+  assert.equal(next.lines[0].y, next.containers.find(frame => frame.blockId === 'stack').y)
+})
+
+for (const resumed of [false, true]) test(`a spanning owner shares its current row's explicit pages (resumed=${resumed})`, () => {
+  const block = tableBlock('span-pages', 2, 2), table = tableForBlock(block)
+  const owner = table.rows[0].cells[0]
+  owner.rowSpan = 2
+  table.rows[1].cells.shift()
+  owner.blocks = [paragraph('owner-before', 'A'), cellPageBoundary('owner-page'), paragraph('owner-after', 'B')]
+  const row = resumed ? 1 : 0
+  table.rows[row].cells.at(-1).blocks = [paragraph('peer-first', 'C'), paragraph('peer-more', 'D'),
+    cellPageBoundary('peer-page'), paragraph('peer-after', 'E')]
+  const cursor = resumed ? { row: 1, rowId: table.rows[1].id, consumedHeight: 0,
+    content: { complete: new Set(), paragraphs: new Map(), started: new Set(), tables: new Map() } } : undefined
+  const before = copy(block)
+  const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 120, undefined, undefined, cursor)
+  const start = result.rowStarts[row]
+  assert.deepEqual(result.pageBreaks.map(boundary => boundary.at - start), [48, 48])
+  const tails = result.lines.filter(line => ['owner-after', 'peer-after'].includes(line.target.cellBlockId))
+  assert.deepEqual(tails.map(line => line.y - start), [52, 52])
+  const next = captureMarkContinuation(block, result, start + 48, cursor)
+  assert.ok(next.content.complete.has('owner-page') && next.content.complete.has('peer-page'))
+  assert.deepEqual(block, before)
+})
+
 test('a nested manual break propagates through the outer row and a marker-only prefix does not add a page', () => {
   const outer = tableBlock('outer-break', 1, 1), inner = tableBlock('inner-break', 1, 1)
   tableForBlock(outer).rows[0].cells[0].blocks = [inner]
@@ -3434,6 +3554,48 @@ test('a nested manual break propagates through the outer row and a marker-only p
   const layout = layoutDocument(documentWith([outer]), measurer)
   for (const id of [outer.id, inner.id]) assert.deepEqual(layout.tableFragments.filter(part => part.tableId === id).map(part => part.page), [0, 1])
   assert.deepEqual(layout.lines.map(line => [line.page, rendered([line])]), [[0, 'A'], [1, 'B']])
+})
+
+for (const align of ['center', 'bottom']) test(`cell ${align} alignment keeps page and margin floats fixed through a split`, () => {
+  const block = tableBlock('anchored', 1, 1), row = tableForBlock(block).rows[0]
+  row.heightRule = 'atLeast'
+  row.height = 100
+  row.allowSplit = true
+  const cell = row.cells[0]
+  const pictures = [0, 1, 2, 3].map(relativeFrom => ({ ...paragraph(`anchor-${relativeFrom}`, ''), type: 'image', runs: [],
+    metadata: { image: { src: 'test-picture', alt: 'anchor', width: 8, height: 8,
+      positionV: { relativeFrom, posOffset: 2 }, wrappingStyle: 'behindText' } } }))
+  cell.blocks = [...pictures, paragraph('aligned-text', 'A')]
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer, 0, 120)
+  const top = measure()
+  cell.style.verticalAlign = align
+  const positioned = measure()
+  const delta = positioned.lines[0].y - top.lines[0].y
+  assert.ok(delta > 0)
+  assert.deepEqual(positioned.images.map((image, i) => image.y - top.images[i].y), [0, delta, delta, 0])
+  const split = topAlignDocumentTableRow(positioned, 0)
+  assert.equal(split.lines[0].y, top.lines[0].y)
+  assert.deepEqual(split.images.map(image => image.y), top.images.map(image => image.y))
+  assert.deepEqual(split.indivisible.filter(item => item.kind === 'image').map(item => item.start),
+    top.indivisible.filter(item => item.kind === 'image').map(item => item.start))
+  assert.notEqual(positioned.lines[0].y, split.lines[0].y)
+})
+
+test('page-relative group and chart origins compensate for alignment without changing author offsets', () => {
+  const placement = relativeFrom => ({ wrappingStyle: 'inFrontOfText', positionV: { relativeFrom } })
+  const origin = { dx: 2, dy: 14 }
+  const line = { glyphs: [
+    { shapeAtom: { origin, shape: { placement: placement(3) } } },
+    { chartAtom: { origin, chart: { placement: placement(0) } } },
+    { imageAtom: { origin, image: placement(1), group: { placement: placement(0) } } },
+    { shapeAtom: { origin, shape: { placement: placement(0) }, group: { placement: placement(2) } } },
+  ] }
+  const before = copy(line)
+  alignCellDrawings(line, 12)
+  assert.deepEqual(line.glyphs.map(glyph => (glyph.shapeAtom ?? glyph.chartAtom ?? glyph.imageAtom).origin.dy), [2, 2, 2, 14])
+  assert.deepEqual(origin, { dx: 2, dy: 14 })
+  alignCellDrawings(line, -12)
+  assert.deepEqual(line, before)
 })
 
 for (const align of ['center', 'bottom']) for (const split of [true, false]) {

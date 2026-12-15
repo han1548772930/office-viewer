@@ -428,6 +428,7 @@ struct GraphicsState {
     leading: f64,
     rise: f64,
     render_mode: i64,
+    nonstroking_alpha: f64,
     color: [f64; 3],
     editable: bool,
 }
@@ -445,6 +446,7 @@ impl Default for GraphicsState {
             leading: 0.0,
             rise: 0.0,
             render_mode: 0,
+            nonstroking_alpha: 1.0,
             color: [0.0; 3],
             editable: true,
         }
@@ -827,6 +829,7 @@ impl PageReader<'_, '_> {
         if text.active
             && text.known
             && state.editable
+            && state.nonstroking_alpha == 1.0
             && state.render_mode == 0
             && state.scale > 0.0
             && decoded.advance > 0.0
@@ -1033,13 +1036,16 @@ impl PageReader<'_, '_> {
                             || settings.get_deref(b"BM", self.document).is_ok_and(|value| {
                                 !matches!(value.as_name().ok(), Some(b"Normal" | b"Compatible"))
                             })
-                            || settings
-                                .get_deref(b"ca", self.document)
-                                .ok()
-                                .and_then(numeric)
-                                .is_some_and(|value| value != 1.0)
                         {
                             state.editable = false;
+                        }
+                        if settings.has(b"ca") {
+                            match settings.get_deref(b"ca", self.document).ok().and_then(numeric) {
+                                Some(alpha) if (0.0..=1.0).contains(&alpha) => {
+                                    state.nonstroking_alpha = alpha;
+                                }
+                                _ => state.editable = false,
+                            }
                         }
                         // An ExtGState font is a reference and size, independent of
                         // the resource names of a page or a nested Form XObject.
@@ -1129,7 +1135,7 @@ impl PageReader<'_, '_> {
                             self.paint.merge_form(child_paint);
                             self.active_forms.remove(&id);
                         }
-                        Some(b"Image") if state.editable => {
+                        Some(b"Image") if state.editable && state.nonstroking_alpha > 0.0 => {
                             if !child.dict.has(b"Mask") && !child.dict.has(b"SMask")
                                 && !child.dict.has(b"ImageMask") && !child.dict.has(b"SMaskInData") && !child.dict.has(b"OC")
                             {
@@ -1171,7 +1177,8 @@ impl PageReader<'_, '_> {
                                     crop: [0.0, 0.0, 1.0, 1.0],
                                     width: Some(width),
                                     height: Some(height),
-                                    opacity: None,
+                                    opacity: (state.nonstroking_alpha != 1.0)
+                                        .then_some(state.nonstroking_alpha),
                                     visual_signature: None,
                                 });
                                 self.add(NativeTarget {

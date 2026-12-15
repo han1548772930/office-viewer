@@ -195,6 +195,182 @@ fn word(node: &Element, name: &str) -> bool {
         )
 }
 
+/// Resolve dimensions and media together, using the same document order as
+/// the writer. Nested shapes own their own image references.
+fn preview_shape<'a>(root: &'a Element, id: Option<&str>) -> Option<&'a Element> {
+    fn visit<'a>(
+        node: &'a Element,
+        id: Option<&str>,
+        first: &mut Option<&'a Element>,
+        count: &mut usize,
+    ) -> Option<&'a Element> {
+        if node.is(VML_NS, "shape") {
+            first.get_or_insert(node);
+            *count += 1;
+            if id.is_none()
+                || node.attribute_ns("", "id") == id
+                || node.attribute_ns(OLE_NS, "spid") == id
+            {
+                return Some(node);
+            }
+        }
+        node.children
+            .iter()
+            .find_map(|child| visit(child, id, first, count))
+    }
+    let mut first = None;
+    let mut count = 0;
+    visit(root, id, &mut first, &mut count).or_else(|| first.filter(|_| count == 1))
+}
+
+fn preview_reference(shape: &Element) -> Option<&str> {
+    for node in &shape.children {
+        if node.is(VML_NS, "shape") {
+            continue;
+        }
+        if node.is(VML_NS, "imagedata") {
+            if let Some(id) = node
+                .attribute_ns(native::REL_NS, "id")
+                .or_else(|| node.attribute_ns(native::STRICT_REL_NS, "id"))
+                .or_else(|| node.attribute_ns(OLE_NS, "relid"))
+            {
+                return Some(id);
+            }
+        } else if let Some(id) = preview_reference(node) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use std::io::{Cursor, Read, Write};
+
+    use zip::write::FileOptions;
+    use zip::{ZipArchive, ZipWriter};
+
+    use super::{OLE_NS, VML_NS, native, xml};
+
+    #[test]
+    fn image_and_size_share_the_same_vml_owner() {
+        let rel = native::REL_NS;
+        let strict = native::STRICT_REL_NS;
+        let text = format!(
+            r#"<object xmlns:o="{OLE_NS}" xmlns:v="{VML_NS}" xmlns:r="{rel}" xmlns:s="{strict}">
+            <v:shape id="first" style="width:48pt">
+                <v:shape id="child"><v:imagedata s:id="inner"/></v:shape>
+                <v:imagedata o:relid="z"/>
+            </v:shape>
+            <v:shape id="second" o:spid="alias"><v:imagedata r:id="a"/></v:shape>
+            <v:shape id="empty"><v:shape><v:imagedata r:id="other"/></v:shape></v:shape>
+            </object>"#
+        );
+        let root = xml::parse(&text).expect("valid VML preview collection");
+        let selected = |id| super::preview_shape(&root, id).and_then(super::preview_reference);
+        assert_eq!(selected(None), Some("z"), "first shape wins over id order");
+        assert_eq!(selected(Some("child")), Some("inner"), "strict child id");
+        assert_eq!(selected(Some("alias")), Some("a"), "spid selects a sibling");
+        assert_eq!(selected(Some("empty")), None, "children own their images");
+        assert_eq!(
+            selected(Some("missing")),
+            None,
+            "ambiguous source stays unbound"
+        );
+    }
+
+    #[test]
+    fn aliased_header_projects_once_and_keeps_its_own_image_and_zip_name() {
+        let word = super::document_shape::WORD_NS;
+        let rel = native::REL_NS;
+        let links = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut write = |name: &str, bytes: &[u8]| {
+            writer
+                .start_file(name, FileOptions::<()>::default())
+                .expect("start test part");
+            writer.write_all(bytes).expect("write test part");
+        };
+        write(
+            "[Content_Types].xml",
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Default Extension="png" ContentType="image/png"/>
+            </Types>"#,
+        );
+        write(
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="{links}">
+                <Relationship Id="doc" Type="{rel}/officeDocument" Target="word/document.xml"/>
+            </Relationships>"#
+            )
+            .as_bytes(),
+        );
+        write(
+            "word/document.xml",
+            format!(r#"<w:document xmlns:w="{word}"/>"#).as_bytes(),
+        );
+        write(
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{links}">
+                <Relationship Id="one" Type="{rel}/header" Target="HEADER1.xml"/>
+                <Relationship Id="two" Type="{rel}/header" Target="header1.xml"/>
+            </Relationships>"#
+            )
+            .as_bytes(),
+        );
+        write(
+            "word/Header1.xml",
+            format!(
+                r#"<w:hdr xmlns:w="{word}" xmlns:o="{OLE_NS}" xmlns:v="{VML_NS}"
+                xmlns:r="{rel}"><w:p><w:r><w:object>
+                <v:shape style="width:48pt"><v:imagedata r:id="z"/></v:shape>
+                <v:shape style="width:72pt"><v:imagedata r:id="a"/></v:shape>
+                <o:OLEObject Type="Link" ProgID="Package"/>
+                </w:object></w:r></w:p></w:hdr>"#
+            )
+            .as_bytes(),
+        );
+        write(
+            "word/_rels/Header1.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{links}">
+                <Relationship Id="a" Type="{rel}/image" Target="media/second.png"/>
+                <Relationship Id="z" Type="{rel}/image" Target="media/first.png"/>
+            </Relationships>"#
+            )
+            .as_bytes(),
+        );
+        write("word/media/first.png", &[1, 2]);
+        write("word/media/second.png", &[3, 4]);
+        let bytes = writer.finish().expect("close test package").into_inner();
+        let output = super::prepare(&bytes, &mut super::Budget::default())
+            .expect("header aliases refer to a single physical part");
+        assert_eq!(output.markers.len(), 1, "one attachment in the header");
+        let marker = output.markers.values().next().expect("one image marker");
+        assert_eq!(marker["image"]["width"], 64.0, "source-order dimensions");
+        assert_eq!(
+            marker["image"]["src"], "data:image/png;base64,AQI=",
+            "dimensions and source must come from the same VML shape"
+        );
+        let projected = output
+            .sanitized_package
+            .expect("replacement in the original ZIP");
+        let mut archive = ZipArchive::new(Cursor::new(projected)).expect("read edited package");
+        let mut header = String::new();
+        archive
+            .by_name("word/Header1.xml")
+            .expect("original case retained")
+            .read_to_string(&mut header)
+            .expect("read header");
+        assert!(
+            !header.contains("OLEObject"),
+            "the actual story received the marker"
+        );
+    }
+}
+
 fn dimension(style: &str, key: &str, fallback: f64) -> f64 {
     let value = style
         .split(';')
@@ -345,23 +521,7 @@ fn project(
             budget.objects
         );
         let shape_id = ole.attribute_ns("", "ShapeID").filter(|id| !id.is_empty());
-        let shapes = node
-            .descendants("shape")
-            .into_iter()
-            .filter(|shape| shape.is(VML_NS, "shape"))
-            .collect::<Vec<_>>();
-        let shape = shapes
-            .iter()
-            .find(|shape| {
-                shape_id.is_some()
-                    && (shape.attribute_ns("", "id") == shape_id
-                        || shape.attribute_ns(OLE_NS, "spid") == shape_id)
-            })
-            .or_else(|| {
-                (shapes.len() == 1 || shape_id.is_none())
-                    .then(|| shapes.first())
-                    .flatten()
-            });
+        let shape = preview_shape(node, shape_id);
         let style = shape
             .as_ref()
             .and_then(|shape| shape.attribute_ns("", "style"))
@@ -371,22 +531,9 @@ fn project(
         let mut source =
             json!({"version":1,"objectXml":node.render(),"package":closure,"program":program});
         let mut images = closure.image_resources()?;
-        if shapes.len() > 1 && shape_id.is_some() {
-            let preview = shape
-                .and_then(|shape| {
-                    shape
-                        .descendants("imagedata")
-                        .into_iter()
-                        .find(|node| node.is(VML_NS, "imagedata"))
-                })
-                .and_then(|image| {
-                    image
-                        .attribute_ns(native::REL_NS, "id")
-                        .or_else(|| image.attribute_ns(native::STRICT_REL_NS, "id"))
-                        .or_else(|| image.attribute_ns(OLE_NS, "relid"))
-                        .map(str::to_owned)
-                });
-            images.retain(|image| Some(image.id.as_str()) == preview.as_deref());
+        if shape.is_some() || shape_id.is_some() {
+            let preview = shape.and_then(preview_reference);
+            images.retain(|image| Some(image.id.as_str()) == preview);
         }
         let (mime, data) =
             crate::ole_canvas_preview::select(images, &mut source, program, width, height, false)
@@ -497,7 +644,7 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
     let main = document_custom_xml::main_part(&mut archive, &names)?;
     let types = ContentTypes::read(&mut archive, &names)?;
     let registry = crate::document_embeds::read_all(&mut archive)?;
-    let mut parts = BTreeSet::from([main.clone()]);
+    let mut parts = BTreeMap::from([(opc::part_name_key(&main)?, main.clone())]);
     let main_links = document_custom_xml::related(&mut archive, &names, &main)?
         .map(|(_, links)| links)
         .unwrap_or_default();
@@ -507,11 +654,12 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
                 .iter()
                 .any(|kind| opc::relationship_is(&link.kind, kind))
     }) {
-        parts.insert(opc::resolve_target(&main, &link.target)?);
+        let part = opc::resolve_target(&main, &link.target)?;
+        parts.entry(opc::part_name_key(&part)?).or_insert(part);
     }
     let mut output = Restoration::default();
     let mut replacements = BTreeMap::new();
-    for part in parts {
+    for (key, part) in parts {
         let Some(data) =
             document_custom_xml::bytes(&mut archive, &names, &part, native::MAX_PART_BYTES)?
         else {
@@ -542,7 +690,7 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
             &mut BTreeMap::new(),
         )? {
             root.set_attr("xmlns:osDocShape", document_shape::SOURCE_NS);
-            replacements.insert(part, root.render().into_bytes());
+            replacements.insert(key, root.render().into_bytes());
         }
     }
     if replacements.is_empty() {
@@ -567,7 +715,7 @@ pub(crate) fn prepare(bytes: &[u8], budget: &mut Budget) -> Result<Restoration, 
         let replacement = keys
             .into_iter()
             .filter_map(Result::ok)
-            .find_map(|key| replacements.remove(&key));
+            .find_map(|key| replacements.remove(&key.to_ascii_lowercase()));
         let data = if let Some(data) = replacement {
             data
         } else {

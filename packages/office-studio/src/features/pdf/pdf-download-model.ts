@@ -9,7 +9,9 @@ export function pdfDownloadRequiresCopy(format: PdfDownloadFormat): boolean {
 /** One description per selected page. Page IDs are resolved in the exported order. */
 export interface PdfArchiveTags {
   readonly language: string
-  readonly pages: readonly { readonly pageId: string; readonly altText: string; readonly actualText?: string; readonly language?: string }[]
+  readonly pages: readonly { readonly pageId: string; readonly altText: string; readonly actualText?: string; readonly language?: string
+    /** Begin a section lasting until the next title in exported page order. */
+    readonly sectionTitle?: string }[]
 }
 export interface PdfDownloadSettings {
   readonly archiveTags?: PdfArchiveTags
@@ -27,7 +29,7 @@ export interface NativePdfDownload {
   readonly includeAnnotations: boolean
   readonly title?: string
   readonly archiveTags?: { readonly language: string; readonly descriptions: readonly string[]; readonly actualTexts?: readonly (string | null)[]
-    readonly pageLanguages?: readonly (string | null)[] }
+    readonly pageLanguages?: readonly (string | null)[]; readonly sectionTitles?: readonly (string | null)[] }
 }
 
 export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly PdfPage[], settings: PdfDownloadSettings): NativePdfDownload {
@@ -48,6 +50,7 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
   const descriptions = new Map<string, string>()
   const actual = new Map<string, string>()
   const languages = new Map<string, string>()
+  const titles = new Map<string, string>()
   let total = 0
   for (const entry of tags.pages) {
     if (!entry || typeof entry.pageId !== 'string' || descriptions.has(entry.pageId) || typeof entry.altText !== 'string'
@@ -60,6 +63,13 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
       if (!languageValid(entry.language)) throw new TypeError('归档页语言无效。')
       total += entry.language.length
       languages.set(entry.pageId, entry.language)
+    }
+    if (entry.sectionTitle !== undefined) {
+      const title = entry.sectionTitle
+      if (typeof title !== 'string' || !/[^\s\u0085]/u.test(title) || title.length > 8192
+        || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(title)) throw new TypeError('归档章节标题无效。')
+      total += new TextEncoder().encode(title).byteLength
+      titles.set(entry.pageId, title)
     }
     if (entry.actualText !== undefined) {
       const text = entry.actualText
@@ -75,6 +85,7 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
   const actualTexts = selected.map(({ sourceIndex }) => actual.get(pages[sourceIndex]!.id) ?? null)
   const pageLanguages = selected.map(({ sourceIndex }) => languages.get(pages[sourceIndex]!.id) ?? null)
   return { ...output, archiveTags: { language: tags.language, ...(actual.size && { actualTexts }),
+    ...(titles.size && { sectionTitles: selected.map(({ sourceIndex }) => titles.get(pages[sourceIndex]!.id) ?? null) }),
     ...(languages.size && { pageLanguages }), descriptions: selected.map(({ sourceIndex }) => {
     const description = descriptions.get(pages[sourceIndex]!.id)
     if (!description) throw new TypeError(`请填写第 ${sourceIndex + 1} 页的替代文本。`)

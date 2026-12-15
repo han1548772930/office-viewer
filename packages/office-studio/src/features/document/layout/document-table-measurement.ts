@@ -8,16 +8,19 @@ import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric, LayoutFlowLocation } from './document-layout-types'
 import { type DocumentTableRowBox, documentTableGridInsets, documentTableRowHeightInset, documentTableRowBoxes, documentTableCellBox, type DocumentTableCellBox } from './document-table-spacing'
 import { appendVerticalTableContent } from './document-table-vertical'
+import { alignCellDrawings, alignDocumentCellPages, documentTableEndMarkAnchor, documentTableSoftKeep } from './document-cell-pages'
 import { OFFICE_EMBEDDED_DOC_BLOCK } from '../../../domain/office-embedded-anchor'
 import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
-import { measureDocumentBlockCollectionSteps, intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
-  translateDocumentRect as translateTableRect, type DocumentBlockContentMeasurement, type DocumentCellPageBreak } from './document-block-measurement'
+import { measureDocumentBlockCollectionSteps, type DocumentBlockContentMeasurement, type DocumentCellPageBreak } from './document-block-measurement'
+import { intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
+  translateDocumentRect as translateTableRect } from './document-cell-pages'
 import type { LayoutContainerDecoration } from './document-layout-types'
 import type { DocumentTableSourceContinuation } from './document-block-continuation'
 
-export { intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine, translateDocumentRect as translateTableRect } from './document-block-measurement'
+export { documentTableEndMarkAnchor, documentTableSoftKeep, intersectDocumentRect as intersectTableRect,
+  translateDocumentLine as translateTableLine, translateDocumentRect as translateTableRect } from './document-cell-pages'
 
 interface CellAlignment {
   row: number
@@ -26,6 +29,8 @@ interface CellAlignment {
   lineCount: number
   firstDivider: number
   dividerCount: number
+  firstImage: number
+  imageCount: number
 }
 
 export interface TableVerticalInterval {
@@ -35,7 +40,6 @@ export interface TableVerticalInterval {
   /** A cell paragraph stays unstarted while only its opening clearance is consumed. */
   firstLineEnd?: number
 }
-export const documentTableSoftKeep = (interval: TableVerticalInterval): boolean => interval.kind === 'row' || interval.kind === 'paragraph'
 /** Paragraph keepLines relaxes after its first real text fragment; a row's
  * nonsplitting remainder keeps the established row policy. */
 export const documentTableActiveKeep = (interval: TableVerticalInterval, start: number): boolean => interval.kind === 'row'
@@ -104,12 +108,6 @@ function verticalCellHeight(part: DocumentBlockContentMeasurement, inline: numbe
 
 /** Empty paragraphs have no ink. Keep their existing insertion line atomic
  * during pagination without changing the measured line or its text width. */
-/** The zero-ink mark belongs to the following strip at an internal cut and
- * to the last strip at the cell's trailing clip edge. */
-export function documentTableEndMarkAnchor(line: LayoutLine): number {
-  if (!line.clip) return line.y
-  return Math.max(line.clip.y, Math.min(line.y, line.clip.y + line.clip.height - EPSILON * 2))
-}
 
 export function documentTableVisibleContent(item: LayoutLine | LayoutImage): LayoutRect {
   if ('glyphs' in item && item.start === item.end && !item.glyphs.length && item.width === 0 && item.clip
@@ -154,53 +152,6 @@ function singleCellTerminator(containers: DocumentBlock[][], content: DocumentBl
   if ((spacingRule === 'exact' || spacingRule === 'atLeast') && lineHeight > 0) return false
   return paragraph.type === 'paragraph' && !paragraph.runs.some(run => run.text.length > 0)
     && line.start === line.end && !line.glyphs.length
-}
-
-/** For ordinary text, assemble sibling cell pages by ordinal. Shorter
- * sections leave space before the next section. Each boundary retains its
- * block id for a later reflow with a different width. */
-function alignCellBreaks(group: CellContent[], maximum: number, resumed: boolean): void {
-  if (!group.some(cell => cell.pageBreaks?.length) || group.some(cell => cell.owner.rowSpan > 1
-    || cell.tables.length || cell.containers.length || cell.images.length || cell.dividers.length
-    || cell.verticalExtent !== undefined || cell.lines.some(line => line.embedded))) return
-  const totals: number[] = []
-  for (const cell of group) {
-    const { margin } = cell.box
-    let previous = 0, part = 0
-    for (const boundary of cell.pageBreaks ?? []) {
-      const extent = boundary.at - previous + (part === 0 && resumed ? 0 : margin.top) + margin.bottom
-      if (extent > maximum + EPSILON) return
-      totals[part] = Math.max(totals[part] ?? 0, extent)
-      previous = boundary.at
-      part++
-    }
-    const tail = cell.height - previous + (part && resumed ? margin.top : 0)
-    if (tail <= maximum + EPSILON) totals[part] = Math.max(totals[part] ?? 0, tail)
-  }
-  const starts = prefix(totals)
-  for (const cell of group) {
-    const breaks = cell.pageBreaks
-    if (!breaks?.length) continue
-    const top = resumed ? 0 : cell.box.margin.top
-    const shifts = breaks.map((boundary, index) => starts[index + 1]! - boundary.at + cell.box.margin.top - top)
-    const shiftAt = (at: number) => {
-      let low = 0, high = breaks.length
-      while (low < high) {
-        const mid = (low + high) >>> 1
-        if (breaks[mid]!.at <= at + EPSILON) low = mid + 1
-        else high = mid
-      }
-      return low ? shifts[low - 1]! : 0
-    }
-    cell.lines = cell.lines.map(line => translateTableLine(line, 0, shiftAt(line.y)))
-    cell.indivisible = cell.indivisible.map(interval => {
-      const dy = shiftAt(interval.start)
-      return { ...interval, start: interval.start + dy, end: interval.end + dy,
-        ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + dy }) }
-    })
-    cell.height += shifts.at(-1)!
-    cell.pageBreaks = breaks.map((boundary, index) => ({ ...boundary, at: starts[index + 1]! - top }))
-  }
 }
 
 function prefix(values: readonly number[]): number[] {
@@ -283,12 +234,17 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
   if (contents.some(content => content.pageBreaks?.length)) {
     const peers = new Map<number, CellContent[]>()
     for (const content of contents) {
-      const row = content.owner.row
+      const { owner } = content
+      // An uninterrupted spanning owner constrains the entire span, not the
+      // opening row. Its own explicit pages start alongside the row's peers.
+      if (owner.rowSpan > 1 && !content.pageBreaks?.length) continue
+      const row = continuation?.content && owner.row + owner.rowSpan > firstRow ? Math.max(owner.row, firstRow) : owner.row
       if (!peers.has(row)) peers.set(row, [])
       peers.get(row)!.push(content)
     }
-    for (const [row, group] of peers) if (properties[row]!.heightRule !== 'exact') {
-      alignCellBreaks(group, maximumObjectHeight, row === firstRow && consumed > EPSILON)
+    for (const [row, group] of peers) if (properties[row]!.heightRule !== 'exact' && group.some(cell => cell.pageBreaks?.length)) {
+      alignDocumentCellPages(group.map(content => ({ content, margin: content.box.margin,
+        resumed: row === firstRow && (consumed > EPSILON || content.owner.row < firstRow) })), maximumObjectHeight)
     }
   }
   // An already completed cell may exceed a full page solely through
@@ -444,9 +400,10 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     let alignment: CellAlignment | undefined
     const offset = dy - y - top
     if (depth === 0 && offset > EPSILON && owner.rowSpan === 1 && !content.terminator
-      && !content.tables.length && !content.images.length && !content.containers.length
+      && !content.tables.length && !content.images.some(image => image.clip) && !content.containers.length
       && !content.lines.some(line => line.embedded || line.clip)) {
       alignment = { row: owner.row, offset, firstLine: result.lines.length, lineCount: content.lines.length,
+        firstImage: result.images.length, imageCount: content.images.length,
         firstDivider: result.dividers.length, dividerCount: content.dividers.length }
       const pending = result.pendingAlignments ??= new Map<number, CellAlignment[]>()
       const group = pending.get(owner.row) ?? []
@@ -457,6 +414,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       // A positive minimum can be smaller than the empty caret line. Keep
       // its insertion point inside the visible row without growing the row.
       const line = translateTableLine(source, dx, dy)
+      if (line.target.blockId === block.id) alignCellDrawings(line, offset)
       if (owner.cell.style.textDirection === 'lrTbV') line.rotateEastAsian = true
       if (independentTextRows.has(owner.row)) line.tableCellId = owner.cell.id
       if (content.terminator && height > 0) {
@@ -470,7 +428,8 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       result.lines.push(line)
     }
     result.cells.push(...content.cells.map(item => translatedClipped(item, dx, dy, clip)))
-    result.images.push(...content.images.map(item => translatedClipped(item, dx, dy, clip)))
+    result.images.push(...content.images.map(item => translatedClipped(item, dx,
+      item.fixedCellAnchor && item.tableCellId === owner.cell.id ? dy - offset : dy, clip)))
     // Paragraph rules extend through the author's padding into cell margins;
     // text still clips to the content box, while rules stop at the cell box.
     const borderClip = { x: content.x, y, width: content.width, height }
@@ -493,6 +452,10 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
   const alignedLines = new Map<number, CellAlignment>()
   for (const group of result.pendingAlignments?.values() ?? []) for (const alignment of group) {
     for (let i = 0; i < alignment.lineCount; i++) alignedLines.set(alignment.firstLine + i, alignment)
+    for (let i = 0; i < alignment.imageCount; i++) {
+      const index = alignment.firstImage + i
+      if (!result.images[index]!.fixedCellAnchor) alignedLines.set(result.lines.length + index, alignment)
+    }
   }
   for (const [index, item] of [...result.lines, ...result.images].entries()) {
     const visible = documentTablePaginationContent(item), alignment = alignedLines.get(index)
@@ -520,11 +483,17 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
 export function topAlignDocumentTableRow(source: DocumentTableMeasurement, row: number): DocumentTableMeasurement {
   const group = source.pendingAlignments?.get(row)
   if (!group) return source
-  const lines = source.lines.slice(), dividers = source.dividers.slice()
-  for (const { firstLine, lineCount, firstDivider, dividerCount, offset } of group) {
+  const lines = source.lines.slice(), dividers = source.dividers.slice(), images = source.images.slice()
+  for (const { firstLine, lineCount, firstDivider, dividerCount, firstImage, imageCount, offset } of group) {
     for (let i = firstLine; i < firstLine + lineCount; i++) {
       const line = lines[i]!
-      lines[i] = { ...translateTableLine(line, 0, -offset), clip: line.clip }
+      const aligned = translateTableLine(line, 0, -offset)
+      aligned.clip = line.clip
+      alignCellDrawings(aligned, -offset)
+      lines[i] = aligned
+    }
+    for (let i = firstImage; i < firstImage + imageCount; i++) {
+      if (!images[i]!.fixedCellAnchor) images[i] = translateTableRect(images[i]!, 0, -offset)
     }
     for (let i = firstDivider; i < firstDivider + dividerCount; i++) {
       dividers[i] = translateTableRect(dividers[i]!, 0, -offset)
@@ -538,7 +507,7 @@ export function topAlignDocumentTableRow(source: DocumentTableMeasurement, row: 
   }).sort((a, b) => a.start - b.start || a.end - b.end)
   const pendingAlignments = new Map(source.pendingAlignments)
   pendingAlignments.delete(row)
-  return { ...source, pendingAlignments, lines, dividers, indivisible }
+  return { ...source, pendingAlignments, lines, images, dividers, indivisible }
 }
 
 /**

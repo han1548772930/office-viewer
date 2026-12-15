@@ -46,7 +46,7 @@ import { pdfExportGroups, pdfExportPartName, pdfSelectedPageIndices } from '../f
 import { nativePdfDownload, pdfDownloadFileType, pdfDownloadRequiresCopy } from '../features/pdf/pdf-download-model.ts'
 import type { PdfDownloadFormat, PdfDownloadSettings } from '../features/pdf/pdf-download-model.ts'
 import { pdfDocxDocument } from '../features/pdf/pdf-docx-model.ts'
-import { preparePdfOcr, preparePdfOcrPage } from '../features/pdf/pdf-ocr-model.ts'
+import { preparePdfOcr, preparePdfOcrPage, recognizePdfPage } from '../features/pdf/pdf-ocr-model.ts'
 import type { NativePdfOcrPage, PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection } from '../features/pdf/pdf-ocr-model.ts'
 import { editablePdfPagesFromOcr } from '../features/pdf/pdf-ocr-editable-copy.ts'
 import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_ASSETS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, previewContentObjectTransform, rotateContentBounds, storedContentObjects,
@@ -58,7 +58,7 @@ import { applyPdfSignerPins, checkPdfRevocation } from '../features/pdf/pdf-sign
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
 import { clearPdfSessionClipboard, normalizePdfClipboardBatch, normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
-import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../features/pdf/pdf-content-replacement.ts'
+import { applyPdfObjectReplacements, countPdfObjectReplacements, pdfObjectReplacementTargets } from '../features/pdf/pdf-content-replacement.ts'
 import { rebasePdfHistorySnapshots } from '../features/collaboration/pdf-history-rebase.ts'
 import { changePdfPageNumbers, type PdfPageNumberChange } from '../features/pdf/pdf-page-numbering.ts'
 import { getPdfTextBoxes, insertPdfTextBox, FPdfTextBox, type PdfTextBoxInsertOptions, getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable,
@@ -251,7 +251,7 @@ export interface PdfContentAutoFitOptions extends PdfContentLayoutOptions {
   /** View multiplier for the half-CSS-pixel overflow tolerance; 1 is 100%. */
   zoom?: number
 }
-/** Unpublished horizontal resizeShape preview; bounds use the current display-page coordinates. */
+/** Unpublished resizeShape preview in the current display-page coordinates. */
 export interface PdfContentAutoFitLayout extends NativePdfContentAutoFitLayout {
   readonly bounds: PdfAnnotationBounds
 }
@@ -893,7 +893,7 @@ export class FPdf {
   getContentLayout(pageId: string, objectId: string, options: PdfContentLayoutOptions = {}): Promise<readonly PdfContentRecordLayout[]> {
     return this.owner.layoutContentThroughCommand(this.unit, pageId, objectId, options)
   }
-  /** Measures a horizontal resizeShape story without publishing content or history. */
+  /** Measures a resizeShape story without publishing content or history. */
   getContentAutoFitLayout(pageId: string, objectId: string, options: PdfContentAutoFitOptions = {}): Promise<PdfContentAutoFitLayout> {
     return this.owner.layoutContentThroughCommand(this.unit, pageId, objectId, options, 'resizeShape')
   }
@@ -4633,7 +4633,7 @@ export class PdfUnits {
           const image = new Blob([bytes], { type: 'image/png' })
           if (rasterMetrics) options.onMetrics?.({ ...rasterMetrics, intermediateBlobs: { copies: 1, bytes: image.size } })
           check()
-          const spans = await service.recognize(image, signal)
+          const spans = await recognizePdfPage(service, image, signal)
           check()
           const result = preparePdfOcrPage(spans, page.sourceIndex, page.rotation, usage)
           if (result.spans.length || previous.has(target.sourceIndex ?? -1)) recognized.push(result)
@@ -4773,12 +4773,13 @@ export class PdfUnits {
     const selected = ids === undefined ? undefined : new Set(pdfSelectedPageIndices(base, ids))
     if (edit.occurrence !== undefined && (selected?.size ?? base.length) !== 1) throw new RangeError('Invalid PDF replacement page.')
     const candidates = base.filter((_, index) => !selected || selected.has(index)).map(page => {
-      const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+      const native = this.nativeContentObjects(unit, page)
+      const objects = storedContentObjects(page, native)
       const before = pdfTextEditsBeforeObjects(page)
       const protectedSourceIds = edit.occurrence === undefined ? [] : objects.filter(object => object.kind === 'text'
         && object.id.startsWith('native-text-') && (object.locked || object.visible === false)).map(object => object.id)
       return { page, before, objects, protectedSourceIds, claimed: edit.unmanagedSourceOnly ? this.withSourceContentClaims(unit, page) : page,
-        targets: pdfObjectReplacementTargets(objects, edit.occurrence !== undefined && before === (page.textEdits?.length ?? 0)) }
+        targets: pdfObjectReplacementTargets(objects, edit.occurrence === undefined ? native : before === (page.textEdits?.length ?? 0)) }
     }).filter(({ page, targets }) => page.sourceIndex !== null || targets.length > 0)
     if (!candidates.length) return 0
     const candidatePages = new Map(candidates.filter(({ page }) => page.sourceIndex !== null).map(({ page, claimed }) => [page.id, claimed]))
@@ -4803,7 +4804,7 @@ export class PdfUnits {
       this.assert(unit, 'edit')
       if (unit.revision !== revision || unit.pages !== base || this.commands.currentUserId !== userId) throw cancelPdfTask()
       const total = replacements.reduce((sum, entry) => sum + entry.count + (edit.occurrence !== undefined
-        ? Number(entry.objects.length > 0) : entry.objects.reduce((count, object) => count + object.count, 0)), 0)
+        ? Number(entry.objects.length > 0) : countPdfObjectReplacements(entry.objects)), 0)
       if (!total) return 0
       const byId = new Map(candidates.map((candidate, index) => [candidate.page.id, { candidate, result: replacements[index]! }]))
       const next = base.map(page => {
@@ -4846,9 +4847,9 @@ export class PdfUnits {
       throw new RangeError('PDF structured object not found.')
     }
     const object = { ...original, ...normalizeContentObject({ ...original, body: options.body ?? original.body }) }
-    if (mode === 'resizeShape' && (object.autoFit !== 'resizeShape' || object.direction === 'vertical'
+    if (mode === 'resizeShape' && (object.autoFit !== 'resizeShape'
       || object.body?.kind !== 'paragraph' || object.kind !== 'paragraph' && object.kind !== 'text')) {
-      throw new RangeError('PDF resizeShape auto-fit requires a horizontal paragraph story.')
+      throw new RangeError('PDF resizeShape auto-fit requires a paragraph story.')
     }
     const [left, top, right, bottom] = object.bounds
     const horizontal = (page.rotation - object.basisRotation) % 180 === 0

@@ -2,7 +2,7 @@ import { isWasmRecord } from '../../platform/wasm/task-protocol.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import { rotateContentBounds } from './pdf-content-object-model.ts'
 import { normalizePdfFormValue, pdfFormOverrides, samePdfFormValue, validPdfFieldId, type PdfFormValue } from './pdf-form-model.ts'
-import { normalizedPdfUri } from './pdf-link-model.ts'
+import { normalizedPdfUri, type PdfNamedNavigation } from './pdf-link-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 
 type PdfFormActionProblem = 'invalidAction' | 'invalidFields' | 'invalidTarget' | 'actionChain' | 'unsupportedAction' | 'passiveTrigger' | 'readOnly'
@@ -19,6 +19,7 @@ export interface NativePdfFormAction {
   readonly coordinateName?: string
   readonly actionType: string
   readonly event: string
+  readonly navigation?: PdfNamedNavigation
   readonly target: string | null
   readonly baseUrl: string | null
   readonly flags: number
@@ -51,6 +52,9 @@ export interface NativePdfFormSubmission {
 }
 
 export interface PdfFormAction {
+  /** Final Named action resolved against the current page order. */
+  readonly navigation?: PdfNamedNavigation
+  readonly navigationPageId?: string
   readonly resetAfterSubmission?: boolean
   readonly requiresCoordinates?: boolean
   readonly id: string
@@ -178,10 +182,17 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     const entry = action as unknown as NativePdfFormAction
     total += 128 + encoder.encode(entry.id + entry.label + (entry.coordinateName ?? '') + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
     let resetSteps: NativePdfFormAction['resetSteps']
+    if (action.navigation !== undefined) {
+      if (!['first', 'last', 'previous', 'next'].some(name => name === action.navigation)
+        || action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target)
+        || remainingSteps < 1) throw invalid()
+      remainingSteps--
+      total += 32
+    }
     if (action.resetSteps !== undefined) {
-      if (action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target && !action.diagnostic)
+      if (action.actionType !== 'ResetForm' && !(action.actionType === 'SubmitForm' && action.target)
         || !Array.isArray(action.resetSteps) || !action.resetSteps.length
-        || action.resetSteps.length > Math.min(64, remainingSteps)) throw invalid()
+        || action.resetSteps.length > Math.min(action.navigation === undefined ? 64 : 63, remainingSteps)) throw invalid()
       remainingSteps -= action.resetSteps.length
       total += 32 * action.resetSteps.length
       resetSteps = Object.freeze(action.resetSteps.map((step): NonNullable<NativePdfFormAction['resetSteps']>[number] => {
@@ -282,11 +293,17 @@ function presentation(action: NativePdfFormAction, page: PdfPage, supportsPdfGet
 export function displayedPdfFormActions(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], supportsPdfGetBody = false,
   formats?: readonly PdfFormSubmissionFormat[]): readonly PdfFormAction[] {
   if (!submission?.actions.length) return []
-  const retained = new Map(pages.map(page => [page.sourceIndex, page]))
+  const retained = new Map(pages.map((page, index) => [page.sourceIndex, index]))
   return submission.actions.flatMap(action => {
-    const page = retained.get(action.sourceIndex)
-    if (!page) return []
-    const result = presentation(action, page, supportsPdfGetBody)
+    const index = retained.get(action.sourceIndex)
+    if (index === undefined) return []
+    const base = presentation(action, pages[index]!, supportsPdfGetBody)
+    const name = action.navigation
+    const last = pages.length - 1
+    const destination = name === 'first' ? 0 : name === 'last' ? last
+      : name === 'next' ? Math.min(index + 1, last) : Math.max(index - 1, 0)
+    const result = name && !base.diagnostic
+      ? Object.freeze({ ...base, navigation: name, navigationPageId: pages[destination]!.id }) : base
     if (result.format && formats && !formats.includes(result.format) && !result.diagnostic) {
       return [Object.freeze({ ...result, diagnostic: 'unsupportedFormat' as const })]
     }

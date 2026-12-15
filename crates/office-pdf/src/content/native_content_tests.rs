@@ -82,6 +82,29 @@ fn clip_and_optional_content_span_streams_independently_of_graphics_state() {
 }
 
 #[test]
+fn reused_images_preserve_per_invocation_opacity_and_state_restore() {
+    let (mut document, pages) = fixture();
+    let content = document.add_object(Stream::new(
+        Dictionary::new(),
+        b"q /Fade gs 60 0 0 40 42 326 cm /Im1 Do Q q 60 0 0 40 42 226 cm /Im1 Do Q".to_vec(),
+    ));
+    let page = document.get_dictionary_mut(pages[0]).expect("source page");
+    page.set("Contents", content);
+    page.get_mut(b"Resources")
+        .and_then(|value| value.as_dict_mut())
+        .expect("page resources")
+        .set("ExtGState", dictionary! { "Fade" => dictionary! { "ca" => 0.25_f32 } });
+    let images: Vec<_> = targets(&document, pages[0])
+        .into_iter()
+        .filter_map(|target| target.object.image)
+        .collect();
+    assert_eq!(images.len(), 2, "both invocations are editable");
+    assert_eq!(images[0].asset_id, images[1].asset_id, "retain one source image");
+    assert_eq!(images[0].opacity, Some(0.25), "preserve the graphics-state alpha");
+    assert_eq!(images[1].opacity, None, "Q restores opaque drawing");
+}
+
+#[test]
 fn ordinary_text_images_and_each_painted_form_have_independent_targets() {
     let (document, pages) = fixture();
     for (index, &page) in pages.iter().enumerate() {

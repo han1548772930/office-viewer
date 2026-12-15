@@ -38,6 +38,9 @@ pub struct PdfArchiveTags {
     /// Page structure language overrides, in the same order as descriptions.
     #[serde(default)]
     pub page_languages: Option<Vec<Option<String>>>,
+    /// Start a titled section on the corresponding output page.
+    #[serde(default)]
+    pub section_titles: Option<Vec<Option<String>>>,
 }
 
 impl PdfArchiveTags {
@@ -56,12 +59,14 @@ impl PdfArchiveTags {
             || self.descriptions.is_empty()
             || self.descriptions.len() > MAX_PAGES
             || self.actual_texts.as_ref().is_some_and(|pages| pages.len() != self.descriptions.len())
+            || self.section_titles.as_ref().is_some_and(|pages| pages.len() != self.descriptions.len())
         {
             return Err(PdfError::Invalid("Invalid PDF archive language or page count"));
         }
         let mut size: usize = self.page_languages.iter().flatten().flatten().map(String::len).sum();
         let texts = self.actual_texts.iter().flatten().flatten();
-        for alt in self.descriptions.iter().chain(texts) {
+        let titles = self.section_titles.iter().flatten().flatten();
+        for alt in self.descriptions.iter().chain(texts).chain(titles) {
             if !alt.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
                 || alt.encode_utf16().count() > 8192
                 || alt.chars().any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r'))
@@ -297,10 +302,19 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
     let count = pages.len() as i64;
     let mut children = Vec::with_capacity(pages.len());
     let mut parents = Vec::with_capacity(2 * pages.len());
+    let mut section = None;
     for (index, (page, alt)) in pages.into_values().zip(tags.descriptions).enumerate() {
         let key = index as i64;
+        if let Some(Some(title)) = tags.section_titles.as_ref().and_then(|values| values.get(index)) {
+            let id = archive.try_add_object(dictionary! {
+                "Type" => "StructElem", "S" => "Sect", "P" => document,
+                "T" => lopdf::text_string(title), "K" => Object::Array(Vec::new()),
+            })?;
+            children.push(Object::Reference(id));
+            section = Some(id);
+        }
         let figure = archive.try_add_object(dictionary! {
-            "Type" => "StructElem", "S" => "Figure", "P" => document,
+            "Type" => "StructElem", "S" => "Figure", "P" => section.unwrap_or(document),
             "Pg" => page, "K" => 0, "Alt" => lopdf::text_string(&alt),
         })?;
         if let Some(Some(lang)) = tags.page_languages.as_ref().and_then(|pages| pages.get(index)) {
@@ -309,7 +323,11 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
         if let Some(Some(text)) = tags.actual_texts.as_ref().and_then(|pages| pages.get(index)) {
             archive.get_dictionary_mut(figure)?.set("ActualText", lopdf::text_string(text));
         }
-        children.push(Object::Reference(figure));
+        if let Some(parent) = section {
+            archive.get_dictionary_mut(parent)?.get_mut(b"K")?.as_array_mut()?.push(Object::Reference(figure));
+        } else {
+            children.push(Object::Reference(figure));
+        }
         parents.push(Object::Integer(key));
         parents.push(Object::Array(vec![Object::Reference(figure)]));
         archive.get_dictionary_mut(page)?.set("StructParents", key);
@@ -664,6 +682,7 @@ mod tests {
             language: "zh-CN".into(),
             descriptions: vec!["蓝色页".into(), "红色页".into()],
             page_languages: Some(vec![None, Some("zh-Hant".into())]),
+            section_titles: None,
             actual_texts: Some(vec![Some("正文第一行\n正文第二行".into()), None]),
         };
         let mut output = PdfArchiveDownload::with_tags(
@@ -701,6 +720,41 @@ mod tests {
     }
 
     #[test]
+    fn archive_section_preserves_figure_ownership_across_pages() {
+        let tags = PdfArchiveTags {
+            language: "zh".into(),
+            descriptions: vec!["甲".into(), "乙".into()],
+            actual_texts: None,
+            page_languages: None,
+            section_titles: Some(vec![Some("第一章".into()), None]),
+        };
+        let mut output = PdfArchiveDownload::with_tags(
+            source(), TITLE.into(), 72, false, WORKING, OUTPUT, Some(tags),
+        ).expect("initialize a sectioned archive");
+        for index in [1, 0] {
+            output.append_page(PdfSearchPage::new(index, 0)).expect("append a selected page");
+        }
+        let bytes = output.finish().expect("finish the tag tree");
+        let pdf = page_tree::load_pdf(&bytes, WORKING).expect("open the archive");
+        let root = pdf.catalog().expect("catalog").get_deref(b"StructTreeRoot", &pdf)
+            .and_then(|value| value.as_dict()).expect("structure tree");
+        let group = root.get_deref(b"K", &pdf).and_then(|value| value.as_dict()).expect("document");
+        let chapters = group.get(b"K").and_then(|value| value.as_array()).expect("chapters");
+        assert_eq!(chapters.len(), 1, "two pages share one section");
+        let id = chapters[0].as_reference().expect("section identity");
+        let section = pdf.get_dictionary(id).expect("section");
+        let title = section.get(b"T").expect("section title");
+        assert_eq!(lopdf::decode_text_string(title).expect("Unicode"), "第一章", "preserve author title");
+        let figures = section.get(b"K").and_then(|value| value.as_array()).expect("figures");
+        assert_eq!(figures.len(), 2, "no pages were dropped");
+        for (figure, page) in figures.iter().zip(pdf.get_pages().into_values()) {
+            let record = pdf.get_dictionary(figure.as_reference().expect("figure ID")).expect("figure");
+            assert_eq!(record.get(b"P").expect("parent"), &Object::Reference(id), "figure points back to section");
+            assert_eq!(record.get(b"Pg").expect("page"), &Object::Reference(page), "physical order is preserved");
+        }
+    }
+
+    #[test]
     fn tagged_archive_rejects_missing_or_oversized_descriptions() {
         for (language, alt) in [
             ("", "page"),
@@ -709,10 +763,10 @@ mod tests {
             ("en", "a\0b"),
             ("zh-CN", "\u{feff}\u{85}\t"),
         ] {
-            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()], actual_texts: None, page_languages: None };
+            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()], actual_texts: None, page_languages: None, section_titles: None };
             assert!(tags.budget().is_err());
         }
-        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)], actual_texts: None, page_languages: None };
+        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)], actual_texts: None, page_languages: None, section_titles: None };
         assert!(tags.budget().is_err());
         tags.descriptions = vec!["page".into(), "extra".into()];
         let mut output = PdfArchiveDownload::with_tags(

@@ -280,6 +280,38 @@ export function replaceOfficeOleEditablePart(carrier: OfficeOleCarrier, part: Of
 
 export type BrowserPresentationType = 'image/png' | 'image/jpeg' | 'image/webp'
 export type OfficeOlePresentationType = BrowserPresentationType | OleRasterType
+
+/** Match the parser's VML owner. A nested shape has a separate presentation,
+ * even when it appears before its parent's own imagedata element. */
+function wordPreviewRelationship(document: ReturnType<typeof parseOfficeOleXml>): string | undefined {
+  const office = 'urn:schemas-microsoft-com:office:office', vml = 'urn:schemas-microsoft-com:vml'
+  const objects = document.getElementsByTagNameNS(office, 'OLEObject')
+  const object = objects.length === 1 ? objects.item(0) : undefined
+  if (!object || object.getAttribute('Type') === 'Link') return
+  const key = object.getAttribute('ShapeID')
+  const shapes = Array.from(document.getElementsByTagNameNS(vml, 'shape'))
+  const shape = !key || shapes.length === 1 ? shapes[0]
+    : shapes.find(item => item.getAttribute('id') === key || item.getAttributeNS(office, 'spid') === key)
+  if (!shape) return
+  const images = document.getElementsByTagNameNS(vml, 'imagedata')
+  const other = new Set<string>()
+  let selected: string | undefined
+  for (let index = 0; index < images.length; index++) {
+    const image = images.item(index)!
+    let owner = image.parentElement
+    while (owner && !(owner.namespaceURI === vml && owner.localName === 'shape')) owner = owner.parentElement
+    const ids = [...officeRelationshipNamespaces.map(ns => image.getAttributeNS(ns, 'id')),
+      image.getAttributeNS(office, 'relid')].filter((id): id is string => !!id)
+    if (owner !== shape) {
+      for (const id of ids) other.add(id)
+    } else if (!selected && ids.length) {
+      if (new Set(ids).size > 1) return
+      selected = ids[0]
+    }
+  }
+  if (selected && !other.has(selected)) return selected
+}
+
 function* officeOlePresentations(carrier: OfficeOleCarrier) {
   const source = carrier.nativeSource
   if (!source || typeof source.objectXml !== 'string') return
@@ -287,18 +319,30 @@ function* officeOlePresentations(carrier: OfficeOleCarrier) {
   const object = carrier.kind === 'sheet' ? document.documentElement
     : document.getElementsByTagNameNS('urn:schemas-microsoft-com:office:office', 'OLEObject').item(0)
   if (!object || object.getAttribute('DrawAspect') === 'Icon' || object.getAttribute('dvAspect') === 'DVASPECT_ICON') return
+  const preview = carrier.kind === 'document' ? wordPreviewRelationship(document) : undefined
+  if (carrier.kind === 'document' && !preview) return
   for (const [field, references] of packages) {
+    if (preview && field !== 'package') continue
     const closure = oleRecord(source[field]), refs = oleRecord(source[references])
     if (!closure || !refs || !Array.isArray(closure.parts)) continue
     const owner = partName(closure.ownerPart)
-    const imagePaths = new Set(publicRelationships(closure.relationships)
-      .filter(link => !link.external && link.relationshipType.endsWith('/image')).map(link => resolveTarget(owner, link.target)))
+    const links = publicRelationships(closure.relationships)
+    const imagePaths = new Set<string>()
+    if (preview) {
+      const link = links.find(item => item.id === preview)
+      if (!link || link.external || !officeRelationshipNamespaces.some(ns => link.relationshipType === ns + '/image')) continue
+      const key = resolveTarget(owner, link.target).toLowerCase()
+      if (links.some(item => item !== link && !item.external && resolveTarget(owner, item.target).toLowerCase() === key)) continue
+      imagePaths.add(key)
+    } else {
+      for (const link of links) if (!link.external && link.relationshipType.endsWith('/image')) imagePaths.add(resolveTarget(owner, link.target))
+    }
     for (const raw of closure.parts) {
       const part = oleRecord(raw)
       if (!part || part.contentType !== 'image/png' && part.contentType !== 'image/jpeg' && part.contentType !== 'image/webp'
         && !isOleRasterType(part.contentType)) continue
       const path = partName(part.partName), id = refs[path]
-      if (!imagePaths.has(path) || typeof id !== 'string') continue
+      if (!imagePaths.has(preview ? path.toLowerCase() : path) || typeof id !== 'string') continue
       yield { id, part, refs, path, mimeType: part.contentType as OfficeOlePresentationType }
     }
   }

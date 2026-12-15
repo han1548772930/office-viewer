@@ -62,6 +62,7 @@ export async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOffi
 }
 interface ChainResult {
   authorityFingerprint?: string
+  intermediateFingerprints?: readonly string[]
   trust: OfficeSignatureVerification['trust']
   valid: boolean
   errors: string[]
@@ -104,7 +105,9 @@ export async function certificateChain(crypto: SubtleCrypto, signer: LocatedOffi
       const evidence = captureEvidence ? officeRevocationEvidence(nextPath) : undefined
       const revocation = await checkRevocation?.(nextPath, now, evidence)
       return { trust: revocation?.status === 'revoked' ? 'invalid' : 'trusted', valid: revocation?.status !== 'revoked', errors: [],
-        authorityFingerprint: info.fingerprintSha256, revocation, evidence }
+        authorityFingerprint: info.fingerprintSha256,
+        intermediateFingerprints: nextPath.slice(1, -1).map(item => item.material.info.fingerprintSha256),
+        revocation, evidence }
     }
     const issuer = signatureMaterialBytes(current.bytes, current.material.issuerName)
     const subject = signatureMaterialBytes(current.bytes, current.material.subjectName)

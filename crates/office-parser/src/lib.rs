@@ -49,6 +49,8 @@ mod document_math_roundtrip_tests;
 mod document_media_budget;
 #[path = "embedding/ole_canvas_preview.rs"]
 mod ole_canvas_preview;
+#[path = "embedding/ole_vector_preview.rs"]
+mod ole_vector_preview;
 #[path = "embedding/document_native_embeds.rs"]
 mod document_native_embeds;
 #[path = "document/watermark/document_native_watermark.rs"]

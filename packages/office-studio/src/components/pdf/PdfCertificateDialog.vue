@@ -79,7 +79,8 @@ watch(() => props.request, (request, _previous, cleanup) => {
         <DescriptionsItem v-if="item.certIssuer" label="颁发者">{{ item.certIssuer }}</DescriptionsItem>
         <template v-if="item.certificate">
           <DescriptionsItem label="签署证书吊销状态">{{ item.revocation === 'good' ? '宿主确认未吊销' : item.revocation === 'revoked' ? '已吊销' : item.revocation === 'unknown' ? '无法确认' : '未检查' }}</DescriptionsItem>
-          <DescriptionsItem v-if="item.authorityRevocation" label="颁发机构吊销状态">{{ item.authorityRevocation === 'good' ? '宿主确认未吊销' : item.authorityRevocation === 'revoked' ? '已吊销' : '无法确认' }}</DescriptionsItem>
+          <DescriptionsItem v-if="item.authorityRevocation" label="颁发机构链吊销状态">{{ item.authorityRevocation === 'good' ? '宿主确认未吊销' : item.authorityRevocation === 'revoked' ? '已吊销' : '无法确认' }}</DescriptionsItem>
+          <DescriptionsItem v-for="(key, index) in item.intermediateFingerprints" :key="key" :label="`中间证书 ${index + 1} SHA-256`">{{ key }}</DescriptionsItem>
           <DescriptionsItem label="证书 SHA-256">{{ item.certificate.fingerprintSha256 }}</DescriptionsItem>
           <DescriptionsItem label="证书有效期">{{ new Date(item.certificate.notBefore * 1000).toLocaleString() }} – {{ new Date(item.certificate.notAfter * 1000).toLocaleString() }}</DescriptionsItem>
         </template>

@@ -306,7 +306,7 @@ export function usePdfInlineText(host: {
     reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
   }
   function autoFits(object: PdfContentObject, body: PdfStructuredContent): boolean {
-    return object.autoFit === 'resizeShape' && object.direction !== 'vertical' && body.kind === 'paragraph'
+    return object.autoFit === 'resizeShape' && body.kind === 'paragraph'
       && !object.wordArt && (object.kind === 'paragraph' || object.kind === 'text')
   }
   async function layoutPreview(owner: NonNullable<typeof origin>, object: PdfContentObject, body: PdfStructuredContent, signal: AbortSignal) {

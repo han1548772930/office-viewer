@@ -13,6 +13,61 @@ pub(in crate::content) struct Record {
     pub(in crate::content) starts_paint: bool,
 }
 
+#[derive(Default)]
+struct TextFlow {
+    previous: Option<(f64, f64, f64)>,
+}
+
+impl TextFlow {
+    fn push(
+        &mut self,
+        target: &super::NativeTarget,
+        frame: [f64; 4],
+        rotation: i32,
+        unit: f64,
+    ) -> bool {
+        let object = &target.object;
+        let [left, _, right, top] = super::physical_text_box(object.bounds, frame, rotation);
+        let aligned = (object.angle - f64::from(rotation) + 180.).rem_euclid(360.) - 180.;
+        let previous = self.previous.take();
+        if aligned.abs() >= 1e-5 {
+            return false;
+        }
+        self.previous = Some((right, top, object.font_size));
+        previous.is_some_and(|(end, baseline, size)| {
+            let gap = (left - end) * unit;
+            (top - baseline).abs() * unit < size * 0.1 && gap >= -size * 0.1 && gap <= size * 0.2
+        })
+    }
+}
+
+/// Retain the native paint order across font changes and Form instances.
+pub(in crate::content) fn page_records(
+    document: &Document,
+    page: ObjectId,
+    working_bytes: usize,
+) -> Result<Vec<Record>, PdfError> {
+    let mut fonts = NativeFonts::new(working_bytes);
+    let frame = crate::document::page_tree::visible_page_box(document, page)?;
+    let geometry = crate::document::page_tree::page_geometry(document, page)?;
+    let unit = geometry.width / (frame[2] - frame[0]);
+    let mut flow = TextFlow::default();
+    let mut records = Vec::new();
+    for target in super::read_page(document, page, None, working_bytes, &mut fonts)? {
+        if target.object.kind != PdfContentObjectKind::Text || target.sources.is_empty() {
+            flow.previous = None;
+            continue;
+        }
+        records.push(Record {
+            join_previous: flow.push(&target, frame, geometry.rotation, unit),
+            id: target.object.id,
+            text: target.object.text,
+            starts_paint: true,
+        });
+    }
+    Ok(records)
+}
+
 pub(in crate::content) fn instances<'a>(
     document: &Document,
     page: ObjectId,
@@ -25,39 +80,23 @@ pub(in crate::content) fn instances<'a>(
     let frame = crate::document::page_tree::visible_page_box(document, page)?;
     let geometry = crate::document::page_tree::page_geometry(document, page)?;
     let unit = geometry.width / (frame[2] - frame[0]);
-    let mut previous = None;
+    let mut flow = TextFlow::default();
     for target in super::read_page(document, page, None, working_bytes, &mut fonts)? {
         if target.object.kind != PdfContentObjectKind::Text {
-            previous = None;
+            flow.previous = None;
             continue;
         }
         let Some(source) = target.sources.first() else {
-            previous = None;
+            flow.previous = None;
             continue;
         };
         if source.path.operations.len() < 2 {
-            previous = None;
+            flow.previous = None;
             continue;
         }
         let mut path = source.path.clone();
         path.operations.truncate(1);
-        let [left, _, right, top] =
-            super::physical_text_box(target.object.bounds, frame, geometry.rotation);
-        let aligned =
-            (target.object.angle - f64::from(geometry.rotation) + 180.).rem_euclid(360.) - 180.;
-        let join_previous =
-            previous
-                .take()
-                .is_some_and(|(end, baseline, size): (f64, f64, f64)| {
-                    let gap = (left - end) * unit;
-                    aligned.abs() < 1e-5
-                        && (top - baseline).abs() * unit < size * 0.1
-                        && gap >= -size * 0.1
-                        && gap <= size * 0.2
-                });
-        if aligned.abs() < 1e-5 {
-            previous = Some((right, top, target.object.font_size));
-        }
+        let join_previous = flow.push(&target, frame, geometry.rotation, unit);
         let id = target.object.id;
         let text = target.object.text;
         remaining = remaining

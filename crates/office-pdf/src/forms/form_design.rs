@@ -100,6 +100,9 @@ pub struct PdfFormDesignFieldSpec {
     pub password: bool,
     #[serde(default)]
     pub commit_on_selection: bool,
+    /// Order authored /Opt pairs by display label before resolving selection indices.
+    #[serde(default)]
+    pub sort_options: bool,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -318,6 +321,9 @@ fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     if spec.commit_on_selection {
         flags |= form::FLAG_COMMIT_ON_SELECTION;
     }
+    if spec.sort_options {
+        flags |= form::FLAG_SORT_OPTIONS;
+    }
     (kind, flags)
 }
 
@@ -392,7 +398,7 @@ fn validate_field(
     if (field.max_length.is_some() || field.multiline || field.comb || field.password)
         && field.kind != PdfFormDesignKind::Text
         || field.password && (field.comb || field.multiline || field.default_value.is_some())
-        || field.commit_on_selection
+        || (field.commit_on_selection || field.sort_options)
             && !matches!(
                 field.kind,
                 PdfFormDesignKind::Dropdown | PdfFormDesignKind::List
@@ -735,10 +741,14 @@ fn create_field(
         field.set("MaxLen", max as i64);
     }
     if !spec.options.is_empty() {
+        let mut options: Vec<_> = spec.options.iter().collect();
+        if spec.sort_options {
+            options.sort_by(|a, b| a.label.cmp(&b.label));
+        }
         field.set(
             "Opt",
-            spec.options
-                .iter()
+            options
+                .into_iter()
                 .map(|option| {
                     Object::Array(vec![
                         lopdf::text_string(&option.value),
@@ -1086,6 +1096,7 @@ mod tests {
             do_not_scroll: false,
             password: false,
             commit_on_selection: false,
+            sort_options: false,
             read_only: false,
             multiline: false,
             comb: false,
@@ -1205,6 +1216,9 @@ mod tests {
         let mut list = field("list", PdfFormDesignKind::List);
         list.options = choice_options();
         list.commit_on_selection = true;
+        list.sort_options = true;
+        list.options.reverse();
+        list.default_value = Some(PdfFormValue::Choice { values: vec!["s".into()] });
         let mut change = PdfFormDesignPlan {
             fields: vec![input, list],
             remove_field_ids: Vec::new(),
@@ -1233,8 +1247,10 @@ mod tests {
         assert!(
             widgets
                 .iter()
-                .any(|f| !f.password && f.commit_on_selection && f.top_index == Some(1)),
-            "list commits on selection"
+                .any(|f| !f.password && f.commit_on_selection && f.top_index == Some(1)
+                    && f.sort_options && f.options[0].value == "n" && f.options[1].value == "s"
+                    && matches!(&f.value, PdfFormValue::Choice { values } if values.len() == 1 && values[0] == "s")),
+            "sorted labels keep export values, selection and visible index"
         );
     }
 

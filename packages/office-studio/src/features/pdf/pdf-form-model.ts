@@ -39,6 +39,8 @@ export interface PdfFormField {
   readonly multiline: boolean
   readonly password: boolean
   readonly commitOnSelection?: boolean
+  /** Original Sort flag. Imported options stay in stored order. */
+  readonly sortOptions?: boolean
   /** Zero-based first visible list option. */
   readonly topIndex?: number
   readonly comb?: boolean
@@ -91,6 +93,8 @@ export interface PdfFormDesignField {
   readonly readOnly?: boolean
   readonly password?: boolean
   readonly commitOnSelection?: boolean
+  /** Set the PDF Sort flag and order new choices by display label, keeping export values paired. */
+  readonly sortOptions?: boolean
   /** Zero-based first visible list option. */
   readonly topIndex?: number
   readonly multiline?: boolean
@@ -206,9 +210,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field
-    const { password = false, commitOnSelection = false, doNotScroll = false } = field
+    const { password = false, commitOnSelection = false, doNotScroll = false, sortOptions = false } = field
     if (![password, commitOnSelection, required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
-      || typeof doNotScroll !== 'boolean' || comb !== undefined && typeof comb !== 'boolean') {
+      || typeof sortOptions !== 'boolean' || typeof doNotScroll !== 'boolean' || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
     if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
@@ -220,7 +224,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
       || field.topIndex !== undefined && (kind !== 'list' || !Number.isSafeInteger(field.topIndex) || field.topIndex < 0 || field.topIndex >= choices.length)
       || password && (kind !== 'text' || multiline || comb || defaultValue !== undefined)
-      || commitOnSelection && kind !== 'dropdown' && kind !== 'list'
+      || (commitOnSelection || sortOptions) && kind !== 'dropdown' && kind !== 'list'
       || (noToggleToOff || radiosInUnison) && kind !== 'radio'
       || doNotScroll && kind !== 'text'
       || doNotSpellCheck && kind !== 'text' && !(kind === 'dropdown' && editable)
@@ -243,6 +247,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
       widgets: placements, ...(radiosInUnison && { radiosInUnison }), ...(doNotSpellCheck && { doNotSpellCheck }),
       ...(password && { password }), ...(commitOnSelection && { commitOnSelection }),
+      ...(sortOptions && { sortOptions }),
       ...(field.topIndex !== undefined && { topIndex: field.topIndex }),
       ...(doNotScroll && { doNotScroll }),
       ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),

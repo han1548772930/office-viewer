@@ -24,6 +24,8 @@ export interface PdfNativeSignatureReport {
   readonly certificate?: PdfSignerCertificate
   /** Issuer proof is evaluated against the host's configured pins before publication. */
   readonly authorityFingerprint?: string
+  /** Verified issuer path between the signing certificate and the pinned root. */
+  readonly intermediateFingerprints?: readonly string[]
   readonly id: string
   readonly fieldName: string | null
   readonly signerName: string | null
@@ -56,7 +58,10 @@ export async function checkPdfRevocation(reports: readonly PdfNativeSignatureRep
     const key = report.certificate?.fingerprintSha256
     if (!key || !report.cryptographicValid || !report.digestValid || report.trust === 'blocked') continue
     required.add(key)
-    if (report.trust === 'authorityPinned' && report.authorityFingerprint) required.add(report.authorityFingerprint)
+    if (report.trust === 'authorityPinned' && report.authorityFingerprint) {
+      for (const issuer of report.intermediateFingerprints ?? []) required.add(issuer)
+      required.add(report.authorityFingerprint)
+    }
   }
   for (const key of required) {
     check()
@@ -89,7 +94,9 @@ export async function checkPdfRevocation(reports: readonly PdfNativeSignatureRep
   }
   return reports.map(report => {
     const revocation = lookup(report.certificate?.fingerprintSha256)
-    const authorityRevocation = report.trust === 'authorityPinned' ? lookup(report.authorityFingerprint) : undefined
+    const issuers = [...(report.intermediateFingerprints ?? []), report.authorityFingerprint].map(lookup)
+    const authorityRevocation = report.trust !== 'authorityPinned' ? undefined
+      : issuers.includes('revoked') ? 'revoked' as const : issuers.includes('unknown') ? 'unknown' as const : 'good' as const
     const trust = revocation === 'revoked' || authorityRevocation === 'revoked' ? 'blocked' : report.trust
     return { ...report, revocation, trust, ...(authorityRevocation && { authorityRevocation }) }
   })
@@ -117,6 +124,11 @@ function isReport(value: unknown, sourceBytes: number): value is PdfNativeSignat
       && /^[a-f0-9]{64}$/.test(value.authorityFingerprint) && value.certificate !== undefined
       && value.authorityFingerprint !== value.certificate.fingerprintSha256 && value.cryptographicValid === true && value.trust === 'untrusted')
     // A Worker may supply proof, never a host trust decision.
+    && (value.intermediateFingerprints === undefined || value.authorityFingerprint !== undefined
+      && Array.isArray(value.intermediateFingerprints) && value.intermediateFingerprints.length <= 30
+      && new Set(value.intermediateFingerprints).size === value.intermediateFingerprints.length
+      && value.intermediateFingerprints.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)
+        && key !== value.authorityFingerprint && signerCertificate(value.certificate) && key !== value.certificate.fingerprintSha256))
     && value.revocation === undefined && value.authorityRevocation === undefined
     && (value.trust === 'untrusted' || value.trust === 'invalid' || value.trust === 'unsupported' || value.trust === 'notEvaluated')
     && (value.status !== 'valid' || value.digestValid === true && value.cryptographicValid === true && value.currentRevision)
@@ -237,6 +249,9 @@ export async function verifyNativePdfSignatureRecords(
           const chain = await certificateChain(crypto, certificates[0]!, certificates, roots, Math.floor(Date.now() / 1000))
           if (chain.valid && chain.trust === 'trusted' && chain.authorityFingerprint) {
             Object.assign(base, { authorityFingerprint: chain.authorityFingerprint })
+            if (chain.intermediateFingerprints?.length) {
+              Object.assign(base, { intermediateFingerprints: chain.intermediateFingerprints })
+            }
           }
         }
       }
@@ -269,7 +284,8 @@ export function applyPdfSignerPins(reports: readonly PdfNativeSignatureReport[],
     const cert = report.certificate
     if (report.cryptographicValid !== true || report.digestValid !== true || !cert) return report
     const authority = report.authorityFingerprint
-    if (blocked.includes(cert.fingerprintSha256) || authority && blocked.includes(authority)) {
+    if (blocked.includes(cert.fingerprintSha256) || authority && blocked.includes(authority)
+      || report.intermediateFingerprints?.some(key => blocked.includes(key))) {
       return { ...report, trust: 'blocked' }
     }
     const byAuthority = authority && authority !== cert.fingerprintSha256 && authorityPins.includes(authority)

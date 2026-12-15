@@ -2415,6 +2415,41 @@ mod tests {
     }
 
     #[test]
+    fn redact_complete_reply_threads_only() {
+        for case in ["covered", "outside", "cycle", "group", "locked"] {
+            let (mut input, note, appearance, list) = annotated_fixture();
+            let doc = &mut input.document;
+            let rect = doc.get_dictionary(note).expect("owner").get(b"Rect").expect("area").clone();
+            let reply = doc.add_object(dictionary! {
+                "Subtype" => "Text", "P" => input.first, "Rect" => rect.clone(),
+                "IRT" => note, "RT" => if case == "group" { "Group" } else { "R" },
+            });
+            let child = doc.add_object(dictionary! {
+                "Subtype" => "Text", "P" => input.first, "IRT" => reply,
+                "F" => if case == "locked" { 128 } else { 0 },
+                "Rect" => if case == "outside" {
+                    Object::Array(vec![220.into(), 165.into(), 235.into(), 175.into()])
+                } else { rect },
+            });
+            if case == "cycle" {
+                doc.get_dictionary_mut(reply).expect("reply").set("IRT", child);
+            }
+            doc.objects.insert(list, Object::Array(vec![child.into(), note.into(), reply.into()]));
+            let mut page = rotated_region();
+            page.remove_covered_annotations = true;
+            let result = redact_pdf(&serialize(doc), &[page], WORKING_BYTES, OUTPUT_BYTES);
+            if case != "covered" {
+                assert!(result.is_err(), "reject incomplete or invalid reply tree for {case}");
+                continue;
+            }
+            let saved = Document::load_mem(&result.expect("redact complete thread")).expect("reopen");
+            for id in [list, note, reply, child, appearance] {
+                assert!(!saved.objects.contains_key(&id), "retire thread object {id:?}");
+            }
+        }
+    }
+
+    #[test]
     fn redaction_removes_a_closed_popup_only_with_its_covered_owner() {
         for case in ["covered", "outside", "locked", "wrong-owner", "missing"] {
             let (mut input, note, appearance, list) = annotated_fixture();

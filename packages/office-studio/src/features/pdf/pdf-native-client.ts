@@ -220,7 +220,7 @@ export type NativePdfPageFrameEdit =
 export type PdfMetadataPatch = Partial<Readonly<Record<'title' | 'subject' | 'author' | 'keywords', string | null>>>
 interface PdfNativeTextReplacement {
   count: number
-  objects: { id: string; text: string; count: number; edits?: readonly { start: number; end: number; text: string }[] }[]
+  objects: { id: string; text: string; count: number; edits?: readonly { start: number; end: number; text: string; joinId?: number }[] }[]
   sourceContentObjects?: readonly NativePdfContentObject[]
 }
 export type NativePdfRequest = (
@@ -477,6 +477,8 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.topIndex !== undefined && (field.kind !== 'list' || !Array.isArray(field.options)
         || typeof field.topIndex !== 'number' || !Number.isSafeInteger(field.topIndex)
         || field.topIndex < 0 || field.topIndex >= field.options.length)
+      || field.sortOptions !== undefined && (typeof field.sortOptions !== 'boolean'
+        || field.sortOptions && field.kind !== 'dropdown' && field.kind !== 'list')
       || field.commitOnSelection !== undefined && (typeof field.commitOnSelection !== 'boolean'
         || field.commitOnSelection && field.kind !== 'dropdown' && field.kind !== 'list')
       || field.doNotSpellCheck !== undefined && typeof field.doNotSpellCheck !== 'boolean'
@@ -899,6 +901,8 @@ function requestNativePdf(
               const joined = last.occurrence !== undefined && objectCount > 1
               if (joined && (entry.count !== 0 || !last.joinAdjacentShows)) return false
               const mapped = joined && new Set(page.objects?.filter(target => target.sourceObjectId).map(target => target.id))
+              const sourceOrder = new Map(page.objects?.map((target, i) => [target.id, target.sourceObjectId ? i : -1]))
+              const split = new Map<number, { text: string; index: number; end: boolean; parts: number }>()
               let matched = ''
               const valid = entry.objects.every((object, position) => {
                 if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
@@ -917,8 +921,18 @@ function requestNativePdf(
                     if (!isWasmRecord(edit) || typeof edit.start !== 'number' || typeof edit.end !== 'number'
                       || !Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end)
                       || edit.start < end || edit.start >= edit.end || edit.end > source.length
-                      || !boundary(edit.start) || !boundary(edit.end) || typeof edit.text !== 'string'
-                      || edit.text !== (joined && position ? '' : last.replacement)) return false
+                      || !boundary(edit.start) || !boundary(edit.end) || typeof edit.text !== 'string') return false
+                    if (edit.joinId !== undefined) {
+                      if (!validCount(edit.joinId) || !edit.joinId || !last.unmanagedSourceOnly || !last.joinTextStyles
+                        || last.occurrence !== undefined || page.sourceIndex === null) return false
+                      const prior = split.get(edit.joinId)
+                      const index = sourceOrder.get(object.id) ?? -1
+                      if (index < 0 || (prior ? !prior.end || index !== prior.index + 1 || edit.start !== 0
+                        || edit.text !== '' : edit.end !== source.length || edit.text !== last.replacement)) return false
+                      const text = (prior?.text ?? '') + source.slice(edit.start, edit.end)
+                      if (text.length > 65_536) return false
+                      split.set(edit.joinId, { text, index, end: edit.end === source.length, parts: (prior?.parts ?? 0) + 1 })
+                    } else if (edit.text !== (joined && position ? '' : last.replacement)) return false
                     if (joined) {
                       if (position && edit.start !== 0 || position + 1 < objectCount && edit.end !== source.length) return false
                       matched += source.slice(edit.start, edit.end)
@@ -934,7 +948,8 @@ function requestNativePdf(
                 }
                 return true
               })
-              return valid && (!joined || (last.matchCase ? matched === last.query : matched.toLowerCase() === last.query.toLowerCase()))
+              const matches = (value: string) => last.matchCase ? value === last.query : value.toLowerCase() === last.query.toLowerCase()
+              return valid && (!joined || matches(matched)) && [...split.values()].every(hit => hit.parts >= 2 && matches(hit.text))
             })) {
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text replacement counts.')
           }

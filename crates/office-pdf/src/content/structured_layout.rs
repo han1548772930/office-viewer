@@ -14,8 +14,8 @@ use crate::content::paragraph_spacing::ParagraphLineSpacing;
 use crate::content::structured_content::{
     PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
     PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
-    PdfTableCellStroke, PdfTableCellStyle, PdfTableRange,
-    PdfTableTheme, PdfTableThemeId, PdfTableVerticalAlign, PdfTextListStyle, PdfTextRun,
+    PdfTableCellStroke, PdfTableCellStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId,
+    PdfTableVerticalAlign, PdfTextListStyle, PdfTextRun,
 };
 use crate::content::table_theme::{self, CellStyle};
 use crate::content::text_style::{PdfTextAutoFit, PdfTextBaseline, PdfTextSpacing};
@@ -1181,7 +1181,9 @@ impl<'spec> Layout<'spec> {
                 let column_start = fragments.len();
                 let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
                 // Keep a raised first glyph inside the text slot, below any list marker.
-                let rise = line_glyphs.first().map_or(0.0, |glyph| glyph.style.rise.max(0.0));
+                let rise = line_glyphs
+                    .first()
+                    .map_or(0.0, |glyph| glyph.style.rise.max(0.0));
                 let mut top = frame.y + frame.height - (indent + offset).max(rise);
                 for glyph in line_glyphs {
                     let width = glyph.style.ink_width(glyph.display);
@@ -1634,6 +1636,53 @@ impl<'spec> Layout<'spec> {
         Ok((frame.y + frame.height - bottom).max(0.0))
     }
 
+    // The frame grows towards the page bottom. Measure explicit columns before
+    // wrapping so that the previous frame height cannot influence the next one.
+    fn vertical_story_height(&self, blocks: &'spec [PdfParagraphBlock]) -> Result<f64, PdfError> {
+        let mut required = 0.0_f64;
+        let mut sequence = ListSequence::default();
+        for block in blocks {
+            let defaults = PdfParagraphStyle::default();
+            let paragraph = block.style.as_ref().unwrap_or(&defaults);
+            let record = RichTextRecord {
+                id: &block.id,
+                text: &block.text,
+                style: self.font(block.text_style.as_ref()),
+                runs: block.text_runs.as_deref(),
+            };
+            let style = record
+                .runs
+                .and_then(|runs| runs.first())
+                .map_or(record.style, |run| self.font(run.text_style.as_ref()));
+            let marker = sequence.marker(block_list(block, None));
+            let margin = (paragraph.indent.unwrap_or(0.0) + paragraph.right_indent.unwrap_or(0.0))
+                / self.unit
+                + marker.map_or(0.0, |marker| {
+                    marker.extent(marker_style(style), true, self.unit)
+                });
+            let glyphs = self.rich_glyphs(record)?;
+            let columns = glyphs.split(|glyph| glyph.character == '\n');
+            for (index, column) in columns.enumerate() {
+                let mut cursor = if index == 0 {
+                    paragraph.first_line_indent.unwrap_or(0.0) / self.unit
+                } else {
+                    0.0
+                };
+                let mut height = cursor + style.size * 1.2;
+                for glyph in column {
+                    height = height.max(cursor + glyph.style.size * 1.2);
+                    cursor += glyph.advance(true);
+                    if !cursor.is_finite() {
+                        return Err(PdfError::Invalid("Invalid PDF vertical story height"));
+                    }
+                    height = height.max(cursor);
+                }
+                required = required.max(margin + height);
+            }
+        }
+        Ok(required)
+    }
+
     fn vertical_blocks(
         &mut self,
         blocks: &'spec [PdfParagraphBlock],
@@ -2061,7 +2110,12 @@ enum Edge {
 }
 
 fn legacy_table_padding() -> PdfTableCellPadding {
-    PdfTableCellPadding { top: 3.0, right: 3.0, bottom: 3.0, left: 3.0 }
+    PdfTableCellPadding {
+        top: 3.0,
+        right: 3.0,
+        bottom: 3.0,
+        left: 3.0,
+    }
 }
 
 fn default_cell_stroke(themed: bool) -> PdfTableCellStroke {
@@ -2317,18 +2371,34 @@ fn table<'spec>(
             record.cell_style = Some(Box::new(PdfTableCellStyle {
                 font_family: Some(font.to_owned()),
                 font_size: Some(style.font_size.unwrap_or(layout.spec.font_size)),
-                horizontal_scale: Some(style.horizontal_scale.or(layout.spec.horizontal_scale).unwrap_or(100.0)),
-                char_spacing: Some(style.char_spacing.or(layout.spec.char_spacing).unwrap_or(0.0)),
+                horizontal_scale: Some(
+                    style
+                        .horizontal_scale
+                        .or(layout.spec.horizontal_scale)
+                        .unwrap_or(100.0),
+                ),
+                char_spacing: Some(
+                    style
+                        .char_spacing
+                        .or(layout.spec.char_spacing)
+                        .unwrap_or(0.0),
+                ),
                 bold: Some(style.bold.unwrap_or(layout.spec.bold)),
                 italic: Some(style.italic.unwrap_or(layout.spec.italic)),
                 underline: Some(style.underline.unwrap_or(layout.spec.underline)),
                 strikeout: Some(style.strikeout.unwrap_or(layout.spec.strikeout)),
                 baseline: Some(style.baseline.unwrap_or(layout.spec.baseline)),
-                text_background_color: Some(style.text_background_color.unwrap_or(layout.spec.text_background_color)),
+                text_background_color: Some(
+                    style
+                        .text_background_color
+                        .unwrap_or(layout.spec.text_background_color),
+                ),
                 fill,
                 no_fill: fill.is_none().then_some(true),
                 font_color: record.text_color,
-                horizontal_alignment: Some(style.horizontal_alignment.unwrap_or(layout.spec.alignment)),
+                horizontal_alignment: Some(
+                    style.horizontal_alignment.unwrap_or(layout.spec.alignment),
+                ),
                 vertical_align: Some(style.vertical_align.unwrap_or_default()),
                 padding: Some(style.padding.unwrap_or_else(legacy_table_padding)),
                 borders: Some(borders),
@@ -2678,7 +2748,6 @@ pub fn layout_content_auto_fit(
         .iter()
         .all(|size| size.is_finite() && *size > 0.0 && *size <= 14_400.0)
         || spec.auto_fit != Some(PdfTextAutoFit::ResizeShape)
-        || spec.direction == PdfContentDirection::Vertical
         || !matches!(
             spec.kind,
             PdfContentObjectKind::Text | PdfContentObjectKind::Paragraph
@@ -2714,8 +2783,18 @@ pub fn layout_content_auto_fit(
         budget: LayoutBudget::default(),
         records: Vec::new(),
     };
-    let used = measure.blocks(blocks, frame, None)?;
-    let required_height = ((used + padding * 2.0) * 12_700.0).round() / 12_700.0;
+    let vertical = spec.direction == PdfContentDirection::Vertical;
+    let used = if vertical {
+        measure.vertical_story_height(blocks)?
+    } else {
+        measure.blocks(blocks, frame, None)?
+    };
+    let emu = (used + padding * 2.0) * 12_700.0;
+    if !emu.is_finite() {
+        return Err(PdfError::Invalid("Invalid PDF auto-fit height"));
+    }
+    // Rounding down a fractional vertical advance can move a glyph to a new column.
+    let required_height = if vertical { emu.ceil() } else { emu.round() } / 12_700.0;
     drop(measure);
     let minimum = spec.auto_fit_min_height.unwrap_or(height).max(0.0);
     let target = minimum.max(required_height);
@@ -3661,7 +3740,10 @@ mod record_tests {
                     run.bounds[0] >= record.bounds[0]
                         && run.bounds[1] >= record.bounds[1]
                         && run.bounds[2] <= record.bounds[2]
-                        && run.bounds[3] <= record.bounds[3], "{direction} {:?} {:?}", run.bounds, record.bounds
+                        && run.bounds[3] <= record.bounds[3],
+                    "{direction} {:?} {:?}",
+                    run.bounds,
+                    record.bounds
                 );
                 intervals.push((run.start, run.end));
                 if run.start >= 6 {

@@ -222,6 +222,7 @@ fn append_object_edits(
                 start,
                 end,
                 text: inserted.to_owned(),
+                join_id: None,
             }],
         });
     }
@@ -1177,6 +1178,8 @@ struct ObjectTextEdit {
     start: usize,
     end: usize,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    join_id: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -1294,6 +1297,7 @@ fn replace_object_text(
             start: range_start,
             end: utf16,
             text: edit.replacement.clone(),
+            join_id: None,
         });
         text.push_str(&object.text[start..hit.start()]);
         text.push_str(&edit.replacement);
@@ -1313,6 +1317,142 @@ fn replace_object_text(
         count,
         edits,
     }))
+}
+
+// Match a continuous run once. Each object keeps offsets in its own original
+// UTF-16 string, even when the same object ends one match and starts another.
+fn replace_text_run(
+    run: &[&ObjectText],
+    pattern: &Regex,
+    replacement: &str,
+    next_join: &mut usize,
+    remaining: &mut usize,
+    output: &mut Vec<ObjectTextReplacement>,
+) -> Result<(), PdfError> {
+    let text: String = run.iter().map(|target| target.text.as_str()).collect();
+    let mut edits = vec![Vec::new(); run.len()];
+    let mut first = 0;
+    let mut base = 0;
+    let mut count = 0;
+    for hit in pattern.find_iter(&text) {
+        if hit.as_str() == replacement {
+            continue;
+        }
+        count += 1;
+        if count > MAX_REPLACEMENTS {
+            return Err(PdfError::Limit);
+        }
+        while base + run[first].text.len() <= hit.start() {
+            base += run[first].text.len();
+            first += 1;
+        }
+        let join_id = if hit.end() > base + run[first].text.len() {
+            *next_join += 1;
+            Some(*next_join)
+        } else {
+            None
+        };
+        let mut offset = base;
+        for index in first..run.len() {
+            let end = offset + run[index].text.len();
+            let inserted = if index == first { replacement } else { "" };
+            *remaining = remaining
+                .checked_sub(inserted.len() + std::mem::size_of::<ObjectTextEdit>())
+                .ok_or(PdfError::Limit)?;
+            edits[index].push((
+                hit.start().saturating_sub(offset)..hit.end().min(end) - offset,
+                inserted,
+                join_id,
+            ));
+            if end >= hit.end() {
+                break;
+            }
+            offset = end;
+        }
+    }
+    for (object, ranges) in run.iter().zip(edits) {
+        if ranges.is_empty() {
+            continue;
+        }
+        let mut text = String::new();
+        let mut changes = Vec::with_capacity(ranges.len());
+        let mut previous = 0;
+        let mut utf16 = 0;
+        for (range, inserted, join_id) in ranges {
+            let gap = &object.text[previous..range.start];
+            let start = utf16 + gap.encode_utf16().count();
+            utf16 = start + object.text[range.clone()].encode_utf16().count();
+            previous = range.end;
+            text.push_str(gap);
+            text.push_str(inserted);
+            changes.push(ObjectTextEdit {
+                start,
+                end: utf16,
+                text: inserted.to_owned(),
+                join_id,
+            });
+        }
+        text.push_str(&object.text[previous..]);
+        if text.len() > MAX_EDIT_BYTES {
+            return Err(PdfError::Limit);
+        }
+        *remaining = remaining.checked_sub(text.len()).ok_or(PdfError::Limit)?;
+        output.push(ObjectTextReplacement {
+            id: object.id.clone(),
+            text,
+            count: changes.len(),
+            edits: changes,
+        });
+    }
+    Ok(())
+}
+
+fn replace_page_runs<'a>(
+    records: &[form_text::Record],
+    page: &'a PageTextEditRequest,
+    pattern: &Regex,
+    replacement: &str,
+    remaining: &mut usize,
+    output: &mut Vec<ObjectTextReplacement>,
+) -> Result<BTreeSet<&'a str>, PdfError> {
+    let mut targets = BTreeMap::new();
+    for object in &page.objects {
+        if let Some(id) = object.source_object_id.as_deref()
+            && (!id.starts_with("native-text-")
+                || id.len() > 256
+                || targets.insert(id, object).is_some())
+        {
+            return Err(PdfError::Invalid("Invalid PDF source text object"));
+        }
+    }
+    let mut handled = BTreeSet::new();
+    let mut next_join = 0;
+    let mut run: Vec<&ObjectText> = Vec::new();
+    let mut bytes = 0;
+    let mut flush = |run: &mut Vec<&'a ObjectText>| -> Result<(), PdfError> {
+        if run.len() > 1 {
+            replace_text_run(run, pattern, replacement, &mut next_join, remaining, output)?;
+            handled.extend(run.iter().map(|&target| target.id.as_str()));
+        }
+        run.clear();
+        Ok(())
+    };
+    for record in records {
+        let target = targets
+            .get(record.id.as_str())
+            .copied()
+            .filter(|object| !object.text.is_empty() && object.text == record.text);
+        if !record.join_previous || target.is_none() || bytes + record.text.len() > MAX_EDIT_BYTES {
+            flush(&mut run)?;
+            bytes = 0;
+        }
+        if let Some(target) = target {
+            bytes += target.text.len();
+            run.push(target);
+        }
+    }
+    flush(&mut run)?;
+    Ok(handled)
 }
 
 pub(crate) fn validate_text_edits(
@@ -1387,6 +1527,7 @@ pub(crate) fn validate_text_edits(
                 }
             }
         }
+        let mut records = Vec::new();
         let count = match page.source_index {
             Some(index) => {
                 if !seen.insert(index) {
@@ -1399,6 +1540,19 @@ pub(crate) fn validate_text_edits(
                     .as_mut()
                     .ok_or(PdfError::Invalid("Missing PDF replacement source"))?;
                 let prefix_counts = apply_text_edits(document, id, before, working_bytes)?;
+                if last.unmanaged_source_only
+                    && last.join_text_styles
+                    && last.expected_count.is_none()
+                    && page
+                        .objects
+                        .iter()
+                        .filter(|object| object.source_object_id.is_some())
+                        .take(2)
+                        .count()
+                        == 2
+                {
+                    records = form_text::page_records(document, id, working_bytes)?;
+                }
                 if page.include_source_content_objects {
                     inspected.push(SourceInspectionPage {
                         object_id: id,
@@ -1450,10 +1604,30 @@ pub(crate) fn validate_text_edits(
         };
         let pattern = last.pattern()?;
         let mut objects = Vec::new();
+        let handled = replace_page_runs(
+            &records,
+            page,
+            &pattern,
+            &last.replacement,
+            &mut remaining,
+            &mut objects,
+        )?;
         let mut ids = std::collections::BTreeSet::new();
         for object in &page.objects {
             if !ids.insert(&object.id) {
                 return Err(PdfError::Invalid("Duplicate PDF text object"));
+            }
+            if handled.contains(object.id.as_str()) {
+                if object.id.trim().is_empty()
+                    || object.id.len() > 256
+                    || object.text.len() > MAX_EDIT_BYTES
+                {
+                    return Err(PdfError::Invalid("Invalid PDF text object"));
+                }
+                remaining = remaining
+                    .checked_sub(object.id.len() + object.text.len())
+                    .ok_or(PdfError::Limit)?;
+                continue;
             }
             if let Some(replacement) = replace_object_text(object, last, &pattern, &mut remaining)?
             {
@@ -1499,6 +1673,73 @@ mod tests {
     use super::{PdfTextEdit, apply_text_edits};
 
     const MEMORY: usize = 32 * 1024 * 1024;
+
+    #[test]
+    fn bulk_hits_can_share_a_middle_object_without_sharing_utf16_offsets() {
+        let mut page: super::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+            "sourceIndex":0, "edits":[], "objects":[
+                {"id":"one","text":"😀ab","sourceObjectId":"native-text-1"},
+                {"id":"two","text":"cdabcdab","sourceObjectId":"native-text-2"},
+                {"id":"three","text":"cd!","sourceObjectId":"native-text-3"}
+            ]
+        }))
+        .expect("three consecutive native runs");
+        let records: Vec<_> = page
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| super::form_text::Record {
+                id: object
+                    .source_object_id
+                    .clone()
+                    .expect("bound native target"),
+                text: object.text.clone(),
+                join_previous: index > 0,
+                starts_paint: true,
+            })
+            .collect();
+        let edit = PdfTextEdit::new("abcd".into(), "X".into(), true, false);
+        let pattern = edit.pattern().expect("literal query");
+        let mut output = Vec::new();
+        let mut remaining = MEMORY;
+        let handled =
+            super::replace_page_runs(&records, &page, &pattern, "X", &mut remaining, &mut output)
+                .expect("match two split occurrences and one interior occurrence");
+        assert_eq!(
+            handled.len(),
+            3,
+            "no second replacement pass over participating objects"
+        );
+        let json = serde_json::to_value(output).expect("serialize native result");
+        assert_eq!(
+            json[0]["text"], "😀X",
+            "first replacement follows the surrogate pair"
+        );
+        assert_eq!(json[0]["edits"][0]["start"], 2, "offsets are UTF-16");
+        assert_eq!(
+            json[1]["text"], "XX",
+            "the middle fragment also begins the last hit"
+        );
+        assert_eq!(
+            json[1]["edits"],
+            serde_json::json!([
+                {"start":0,"end":2,"text":"","joinId":1},
+                {"start":2,"end":6,"text":"X"},
+                {"start":6,"end":8,"text":"X","joinId":2}
+            ]),
+            "each joined edit is distinguishable from a complete match"
+        );
+        assert_eq!(json[2]["text"], "!", "last suffix preserved");
+        page.objects[1].source_object_id = None;
+        let mut output = Vec::new();
+        let handled =
+            super::replace_page_runs(&records, &page, &pattern, "X", &mut remaining, &mut output)
+                .expect("a removed or locked target breaks the run");
+        assert!(
+            handled.is_empty() && output.is_empty(),
+            "no split hit can jump a missing owner"
+        );
+    }
 
     #[test]
     fn adjacent_form_records_keep_utf16_offsets_and_require_all_owners() {

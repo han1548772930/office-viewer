@@ -51,7 +51,7 @@ pub struct PdfNativeLink {
     pub target: PdfLinkTarget,
 }
 
-pub(super) fn named_navigation(document: &Document, action: &Dictionary) -> Option<&'static str> {
+pub(crate) fn named_navigation(document: &Document, action: &Dictionary) -> Option<&'static str> {
     if action.get_deref(b"S", document).ok()?.as_name().ok()? != b"Named" {
         return None;
     }

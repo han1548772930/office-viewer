@@ -75,12 +75,32 @@ pub(super) fn plan(
     if removed.is_empty() {
         return Ok(None);
     }
+    let mut resolved = BTreeSet::new();
     for &reference in &removed {
         let annotation = document.get_dictionary(reference)?;
         validate(document, id, annotation, retired, &mut budget)?;
         // Both ends must belong to the same page removal set. A surviving
         // owner must never retain a dangling reference to the retired popup.
         let popup = annotation.get(b"Subtype")?.as_name()? == b"Popup";
+        if annotation.has(b"IRT") {
+            if popup || annotation.has(b"RT") && annotation.get(b"RT")?.as_name()? != b"R" {
+                return Err(PdfError::Invalid(UNSUPPORTED));
+            }
+            let mut current = reference;
+            let mut chain = BTreeSet::new();
+            while !resolved.contains(&current) {
+                if !removed.contains(&current) || !chain.insert(current) {
+                    return Err(PdfError::Invalid(UNSUPPORTED));
+                }
+                let node = document.get_dictionary(current)?;
+                if node.get(b"Subtype")?.as_name()? == b"Popup" {
+                    return Err(PdfError::Invalid(UNSUPPORTED));
+                }
+                let Ok(parent) = node.get(b"IRT") else { break };
+                current = parent.as_reference()?;
+            }
+            resolved.extend(chain);
+        }
         if popup || annotation.has(b"Popup") {
             let (outgoing, incoming) = if popup {
                 (b"Parent".as_slice(), b"Popup".as_slice())
@@ -141,6 +161,8 @@ fn validate(
     for (key, value) in annotation.iter() {
         match key.as_slice() {
             b"P" if value.as_reference()? == page => {}
+            b"IRT" => {}
+            b"RT" if annotation.has(b"IRT") => {}
             b"Parent" if annotation.get(b"Subtype")?.as_name()? == b"Popup" => {}
             b"Popup" if annotation.get(b"Subtype")?.as_name()? != b"Popup" => {}
             b"AP" => {

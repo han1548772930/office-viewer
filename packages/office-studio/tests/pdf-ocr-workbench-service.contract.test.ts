@@ -1,5 +1,22 @@
 import { expect, it, vi } from 'vitest'
 import { createWorkbenchPdfOcr } from '../../../examples/workbench/src/pdf-ocr-service.ts'
+import { recognizePdfPage, type PdfOcrSpan } from '../src/features/pdf/pdf-ocr-model.ts'
+
+it('stops awaiting a host which ignores cancellation and discards its late result', async () => {
+  const controller = new AbortController()
+  let finish!: (spans: readonly PdfOcrSpan[]) => void
+  const host = { recognize: vi.fn(() => new Promise<readonly PdfOcrSpan[]>(resolve => { finish = resolve })), dispose: vi.fn() }
+  const publish = vi.fn()
+  const result = recognizePdfPage(host, new Blob(), controller.signal).then(publish).finally(host.dispose)
+  await Promise.resolve()
+  controller.abort()
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+  expect(host.dispose).toHaveBeenCalledTimes(1)
+  finish([])
+  await expect(recognizePdfPage(host, new Blob(), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(host.recognize).toHaveBeenCalledTimes(1)
+  expect(publish).not.toHaveBeenCalled()
+})
 
 it('isolates cancelled pages, keeps FIFO admission and releases the slot after failed recognition', async () => {
   const transports: Transport[] = []

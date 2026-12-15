@@ -185,6 +185,16 @@ test('native reset targets honor field groups, exclusion, NoExport and page remo
     resetSteps: [{ flags: 0, selectors: [{ kind: 'field', value: 'other' }] }] })
   expect(nativePdfResetTargets(mixed, [page], 'submit')).toBeNull()
   expect(nativePdfResetTargets(mixed, [page], 'submit', true)).toEqual(['other'])
+  const next = data({ actionType: 'SubmitForm', target: 'https://example.test/submit', navigation: 'next',
+    resetSteps: [{ flags: 0, selectors: [{ kind: 'field', value: 'other' }] }] })
+  const second = { ...page, id: 'second', sourceIndex: 1 }
+  expect(displayedPdfFormActions(next, [page, second])[0]).toMatchObject({
+    navigation: 'next', navigationPageId: 'second', resetAfterSubmission: true,
+  })
+  expect(displayedPdfFormActions(next, [second, page])[0]?.navigationPageId).toBe(page.id)
+  expect(displayedPdfFormActions(data({ navigation: 'previous' }), [second, page])[0]?.navigationPageId).toBe('second')
+  expect(() => data({ navigation: 'last', resetSteps: Array.from({ length: 64 }, () => ({ flags: 0 as const, selectors: null })) })).toThrow()
+  expect(() => normalizeNativePdfFormSubmission({ fields, actions: [{ ...action, navigation: 'Print' }] }, 2)).toThrow()
   expect(select({ event: 'pageOpen' })).toBeNull()
   expect(select({ flags: 2 })).toBeNull()
   expect(select({ diagnostic: 'actionChain' })).toBeNull()

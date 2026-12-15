@@ -1546,7 +1546,19 @@ onBeforeUnmount(cancelFormSubmission)
 function formActionTitle(action: PdfFormAction): string {
   if (action.diagnostic) return pdfFormSubmissionMessage(action.diagnostic)
   const label = action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
-  return action.resetAfterSubmission ? `${label}，成功后恢复指定字段默认值` : label
+  const message = action.resetAfterSubmission ? `${label}，成功后恢复指定字段默认值` : label
+  const destination = action.navigation && { first: '首页', previous: '上一页', next: '下一页', last: '末页' }[action.navigation]
+  return destination ? `${message}，成功后转到${destination}` : message
+}
+
+function followFormAction(action: PdfFormAction, origin: string, pdf: typeof props.pdf, user: typeof props.studio.currentUserId) {
+  const target = action.navigationPageId
+  if (!target || target === origin || origin !== currentId.value || props.pdf !== pdf || props.studio.currentUserId !== user
+    || !canView.value || !canFillForms.value || modalOpen.value || actionLocked(actions.goToPage)) return
+  const current = formActions.value.find(candidate => candidate.id === action.id)
+  if (current?.pageId === action.pageId && current.navigationPageId === target && !current.diagnostic) {
+    execute(actions.goToPage, { pageId: target })
+  }
 }
 
 function canResetAction(id: string): boolean {
@@ -1586,13 +1598,22 @@ function submitForm(actionId: string, pageId?: string, widgetPoint?: readonly [n
     return !!action && (pageId === undefined || action.pageId === pageId) && !formActionDisabled(action)
   }
   if (!prepareTool(actions.submitForm, permitted)) return false
+  const action = submitActions.value.find(entry => entry.id === actionId)
+  if (!action) return false
+  const origin = currentId.value, pdf = props.pdf, user = props.studio.currentUserId
   const owner = new AbortController()
   formSubmitTask = owner
   formSubmitting.value = true
   formSubmitted.value = false
   error.value = ''
   void props.pdf.submitFormAsync(actionId, { signal: owner.signal, widgetPoint }).then(result => {
-    if (formSubmitTask === owner && result) formSubmitted.value = true
+    if (formSubmitTask !== owner || !result || owner.signal.aborted) return
+    if (result.status !== undefined && !(result.status >= 200 && result.status < 300)) {
+      error.value = `表单提交失败（HTTP ${result.status}）`
+      return
+    }
+    formSubmitted.value = true
+    followFormAction(action, origin, pdf, user)
   }).catch(reason => { if (formSubmitTask === owner) report(reason) }).finally(() => {
     if (formSubmitTask === owner) { formSubmitTask = undefined; formSubmitting.value = false }
   })
@@ -2504,7 +2525,10 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       const action = formActions.value.find(item => item.id === params.value && item.actionType === 'ResetForm')
       if (!action || action.pageId !== currentId.value || params.pageId !== undefined && params.pageId !== action.pageId
         || formActionDisabled(action) || !fillMode.value || !form.commit()) return false
-      return form.reset(false, action.id)
+      const pdf = props.pdf, user = props.studio.currentUserId
+      const changed = form.reset(false, action.id)
+      if (changed) followFormAction(action, action.pageId, pdf, user)
+      return changed
     }
     case actions.save: return saveCurrent()
     case actions.saveCopy: return downloadCopy()

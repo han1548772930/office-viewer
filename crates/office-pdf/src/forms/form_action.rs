@@ -47,6 +47,8 @@ pub struct PdfNativeFormAction {
     pub diagnostic: Option<PdfFormActionProblem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reset_steps: Vec<PdfResetStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -180,13 +182,18 @@ fn selectors(
 
 // ISO 32000-1 12.6.2 and 12.7.5.3. Only reset-only trees are idempotent
 // local changes. Do not activate a prefix of a mixed or cyclic action tree.
-fn reset_steps(
+struct FormActionChain {
+    resets: Vec<PdfResetStep>,
+    navigation: Option<&'static str>,
+}
+
+fn action_chain(
     document: &Document,
     tree: &FieldTree,
     source: &Dictionary,
     root_selectors: usize,
     remaining: &mut usize,
-) -> Result<Vec<PdfResetStep>, PdfFormActionProblem> {
+) -> Result<FormActionChain, PdfFormActionProblem> {
     const MAX_STEPS: usize = 64;
     let invalid = PdfFormActionProblem::ActionChain;
     let mut result = Vec::new();
@@ -201,6 +208,16 @@ fn reset_steps(
         }
         ancestors.push(node);
         if depth != 0 {
+            if let Some(name) = links::named_navigation(document, node) {
+                // A view change is only representable after all content changes.
+                if node.has(b"Next") || !pending.is_empty() {
+                    return Err(invalid);
+                }
+                return Ok(FormActionChain {
+                    resets: result,
+                    navigation: Some(name),
+                });
+            }
             let kind = node.get_deref(b"S", document).and_then(Object::as_name);
             if kind.ok() != Some(b"ResetForm".as_slice()) {
                 return Err(invalid);
@@ -240,7 +257,10 @@ fn reset_steps(
             pending.push((child, depth + 1));
         }
     }
-    Ok(result)
+    Ok(FormActionChain {
+        resets: result,
+        navigation: None,
+    })
 }
 
 fn selection_bytes(entries: Option<&[PdfSubmissionSelector]>) -> usize {
@@ -297,8 +317,11 @@ fn describe_action(
             return;
         }
         let count = action.selectors.as_ref().map_or(0, Vec::len);
-        match reset_steps(document, tree, source, count, remaining) {
-            Ok(steps) => action.reset_steps = steps,
+        match action_chain(document, tree, source, count, remaining) {
+            Ok(chain) => {
+                action.reset_steps = chain.resets;
+                action.navigation = chain.navigation;
+            }
             Err(problem) => action.diagnostic = Some(problem),
         }
     }
@@ -445,6 +468,7 @@ fn inspect_actions(
                     selectors: None,
                     diagnostic: None,
                     reset_steps: Vec::new(),
+                    navigation: None,
                 };
                 describe_action(document, tree, source, &mut action, &mut remaining_steps);
                 if action.action_type == "SubmitForm" && action.flags & 0x14 == 0x14 {
@@ -463,7 +487,8 @@ fn inspect_actions(
                         action.diagnostic = Some(PdfFormActionProblem::ReadOnly);
                     }
                 }
-                let selector_cost = selection_bytes(action.selectors.as_deref())
+                let selector_cost = action.navigation.map_or(0, |_| 32)
+                    + selection_bytes(action.selectors.as_deref())
                     + action.reset_steps.iter().map(|step| {
                         32 + selection_bytes(step.selectors.as_deref())
                     }).sum::<usize>();
