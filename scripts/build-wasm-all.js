@@ -29,4 +29,4 @@ process.exitCode = await runWasmBuildQueue(scripts, async script => {
     })
   })
   return code
-})
+}, { serial: env.CARGO_BUILD_JOBS === '1' })

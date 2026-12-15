@@ -52,7 +52,7 @@ function fragmentForLine(control: DocumentContentControl, line: LayoutLine, layo
   const minimum = control.startOffset === control.endOffset ? 12 : 1
   let bounds = { x: left, y: line.y, width: Math.max(right - left, minimum), height: line.height }
   if (line.verticalBaseline != null) {
-    const previous = line.glyphs.findLast(glyph => glyph.end <= startOffset)
+    const previous = [...line.glyphs].reverse().find(glyph => glyph.end <= startOffset)
     const edge = previous ? previous.y + (line.bottomToTop ? 0 : previous.height)
       : line.y + (line.bottomToTop ? line.height : 0)
     const top = glyphs.length ? Math.min(...glyphs.map(glyph => glyph.y)) : edge - (line.bottomToTop ? minimum : 0)

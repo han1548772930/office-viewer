@@ -207,13 +207,19 @@ fn a_paragraph_without_tab_declarations_or_direction_still_has_no_typed_source()
 
 #[test]
 fn paragraph_settings_use_only_current_expanded_names_without_inventing_stops() {
-    let source = format!(r#"<w:pPr xmlns:t="{}" xmlns:x="urn:foreign" t:defaultTabStop="0" x:fixedTabStops="1"><w:pPrChange><w:pPr t:fixedTabStops="1"/></w:pPrChange></w:pPr>"#, super::TAB_NS);
+    let source = format!(
+        r#"<w:pPr xmlns:t="{}" xmlns:x="urn:foreign" t:defaultTabStop="0" x:fixedTabStops="1"><w:pPrChange><w:pPr t:fixedTabStops="1"/></w:pPrChange></w:pPr>"#,
+        super::TAB_NS
+    );
     let value = parse(&source, &Styles::default());
     assert_eq!(value["defaultTabStop"].as_f64(), Some(0.0));
     assert_eq!(value["stops"], json!([]));
     assert!(value.get("fixedTabStops").is_none());
     for invalid in ["NaN", "-2", "inf", "oops"] {
-        let source = format!(r#"<w:pPr xmlns:t="{}" t:defaultTabStop="{invalid}" t:fixedTabStops="0"><w:bidi/></w:pPr>"#, super::TAB_NS);
+        let source = format!(
+            r#"<w:pPr xmlns:t="{}" t:defaultTabStop="{invalid}" t:fixedTabStops="0"><w:bidi/></w:pPr>"#,
+            super::TAB_NS
+        );
         let value = parse(&source, &Styles::default());
         assert!(value.get("defaultTabStop").is_none());
         assert_eq!(value["fixedTabStops"], 0);
@@ -223,8 +229,14 @@ fn paragraph_settings_use_only_current_expanded_names_without_inventing_stops() 
 
 #[test]
 fn story_settings_follow_the_enclosing_prefix_and_do_not_leak_to_siblings() {
-    let xml = format!(r#"<w:hdr xmlns:w="{W}" xmlns:t="{}"><w:p><w:pPr t:fixedTabStops="1" t:defaultTabStop="6.25"/><w:r><w:tab/></w:r></w:p><w:p><w:pPr xmlns:t="urn:foreign" t:defaultTabStop="4"/></w:p></w:hdr>"#, super::TAB_NS);
+    let xml = format!(
+        r#"<w:hdr xmlns:w="{W}" xmlns:t="{}"><w:p><w:pPr t:fixedTabStops="1" t:defaultTabStop="6.25"/><w:r><w:tab/></w:r></w:p><w:p><w:pPr xmlns:t="urn:foreign" t:defaultTabStop="4"/></w:p></w:hdr>"#,
+        super::TAB_NS
+    );
     let story = crate::story_fields::parse_story(&xml).unwrap();
-    assert_eq!(story.paragraphs[0].office_paragraph_tabs, Some(json!({"version":1,"fixedTabStops":1,"defaultTabStop":6.25})));
+    assert_eq!(
+        story.paragraphs[0].office_paragraph_tabs,
+        Some(json!({"version":1,"fixedTabStops":1,"defaultTabStop":6.25}))
+    );
     assert!(story.paragraphs[1].office_paragraph_tabs.is_none());
 }

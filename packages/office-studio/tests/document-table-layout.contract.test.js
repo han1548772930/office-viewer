@@ -39,10 +39,24 @@ import { documentImageContainsPoint } from '../src/features/document/layout/docu
 import { documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../src/features/document/layout/document-code-scroll.ts'
 import { documentCalloutIconHitRect, documentCalloutIconRect } from '../src/features/document/layout/document-callout-icon.ts'
 import { appendDocumentContainerDecoration } from '../src/features/document/rendering/document-container-scene.ts'
+import { DOCUMENT_MODERN_PAGE_MARGIN } from '../src/features/document/services/document-settings.ts'
 
-// DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
+// DOC-06 uses fixed glyph advances to isolate layout from installed fonts.
 const measurer = { measure: text => Array.from(text).length * 8 }
 const copy = value => structuredClone(value)
+
+function withPaginationFlavor(model, traditional) {
+  model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+  // Both flavors need the same 260 x 120 text area for these pagination comparisons.
+  if (!traditional) Object.assign(model.page, {
+    width: 260 + 2 * DOCUMENT_MODERN_PAGE_MARGIN, height: 120 + 2 * DOCUMENT_MODERN_PAGE_MARGIN,
+  })
+}
+
+function inactiveScene(layout) {
+  const point = { ...layout.lines[0].target, offset: 0 }
+  return { selection: { anchor: point, focus: point }, focused: false, caretVisible: false, composing: false, images: new Map() }
+}
 const paragraph = (id, text) => {
   const block = { ...createParagraph(text, { fontSize: 12 }), id }
   Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, lineHeight: 20, spacingRule: 'exact', wordWrap: true })
@@ -255,7 +269,7 @@ test('exact rows retain physical height and clip overflow while preserving all s
   assert.deepEqual(block, original)
 })
 
-test('a spanning cell grows adjustable rows and keeps exact rows at their declared size', () => {
+test('a spanning cell grows only the final adjustable row and keeps exact rows at their declared size', () => {
   const block = tableBlock('table', 3, 1), table = tableForBlock(block), owner = table.rows[0].cells[0]
   owner.rowSpan = 3; owner.blocks[0].runs[0].text = 'Many words '.repeat(10)
   table.rows[1].cells = []; table.rows[2].cells = []
@@ -263,7 +277,8 @@ test('a spanning cell grows adjustable rows and keeps exact rows at their declar
   table.rows[1].heightRule = 'auto'; table.rows[2].heightRule = 'atLeast'
   const measured = measureDocumentTable(block, 260, new Map(), measurer)
   assert.equal(measured.rowHeights[0], 25)
-  assert.ok(measured.rowHeights[1] > 34); assert.ok(measured.rowHeights[2] > 34)
+  assert.equal(measured.rowHeights[1], 34)
+  assert.ok(measured.rowHeights[2] > 34)
   assert.equal(measured.cells[0].height, measured.rowHeights.reduce((sum, height) => sum + height, 0))
 })
 
@@ -647,6 +662,7 @@ test('touch capture keeps a repeated header structural and switches to addressab
   const controller = createDocumentTableTouchController({ element: () => element, enabled: () => true, model: () => model,
     layout: () => layout, viewport: () => ({ width: 400, height: 400, zoom: 100 }), origin: () => ({ x: 0, y: -header.y + 20 }),
     permission: () => ({ documentId: model.id, userId: 'local' }), selection: () => actions.at(-1)?.selection ?? {},
+    unresolved: () => actions.push({ selection: {}, editing: false, unresolved: true }),
     publish: (selection, editing) => actions.push({ selection, editing }), focusedTable: () => focus,
     setFocusedTable(id, slice) { focus = id; activeKey = slice }, syncScroll() {} })
   const tap = fragment => {
@@ -660,9 +676,9 @@ test('touch capture keeps a repeated header structural and switches to addressab
   assert.equal(tap(header).selection.tableSelection.kind, 'range')
   assert.equal(activeKey, key)
   assert.equal(tap(header).selection.tableSelection.kind, 'cell')
-  assert.equal(tap(header).editing, false)
   assert.equal(actions.at(-1).selection.tableSelection.pageAffinity, header.page)
-  assert.equal(activeKey, key)
+  assert.equal(tap(header).unresolved, true)
+  assert.equal(activeKey, undefined)
   const row = documentTableFragmentRows(body)[0].row
   assert.equal(tap(body).selection.tableSelection.range.startRow, row)
   const edit = tap(body)
@@ -715,12 +731,12 @@ test('a merged owner continues onto a later page without inventing either missin
   assert.deepEqual(documentTableDisplayFragments(layout.tableFragments, documentTableTouchKey(hit.fragment), view), [])
 })
 
-test('touch follows Canvas paint order, retains the active drag owner and excludes clipped and parity-blank pages', () => {
+test('touch follows the first skeleton, retains the active drag owner and excludes clipped and parity-blank pages', () => {
   const layout = layoutDocument(documentWith([tableBlock('table', 1, 1)]), measurer)
   const original = layout.cells[0], below = layout.tableFragments[0], point = { x: original.x + 8, y: original.y + 8 }
   const upper = { ...original, tableId: 'second', cellId: 'second-cell' }
   const layer = { ...below, tableId: 'second' }
-  const stack = { ...layout, cells: [original, upper], pageContent: [], tableFragments: [below, layer] }
+  const stack = { ...layout, cells: [original, upper], pageContent: [], tableFragments: [layer, below] }
   assert.equal(hitTestDocumentTableTouch(stack, point).cell.cellId, 'second-cell')
   assert.equal(hitTestDocumentTableTouch(stack, point, documentTableTouchKey(below)).cell.cellId, original.cellId)
   upper.clip = { ...upper, width: 1 }
@@ -974,7 +990,7 @@ test('manual cursor failure on a replica clears structure and consumes the tap b
   const { model, layout, fragments } = touchPages(), head = fragments.find(item => item.repeatedHeader)
   const pageContent = layout.pageContent.map(content => ({ ...content, lines: content.lines.filter(line => line.tableCellId) }))
   const fixture = touchFixture(model, { ...layout, pageContent }), spot = { x: head.x + 45, y: head.y + 12 }
-  assert.equal(fixture.tap(spot).tableSelection.kind, 'table')
+  assert.equal(fixture.tap(spot).tableSelection.kind, 'range')
   assert.equal(fixture.tap(spot).tableSelection.kind, 'cell')
   assert.equal(fixture.tap(spot).tableSelection, undefined)
   assert.deepEqual(fixture.log.at(-1), { unresolved: true })
@@ -1208,7 +1224,8 @@ test('overlapping same-depth tables use desktop last and mobile first skeleton o
     table.style.positioning = { horizontal: { anchor: 'page', offset: 40 }, vertical: { anchor: 'page', offset: 30 },
       distances: { left: 0, top: 0, right: 0, bottom: 0 }, allowOverlap: true }
   }
-  const layout = layoutDocument(documentWith([first, second]), measurer), point = { x: 50, y: 40 }
+  const layout = layoutDocument(documentWith([first, second]), measurer)
+  const point = { x: layout.pages[0].x + 50, y: layout.pages[0].y + 40 }
   assert.equal(hitTestDocumentTable(layout, point.x, point.y).fragment.tableId, 'front')
   assert.equal(hitTestDocumentTable(layout, point.x, point.y, 'back').fragment.tableId, 'back')
   assert.equal(hitTestDocumentTableTouch(layout, point).fragment.tableId, 'back')
@@ -1221,9 +1238,10 @@ test('overlapping same-depth tables use desktop last and mobile first skeleton o
 
 test('mobile viewport insets own overlapping content in physical order, including non-scrolling neighbors', () => {
   const { model, layout, viewport } = wideTableFixture()
-  const regions = documentTableViewports(layout, { ...viewport, pageAlign: 'start', pagePaddingX: 0, width: 450 }, false, new Map())
+  const regions = documentTableViewports(layout, { ...viewport, pageAlign: 'start', pagePaddingX: 10, width: 450 }, false, new Map())
   const view = projectDocumentTableViewports(layout, regions), head = view.tableFragments[0]
   const region = [...regions.values()].find(item => item.key === documentTableTouchKey(head))
+  assert.ok(region.leading > 0)
   const point = { x: region.x + region.leading / 2, y: head.y + 10 }
   const other = { ...head, tableId: 'under', x: point.x - 5, width: 40, columnWidths: [40], clip: undefined }
   const cell = { ...view.cells[0], tableId: 'under', cellId: 'under-cell', x: other.x, y: head.y, height: head.height,
@@ -1344,8 +1362,10 @@ test('a desktop repeated row in the second column owns the active frame without 
 
 
 test('keyboard follows the clicked repeated strip until the next logical row leaves its column', () => {
-  const first = { tableId: 'table', depth: 0, page: 1, column: 0, repeatedHeader: true }
-  const second = { ...first, column: 1 }, next = { ...first, page: 2, repeatedHeader: false }
+  const first = { tableId: 'table', depth: 0, page: 1, column: 0, repeatedHeader: true, x: 20, y: 30, width: 40, height: 20,
+    rows: [{ row: 0, y: 30, height: 20 }] }
+  const second = { ...first, x: 110, column: 1 }
+  const next = { ...first, page: 2, repeatedHeader: false, rows: [{ row: 6, y: 30, height: 20 }] }
   const cell = { row: 0, columnIndex: 1, x: 20, y: 30, width: 40, height: 20 }
   const layout = { tableFragments: [first, second, next], cells: [{ ...first, ...cell }, { ...second, ...cell, x: 110 }, { ...next, ...cell, row: 6 }] }
   const selection = { tableSelection: { tableId: 'table', pageAffinity: 1, kind: 'range',
@@ -1926,7 +1946,7 @@ test('selection endpoints and copy permissions cover only the selected original 
   const model = documentWith([tableBlock('access', 2, 2)])
   const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
   const merged = runAxisCommand(model, makeAxisView(model, 'access', range), { id: 'doc.command.table-merge-cells' })
-  model.permissionRules = [{ id: 'deny-left', scope: 'paragraph', targetId: 'access-p-0-0', action: 'copy', effect: 'deny', userIds: ['local-user'] }]
+  model.permissionRules = [{ id: 'deny-left', scope: 'paragraph', targetId: 'access-p-0-0', action: 'view', effect: 'deny', userIds: ['local-user'] }]
   const context = { documentId: model.id, userId: 'local-user' }
   const first = documentTableAxisSelection(model, 'access', 'column', 0, 0, merged)
   const second = documentTableAxisSelection(model, 'access', 'column', 1, 1, merged)
@@ -2671,7 +2691,7 @@ test('vertical comb cells clip the ink in the same physical order as their caret
     model.contentControls = [{ id: 'comb', type: 'text', blockId: 'rotated-text', startOffset: 0, endOffset: 2,
       textForm: { maxCharacters: 2, comb: { widthTwips: 300, widthRule: 'exact', border: { style: 'single', color: '553344' } } } }]
     const layout = layoutDocument(model, measurer)
-    const scene = sceneFromDocument(model, layout, { width: 900, height: 500, zoom: 125, scrollLeft: 7, scrollTop: 2 })
+    const scene = sceneFromDocument(model, layout, { width: 900, height: 500, zoom: 125, scrollLeft: 7, scrollTop: 2 }, inactiveScene(layout))
     const ink = value => scene.commands.find(command => command.kind === 'text' && command.text === value)
     const first = ink('中'), last = ink('A')
     assert.ok(first?.matrix && first.clip && last?.clip)
@@ -2788,7 +2808,8 @@ test('embedded editors and decorated frames retain independent bounds around ver
     const quote = { ...paragraph('quote', ''), type: 'quote', children: [paragraph('inside', 'cd')] }
     row.cells[0].blocks.push(editor, quote, paragraph('after', 'ef'))
     const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 400)
-    const [before, embedded, inner, after] = result.lines
+    const [before, embedded, inner] = result.lines
+    const after = result.lines.find(line => line.target.cellBlockId === 'after')
     assert.ok(before.verticalBaseline != null && inner.verticalBaseline != null && after.verticalBaseline != null)
     assert.equal(embedded.embedded, true)
     assert.equal(embedded.verticalBaseline, undefined)
@@ -2859,7 +2880,7 @@ test('vertical unwrapped code scrolls along the text axis and leaves the gutter 
     assert.equal(hitTestDocument(scrolled, glyph.x + glyph.width / 2, glyph.y + (line.bottomToTop ? glyph.height - 1 : 1)).offset, glyph.offset)
     const offset = documentCodeCaretScrollOffset(layout, { ...source.target, offset: source.end }, {}, regions)
     assert.equal(offset.offset, region.maxScroll)
-    const scene = sceneFromDocument(model, scrolled, { width: 900, height: scrolled.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+    const scene = sceneFromDocument(model, scrolled, { width: 900, height: scrolled.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 }, inactiveScene(scrolled))
     assert.ok(scene.commands.some(item => item.kind === 'text' && item.text === '1' && item.matrix?.b === (line.bottomToTop ? -1 : 1)))
   }
 })
@@ -2894,14 +2915,14 @@ test('btLr uses bottom-up caret, story, keyboard, and drawing coordinates', () =
   assert.equal(caretRect(layout, point).y, first.y + 24)
   assert.equal(documentPhysicalLineNavigation(layout, point, 'down').offset, 7)
   assert.equal(hitTestDocumentStory([first, second], second.x + 6, second.y + 24), 7)
-  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 }, inactiveScene(layout))
   assert.ok(scene.commands.some(item => item.kind === 'text' && item.matrix?.b === -1 && item.matrix.c === 1))
 })
 
 test('lrTbV turns only East Asian ink in a horizontal run', () => {
   const model = documentWith([verticalTextBlock('lrTbV', 'A漢B')])
   const layout = layoutDocument(model, measurer)
-  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 })
+  const scene = sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 100, scrollLeft: 0, scrollTop: 0 }, inactiveScene(layout))
   const text = scene.commands.filter(item => item.kind === 'text')
   assert.ok(text.some(item => item.text === '漢' && item.matrix?.b === -1 && item.matrix.c === 1))
   assert.ok(text.some(item => item.text === 'A' && !item.matrix))
@@ -3418,7 +3439,7 @@ test('the final continuation reserves a traditional minimum before the following
   const source = copy(block)
   for (const traditional of [true, false]) {
     const model = documentWith([block])
-    model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+    withPaginationFlavor(model, traditional)
     const layout = layoutDocument(model, measurer)
     const tail = layout.cells.find(cell => cell.tableId === block.id && cell.row === 0 && cell.continuedBefore)
     const next = layout.cells.find(cell => cell.tableId === block.id && cell.row === 1)
@@ -3453,7 +3474,7 @@ test('only traditional headers repeat inside the same body row and both modes re
     else Object.assign(table.rows[1], { heightRule: 'exact', height: 76 })
     Object.assign(table.rows[2], { heightRule: 'exact', height: 44 })
     const model = documentWith([block])
-    model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+    withPaginationFlavor(model, traditional)
     const layout = layoutDocument(model, measurer)
     const headers = layout.tableFragments.filter(part => part.page === 1 && part.repeatedHeader)
     assert.equal(headers.length, traditional || !split ? 1 : 0)
@@ -3704,7 +3725,7 @@ for (const first of [true, false]) for (const traditional of [true, false]) {
       if (!first) Object.assign(table.rows[0], { heightRule: 'exact', height: 40 })
       Object.assign(table.rows.at(-1), { heightRule: 'exact', height: 80 + excess })
       const model = documentWith(first ? [paragraph('p1', 'x'), paragraph('p2', 'y'), block] : [block])
-      model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+      withPaginationFlavor(model, traditional)
       const layout = layoutDocument(model, measurer)
       const line = layout.lines.find(line => line.target.cellBlockId === table.rows.at(-1).cells[0].blocks[0].id)
       assert.equal(line.page, traditional && excess <= tolerance ? 0 : 1)
@@ -3761,7 +3782,7 @@ test('short crossing cells consume existing row slack before extending the next 
   // Only the latter determines the row end on page two.
   const next = layout.lines.find(line => line.target.cellBlockId === 'row-slack-p-1-0')
   assert.equal(next.page, 1)
-  assert.equal(next.y, 20 + 204 - 120 + 4)
+  assert.equal(next.y, layout.pages[1].content.y + 204 - 120 + 4)
   assert.equal(layout.tableFragments.length, 2)
 })
 
@@ -3790,7 +3811,7 @@ test('row margin exceptions move only the affected text and explicit zero takes 
   table.rows[1].cells[1].style.margin = { left: 0, right: 0, top: 0, bottom: 0 }
   table.rows[1].cells[1].style.marginSides = ['left']
   const layout = layoutDocument(documentWith([block]), measurer)
-  const line = (row, column) => layout.pages[0].lines.find(item => item.tableCellId === table.rows[row].cells[column].id)
+  const line = (row, column) => layout.pageContent[0].lines.find(item => item.tableCellId === table.rows[row].cells[column].id)
   assert.equal(line(1, 0).x - line(0, 0).x, 8)
   assert.equal(line(1, 1).x - line(0, 1).x, -4)
 })

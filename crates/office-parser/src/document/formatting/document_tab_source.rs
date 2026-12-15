@@ -63,31 +63,45 @@ pub(super) struct Styles {
     default_style: Option<String>,
     styles: HashMap<String, (Properties, Option<String>)>,
 }
-impl Styles {
-    const TAB_NS: &str = "urn:office-studio:paragraph-tabs:1";
+
+const TAB_NS: &str = "urn:office-studio:paragraph-tabs:1";
 
 fn author_settings(node: &Node) -> Option<Value> {
-    if !word(node, "pPr") { return None; }
+    if !word(node, "pPr") {
+        return None;
+    }
     let mut settings = json!({"version":1});
-    let step = node.attribute_ns(TAB_NS, "defaultTabStop")
-        .and_then(|raw| raw.parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
-    let fixed = node.attribute_ns(TAB_NS, "fixedTabStops")
+    let step = node
+        .attribute_ns(TAB_NS, "defaultTabStop")
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0);
+    let fixed = node
+        .attribute_ns(TAB_NS, "fixedTabStops")
         .filter(|raw| matches!(*raw, "0" | "1"));
-    if let Some(step) = step { settings["defaultTabStop"] = json!(step); }
-    if let Some(fixed) = fixed { settings["fixedTabStops"] = json!(u8::from(fixed == "1")); }
+    if let Some(step) = step {
+        settings["defaultTabStop"] = json!(step);
+    }
+    if let Some(fixed) = fixed {
+        settings["fixedTabStops"] = json!(u8::from(fixed == "1"));
+    }
     (step.is_some() || fixed.is_some()).then_some(settings)
 }
 
 pub(crate) fn story_settings(
-    xml: &str, node: &Element, inherited: &BTreeMap<String, String>,
+    xml: &str,
+    node: &Element,
+    inherited: &BTreeMap<String, String>,
 ) -> Option<Value> {
     let ns = scope(node, inherited);
-    if !ns.values().any(|uri| uri == TAB_NS) { return None; }
+    if !ns.values().any(|uri| uri == TAB_NS) {
+        return None;
+    }
     let part = complete_fragment(xml, node, &ns).ok()?;
     author_settings(&chart_xml::parse(&part).ok()?)
 }
 
-pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
+impl Styles {
+    pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
         let part = part_for_type(archive, ".styles+xml", "word/styles.xml")?;
         read_xml(archive, &part)?
             .map(|xml| Self::from_xml(&xml))

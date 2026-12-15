@@ -190,7 +190,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
       fontHeight: Math.max(...lines.map(line => line.fontHeight)),
       ascent: Math.max(...lines.map(line => line.ascent ?? line.fontHeight * 0.82)) }]
   }
-  const heights = lines.map((line, index) => (embeddedHeight
+  const heights = lines.map((_, index) => (embeddedHeight
     ?? documentPhysicalLineHeight(lines, index, index + lineIndex, geometry.markerHeight, block.style, display, nativeTable))
     + (index + lineIndex === 0 ? leadingHeight : 0))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }

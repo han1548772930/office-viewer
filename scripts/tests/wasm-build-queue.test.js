@@ -68,6 +68,19 @@ test('drains active builds before propagating a launch error', async () => {
   assert.deepEqual(started, [0, 1])
 })
 
+test('single-job builds wait for the previous module and stop on its failure', async () => {
+  const first = deferred()
+  const started = []
+  const result = runWasmBuildQueue([0, 1, 2], index => {
+    started.push(index)
+    return index === 0 ? first.promise : 7
+  }, { serial: true })
+  assert.deepEqual(started, [0])
+  first.resolve(0)
+  assert.equal(await result, 7)
+  assert.deepEqual(started, [0, 1])
+})
+
 test('an empty queue starts no processes', async () => {
   assert.equal(await runWasmBuildQueue([], () => { throw new Error('unexpected build') }), 0)
 })

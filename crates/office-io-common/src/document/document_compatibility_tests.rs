@@ -183,7 +183,7 @@ fn hanging_tab_overlay_preserves_old_snapshots_foreign_children_and_other_settin
     let unchanged = native::parse(&to_xml(&value).expect("old snapshot keeps its native setting"))
         .expect("native fragment");
     assert_eq!(
-        super::no_tab_hang_indent(&unchanged).expect("retained flag"),
+        super::grid_flag(&unchanged, "noTabHangInd").expect("retained flag"),
         Some(true)
     );
     let mut inserted = from_settings(None).expect("new settings");
@@ -192,7 +192,7 @@ fn hanging_tab_overlay_preserves_old_snapshots_foreign_children_and_other_settin
     let output = native::parse(&to_xml(&inserted).expect("typed off without retained XML"))
         .expect("fragment");
     assert_eq!(
-        super::no_tab_hang_indent(&output).expect("new flag"),
+        super::grid_flag(&output, "noTabHangInd").expect("new flag"),
         Some(false)
     );
     assert_eq!(

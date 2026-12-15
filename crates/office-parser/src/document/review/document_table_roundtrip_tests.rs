@@ -1660,15 +1660,6 @@ fn archived_picture_roundtrip(with_revisions: bool, wrapping: &str) {
         document["blocks"][0]["metadata"]["table"]["rows"] = json!([
             {"id":"live-row","cells":[cell("live-cell", "Keep")]}
         ]);
-        if wrapping != "inline" {
-            let image = &mut removed["blocks"][0]["runs"][1]["metadata"]["imageAtom"]["image"];
-            image["wrappingStyle"] = json!(wrapping);
-            image["positionH"] = json!({"relativeFrom":1,"posOffset":-3});
-            image["positionV"] = json!({"relativeFrom":1,"posOffset":8});
-            image["distances"] = json!({"left":2,"top":3,"right":5,"bottom":6});
-            image["layer"] = json!(17);
-            if wrapping == "wrapSquare" { image["wrapSide"] = json!("largest"); }
-        }
         let mut removed = cell("retired-cell", "");
         removed["blocks"][0]["runs"] = json!([
             {"id":"left","text":"A😀"},
@@ -1677,6 +1668,17 @@ fn archived_picture_roundtrip(with_revisions: bool, wrapping: &str) {
                 "width":40,"height":30,"wrappingStyle":"inline"}}}},
             {"id":"right","text":"B"}
         ]);
+        if wrapping != "inline" {
+            let image = &mut removed["blocks"][0]["runs"][1]["metadata"]["imageAtom"]["image"];
+            image["wrappingStyle"] = json!(wrapping);
+            image["positionH"] = json!({"relativeFrom":1,"posOffset":-3});
+            image["positionV"] = json!({"relativeFrom":1,"posOffset":8});
+            image["distances"] = json!({"left":2,"top":3,"right":5,"bottom":6});
+            image["layer"] = json!(17);
+            if wrapping == "wrapSquare" {
+                image["wrapSide"] = json!("largest");
+            }
+        }
         document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,
             "changes":[],"unresolved":[],"tableRows":[{"kind":"deletion","id":"review-picture",
                 "tableId":"stable-table","rowId":"removed","author":"Editor","beforeRowId":"live-row",
