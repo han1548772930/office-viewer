@@ -2098,11 +2098,12 @@ function onBookmarkAction(command: PdfWorkbenchAction, action: 'add' | 'child' |
 
 function selectBookmark(id: string): boolean {
   if (extensions.value?.isUIVisible('left-sidebar') === false) return false
-  const entry = outline.value.find(entry => entry.id === id)
+  const resolve = () => props.pdf.getOutline(currentId.value).find(item => item.id === id)
+  const entry = resolve()
   if (!entry || entry.pageId === null && !outlineEditable.value) return false
   const owner = canvasInteractionOwner.value
   if (!prepareCurrentInput() || canvasInteractionOwner.value !== owner || !canView.value) return false
-  const current = outline.value.find(item => item.id === id), before = revision.value
+  const current = resolve(), before = revision.value
   if (!current || current.pageId !== entry.pageId || JSON.stringify(current.destination) !== JSON.stringify(entry.destination)) return false
   if (entry.pageId !== null && !execute(actions.goToPage, { pageId: entry.pageId, destination: entry.destination })) return false
   if (!canvasInteractionCurrent(owner, before, currentId.value) || entry.pageId !== null && currentId.value !== entry.pageId

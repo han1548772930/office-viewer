@@ -34,6 +34,8 @@ pub struct PdfOutlineItem {
     pub expanded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<PdfDestination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<&'static str>,
 }
 
 fn dictionary<'doc>(
@@ -555,6 +557,13 @@ pub(crate) fn read_outline(
             title,
             source_index: destinations.index(node.dictionary),
             destination: destinations.view(node.dictionary, pages),
+            navigation: if node.dictionary.has(b"Dest") {
+                None
+            } else {
+                node.dictionary.get_deref(b"A", document).and_then(Object::as_dict).ok()
+                    .filter(|action| !action.has(b"Next"))
+                    .and_then(|action| super::links::named_navigation(document, action))
+            },
             expanded: node
                 .dictionary
                 .get_deref(b"Count", document)
@@ -646,6 +655,24 @@ mod tests {
         catalog.set(b"Type", "Catalog");
         let root = document.add_object(catalog);
         document.trailer.set(b"Root", root);
+    }
+
+    #[test]
+    fn named_bookmarks_preserve_relative_navigation_and_explicit_destination_priority() {
+        let mut doc = Document::new();
+        let page = doc.add_object(dictionary! { "Type" => "Page" });
+        let action = doc.add_object(dictionary! { "S" => "Named", "N" => "NextPage" });
+        let fixed = doc.add_object(dictionary! {
+            "Title" => lopdf::text_string("Fixed"), "Dest" => fit(page), "A" => action
+        });
+        let relative = doc.add_object(dictionary! {
+            "Title" => lopdf::text_string("Relative"), "A" => action, "Next" => fixed
+        });
+        catalog(&mut doc, Dictionary::new(), relative);
+        let entries = read_outline(&doc, &[page]).expect("read navigation");
+        assert_eq!(entries[0].navigation, Some("next"), "resolve against the active page");
+        assert_eq!(entries[1].navigation, None, "explicit destination wins");
+        assert_eq!(entries[1].source_index, Some(0), "retain fixed page");
     }
 
     #[test]

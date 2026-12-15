@@ -51,6 +51,19 @@ pub struct PdfNativeLink {
     pub target: PdfLinkTarget,
 }
 
+pub(super) fn named_navigation(document: &Document, action: &Dictionary) -> Option<&'static str> {
+    if action.get_deref(b"S", document).ok()?.as_name().ok()? != b"Named" {
+        return None;
+    }
+    match action.get_deref(b"N", document).ok()?.as_name().ok()? {
+        b"FirstPage" => Some("first"),
+        b"LastPage" => Some("last"),
+        b"NextPage" => Some("next"),
+        b"PrevPage" => Some("previous"),
+        _ => None,
+    }
+}
+
 fn target(
     document: &Document,
     link: &Dictionary,
@@ -87,13 +100,7 @@ fn target(
             })
         }
         b"Named" => {
-            let name = match action.get_deref(b"N", document).ok()?.as_name().ok()? {
-                b"FirstPage" => "first",
-                b"LastPage" => "last",
-                b"NextPage" => "next",
-                b"PrevPage" => "previous",
-                _ => return None,
-            };
+            let name = named_navigation(document, action)?;
             Some(PdfLinkTarget::Named { name })
         }
         _ => None,

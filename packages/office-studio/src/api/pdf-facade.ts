@@ -638,11 +638,19 @@ export class FPdf {
   getDigitalSignaturesAsync(options: NativePdfTaskOptions = {}): Promise<readonly PdfNativeSignatureReport[]> {
     return this.owner.inspectSignaturesThroughCommand(this.unit, options)
   }
-  getOutline(): readonly PdfOutlineEntry[] {
+  getOutline(currentPageId?: string): readonly PdfOutlineEntry[] {
     this.owner.assert(this.unit, 'view')
     const pages = new Map(this.unit.pages.map(({ sourceIndex, id }) => [sourceIndex, id]))
-    return this.unit.outline.map(({ id, parentId, title, sourceIndex, expanded, destination }) => ({
-      id, parentId, title, pageId: sourceIndex === null ? null : pages.get(sourceIndex) ?? null, expanded,
+    const current = this.unit.pages.findIndex(page => page.id === currentPageId)
+    const resolve = (name: PdfNamedNavigation) => {
+      const last = this.unit.pages.length - 1
+      const index = name === 'first' ? 0 : name === 'last' ? last : current < 0 ? -1
+        : name === 'next' ? Math.min(last, current + 1) : Math.max(0, current - 1)
+      return this.unit.pages[index]?.id ?? null
+    }
+    return this.unit.outline.map(({ id, parentId, title, sourceIndex, expanded, destination, navigation }) => ({
+      id, parentId, title, pageId: navigation ? resolve(navigation) : sourceIndex === null ? null : pages.get(sourceIndex) ?? null, expanded,
+      ...(navigation && { navigation }),
       ...(destination === undefined ? {} : { destination: normalizePdfDestination(destination) }),
     }))
   }

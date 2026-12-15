@@ -84,6 +84,7 @@ export interface NativePdfRedactionPage {
   readonly regions: readonly (PdfSearchRectangle & { readonly fill?: readonly [number, number, number]; readonly textSelection?: boolean })[]
 }
 export interface PdfOutlineEntry {
+  readonly navigation?: 'first' | 'last' | 'previous' | 'next'
   readonly id: string
   readonly parentId: string | null
   readonly title: string
@@ -364,6 +365,8 @@ function nativeOutline(value: unknown, pageCount: number): value is NativePdfOut
       || typeof entry.title !== 'string' || entry.title.length > 16_384 || typeof entry.expanded !== 'boolean'
       || (entry.sourceIndex !== null && (typeof entry.sourceIndex !== 'number' || !Number.isSafeInteger(entry.sourceIndex)
         || entry.sourceIndex < 0 || entry.sourceIndex >= pageCount))) return false
+    if (entry.navigation !== undefined && (entry.sourceIndex !== null || entry.destination !== undefined
+      || typeof entry.navigation !== 'string' || !['first', 'last', 'previous', 'next'].includes(entry.navigation))) return false
     if (entry.destination !== undefined) {
       if (entry.sourceIndex === null) return false
       try { normalizePdfDestination(entry.destination) } catch { return false }

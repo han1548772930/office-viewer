@@ -30,14 +30,14 @@ const shownSelection = computed(() => props.selectedId && entriesById.value.has(
 function selectionDisabled(entry: OutlineEntry): boolean {
   const destination = entry.destination
   const changesZoom = destination && (destination.kind !== 'xyz' || destination.zoom !== null)
-  return !!props.isActionDisabled?.(actions.selectBookmark) || entry.pageId !== null
+  return !!props.isActionDisabled?.(actions.selectBookmark) || (entry.pageId !== null || !!entry.navigation)
     && (!!props.isActionDisabled?.(actions.goToPage) || !!changesZoom && !!props.isActionDisabled?.(actions.setZoom))
 }
 const treeData = computed(() => {
   const roots: TreeDataNode[] = []
   const nodes = new Map<string, TreeDataNode>()
   for (const entry of props.entries) {
-    const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || entry.pageId !== null,
+    const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || !!entry.navigation || entry.pageId !== null,
       disabled: selectionDisabled(entry) }
     const parent = entry.parentId === null ? undefined : nodes.get(entry.parentId)
     if (parent) (parent.children ??= []).push(node)
