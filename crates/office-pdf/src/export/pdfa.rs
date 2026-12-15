@@ -794,10 +794,15 @@ mod tests {
             .get(b"Dest")
             .and_then(Object::as_array)
             .expect("fit destination");
+        let first_page = pdf
+            .get_pages()
+            .into_values()
+            .next()
+            .expect("first output page");
         assert_eq!(
-            destination[0].as_reference().expect("page"),
-            pdf.get_pages()[&1],
-            "use output page order"
+            destination.as_slice(),
+            &[Object::Reference(first_page), Object::Name(b"Fit".to_vec())],
+            "the chapter must fit the first exported page in output order"
         );
         assert_eq!(
             outline.get(b"First").expect("first"),

@@ -279,8 +279,7 @@ mod preview_tests {
         );
     }
 
-    #[test]
-    fn aliased_header_projects_once_and_keeps_its_own_image_and_zip_name() {
+    fn header_package(second_kind: &str) -> Vec<u8> {
         let word = super::document_shape::WORD_NS;
         let rel = native::REL_NS;
         let links = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -337,7 +336,7 @@ mod preview_tests {
             "word/_rels/Header%201.xml.rels",
             format!(
                 r#"<Relationships xmlns="{links}">
-                <Relationship Id="a" Type="{rel}/image" Target="media/second.png"/>
+                <Relationship Id="a" Type="{rel}/{second_kind}" Target="media/second.png"/>
                 <Relationship Id="z" Type="{rel}/image" Target="media/first.png"/>
             </Relationships>"#
             )
@@ -345,7 +344,24 @@ mod preview_tests {
         );
         write("word/media/first.png", &[1, 2]);
         write("word/media/second.png", &[3, 4]);
-        let bytes = writer.finish().expect("close test package").into_inner();
+        writer.finish().expect("close test package").into_inner()
+    }
+
+    #[test]
+    fn even_unselected_previews_must_use_image_relationships() {
+        let bytes = header_package("package");
+        let Err(error) = super::prepare(&bytes, &mut super::Budget::default()) else {
+            panic!("a package relationship must not be retained as a preview image");
+        };
+        assert!(
+            error.contains("invalid Word preview relationship"),
+            "the invalid preview must be diagnosed before extraction: {error}"
+        );
+    }
+
+    #[test]
+    fn aliased_header_projects_once_and_keeps_its_own_image_and_zip_name() {
+        let bytes = header_package("image");
         let output = super::prepare(&bytes, &mut super::Budget::default())
             .expect("header aliases refer to a single physical part");
         assert_eq!(output.markers.len(), 1, "one attachment in the header");
@@ -466,30 +482,14 @@ fn project(
             return Ok(false);
         }
         let ole = &objects[0];
-        let relation_id = ole
-            .attribute_ns(native::REL_NS, "id")
-            .or_else(|| ole.attribute_ns(native::STRICT_REL_NS, "id"));
-        let relation = match relation_id {
-            Some(id) => Some(host.links.iter().find(|link| link.id == id).ok_or(
-                "OFFICE_NATIVE_EMBED_INVALID: OLE relationship is missing from its owning story",
-            )?),
-            None if ole.attribute_ns("", "Type") == Some("Link") => None,
-            None => {
-                return Err(
-                    "OFFICE_NATIVE_EMBED_INVALID: OLE object has no owning story relationship"
-                        .into(),
-                );
-            }
-        };
-        if relation.is_some_and(|relation| {
-            !opc::relationship_is(&relation.kind, "oleObject")
-                && !opc::relationship_is(&relation.kind, "package")
-        }) {
-            return Err(
-                "OFFICE_NATIVE_EMBED_INVALID: OLE object addresses a non-object relationship"
-                    .into(),
-            );
-        }
+        let relation_id = native::word_object_relationship(
+            node,
+            ole,
+            host.links
+                .iter()
+                .map(|link| (link.id.as_str(), link.kind.as_str())),
+        )?;
+        let relation = relation_id.and_then(|id| host.links.iter().find(|link| link.id == id));
         // Existing whole-block carriers already own their literal reference and
         // their registry. Only exact registered bookmarks select that path.
         if bookmarks.values().any(|name| {

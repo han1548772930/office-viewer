@@ -134,11 +134,16 @@ fn shrink_text_retains_last_line_and_authored_font_in_both_directions() {
         }
         let records = office_pdf::layout_content_records(&spec, 30.0, 30.0)
             .expect("shrunken layout in a fixed box");
-        let record = serde_json::to_value(&records[0]).expect("wire layout");
-        let fragments = record["textRuns"].as_array().expect("shrunken fragments");
+        assert_eq!(records.len(), 1, "discard all intermediate fit records");
+        let fragments = records[0].text_runs.as_deref().expect("shrunken fragments");
+        assert_eq!(
+            fragments.iter().filter(|run| run.end == 17).count(),
+            1,
+            "only the final layout contributes the last editable glyph"
+        );
         assert!(
-            fragments.iter().any(|run| run["end"] == 17),
-            "final line stays editable"
+            fragments.iter().all(|run| run.font_size < spec.font_size),
+            "the fixed frame uses the reduced font for every fragment"
         );
         assert_eq!(
             spec.font_size, 12.0,

@@ -86,18 +86,32 @@ fn native_package_keeps_its_binary_and_own_preview() {
 
 #[test]
 fn dangling_and_mistyped_relationships_cannot_bind_to_unrelated_story_ids() {
-    for wrong_type in [true, false] {
-        let mut model = model();
-        let links = &mut model["blocks"][0]["runs"][1]["metadata"]["officeNativeEmbeddedSource"]["package"]
-            ["relationships"];
-        if wrong_type {
-            links[0]["kind"] = json!(format!("{REL}/image"));
-        } else {
-            links[1]["id"] = json!("renamed");
+    for retained in [true, false] {
+        for invalid in ["object-kind", "image-kind", "missing", "double-id"] {
+            let mut model = model();
+            let source =
+                &mut model["blocks"][0]["runs"][1]["metadata"]["officeNativeEmbeddedSource"];
+            source["nativePackageOnly"] = json!(retained);
+            match invalid {
+                "object-kind" => {
+                    source["package"]["relationships"][0]["kind"] = json!(format!("{REL}/image"));
+                }
+                "image-kind" => {
+                    source["package"]["relationships"][1]["kind"] = json!(format!("{REL}/package"));
+                }
+                "missing" => source["package"]["relationships"][1]["id"] = json!("renamed"),
+                _ => {
+                    let xml = source["objectXml"].as_str().expect("source Word object");
+                    source["objectXml"] = json!(xml.replace(
+                        r#"r:id="file""#,
+                        r#"xmlns:s="http://purl.oclc.org/ooxml/officeDocument/relationships" r:id="file" s:id="file""#,
+                    ));
+                }
+            }
+            assert!(
+                office_writer::export_docx_bytes(&model.to_string()).is_err(),
+                "{invalid} must fail before rebinding the story (native-only={retained})"
+            );
         }
-        assert!(
-            office_writer::export_docx_bytes(&model.to_string()).is_err(),
-            "invalid OLE source must fail before the destination story allocates IDs"
-        );
     }
 }

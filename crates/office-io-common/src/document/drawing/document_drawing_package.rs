@@ -62,7 +62,68 @@ fn validate_relationships(owner: &str, relationships: &[Relationship]) -> Result
     }
     Ok(())
 }
+/// Check Word object and preview references in their original story before
+/// extracting the payload or rebinding IDs for a new destination story.
+/// Link-only field codes can legitimately omit the relationship.
+pub fn word_object_relationship<'a, 'b>(
+    root: &Element,
+    ole: &'a Element,
+    links: impl Iterator<Item = (&'b str, &'b str)>,
+) -> Result<Option<&'a str>, String> {
+    let mut kinds = BTreeMap::new();
+    for (id, kind) in links {
+        if kinds.insert(id, kind).is_some() {
+            return Err("OFFICE_NATIVE_EMBED_INVALID: duplicate story relationship".into());
+        }
+    }
+    fn validate(node: &Element, kinds: &BTreeMap<&str, &str>) -> Result<(), String> {
+        let image = node.is("urn:schemas-microsoft-com:vml", "imagedata");
+        for (name, id) in &node.attrs {
+            let Some(namespace) = node.attribute_namespaces.get(name) else {
+                continue;
+            };
+            if !relationship_attribute(namespace, name) {
+                continue;
+            }
+            let kind = kinds
+                .get(id.as_str())
+                .ok_or("OFFICE_NATIVE_EMBED_INVALID: missing story relationship")?;
+            if image
+                && matches!(name.rsplit(':').next(), Some("id" | "relid"))
+                && !opc::relationship_is(kind, "image")
+            {
+                return Err(
+                    "OFFICE_NATIVE_EMBED_INVALID: invalid Word preview relationship".into(),
+                );
+            }
+        }
+        for child in &node.children {
+            validate(child, kinds)?;
+        }
+        Ok(())
+    }
+    validate(root, &kinds)?;
+    let id = match (
+        ole.attribute_ns(REL_NS, "id"),
+        ole.attribute_ns(STRICT_REL_NS, "id"),
+    ) {
+        (None, None) if ole.attribute_ns("", "Type") == Some("Link") => return Ok(None),
+        (Some(id), None) | (None, Some(id)) => id,
+        _ => return Err("OFFICE_NATIVE_EMBED_INVALID: expected one OLE relationship".into()),
+    };
+    let kind = kinds
+        .get(id)
+        .ok_or("OFFICE_NATIVE_EMBED_INVALID: missing OLE relationship")?;
+    if !opc::relationship_is(kind, "oleObject") && !opc::relationship_is(kind, "package") {
+        return Err(
+            "OFFICE_NATIVE_EMBED_INVALID: OLE object addresses a non-object relationship".into(),
+        );
+    }
+    Ok(Some(id))
+}
+
 impl Package {
+
     /// Resolve local aliases with the OPC key used when capturing the closure.
     /// Relationship IDs and external URLs keep their original spelling.
     pub fn image_resources(&self) -> Result<Vec<crate::sheet_shape::Resource>, String> {

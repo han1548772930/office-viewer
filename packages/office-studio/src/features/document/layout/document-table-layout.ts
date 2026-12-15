@@ -6,6 +6,7 @@ import { assertDocumentTablePositioning } from '../model/document-table-position
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
+import { alignCellDrawings } from './document-cell-pages'
 import { topAlignDocumentTableRow, documentTableEndMarkAnchor, documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentCellLineGaps, insertDocumentTablePageGap, resizeDocumentTableRowTail, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
@@ -86,6 +87,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     const shift = source.tableCellId && splitCells.has(source.tableCellId) ? source.verticalCellAlignmentShift ?? 0 : 0
     const line = translateTableLine(source, dx + shift, dy)
     if (shift) {
+      alignCellDrawings(line, 0, shift)
       if (line.clip) line.clip.x -= shift
       if (line.tableInnerClip) line.tableInnerClip = { ...line.tableInnerClip, left: line.tableInnerClip.left - shift }
     }

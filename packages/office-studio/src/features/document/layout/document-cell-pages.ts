@@ -12,18 +12,20 @@ export function fixedCellAnchor(placement: { wrappingStyle?: string; positionV?:
 }
 
 /** Called only for translated lines owned by the aligned cell itself. */
-export function alignCellDrawings(line: LayoutLine, offset: number): void {
-  if (!offset) return
+export function alignCellDrawings(line: LayoutLine, offset: number, horizontalOffset = 0): void {
+  if (!offset && !horizontalOffset) return
+  const compensate = (origin: { dx: number; dy: number }) =>
+    ({ dx: origin.dx - horizontalOffset, dy: origin.dy - offset })
   for (const glyph of line.glyphs) {
     const { shapeAtom: shape, chartAtom: chart, imageAtom: image } = glyph
     if (shape?.origin && fixedCellAnchor(shape.group?.placement ?? shape.shape.placement)) {
-      glyph.shapeAtom = { ...shape, origin: { ...shape.origin, dy: shape.origin.dy - offset } }
+      glyph.shapeAtom = { ...shape, origin: compensate(shape.origin) }
     }
     if (chart?.origin && fixedCellAnchor(chart.group?.placement ?? chart.chart.placement)) {
-      glyph.chartAtom = { ...chart, origin: { ...chart.origin, dy: chart.origin.dy - offset } }
+      glyph.chartAtom = { ...chart, origin: compensate(chart.origin) }
     }
     if (image?.origin && fixedCellAnchor(image.group?.placement ?? image.image)) {
-      glyph.imageAtom = { ...image, origin: { ...image.origin, dy: image.origin.dy - offset } }
+      glyph.imageAtom = { ...image, origin: compensate(image.origin) }
     }
   }
 }

@@ -274,6 +274,11 @@ fn validate_plan(pages: &[PdfRedactionPage]) -> Result<(), PdfError> {
         if page.regions.len() > MAX_PAGE_REGIONS || count > MAX_REGIONS {
             return Err(PdfError::Limit);
         }
+        if page.remove_intersecting_objects && page.regions.iter().any(|area| area.text_selection) {
+            return Err(PdfError::Invalid(
+                "Whole object removal requires PDF area marks",
+            ));
+        }
     }
     Ok(())
 }
@@ -413,7 +418,7 @@ fn rewrite_page(
     let author_cuts: Vec<_> = rewrite.area_regions.regions.iter()
         .map(|region| region.bbox.map(f64::from)).collect();
     let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget,
-        page.remove_intersecting_objects && rewrite.text_regions.is_empty(),
+        page.remove_intersecting_objects,
         image_budget, &rewrite.area_regions, output_limit, |bounds| {
         if !bounds.iter().all(|&value| valid_coordinate(value)) {
             return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));

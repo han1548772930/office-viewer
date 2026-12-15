@@ -3868,7 +3868,7 @@ mod tests {
     }
 
     #[test]
-    fn redaction_removes_complete_visible_and_hidden_author_records_only() {
+    fn redaction_requires_explicit_consent_to_remove_partially_covered_author_records() {
         use crate::security::redaction::{self, PdfRedactionPage, PdfRedactionRect};
         let Fixture { mut document, pages, .. } = fixture();
         // The fixture shares one source stream. Isolate it here so a surviving
@@ -3889,12 +3889,74 @@ mod tests {
         let initial = page_tree::write_pdf(Some(&source), &[first.clone(), second.clone()],
             WORKING_BYTES, OUTPUT_BYTES).unwrap();
         let mut original = Document::load_mem(&initial).unwrap();
-        let records = layer(&original, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
-        let removed = [0, 2].map(|i| records[i].as_dict().unwrap().get(b"Form").unwrap().as_reference().unwrap());
-        let redact = |source: &[u8], width| redaction::redact_pdf(source, &[
-            PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.05, 0.12, width, 0.55)])
-        ], WORKING_BYTES, OUTPUT_BYTES);
-        assert!(redact(&initial, 0.23).is_err());
+        let records = layer(&original, pages[0])
+            .get(b"Objects")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let removed = [0, 2].map(|i| {
+            records[i]
+                .as_dict()
+                .unwrap()
+                .get(b"Form")
+                .unwrap()
+                .as_reference()
+                .unwrap()
+        });
+        let redact = |source: &[u8], width| {
+            redaction::redact_pdf(
+                source,
+                &[PdfRedactionPage::new(
+                    0,
+                    90,
+                    vec![PdfRedactionRect::new(0.05, 0.12, width, 0.55)],
+                )],
+                WORKING_BYTES,
+                OUTPUT_BYTES,
+            )
+        };
+        assert!(
+            redact(&initial, 0.23).is_err(),
+            "partial text is protected by default"
+        );
+        let mut area =
+            PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.05, 0.12, 0.23, 0.55)]);
+        area.remove_intersecting_objects = true;
+        let remove = |input: &[u8], page: &PdfRedactionPage| {
+            redaction::redact_pdf(
+                input,
+                std::slice::from_ref(page),
+                WORKING_BYTES,
+                OUTPUT_BYTES,
+            )
+        };
+        let partial = remove(&initial, &area).expect("remove intersecting visible and hidden text");
+        let reopened = Document::load_mem(&partial).expect("reopen redacted document");
+        for id in removed {
+            assert!(
+                !reopened.objects.contains_key(&id),
+                "retire the entire original Form"
+            );
+        }
+        let remaining = read_content_objects(&reopened, &pages).expect("read surviving records");
+        assert_eq!(remaining.len(), 1, "only the unrelated neighbour survives");
+        assert_eq!(
+            remaining[0].object.id, "keep",
+            "preserve the neighbour's identity"
+        );
+        let mut selection = PdfRedactionRect::new(0.7, 0.1, 0.1, 0.1);
+        selection.text_selection = true;
+        area.regions.push(selection);
+        assert!(
+            matches!(
+                remove(&initial, &area),
+                Err(PdfError::Invalid(
+                    "Whole object removal requires PDF area marks"
+                ))
+            ),
+            "reject mixed marks before rewriting any object"
+        );
+        area.regions.pop();
         let output = redact(&initial, 0.54).unwrap();
         let saved = Document::load_mem(&output).unwrap();
         for id in removed { assert!(!saved.objects.contains_key(&id)); }
@@ -3918,6 +3980,10 @@ mod tests {
         first.content_objects.as_mut().unwrap()[0].locked = true;
         let locked = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
         assert!(redact(&locked, 0.54).is_err());
+        assert!(
+            remove(&locked, &area).is_err(),
+            "consent cannot override a locked object"
+        );
     }
 
     #[test]

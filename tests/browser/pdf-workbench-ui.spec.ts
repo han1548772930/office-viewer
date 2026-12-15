@@ -3793,6 +3793,29 @@ test('PDF author redaction removes hidden and visible records together and retai
   })).toEqual({ texts: ['PUBLIC'], changed: true })
 })
 
+test('whole-object redaction requires area marks and explicit consent through native reopening', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 }), target = pdf.getPageByIndex(0)!
+    target.addContentObject({ kind: 'text', text: 'PRIVATE', bounds: [.12, .16, .38, .25] })
+    target.addContentObject({ kind: 'text', text: 'PUBLIC', bounds: [.6, .7, .9, .82] })
+    const pageId = target.getId(), area = { x: .05, y: .08, width: .18, height: .32 }
+    const texts = () => pdf.getPageByIndex(0)!.getContentObjects().map(item => item.text)
+    const before = pdf.getRevision()
+    const mixed = await pdf.applyRedactions([{ pageId, removeIntersectingObjects: true,
+      regions: [area, { ...area, textSelection: true }] }]).catch(() => false)
+    const stable = before === pdf.getRevision()
+    const applied = await pdf.applyRedactions([{ pageId, regions: [area], removeIntersectingObjects: true }])
+    const kept = texts(), undone = pdf.undo(), restored = texts(), redone = pdf.redo()
+    return { mixed, stable, applied, kept, undone, restored, redone, after: texts() }
+  })
+  expect(result).toEqual({ mixed: false, stable: true, applied: true, kept: ['PUBLIC'], undone: true,
+    restored: ['PRIVATE', 'PUBLIC'], redone: true, after: ['PUBLIC'] })
+  await saveAndReopenPdf(page, page.locator('.pdf-workbench .pdf-viewport'))
+  expect(await evaluateWorkbench(page, ({ officeAPI }) =>
+    officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects().map(item => item.text))).toEqual(['PUBLIC'])
+})
+
 test('PDF redaction keeps marks in draft, removes text next to an unrelated image and reopens through history', async ({ page }) => {
   await openSource(page, singlePagePdfFixture('Public Secret Confidential', true))
   const workbench = page.locator('.pdf-workbench')
@@ -3885,12 +3908,16 @@ test('redaction confirmation forgets annotation removal on cancel and applies an
   const apply = workbench.getByRole('button', { name: '应用脱敏' })
   const dialog = page.getByRole('dialog', { name: '应用脱敏' })
   const remove = dialog.getByRole('checkbox', { name: '同时移除完整覆盖的批注' })
+  const whole = dialog.getByRole('checkbox', { name: '整件移除相交对象' })
   await apply.click()
+  await expect(whole).not.toBeChecked()
+  await whole.check()
   await expect(remove).not.toBeChecked()
   await remove.check()
   await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden()
   await apply.click()
+  await expect(whole).not.toBeChecked()
   await expect(remove).not.toBeChecked()
   await remove.check()
   await dialog.getByRole('button', { name: '确认应用' }).click()

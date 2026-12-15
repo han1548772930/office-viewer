@@ -34,7 +34,7 @@ import { sceneFromDocument } from '../src/features/document/rendering/document-s
 import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
 import { documentListMarkerBounds, hitDocumentListMarker } from '../src/features/document/layout/document-list-marker-hit.ts'
 import { translateDocumentLine } from '../src/features/document/layout/document-block-measurement.ts'
-import { logicalTableLine, verticalTableDrawingMatrix, verticalTableLine, verticalTablePictureMarker } from '../src/features/document/layout/document-table-vertical.ts'
+import { appendVerticalTableContent, logicalTableLine, verticalTableDrawingMatrix, verticalTableLine, verticalTablePictureMarker } from '../src/features/document/layout/document-table-vertical.ts'
 import { documentImageContainsPoint } from '../src/features/document/layout/document-image-layout.ts'
 import { documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../src/features/document/layout/document-code-scroll.ts'
 import { documentCalloutIconHitRect, documentCalloutIconRect } from '../src/features/document/layout/document-callout-icon.ts'
@@ -2975,6 +2975,41 @@ test('rotated floating objects project their own origin, not the glyph origin', 
     }
   }
   assert.deepEqual(origin, { dx: 10, dy: 4 })
+})
+
+test('fixed vertical floats keep their physical position through alignment and split restoration', () => {
+  const placement = relativeFrom => ({ wrappingStyle: 'behindText', positionV: { relativeFrom } })
+  const origin = { dx: 4, dy: 7 }, box = { width: 8, height: 10 }, glyph = { x: 3, y: 1, width: 0, height: 20 }
+  const source = {
+    lines: [{ ...glyph, width: 40, baseline: 12, tableCellId: 'cell', glyphs: [
+      { ...glyph, shapeAtom: { box, origin, shape: { placement: placement(0) } } },
+      { ...glyph, chartAtom: { box, origin, chart: { placement: placement(2) } } },
+      { ...glyph, imageAtom: { box, origin, imageId: 'group', group: { placement: placement(3) } } },
+    ] }],
+    images: [true, false].map(fixedCellAnchor => ({ ...box, x: 8, y: 4, fixedCellAnchor, tableCellId: 'cell' })),
+    containers: [], dividers: [],
+  }
+  const before = copy(source)
+  const positions = line => line.glyphs.map(item => item.x + (item.shapeAtom ?? item.chartAtom ?? item.imageAtom).origin.dx)
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const measure = offset => {
+      const result = { lines: [], images: [], dividers: [], containers: [] }
+      appendVerticalTableContent(source, result, { x: 20, y: 8, width: 90, height: 80 }, direction, offset)
+      return result
+    }
+    const top = measure(0), aligned = measure(12)
+    const shift = direction === 'tbRlV' ? 12 : -12
+    const [page, paragraph, margin] = positions(top.lines[0])
+    assert.deepEqual(positions(aligned.lines[0]), [page, paragraph - shift, margin])
+    assert.equal(aligned.images[0].x, top.images[0].x)
+    assert.equal(aligned.images[0].verticalCellAlignmentShift, undefined)
+    assert.equal(aligned.images[1].x, top.images[1].x - shift)
+    const split = translateDocumentLine(aligned.lines[0], shift, 0)
+    alignCellDrawings(split, 0, shift)
+    assert.deepEqual(positions(split), positions(top.lines[0]))
+    assert.deepEqual(positions(aligned.lines[0]), [page, paragraph - shift, margin])
+  }
+  assert.deepEqual(source, before)
 })
 
 test('vertical inline images turn their local geometry without losing crop or source anchors', () => {

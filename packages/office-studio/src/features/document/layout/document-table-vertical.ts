@@ -1,5 +1,6 @@
 import type { LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
 import { multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { alignCellDrawings } from './document-cell-pages'
 
 /** Rotate an already projected inline drawing about its carrier. For groups
  * all members must share the same centre and scaled frame. */
@@ -83,12 +84,18 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
   const anchors = new Map<string, LayoutLine['glyphs'][number]>()
   for (const original of source.lines) {
     const line = verticalTableLine(original, right(original), clip.y, clip, reverse)
-    if (shift) line.verticalCellAlignmentShift = shift
+    if (shift) {
+      line.verticalCellAlignmentShift = shift
+      alignCellDrawings(line, 0, -shift)
+    }
     for (const glyph of line.glyphs) if (glyph.imageAtom) anchors.set(glyph.imageAtom.imageId, glyph)
     output.lines.push(line)
   }
   for (const image of source.images) {
-    const placed = verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse)
+    // The alignment delta is horizontal after projection. Page and margin
+    // anchors keep the unaligned position even when the row later splits.
+    const fixed = image.fixedCellAnchor
+    const placed = verticalTablePictureMarker(image, right(image) + (fixed ? shift : 0), clip.y, clip, fixed ? 0 : shift, reverse)
     if (image.noteBodyLabel) placed.noteBodyLabel = verticalObjectLabels(image, fromLeft, reverse)
     const glyph = image.anchor && image.wrappingStyle === 'inline' && anchors.get(image.blockId)
     if (glyph) {

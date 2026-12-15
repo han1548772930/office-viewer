@@ -1,10 +1,7 @@
 //! The native Word bookmark follows the edited paragraph. The OPC part carries
 //! its workbench identity without storing server tokens or executable URLs.
 
-use std::collections::BTreeMap;
-
 use office_io_common::conditional_format_xml::{self as xml, Element};
-use office_io_common::document_custom_xml as opc;
 use office_io_common::document_drawing_package as native;
 use office_io_common::document_shape;
 use office_io_common::office_ole::{self, Occurrence};
@@ -195,66 +192,20 @@ fn rewrite_object(
     }
 }
 
-/// The native closure is the only copy of an unprojected attachment. Reject a
-/// dangling reference before the destination story allocates new relationship IDs.
-fn validate_retained_object(
+fn validate_object(
     root: &Element,
     ole: &Element,
     package: &native::Package,
 ) -> Result<(), ExportError> {
-    let kinds: BTreeMap<_, _> = package
-        .relationships
-        .iter()
-        .map(|relation| (relation.id.as_str(), relation.kind.as_str()))
-        .collect();
-    if native::references(root)
-        .iter()
-        .any(|id| !kinds.contains_key(id.as_str()))
-    {
-        return Err(ExportError::invalid(
-            "Retained Word object is missing a story relationship.",
-        ));
-    }
-    for image in root
-        .descendants("imagedata")
-        .iter()
-        .filter(|node| node.is(VML_NS, "imagedata"))
-    {
-        let ids = [
-            image.attribute_ns(native::REL_NS, "id"),
-            image.attribute_ns(native::STRICT_REL_NS, "id"),
-            image.attribute_ns(OLE_NS, "relid"),
-        ];
-        if ids.into_iter().flatten().any(|id| {
-            !kinds
-                .get(id)
-                .is_some_and(|kind| opc::relationship_is(kind, "image"))
-        }) {
-            return Err(ExportError::invalid(
-                "Retained Word preview must reference an image.",
-            ));
-        }
-    }
-    let id = match (
-        ole.attribute_ns(native::REL_NS, "id"),
-        ole.attribute_ns(native::STRICT_REL_NS, "id"),
-    ) {
-        (None, None) if ole.attribute_ns("", "Type") == Some("Link") => return Ok(()),
-        (Some(id), None) | (None, Some(id)) => id,
-        _ => {
-            return Err(ExportError::invalid(
-                "Retained Word object has no unique relationship.",
-            ));
-        }
-    };
-    let matches = kinds.get(id).is_some_and(|kind| {
-        opc::relationship_is(kind, "oleObject") || opc::relationship_is(kind, "package")
-    });
-    if !matches {
-        return Err(ExportError::invalid(
-            "Retained Word object must reference an Office package or OLE object.",
-        ));
-    }
+    native::word_object_relationship(
+        root,
+        ole,
+        package
+            .relationships
+            .iter()
+            .map(|link| (link.id.as_str(), link.kind.as_str())),
+    )
+    .map_err(ExportError::invalid)?;
     Ok(())
 }
 
@@ -307,9 +258,7 @@ pub(super) fn inline(
     let mut package: native::Package =
         serde::Deserialize::deserialize(source.get("package").unwrap_or(&Value::Null))
             .map_err(|error| ExportError::invalid(error.to_string()))?;
-    if source.get("nativePackageOnly").and_then(Value::as_bool) == Some(true) {
-        validate_retained_object(&root, &ole, &package)?;
-    }
+    validate_object(&root, &ole, &package)?;
     crate::embedded_ole_workbook::apply(source, &root, &mut package)?;
     shape_writer::bind_story_resources(context, &mut root, &package)?;
     let anchor = EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedDocInline")
@@ -424,11 +373,10 @@ mod tests {
             relationships: vec![relation("icon", "image"), relation("file", "package")],
             parts: Vec::new(),
         };
-        super::validate_retained_object(&root, &ole, &package)
-            .expect("Strict and VML references resolve");
+        super::validate_object(&root, &ole, &package).expect("Strict and VML references resolve");
         package.relationships[0] = relation("icon", "oleObject");
         assert!(
-            super::validate_retained_object(&root, &ole, &package).is_err(),
+            super::validate_object(&root, &ole, &package).is_err(),
             "a file cannot act as a VML image preview"
         );
     }

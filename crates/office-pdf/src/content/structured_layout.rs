@@ -474,6 +474,8 @@ fn rich_lines(
 
 struct Layout<'spec> {
     spec: &'spec PdfContentObjectSpec,
+    // Fitting changes the input scale, while output geometry stays in page units.
+    page_unit: f64,
     unit: f64,
     commands: Vec<Command<'spec>>,
     texts_by_font: BTreeMap<FontStyle<'spec>, Vec<String>>,
@@ -483,6 +485,19 @@ struct Layout<'spec> {
 }
 
 impl<'spec> Layout<'spec> {
+    fn new(spec: &'spec PdfContentObjectSpec, page_unit: f64) -> Self {
+        Self {
+            spec,
+            page_unit,
+            unit: page_unit,
+            commands: Vec::new(),
+            texts_by_font: BTreeMap::new(),
+            lines: 0,
+            budget: LayoutBudget::default(),
+            records: Vec::new(),
+        }
+    }
+
     fn font(&self, style: Option<&'spec PdfBlockTextStyle>) -> TextStyle<'spec> {
         let font = FontStyle {
             name: style
@@ -629,7 +644,7 @@ impl<'spec> Layout<'spec> {
                     x,
                     y,
                     style,
-                    self.unit,
+                    self.page_unit,
                 ));
                 self.commands
                     .push(Command::Graphics(vector_marker(marker.preset, x, y, style)));
@@ -644,7 +659,7 @@ impl<'spec> Layout<'spec> {
                     position[0],
                     position[1],
                     style,
-                    self.unit,
+                    self.page_unit,
                 ));
                 self.commands.push(Command::Graphics(vector_marker(
                     marker.preset,
@@ -664,7 +679,7 @@ impl<'spec> Layout<'spec> {
                         text: value.to_owned(),
                         origin,
                         font_name: text.style.font.name.to_owned(),
-                        font_size: text.style.size * self.unit,
+                        font_size: text.style.size * self.page_unit,
                         horizontal_scale: text.style.spacing.horizontal_scale,
                         bold: text.style.font.bold,
                         italic: text.style.font.italic,
@@ -804,9 +819,9 @@ impl<'spec> Layout<'spec> {
             && fragments.last().is_some_and(|previous| {
                 previous.end == start
                     && previous.font_name == style.font.name
-                    && previous.font_size == style.size * self.unit
+                    && previous.font_size == style.size * self.page_unit
                     && previous.horizontal_scale == style.spacing.horizontal_scale
-                    && previous.char_spacing == style.spacing.char_spacing * self.unit
+                    && previous.char_spacing == style.spacing.char_spacing * self.page_unit
                     && previous.bold == style.font.bold
                     && previous.italic == style.font.italic
                     && previous.underline == style.underline
@@ -847,9 +862,9 @@ impl<'spec> Layout<'spec> {
             text: text.to_owned(),
             bounds,
             font_name: style.font.name.to_owned(),
-            font_size: style.size * self.unit,
+            font_size: style.size * self.page_unit,
             horizontal_scale: style.spacing.horizontal_scale,
-            char_spacing: style.spacing.char_spacing * self.unit,
+            char_spacing: style.spacing.char_spacing * self.page_unit,
             bold: style.font.bold,
             italic: style.font.italic,
             underline: style.underline,
@@ -2615,15 +2630,7 @@ pub fn layout_content_records(
     let Some(body) = &spec.body else {
         return Ok(Vec::new());
     };
-    let mut layout = Layout {
-        spec,
-        unit: 1.0,
-        commands: Vec::new(),
-        texts_by_font: BTreeMap::new(),
-        lines: 0,
-        budget: LayoutBudget::default(),
-        records: Vec::new(),
-    };
+    let mut layout = Layout::new(spec, 1.0);
     let frame = Rect {
         x: 0.0,
         y: 0.0,
@@ -2785,15 +2792,7 @@ pub fn layout_content_auto_fit(
         width: width - padding * 2.0,
         height: extent - padding,
     };
-    let mut measure = Layout {
-        spec,
-        unit: 1.0,
-        commands: Vec::new(),
-        texts_by_font: BTreeMap::new(),
-        lines: 0,
-        budget: LayoutBudget::default(),
-        records: Vec::new(),
-    };
+    let mut measure = Layout::new(spec, 1.0);
     let vertical = spec.direction == PdfContentDirection::Vertical;
     let used = if vertical {
         measure.vertical_story_height(blocks)?
@@ -2887,15 +2886,7 @@ pub(super) fn paint(
     output: &mut String,
     copy_budget: &mut usize,
 ) -> Result<Dictionary, PdfError> {
-    let mut layout = Layout {
-        spec,
-        unit: placement.user_unit,
-        commands: Vec::new(),
-        texts_by_font: BTreeMap::new(),
-        lines: 0,
-        budget: LayoutBudget::default(),
-        records: Vec::new(),
-    };
+    let mut layout = Layout::new(spec, placement.user_unit);
     let frame = Rect {
         x: 0.0,
         y: 0.0,
@@ -3487,18 +3478,8 @@ mod record_tests {
     #[test]
     fn native_caret_budget_rejects_before_retaining_another_segment() {
         let spec = object(json!({"kind":"paragraph","blocks":[]}), "ltr");
-        let mut layout = Layout {
-            spec: &spec,
-            unit: 1.0,
-            commands: Vec::new(),
-            texts_by_font: BTreeMap::new(),
-            lines: 0,
-            budget: LayoutBudget {
-                carets: super::MAX_LAYOUT_CARETS,
-                ..LayoutBudget::default()
-            },
-            records: Vec::new(),
-        };
+        let mut layout = Layout::new(&spec, 1.0);
+        layout.budget.carets = super::MAX_LAYOUT_CARETS;
         let mut carets = Vec::new();
         assert!(
             layout
@@ -3516,15 +3497,7 @@ mod record_tests {
     #[test]
     fn fragment_budgets_reject_before_an_extra_record_or_global_fragment_is_published() {
         let spec = object(json!({"kind":"paragraph","blocks":[]}), "ltr");
-        let mut layout = Layout {
-            spec: &spec,
-            unit: 1.0,
-            commands: Vec::new(),
-            texts_by_font: BTreeMap::new(),
-            lines: 0,
-            budget: LayoutBudget::default(),
-            records: Vec::new(),
-        };
+        let mut layout = Layout::new(&spec, 1.0);
         let style = layout.font(None);
         let bounds = Rect {
             x: 0.0,
@@ -3720,15 +3693,7 @@ mod record_tests {
             );
             spec.bold = true;
             spec.italic = true;
-            let mut layout = Layout {
-                spec: &spec,
-                unit: 1.0,
-                commands: Vec::new(),
-                texts_by_font: BTreeMap::new(),
-                lines: 0,
-                budget: LayoutBudget::default(),
-                records: Vec::new(),
-            };
+            let mut layout = Layout::new(&spec, 1.0);
             super::layout_body(
                 &mut layout,
                 spec.body.as_ref().expect("body"),
@@ -3938,15 +3903,7 @@ mod record_tests {
                 }),
                 direction,
             );
-            let mut layout = Layout {
-                spec: &spec,
-                unit: 1.0,
-                commands: Vec::new(),
-                texts_by_font: BTreeMap::new(),
-                lines: 0,
-                budget: LayoutBudget::default(),
-                records: Vec::new(),
-            };
+            let mut layout = Layout::new(&spec, 1.0);
             super::layout_body(
                 &mut layout,
                 spec.body.as_ref().expect("list body"),
@@ -4037,15 +3994,7 @@ mod record_tests {
                         );
                     }
                     if !text.is_empty() {
-                        let mut layout = Layout {
-                            spec: &spec,
-                            unit: 1.0,
-                            commands: Vec::new(),
-                            texts_by_font: BTreeMap::new(),
-                            lines: 0,
-                            budget: LayoutBudget::default(),
-                            records: Vec::new(),
-                        };
+                        let mut layout = Layout::new(&spec, 1.0);
                         super::layout_body(
                             &mut layout,
                             spec.body.as_ref().expect("table body"),
@@ -4176,15 +4125,7 @@ mod record_tests {
             assert_eq!(style.padding.unwrap().top, 3.0);
             assert_eq!(style.borders.unwrap().left.unwrap().width, 0.0);
         }
-        let mut layout = Layout {
-            spec: &spec,
-            unit: 1.0,
-            commands: Vec::new(),
-            texts_by_font: BTreeMap::new(),
-            lines: 0,
-            budget: LayoutBudget::default(),
-            records: Vec::new(),
-        };
+        let mut layout = Layout::new(&spec, 1.0);
         super::layout_body(
             &mut layout,
             spec.body.as_ref().unwrap(),
@@ -4216,18 +4157,8 @@ mod record_tests {
             "merges":[],"cells":[{"id":"cell","text":"Kept"}],"theme":{"styleId":"univerPrimaryPlainGrid"}}),
             "ltr",
         );
-        let mut layout = Layout {
-            spec: &spec,
-            unit: 1.0,
-            commands: Vec::new(),
-            texts_by_font: BTreeMap::new(),
-            lines: 0,
-            budget: LayoutBudget {
-                bytes: super::MAX_OUTPUT_BYTES,
-                ..LayoutBudget::default()
-            },
-            records: Vec::new(),
-        };
+        let mut layout = Layout::new(&spec, 1.0);
+        layout.budget.bytes = super::MAX_OUTPUT_BYTES;
         assert!(
             super::layout_body(
                 &mut layout,
@@ -4380,15 +4311,7 @@ mod record_tests {
             );
             spec.bold = true;
             spec.italic = true;
-            let mut layout = Layout {
-                spec: &spec,
-                unit: 1.0,
-                commands: Vec::new(),
-                texts_by_font: BTreeMap::new(),
-                lines: 0,
-                budget: LayoutBudget::default(),
-                records: Vec::new(),
-            };
+            let mut layout = Layout::new(&spec, 1.0);
             super::layout_body(
                 &mut layout,
                 spec.body.as_ref().expect("table body"),
