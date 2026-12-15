@@ -5,7 +5,7 @@ import { createParagraph } from '../src/features/document/model/document-model.t
 import { OFFICE_OLE_MAX_BYTES, officeOleBase64Size, officeOleDirectoryEntryBytes, normalizeOfficeOleFile } from '../src/domain/office-ole-attachment.ts'
 import { hydrateNativeOfficeOleAttachments, readOfficeOleResource } from '../src/features/attachments/office-ole-resource.ts'
 import { prepareOfficeOleModel } from '../src/features/attachments/office-ole-io.ts'
-import { officeOleRetainedFile, officeOleRetainedPart } from '../src/features/attachments/office-ole-native.ts'
+import { accountOfficeOleNativePackages, officeOleRetainedFile, officeOleRetainedPart } from '../src/features/attachments/office-ole-native.ts'
 import { decodeDocumentBody, encodeDocumentBody } from '../src/api/document-body-codec.ts'
 import { documentImageAtom, setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
 
@@ -54,6 +54,35 @@ test('retained raw OLE uses object relationship identity and refuses ambiguous o
   source.package.parts.pop()
   source.objectXml = objectXml.replace('rId4', 'image')
   assert.equal(officeOleRetainedPart(source), undefined)
+})
+
+test('native closures charge all active occurrences and reject missing dependency parts before writing', async () => {
+  const { model, source } = nativeObject()
+  source.nativePackageOnly = true
+  const budget = { objects: 1023, bytes: 64 * 1024 * 1024 - 1 }
+  accountOfficeOleNativePackages(model, budget)
+  assert.equal(budget.objects, 1024)
+  assert.equal(budget.bytes, 64 * 1024 * 1024)
+  assert.throws(() => accountOfficeOleNativePackages(model, budget), { code: 'OLE_RESOURCE_LIMIT' })
+  assert.throws(() => accountOfficeOleNativePackages(model, { objects: 0, bytes: budget.bytes }), { code: 'OLE_RESOURCE_LIMIT' })
+  source.package.parts[0].relationships = [{ id: 'missing', kind: relationships + '/image', target: 'preview.png', external: false }]
+  await assert.rejects(prepareOfficeOleModel(model, 'native'), { code: 'OLE_MISSING_BYTES' })
+  source.package.parts[0].relationships[0].external = true
+  await prepareOfficeOleModel(model, 'native')
+  source.package.parts.push({ ...source.package.parts[0] })
+  await assert.rejects(prepareOfficeOleModel(model, 'native'), { code: 'OLE_INVALID_SOURCE' })
+})
+
+test('native part identity includes its name and content type after metadata changes', () => {
+  const { source } = nativeObject()
+  source.nativePackageOnly = true
+  assert.equal(officeOleRetainedFile(source).name, 'a.bin')
+  source.package.parts[0].partName = 'word/embeddings/book.docx'
+  source.package.parts[0].contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  source.package.relationships[0].target = 'embeddings/book.docx'
+  const changed = officeOleRetainedFile(source)
+  assert.equal(changed.name, 'book.docx')
+  assert.equal(changed.mimeType, source.package.parts[0].contentType)
 })
 
 test('worksheet retains its raw native package separately from the presentation', () => {

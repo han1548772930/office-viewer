@@ -76,14 +76,14 @@ export async function prepareOfficeOleResource(resource: OfficeOleResource, mode
 /** Transport preparation walks real embedded snapshots once and preserves Unit
  * identities. Neither the live model nor its history is changed on failure. */
 export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
-  visit: (model: WorkbookModel | DocumentModel) => Promise<void>, signal?: AbortSignal): Promise<void> {
+  visit: (model: WorkbookModel | DocumentModel, active: boolean) => Promise<void>, signal?: AbortSignal): Promise<void> {
   const path = new Set<string>()
   let depth = 0
-  const prepare = async (current: WorkbookModel | DocumentModel): Promise<void> => {
+  const prepare = async (current: WorkbookModel | DocumentModel, active: boolean): Promise<void> => {
     signal?.throwIfAborted()
     if (++depth > 32 || current.id && path.has(current.id)) throw new OfficeOleError('OLE_MODEL_CYCLE', '附件快照包含循环或超过嵌套预算。')
     if (current.id) path.add(current.id)
-    await visit(current)
+    await visit(current, active)
     for (const descriptor of Object.values(readOfficeEmbedResource(current).embeds)) {
       const anchor = officeEmbedStoredAnchor(current, descriptor)
       if (!anchor) continue
@@ -91,7 +91,7 @@ export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
         const snapshot = anchor[field]
         if (!snapshot) continue
         const child = officeEmbeddedSnapshotModel(snapshot)
-        await prepare(child)
+        await prepare(child, active && field === 'snapshot')
         writeOfficeEmbeddedSnapshotModel(snapshot, child)
       }
       setOfficeEmbedStoredAnchor(current, descriptor, anchor)
@@ -99,7 +99,7 @@ export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
     if (current.id) path.delete(current.id)
     depth--
   }
-  await prepare(model)
+  await prepare(model, true)
 }
 export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentModel>(model: T, mode: 'json' | 'unit' | 'native',
   io?: OfficeOleAttachmentIo, targetUnitId?: string, signal?: AbortSignal): Promise<T> {
@@ -116,7 +116,7 @@ export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentMo
       abort?.throwIfAborted(); uploads.set(digest, { ...reference }); return reference
     },
   }
-  await visitOfficeOleModels(candidate, async current => {
+  await visitOfficeOleModels(candidate, async (current, active) => {
     const resource = readOfficeOleResource(current)
     for (const metadata of officeOleNativeMetadata(current)) collectOfficeOleNativeFiles(metadata, resource.files, mode === 'unit')
     if (Object.keys(resource.files).length) {
@@ -127,7 +127,7 @@ export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentMo
       // snapshots remain portable and keep their own file directory.
       if (mode === 'native' && current === candidate && current.metadata) delete current.metadata[OFFICE_OLE_RESOURCE]
     }
-    if (mode === 'native') accountOfficeOleNativePackages(current, nativeBudget)
+    if (mode === 'native') accountOfficeOleNativePackages(current, active ? nativeBudget : { objects: 0, bytes: 0 })
   }, signal)
   return candidate
 }
