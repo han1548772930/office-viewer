@@ -14,6 +14,7 @@ interface OnPage { pageId: string }
 interface ObjectTarget extends OnPage { id: string }
 interface LinkTarget extends OnPage { linkId: string }
 interface PdfSequenceParameters {
+  'pdf.command.recognize-text': { pageIds: readonly string[]; languages: readonly string[]; dpi: number }
   'pdf.command.change-pages': { change: PdfPageChange }
   'pdf.command.page-numbers': { change: PdfPageNumberChange }
   'pdf.command.add-link': OnPage & { rectangle: PdfRectangle; target: PdfLinkAction }
@@ -59,6 +60,7 @@ export interface PdfExtensionCapabilities {
 // Only synchronous editor commands. A document cannot supply code, a new
 // unit, an output destination, another sequence or arbitrary plugin commands.
 const fields: Record<PdfSequenceCommand, readonly string[]> = {
+  'pdf.command.recognize-text': ['pageIds', 'languages', 'dpi'],
   'pdf.command.change-pages': ['change'], 'pdf.command.page-numbers': ['change'],
   'pdf.command.add-link': ['pageId', 'rectangle', 'target'], 'pdf.command.update-link': ['pageId', 'linkId', 'target', 'position'],
   'pdf.command.remove-link': ['pageId', 'linkId'], 'pdf.command.clear-active-page-ink': ['pageId'],
@@ -96,6 +98,13 @@ export function pdfSequenceSnapshot(value: unknown): PdfSequenceRequest {
       || Object.keys(step).some(field => field !== 'id' && field !== 'params' && field !== 'resultId')
       || !step.params || typeof step.params !== 'object' || Array.isArray(step.params)
       || Object.keys(step.params).some(key => !fields[step.id].includes(key))) throw new TypeError('Invalid PDF sequence step.')
+    if (step.id === 'pdf.command.recognize-text') {
+      const { pageIds, languages, dpi } = step.params
+      if (!Array.isArray(pageIds) || !pageIds.length || pageIds.some(id => typeof id !== 'string' || !id.trim())
+        || new Set(pageIds).size !== pageIds.length || !Array.isArray(languages) || !languages.length || languages.length > 8
+        || new Set(languages).size !== languages.length || !languages.every(language => typeof language === 'string' && /^[a-z][a-z0-9_]{1,31}$/i.test(language))
+        || !Number.isSafeInteger(dpi) || dpi < 72 || dpi > 400) throw new TypeError('Invalid recorded PDF recognition settings.')
+    }
     if (step.resultId !== undefined) {
       if ((!creates.has(step.id) && !(step.id === 'pdf.command.change-pages' && step.params.change?.type === 'insert'
         && step.resultId === step.params.change.id))
@@ -128,6 +137,7 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
   }
   const accepted = new Set<number>()
   const removed = new Set<string>()
+  const currentImages = new Map<string, string>()
   return order.map((index: number) => {
     const step = source[index]!, params = step.params
     function requireProducer(key: string): void {
@@ -139,6 +149,7 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     }
     const page = (id: string) => requireProducer(JSON.stringify(['page', id]))
     if ('pageId' in params) page(params.pageId)
+    if ('pageIds' in params) params.pageIds.forEach(page)
     if ('target' in params && params.target?.kind === 'page') page(params.target.pageId)
     if ('change' in params) {
       const change = params.change
@@ -149,11 +160,25 @@ export function editPdfRecording(steps: readonly PdfSequenceStep[], order: reado
     }
     if ('id' in params) requireProducer(pdfSequenceIdentity(step, params.id))
     if ('objectId' in params) requireProducer(pdfSequenceIdentity(step, params.objectId))
-    if (step.id === 'pdf.command.crop-image') {
-      requireProducer(replacementKey(step, step.params.objectId, step.params.assetId))
+    function requireImage(id: string, assetId: string) {
+      requireProducer(replacementKey(step, id, assetId))
+      const key = pdfSequenceIdentity(step, id)
+      const active = currentImages.get(key)
+      if (active !== undefined && active !== assetId) throw new RangeError(`原第 ${index + 1} 步引用的图片已被替换。`)
+      currentImages.set(key, assetId)
     }
-    if (step.id === 'pdf.command.update-content-object' && !step.params.replacementAssetId && step.params.patch.image) {
-      requireProducer(replacementKey(step, step.params.id, step.params.patch.image.assetId))
+    if (step.id === 'pdf.command.add-content-object' && step.resultId && step.params.input.image) {
+      currentImages.set(pdfSequenceIdentity(step, step.resultId), step.params.input.image.assetId)
+    }
+    if (step.id === 'pdf.command.crop-image') requireImage(step.params.objectId, step.params.assetId)
+    if (step.id === 'pdf.command.update-content-object') {
+      const { replacementAssetId, patch, id } = step.params
+      if (replacementAssetId !== undefined) {
+        if (!replacementAssetId || patch.image?.assetId !== replacementAssetId || patch.image.visualSignature) {
+          throw new RangeError('替换图片与录制资源不一致。')
+        }
+        currentImages.set(pdfSequenceIdentity(step, id), replacementAssetId)
+      } else if (patch.image) requireImage(id, patch.image.assetId)
     }
     if ('linkId' in params) requireProducer(pdfSequenceIdentity(step, params.linkId))
     if (step.id === 'pdf.command.add-annotation' && step.params.input.parentId) {
@@ -202,6 +227,7 @@ export class PdfSequenceBindings {
       if (parentId) params.patch = { ...params.patch, parentId }
     }
     if ('pageId' in params) params.pageId = this.resolvePage(params.pageId)
+    if ('pageIds' in params) params.pageIds = params.pageIds.map(this.resolvePage)
     if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: this.resolvePage(params.target.pageId) }
     if ('change' in params) {
       const change = params.change

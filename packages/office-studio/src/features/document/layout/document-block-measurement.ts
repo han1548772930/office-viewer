@@ -54,6 +54,8 @@ export interface DocumentBlockMeasurementOptions {
   nextTableDepth?: number
   maximumObjectHeight?: number
   maximumImageHeight?: number
+  /** In a rotated cell an embedded viewport or picture consumes physical cell width. */
+  verticalCrossLimit?: number
   display?: DocumentTextLayoutDisplay
   code?: DocumentCodeConfig
   continuation?: DocumentBlockSourceContinuation
@@ -105,14 +107,20 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       const paragraph = blocks[index]!
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
-      // Preserve the independent physical frames of nested editors, columns
-      // and decorated blocks. Rotate only the adjacent text in their own inset.
+      // Editors, nested tables and multiple columns keep their own physical frames.
+      // A decorated band ends at its frame, independently of following plain text.
       const band = options.verticalCell
       if (band && !parentCode && band.accepts(paragraph)) {
         let end = index + 1
-        while (end < blocks.length && !anchorIds.has(blocks[end]!.id) && band.accepts(blocks[end]!)) end++
-        const part = yield* measureDocumentBlockCollectionSteps([blocks.slice(index, end)], {
-          ...options, width: band.inline, verticalCell: undefined,
+        if (!isDocumentStructuredBlock(paragraph)) {
+          while (end < blocks.length && !anchorIds.has(blocks[end]!.id)
+            && !isDocumentStructuredBlock(blocks[end]!) && band.accepts(blocks[end]!)) end++
+        }
+        // A picture's empty input block was skipped above. Keep the pair in the
+        // same measurement so a neighbouring nested table cannot orphan its caret.
+        const begin = pictureAnchors.has(paragraph.id) ? index - 1 : index
+        const part = yield* measureDocumentBlockCollectionSteps([blocks.slice(begin, end)], {
+          ...options, width: band.inline, verticalCell: undefined, verticalCrossLimit: contentWidth,
           hideCellEndMark: options.hideCellEndMark && tableCellEnd && end === blocks.length,
         })
         const height = band.height(part, band.inline)
@@ -255,7 +263,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), contentWidth, measurer)
           const span = geometry ? geometry.width(0) : contentWidth, indent = geometry?.firstIndent ?? 0
           const label = markerFor(left + indent, span)
-          const metrics = documentNotePictureMetrics(image, span, Math.max(1, maximumImageHeight), label)
+          const metrics = documentNotePictureMetrics(image, span, Math.max(1, Math.min(maximumImageHeight, options.verticalCrossLimit ?? Infinity)), label)
           const { box, floated, stacked, labelWidth } = metrics, { width, height } = box
           const area = { x: left, y: 0, width: contentWidth,
             height: Math.max(height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + height) }
@@ -306,6 +314,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         let extent = 0
         for (const [index, width] of bands.entries()) {
           if (index % 2 === 0) output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + labelHeight + border.padding + extent + width / 2,
+            ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
             width: contentWidth, height: width, page: 0, color: border.color, style: border.style })
           extent += width
         }
@@ -372,7 +381,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           // The embedded editor is one object in every host. Reusing its
           // measured height also prevents a table or story from reducing it
           // to the font height of its source label or splitting it into bands.
-          const height = measured.heights[0]!, band = documentImageWrapBands(
+          const height = Math.min(measured.heights[0]!, options.verticalCrossLimit ?? Infinity)
+          const band = documentImageWrapBands(
             { x: left, y: 0, width: contentWidth, height: 0 }, cursor, height, obstacles,
           ).sort((a, b) => b.width - a.width || a.x - b.x)[0]!
           cursor = band.y

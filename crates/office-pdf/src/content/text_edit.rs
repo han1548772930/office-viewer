@@ -46,6 +46,9 @@ pub struct PdfTextEdit {
     /// Permit non-positioning style changes and same-direction vertical fonts.
     #[serde(default)]
     pub join_text_styles: bool,
+    /// Join geometrically continuous, adjacent Form paints for an ordinal edit.
+    #[serde(default)]
+    pub join_form_paints: bool,
 }
 
 impl PdfTextEdit {
@@ -61,6 +64,7 @@ impl PdfTextEdit {
             join_adjacent_shows: false,
             join_font_changes: false,
             join_text_styles: false,
+            join_form_paints: false,
         }
     }
 
@@ -73,6 +77,7 @@ impl PdfTextEdit {
             || self.join_adjacent_shows && !self.unmanaged_source_only && self.occurrence.is_none()
             || self.join_font_changes && !self.join_adjacent_shows
             || self.join_text_styles && !self.join_font_changes
+            || self.join_form_paints && (!self.join_text_styles || self.occurrence.is_none())
             || self
                 .occurrence
                 .is_some_and(|index| index >= MAX_REPLACEMENTS)
@@ -1197,6 +1202,7 @@ fn match_form_text(
         while edit.join_text_styles
             && end < records.len()
             && records[end].join_previous
+            && (!records[end].starts_paint || edit.join_form_paints)
             && text.len() + records[end].text.len() <= MAX_EDIT_BYTES
         {
             text.push_str(&records[end].text);
@@ -1501,11 +1507,13 @@ mod tests {
                 id: "a".into(),
                 text: "😀ab".into(),
                 join_previous: false,
+                starts_paint: true,
             },
             super::form_text::Record {
                 id: "b".into(),
                 text: "cd尾".into(),
                 join_previous: true,
+                starts_paint: true,
             },
         ];
         let mut edit = PdfTextEdit::new("abcd".into(), "替".into(), true, false);
@@ -1513,6 +1521,20 @@ mod tests {
         edit.join_adjacent_shows = true;
         edit.join_font_changes = true;
         edit.join_text_styles = true;
+        let mut legacy_seen = 0;
+        super::match_form_text(
+            &records,
+            &edit,
+            &edit.pattern().expect("query"),
+            &mut legacy_seen,
+            None,
+        )
+        .expect("legacy ordinal search");
+        assert_eq!(
+            legacy_seen, 0,
+            "earlier snapshots kept separate Form paints"
+        );
+        edit.join_form_paints = true;
         for (locked, stale) in [(false, false), (true, false), (false, true)] {
             let a = super::ObjectText {
                 id: "one".into(),

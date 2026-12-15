@@ -8,6 +8,7 @@ import type { PdfSequenceCommand, PdfSequenceStep } from '../../features/pdf/pdf
 const props = defineProps<{ fields: readonly PdfFormField[]; steps?: readonly PdfSequenceStep[]; error?: string; locked: boolean }>()
 const emit = defineEmits<{ close: []; closed: []; save: [order: number[], edits: PdfRecordingParameter[]]; change: [] }>()
 const names: Record<PdfSequenceCommand, string> = {
+  'pdf.command.recognize-text': '识别页面文字',
   'pdf.command.change-pages': '更改页面', 'pdf.command.page-numbers': '设置页码',
   'pdf.command.add-link': '添加链接', 'pdf.command.update-link': '编辑链接', 'pdf.command.remove-link': '删除链接',
   'pdf.command.add-annotation': '添加批注', 'pdf.command.update-annotation': '编辑批注', 'pdf.command.move-element': '调整元素层次',

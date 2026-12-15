@@ -1021,6 +1021,7 @@ export class PdfUnits {
   private readonly crossReplays = new WeakMap<PdfSequenceRequest, CrossPdfReplay>()
   private readonly replayImages = new WeakMap<object, { unit: PdfUnit; pageId: string; record: RecordedPdfImage; check: () => void }>()
   private readonly stepGuards = new WeakMap<PdfUnit, () => void>()
+  private readonly recognitionGuards = new WeakMap<PdfOcrOptions, () => void>()
   private readonly formSubmissions = new WeakMap<PdfUnit, Set<string>>()
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
   private readonly newCredentials = new WeakMap<object, { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }>()
@@ -2118,7 +2119,7 @@ export class PdfUnits {
 
   async ocrThroughCommand(unit: PdfUnit, options: PdfOcrOptions, selections?: readonly PdfOcrSelection[]): Promise<boolean> {
     this.assert(unit, 'edit')
-    const params = selections === undefined ? { unitId: unit.id, options } : { unitId: unit.id, options, selections }
+    const params = selections === undefined ? Object.freeze({ unitId: unit.id, options }) : { unitId: unit.id, options, selections }
     const userId = this.commands.currentUserId
     this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
     try {
@@ -2568,6 +2569,7 @@ export class PdfUnits {
     const commands = {} as Record<PdfSequenceCommand, boolean>
     for (const id of PDF_SEQUENCE_COMMANDS) commands[id] = permissions[this.commandCapability(unit, id, undefined)] && enabled(id)
       && (id !== PDF_COMMANDS.cropImage || enabled(PDF_COMMANDS.updateContentObject))
+      && (id !== PDF_COMMANDS.recognizeText || !!this.commands.pdfOcrFactory && permissions.copy && enabled(PDF_COMMANDS.runSequenceAsync))
     const registry = officePluginsFor(this.commands)
     const host = registry.findService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission)
     const transport = host ?? defaultFormSubmission
@@ -2668,6 +2670,9 @@ export class PdfUnits {
     signal?: AbortSignal, cross?: CrossPdfReplay): Generator<void | Promise<void>, PdfSequenceResult, void> {
     const unit = this.requireUnit(unitId), user = this.commands.currentUserId
     if (this.sequences.has(unit) || unit.recording.value) throw new Error('A PDF sequence is running or being recorded.')
+    const ocrIndex = steps.findIndex(step => step.id === PDF_COMMANDS.recognizeText)
+    const ocrOwner = ocrIndex < 0 ? undefined : officePluginsFor(this.commands).serviceOwner(OFFICE_PLATFORM_SERVICES.pdfOcr)
+    if (ocrIndex >= 0 && (!cooperative || !this.commands.pdfOcrFactory)) return { result: false, index: ocrIndex }
     this.sequences.add(unit)
     try {
       if (signal?.aborted) throw cancelPdfTask()
@@ -2695,6 +2700,11 @@ export class PdfUnits {
             if (cooperative) this.assertCommandAvailable(PDF_COMMANDS.runSequenceAsync, unitId)
             this.assertCommandAvailable(PDF_COMMANDS.runSequence, unitId)
             this.assertCommandAvailable(step.id, unitId)
+            if (step.id === PDF_COMMANDS.recognizeText) {
+              this.assert(unit, 'copy')
+              this.assert(unit, 'edit')
+              if (officePluginsFor(this.commands).serviceOwner(OFFICE_PLATFORM_SERVICES.pdfOcr) !== ocrOwner) throw cancelPdfTask()
+            }
             if (resource) {
               this.assert(unit, 'copy')
               this.assertCommandAvailable(record?.kind === 'replacement' ? PDF_COMMANDS.replaceImage
@@ -2726,6 +2736,19 @@ export class PdfUnits {
             }
           }
           const params = bindings.prepare(step, unitId, () => pdfRecordId('pdf-page'))
+          if (step.id === PDF_COMMANDS.recognizeText && 'languages' in params) {
+            const options: PdfOcrOptions = Object.freeze({ pageIds: Object.freeze([...params.pageIds]), dpi: params.dpi,
+              languages: Object.freeze([...params.languages]), signal })
+            this.recognitionGuards.set(options, assertStep)
+            try {
+              yield this.ocrThroughCommand(unit, options).then(ok => {
+                if (!ok || unit.revision !== revision + 1 || user !== this.commands.currentUserId
+                  || this.units.get(unitId) !== unit || signal?.aborted) throw cancelPdfTask()
+              })
+            } finally { this.recognitionGuards.delete(options) }
+            expected++
+            continue
+          }
           if (record && ('input' in params || 'replacementAssetId' in params)) {
             this.replayImages.set(params, { unit, pageId: params.pageId, record, check: assertStep })
           }
@@ -3643,9 +3666,8 @@ export class PdfUnits {
     return true
   }
 
-  /** Record only the committed, inspected placement. Never record the URL,
-   * permission-bearing request or an appearance intended as a signature. */
-  private recordImagePlacement<T extends string | boolean>(unit: PdfUnit, step: PdfSequenceStep, asset: PdfContentImageAsset, commit: () => T): T {
+  /** Record the committed operation, never a remote request or signature appearance. */
+  private recordAssetCommit<T extends string | boolean>(unit: PdfUnit, step: PdfSequenceStep, asset: PdfContentImageAsset | undefined, commit: () => T): T {
     const recording = unit.recording.value
     if (!recording || this.recordingWrites.has(unit)) return commit()
     const revision = unit.revision
@@ -3753,7 +3775,7 @@ export class PdfUnits {
         const input: PdfAnnotationInput = { kind: 'stamp', stampName: PDF_CUSTOM_IMAGE_STAMP, stampImageAssetId: assetId,
           bounds: frame, opacity, author: user }
         const asset = Object.freeze({ id: assetId, format, blob: file })
-        return this.recordImagePlacement(unit, { id: PDF_COMMANDS.addAnnotation, params: { pageId, input } }, asset,
+        return this.recordAssetCommit(unit, { id: PDF_COMMANDS.addAnnotation, params: { pageId, input } }, asset,
           () => this.addAnnotation(unit, pageId, input, undefined, asset, check))
       }
       const [pw, ph] = page.rotation % 180 ? [page.height, page.width] : [page.width, page.height]
@@ -3773,7 +3795,7 @@ export class PdfUnits {
           return true
         }
         if (visualSignature) return commit()
-        return this.recordImagePlacement(unit, { id: PDF_COMMANDS.updateContentObject,
+        return this.recordAssetCommit(unit, { id: PDF_COMMANDS.updateContentObject,
           params: { pageId, id: previous.id, replacementAssetId: assetId, patch: { image } } }, assets.get(assetId)!, commit)
       }
       if ('id' in request) return false
@@ -3793,7 +3815,7 @@ export class PdfUnits {
       }
       if (visualSignature || clipboardObject || !unit.recording.value) return commit()
       const { basisRotation: _basis, id: _id, ...input } = object
-      return this.recordImagePlacement(unit, { id: PDF_COMMANDS.addContentObject,
+      return this.recordAssetCommit(unit, { id: PDF_COMMANDS.addContentObject,
         params: { pageId, input, insertion: options.index === undefined ? undefined : { index } } }, assets.get(assetId)!, commit)
     } finally { unit.tasks.delete(controller) }
   }
@@ -4539,8 +4561,11 @@ export class PdfUnits {
   }
 
   private async recognizeText(unit: PdfUnit, options: PdfOcrOptions): Promise<boolean> {
-    return this.withRecognizedPages(unit, 'edit', options, ({ base, recognized, signal, check }) =>
-      recognized.length > 0 ? this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages: recognized }, { ...options, signal }, PDF_COMMANDS.recognizeText, check) : false)
+    const recording = unit.recording.value
+    return this.withRecognizedPages(unit, 'edit', options, ({ base, recognized, signal, check, selection, languages, dpi }) =>
+      recognized.length > 0 ? this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages: recognized }, { ...options, signal }, PDF_COMMANDS.recognizeText, check,
+        recording && unit.recording.value === recording
+          ? { id: PDF_COMMANDS.recognizeText, params: { pageIds: selection.map(i => base.pages[i]!.id), languages, dpi } } : undefined) : false)
   }
 
   private async exportEditableOcr(unit: PdfUnit, options: PdfEditableOcrOptions): Promise<File | false> {
@@ -4556,7 +4581,7 @@ export class PdfUnits {
 
   private async withRecognizedPages<T>(unit: PdfUnit, action: 'edit' | 'export', options: PdfOcrOptions,
     finish: (result: { base: PdfContentState; recognized: readonly NativePdfOcrPage[]; selection: readonly number[];
-      revision: number; signal: AbortSignal; check: () => void }) => T | Promise<T>): Promise<T> {
+      languages: readonly string[]; dpi: number; revision: number; signal: AbortSignal; check: () => void }) => T | Promise<T>): Promise<T> {
     this.assert(unit, action)
     this.assert(unit, 'copy')
     options.signal?.throwIfAborted()
@@ -4579,6 +4604,7 @@ export class PdfUnits {
     })
     const check = () => {
       signal.throwIfAborted()
+      this.recognitionGuards.get(options)?.()
       this.assert(unit, action)
       this.assert(unit, 'copy')
       this.assertCommandAvailable(action === 'export' ? PDF_COMMANDS.exportEditableOcr : PDF_COMMANDS.recognizeText, unit.id)
@@ -4586,7 +4612,8 @@ export class PdfUnits {
     }
     try {
       check()
-      const service = factory({ unitId: unit.id, languages: Object.freeze([...languages]), dpi })
+      const requestedLanguages = Object.freeze([...languages])
+      const service = factory({ unitId: unit.id, languages: requestedLanguages, dpi })
       const recognized: NativePdfOcrPage[] = []
       const usage = { spans: 0, bytes: 0 }
       const previous = new Set(base.information?.ocrPages)
@@ -4615,7 +4642,7 @@ export class PdfUnits {
       } finally { service.dispose() }
       check()
       if (action === 'edit') unit.tasks.delete(controller)
-      const result = await finish({ base, recognized, selection: pages.map(page => page.sourceIndex), revision, signal, check })
+      const result = await finish({ base, recognized, selection: pages.map(page => page.sourceIndex), languages: requestedLanguages, dpi, revision, signal, check })
       if (action === 'export') check()
       return result
     } finally {
@@ -4628,7 +4655,8 @@ export class PdfUnits {
     operation: { type: 'frame'; edit: NativePdfPageFrameEdit } | { type: 'metadata'; patch: PdfMetadataPatch }
       | { type: 'formDesign'; design: NativePdfFormDesign } | { type: 'outline'; edits: readonly NativePdfOutlineEdit[] }
       | { type: 'redact'; pages: readonly NativePdfRedactionPage[] } | { type: 'ocr'; pages: readonly NativePdfOcrPage[] },
-    options: NativePdfTaskOptions, command: typeof PDF_COMMANDS[keyof typeof PDF_COMMANDS], additionalCheck?: () => void): Promise<boolean> {
+    options: NativePdfTaskOptions, command: typeof PDF_COMMANDS[keyof typeof PDF_COMMANDS], additionalCheck?: () => void,
+    recordedStep?: PdfSequenceStep): Promise<boolean> {
     const requiresAnnotation = operation.type === 'redact' && operation.pages.some(page => page.removeCoveredAnnotations)
     const action = operation.type === 'outline' ? 'assemble' : 'edit'
     const revision = unit.revision, userId = this.commands.currentUserId
@@ -4657,8 +4685,11 @@ export class PdfUnits {
       if (inspection.pages.length !== base.pages.length) throw new Error('PDF edit changed the page count.')
       const pages = inspection.pages.map((geometry, sourceIndex) => ({ ...geometry, sourceIndex, id: base.pages[sourceIndex]!.id }))
       unit.tasks.delete(controller)
-      this.commitContent(unit, inspectedState(source, pages, inspection), action, check, requiresAnnotation)
-      return true
+      const commit = () => {
+        this.commitContent(unit, inspectedState(source, pages, inspection), action, check, requiresAnnotation)
+        return true
+      }
+      return recordedStep ? this.recordAssetCommit(unit, recordedStep, undefined, commit) : commit()
     } finally { unit.tasks.delete(controller) }
   }
 
@@ -4735,7 +4766,8 @@ export class PdfUnits {
     options.signal?.throwIfAborted()
     const edit = normalizePdfTextEdit({ query, replacement, matchCase: options.matchCase ?? false,
       wholeWord: options.wholeWord ?? false, occurrence: options.occurrence,
-      joinAdjacentShows: true, joinFontChanges: true, joinTextStyles: true, ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
+      joinAdjacentShows: true, joinFontChanges: true, joinTextStyles: true,
+      ...(options.occurrence === undefined ? { unmanagedSourceOnly: true as const } : { joinFormPaints: true as const }) })
     const base = unit.pages, revision = unit.revision, userId = this.commands.currentUserId
     const ids = options.pageIds
     const selected = ids === undefined ? undefined : new Set(pdfSelectedPageIndices(base, ids))

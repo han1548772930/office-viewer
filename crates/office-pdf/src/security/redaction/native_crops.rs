@@ -103,8 +103,17 @@ fn scan(
             }
             "Q" if args.is_empty() => state = stack.pop().ok_or(UNSUPPORTED)?,
             "cm" => state.matrix = Transform(super::values(args)?).then(state.matrix)?,
-            "re" => {
-                complex |= path.len() >= 16 || !points.is_empty();
+            "re" | "m" => {
+                if !points.is_empty() && !complex {
+                    path.push(std::mem::take(&mut points));
+                }
+                closed = false;
+                complex |= path.len() >= 16;
+                if code == "m" && !complex {
+                    let [x, y] = super::values(args)?;
+                    points.push(state.matrix.point(x, y));
+                    continue;
+                }
                 if !complex {
                     let [x, y, w, h] = super::values(args)?;
                     path.push(
@@ -113,18 +122,12 @@ fn scan(
                     );
                 }
             }
-            "m" | "l"
-                if !complex
-                    && !closed
-                    && path.is_empty()
-                    && (code == "m") == points.is_empty()
-                    && points.len() < 17 =>
-            {
+            "l" if !complex && !closed && !points.is_empty() && points.len() < 17 => {
                 let [x, y] = super::values(args)?;
                 points.push(state.matrix.point(x, y));
             }
             "h" if !closed && !points.is_empty() && args.is_empty() => closed = true,
-            "m" | "l" | "c" | "v" | "y" | "h" => complex = true,
+            "l" | "c" | "v" | "y" | "h" => complex = true,
             "W" | "W*" if !complex && args.is_empty() => {
                 if !points.is_empty() {
                     path.push(std::mem::take(&mut points));
@@ -146,15 +149,24 @@ fn scan(
                         }
                     }
                     state.clip = Some(match state.clip.take() {
-                        Some(old) if masks.len() == 1 => old
-                            .into_iter()
-                            .map(|polygon| clipped(polygon, &masks[0], |p| p))
-                            .collect::<Result<_, _>>()?,
-                        Some(old) if old.len() == 1 => masks
-                            .into_iter()
-                            .map(|mask| clipped(old[0].clone(), &mask, |p| p))
-                            .collect::<Result<_, _>>()?,
-                        Some(_) => return Err(UNSUPPORTED),
+                        Some(old) => {
+                            let mut intersections = Regions::new();
+                            for polygon in old {
+                                for mask in &masks {
+                                    if separate(&polygon, mask) {
+                                        continue;
+                                    }
+                                    if intersections.len() == 16 {
+                                        return Err(PdfError::Limit);
+                                    }
+                                    intersections.push(clipped(polygon.clone(), mask, |p| p)?);
+                                }
+                            }
+                            if intersections.is_empty() {
+                                return Err(UNSUPPORTED);
+                            }
+                            intersections
+                        }
                         None => masks,
                     });
                 }
@@ -246,6 +258,40 @@ mod tests {
                 assert_eq!(draws[b"Im".as_slice()].len(), 2, "preserve the central gap");
             }
         }
+    }
+
+    #[test]
+    fn nested_mixed_subpaths_only_keep_the_four_visible_corners() {
+        let mut doc = Document::new();
+        let ops = b"0 0 m 2 0 l 2 6 l 0 6 l h 4 0 2 6 re W* n
+            0 0 m 6 0 l 6 2 l 0 2 l 0 4 m 0 6 l 6 6 l 6 4 l h W n
+            6 0 0 6 0 0 cm /Im Do";
+        let content = doc.add_object(Stream::new(Dictionary::new(), ops.to_vec()));
+        let image = doc.add_object(Stream::new(dictionary! {"Subtype" => "Image"}, vec![0]));
+        let draws = scan(
+            &doc,
+            &dictionary! {"Contents"=>content},
+            &dictionary! {"Im"=>image},
+            4096,
+        )
+        .expect("independent intersections");
+        let corners = &draws[b"Im".as_slice()];
+        assert_eq!(corners.len(), 4, "two columns intersect two rows");
+        for point in super::FULL {
+            assert_eq!(
+                corners.iter().filter(|p| p.contains(&point)).count(),
+                1,
+                "unique corner"
+            );
+        }
+        assert!(
+            corners
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|v| (*v - 0.5).abs() > 0.16),
+            "retain gaps"
+        );
     }
 
     #[test]

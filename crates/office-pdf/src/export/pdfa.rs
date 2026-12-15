@@ -35,23 +35,31 @@ pub struct PdfArchiveTags {
     /// Optional replacement text for each page in the selected physical order.
     #[serde(default)]
     pub actual_texts: Option<Vec<Option<String>>>,
+    /// Page structure language overrides, in the same order as descriptions.
+    #[serde(default)]
+    pub page_languages: Option<Vec<Option<String>>>,
 }
 
 impl PdfArchiveTags {
     fn budget(&self) -> Result<usize, PdfError> {
-        let mut parts = self.language.split('-');
-        let primary = parts.next().unwrap_or_default();
-        if self.language.len() > 63
-            || !(2..=3).contains(&primary.len())
-            || !primary.bytes().all(|c| c.is_ascii_alphabetic())
-            || parts.any(|part| !(2..=8).contains(&part.len()) || !part.bytes().all(|c| c.is_ascii_alphanumeric()))
+        let valid_language = |language: &str| {
+            let mut parts = language.split('-');
+            let primary = parts.next().unwrap_or_default();
+            language.len() <= 63 && (2..=3).contains(&primary.len())
+                && primary.bytes().all(|c| c.is_ascii_alphabetic())
+                && parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_alphanumeric()))
+        };
+        if !valid_language(&self.language)
+            || self.page_languages.as_ref().is_some_and(|languages| {
+                languages.len() != self.descriptions.len() || languages.iter().flatten().any(|lang| !valid_language(lang))
+            })
             || self.descriptions.is_empty()
             || self.descriptions.len() > MAX_PAGES
             || self.actual_texts.as_ref().is_some_and(|pages| pages.len() != self.descriptions.len())
         {
             return Err(PdfError::Invalid("Invalid PDF archive language or page count"));
         }
-        let mut size = 0;
+        let mut size: usize = self.page_languages.iter().flatten().flatten().map(String::len).sum();
         let texts = self.actual_texts.iter().flatten().flatten();
         for alt in self.descriptions.iter().chain(texts) {
             if !alt.chars().any(|c| !c.is_whitespace() && c != '\u{feff}')
@@ -295,6 +303,9 @@ fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), Pd
             "Type" => "StructElem", "S" => "Figure", "P" => document,
             "Pg" => page, "K" => 0, "Alt" => lopdf::text_string(&alt),
         })?;
+        if let Some(Some(lang)) = tags.page_languages.as_ref().and_then(|pages| pages.get(index)) {
+            archive.get_dictionary_mut(figure)?.set("Lang", Object::string_literal(lang.as_bytes()));
+        }
         if let Some(Some(text)) = tags.actual_texts.as_ref().and_then(|pages| pages.get(index)) {
             archive.get_dictionary_mut(figure)?.set("ActualText", lopdf::text_string(text));
         }
@@ -652,6 +663,7 @@ mod tests {
         let tags = PdfArchiveTags {
             language: "zh-CN".into(),
             descriptions: vec!["蓝色页".into(), "红色页".into()],
+            page_languages: Some(vec![None, Some("zh-Hant".into())]),
             actual_texts: Some(vec![Some("正文第一行\n正文第二行".into()), None]),
         };
         let mut output = PdfArchiveDownload::with_tags(
@@ -676,6 +688,8 @@ mod tests {
             assert_eq!(nums[2 * index + 1].as_array().unwrap()[0], figures[index]);
             let figure = pdf.get_dictionary(figures[index].as_reference().unwrap()).unwrap();
             assert_eq!(figure.get(b"Pg").unwrap().as_reference().unwrap(), page);
+            assert_eq!(figure.get(b"Lang").ok().and_then(|v| v.as_str().ok()),
+                [None, Some(b"zh-Hant".as_slice())][index], "inherit the document language unless overridden");
             assert_eq!(lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(), ["蓝色页", "红色页"][index]);
             let actual = figure.get(b"ActualText").ok().map(|value| lopdf::decode_text_string(value).expect("Unicode text"));
             assert_eq!(actual.as_deref(), [Some("正文第一行\n正文第二行"), None][index], "page transcript");
@@ -695,10 +709,10 @@ mod tests {
             ("en", "a\0b"),
             ("zh-CN", "\u{feff}\u{85}\t"),
         ] {
-            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()], actual_texts: None };
+            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()], actual_texts: None, page_languages: None };
             assert!(tags.budget().is_err());
         }
-        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)], actual_texts: None };
+        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)], actual_texts: None, page_languages: None };
         assert!(tags.budget().is_err());
         tags.descriptions = vec!["page".into(), "extra".into()];
         let mut output = PdfArchiveDownload::with_tags(

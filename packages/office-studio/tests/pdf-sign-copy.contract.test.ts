@@ -51,6 +51,20 @@ test('signature validation binds the whole revision, certificate, key use, valid
   const status = { fingerprintSha256: fingerprint, status: 'good' as const, thisUpdate: 1, nextUpdate: 253402300799 }
   const good = await checkPdfRevocation([report], async () => status, signal, () => {})
   assertSignedPdf(good, expected, true, 5)
+  const authorityFingerprint = 'cd'.repeat(32)
+  const issued = { ...report, trust: 'authorityPinned' as const, authorityFingerprint }
+  for (const state of ['good', 'revoked', 'unknown'] as const) {
+    const calls: string[] = []
+    const results = await checkPdfRevocation([issued, issued], async input => {
+      calls.push(input.fingerprintSha256)
+      return input.fingerprintSha256 === fingerprint ? status : { ...status, fingerprintSha256: authorityFingerprint, status: state }
+    }, signal, () => {})
+    expect(calls).toEqual([fingerprint, authorityFingerprint])
+    expect(results[0]).toMatchObject({ revocation: 'good', authorityRevocation: state,
+      trust: state === 'revoked' ? 'blocked' : 'authorityPinned' })
+    if (state === 'good') assertSignedPdf(results.slice(0, 1), expected, true, 5)
+    else expect(() => assertSignedPdf(results.slice(0, 1), expected, false, 5)).toThrow()
+  }
   for (const patch of [{ status: 'revoked' }, { nextUpdate: 2 }, { fingerprintSha256: '11'.repeat(32) }] as const) {
     const checked = await checkPdfRevocation([report], async () => ({ ...status, ...patch }), signal, () => {})
     expect(() => assertSignedPdf(checked, expected, false, 5)).toThrow()

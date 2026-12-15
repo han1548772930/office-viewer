@@ -9,6 +9,27 @@ const rotate = { id: PDF_COMMANDS.changePages, params: { change: { type: 'rotate
 const link = { id: PDF_COMMANDS.addLink, params: { pageId: 'page-1', rectangle: { x: .12, y: .12, width: .10, height: .10 },
   target: { kind: 'page', pageId: 'page-1' } } } as const
 
+test('recognition uses explicit live pages and requires an asynchronous sequence with copy permission', async ({ onTestFinished }) => {
+  const studio = new OfficeStudio(), units = pdfUnitsFor(studio), pdf = units.create()
+  onTestFinished(() => studio.dispose())
+  const params = { pageIds: ['page-1'], dpi: 180, languages: ['eng'] }
+  const ocr = { id: PDF_COMMANDS.recognizeText, params } as const
+  let calls = 0
+  studio.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, () => { calls++; throw new Error('unexpected OCR request') })
+  expect(pdf.runSequence([rotate, ocr])).toEqual({ result: false, index: 1 })
+  expect(pdf.getPages()[0]!.rotation).toBe(0)
+  const remove = { id: PDF_COMMANDS.changePages, params: { change: { type: 'delete', pageId: 'page-1' } } } as const
+  expect(() => editPdfRecording([remove, ocr], [0, 1])).toThrow(/删除/)
+  for (const invalid of [{ pageIds: [] }, { pageIds: ['a', 'a'] }, { dpi: 401 }, { languages: [''] }]) {
+    expect(() => editPdfRecording([{ ...ocr, params: { ...params, ...invalid } }], [0])).toThrow()
+  }
+  const denied = units.providePermission(pdf.getId(), context => context.operation !== 'copy')
+  expect(pdf.getExtensionCapabilities().commands[ocr.id]).toBe(false)
+  expect(await pdf.runSequenceAsync([ocr])).toMatchObject({ result: false, index: 0 })
+  expect(calls).toBe(0)
+  denied.dispose()
+})
+
 test('PDF sequence stops on a locked command and keeps each accepted step in unit history', ({ onTestFinished }) => {
   const studio = new OfficeStudio(), units = pdfUnitsFor(studio), pdf = units.create(), other = units.create()
   onTestFinished(() => studio.dispose())
@@ -122,6 +143,13 @@ test('a recorded crop requires the matching object replacement first', () => {
   expect(() => editPdfRecording(steps, [1])).toThrow(/步骤|之前/)
   expect(() => editPdfRecording(steps, [1, 0])).toThrow(/之前/)
   expect(editPdfRecording(steps, [0, 1])).toEqual(steps)
+  const next = { ...image, assetId: 'asset-3' }
+  const later = { ...steps[0], params: { ...steps[0].params, replacementAssetId: next.assetId, patch: { image: next } } }
+  const take = [...steps, later]
+  expect(() => editPdfRecording(take, [0, 2, 1])).toThrow(/已被替换/)
+  expect(editPdfRecording(take, [0, 1, 2])).toEqual(take)
+  expect(editPdfRecording([...steps, { ...later, params: { ...later.params, id: 'b' } }], [0, 2, 1])).toHaveLength(3)
+  expect(() => editPdfRecording([{ ...later, params: { ...later.params, patch: { image } } }], [0])).toThrow(/不一致/)
 })
 
 test('named links follow page order until explicitly retargeted to a fixed page', ({ onTestFinished }) => {

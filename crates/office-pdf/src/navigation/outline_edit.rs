@@ -1,7 +1,7 @@
 //! Edit the native PDF outline graph without replacing unrelated actions.
 use std::collections::{BTreeMap, BTreeSet};
 
-use lopdf::{self, Dictionary, Document, Object, ObjectId};
+use lopdf::{self, Dictionary, Document, Object, ObjectId, dictionary};
 use serde::Deserialize;
 
 use crate::document::page_tree::{self, PdfError};
@@ -32,6 +32,10 @@ pub enum PdfOutlineTarget {
         destination: Option<PdfDestination>,
     },
     None,
+    First,
+    Last,
+    Previous,
+    Next,
 }
 
 /// One operation in a native outline edit transaction. Indexes refer to
@@ -133,10 +137,16 @@ fn native_title_bytes(document: &Document, dictionary: &Dictionary) -> Result<us
     Ok(lopdf::decode_text_string(value).map_or(0, |value| value.len()))
 }
 
+#[derive(Clone, Copy)]
+enum BookmarkTarget {
+    Page(ObjectId, Option<PdfDestination>),
+    Named(&'static str),
+}
+
 fn authored_target(
     target: PdfOutlineTarget,
     final_pages: &[ObjectId],
-) -> Result<Option<(ObjectId, Option<PdfDestination>)>, PdfError> {
+) -> Result<Option<BookmarkTarget>, PdfError> {
     match target {
         PdfOutlineTarget::Page {
             page_index,
@@ -144,9 +154,13 @@ fn authored_target(
         } => final_pages
             .get(page_index)
             .copied()
-            .map(|page| Some((page, destination)))
+            .map(|page| Some(BookmarkTarget::Page(page, destination)))
             .ok_or(PdfError::Invalid("Unknown PDF bookmark target page")),
         PdfOutlineTarget::None => Ok(None),
+        PdfOutlineTarget::First => Ok(Some(BookmarkTarget::Named("FirstPage"))),
+        PdfOutlineTarget::Last => Ok(Some(BookmarkTarget::Named("LastPage"))),
+        PdfOutlineTarget::Previous => Ok(Some(BookmarkTarget::Named("PrevPage"))),
+        PdfOutlineTarget::Next => Ok(Some(BookmarkTarget::Named("NextPage"))),
     }
 }
 
@@ -181,7 +195,7 @@ struct Bookmark<'doc> {
     deleted: bool,
     title: Option<String>,
     // None preserves the existing target. Some(None) clears it.
-    target: Option<Option<(ObjectId, Option<PdfDestination>)>>,
+    target: Option<Option<BookmarkTarget>>,
 }
 
 struct OutlineTree<'doc> {
@@ -586,7 +600,10 @@ impl NativeOutline {
                 if let Some(title) = &bookmark.title {
                     dictionary.set("Title", lopdf::text_string(title));
                 }
-                if let Some(Some((page, destination))) = bookmark.target {
+                if let Some(Some(BookmarkTarget::Named(action))) = bookmark.target {
+                    dictionary.set("A", dictionary! { "S" => "Named", "N" => action });
+                }
+                if let Some(Some(BookmarkTarget::Page(page, destination))) = bookmark.target {
                     dictionary.set(
                         "Dest",
                         destination::write(
@@ -674,6 +691,51 @@ mod tests {
 
     const WORKING_BYTES: usize = 16 * 1024 * 1024;
     const OUTPUT_BYTES: usize = 512 * 1024;
+
+    #[test]
+    fn named_actions_roundtrip_without_capturing_a_page() {
+        for (target, name) in [
+            (PdfOutlineTarget::First, "first"),
+            (PdfOutlineTarget::Last, "last"),
+            (PdfOutlineTarget::Previous, "previous"),
+            (PdfOutlineTarget::Next, "next"),
+        ] {
+            let Fixture {
+                mut document,
+                pages,
+                ..
+            } = fixture();
+            let id = "office-outline-dynamic".to_string();
+            let changes = [
+                PdfOutlineEdit::Add {
+                    id: id.clone(),
+                    parent_id: None,
+                    index: 0,
+                    title: "Dynamic".into(),
+                    page_index: None,
+                    destination: None,
+                    expanded: false,
+                },
+                PdfOutlineEdit::Update {
+                    id: id.clone(),
+                    title: None,
+                    target: Some(target),
+                    expanded: None,
+                },
+            ];
+            write_outline_edits(&mut document, &pages, &changes).expect("create dynamic bookmark");
+            let bytes = page_tree::serialize(&mut document, OUTPUT_BYTES).expect("write actions");
+            let saved = Document::load_mem(&bytes).expect("reopen actions");
+            let entries = outline::read_outline(&saved, &pages).expect("read bookmarks");
+            let entry = entries.iter().find(|item| item.id == id).expect("new item");
+            assert_eq!(
+                entry.navigation,
+                Some(name),
+                "action survives native reopen"
+            );
+            assert!(entry.source_index.is_none(), "no static page binding");
+        }
+    }
 
     #[test]
     fn authored_precise_target_survives_rename_reorder_and_native_reopen() {

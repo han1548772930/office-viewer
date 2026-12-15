@@ -72,7 +72,10 @@ function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readon
   const offset = sourceOffsetMapper(maps)
   return { ...line, start: offset(line.start), end: offset(line.end, true),
     glyphs: line.glyphs.map(glyph => ({ ...glyph, offset: offset(glyph.offset), end: offset(glyph.end, true),
-      ...(glyph.comb ? { comb: { ...glyph.comb, carets: glyph.comb.carets.map(caret => ({ ...caret,
+      ...(glyph.comb ? { comb: { ...glyph.comb,
+        cells: glyph.comb.cells.map(cell => ({ ...cell, glyph: { ...cell.glyph,
+          offset: offset(cell.glyph.offset), end: offset(cell.glyph.end, true) } })),
+        carets: glyph.comb.carets.map(caret => ({ ...caret,
         offset: offset(glyph.offset + caret.offset, caret.offset > 0) - offset(glyph.offset) })) } } : {}) })) }
 }
 

@@ -80,6 +80,9 @@ pub struct PdfFormDesignFieldSpec {
     pub mapping_name: Option<String>,
     #[serde(default)]
     pub quadding: Option<u8>,
+    /// Zero-based /Opt index of the first visible list choice.
+    #[serde(default)]
+    pub top_index: Option<usize>,
     pub label: String,
     pub kind: PdfFormDesignKind,
     #[serde(default)]
@@ -377,6 +380,9 @@ fn validate_field(
         || field.widgets.is_empty()
         || field.widgets.len() > MAX_WIDGETS_PER_FIELD
         || field.options.len() > MAX_FIELDS
+        || field.top_index.is_some_and(|index| {
+            field.kind != PdfFormDesignKind::List || index >= field.options.len()
+        })
         || field
             .max_length
             .is_some_and(|length| !(1..=MAX_VALUE_BYTES).contains(&length))
@@ -715,6 +721,9 @@ fn create_field(
         "FT" => kind, "T" => lopdf::text_string(&spec.name), "TU" => lopdf::text_string(&spec.label), "Ff" => flags,
         "DA" => Object::string_literal(format!("/{font} 0 Tf 0 g").into_bytes()),
     };
+    if let Some(index) = spec.top_index {
+        field.set("TI", index as i64);
+    }
     if let Some(q) = spec.quadding {
         field.set("Q", i64::from(q));
     }
@@ -1068,6 +1077,7 @@ mod tests {
             label: format!("Field {id}"),
             mapping_name: None,
             quadding: None,
+            top_index: None,
             kind,
             required: false,
             no_export: false,
@@ -1207,6 +1217,12 @@ mod tests {
             "reject persisted password defaults"
         );
         change.fields[0].default_value = None;
+        change.fields[1].top_index = Some(change.fields[1].options.len());
+        assert!(
+            write_form_design(&mut document, &pages, &change).is_err(),
+            "reject a missing list row"
+        );
+        change.fields[1].top_index = Some(1);
         write_form_design(&mut document, &pages, &change).expect("write both widget flags");
         let saved = roundtrip(&mut document);
         let widgets = form::read_form_fields(&saved, &pages).expect("read authored flags");
@@ -1215,7 +1231,9 @@ mod tests {
             "only the text field masks input"
         );
         assert!(
-            widgets.iter().any(|f| !f.password && f.commit_on_selection),
+            widgets
+                .iter()
+                .any(|f| !f.password && f.commit_on_selection && f.top_index == Some(1)),
             "list commits on selection"
         );
     }

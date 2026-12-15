@@ -78,6 +78,8 @@ export function assertSignedPdf(reports: readonly PdfNativeSignatureReport[], ex
     || !report.currentRevision || !report.digestValid || !report.cryptographicValid || !cert
     || cert.fingerprintSha256 !== expected.fingerprint || !cert.digitalSignatureAllowed || !cert.supportedConstraints
     || report.trust === 'blocked' || report.revocation !== undefined && report.revocation !== 'good'
+    || report.authorityRevocation !== undefined && report.authorityRevocation !== 'good'
+    || report.trust === 'authorityPinned' && report.revocation !== undefined && report.authorityRevocation !== 'good'
     || now < cert.notBefore || now > cert.notAfter
     || requirePin && report.trust !== 'pinned' && report.trust !== 'authorityPinned') {
     throw new Error('签署副本未通过签名、覆盖范围或证书校验。')

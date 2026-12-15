@@ -63,6 +63,7 @@ export function recordingReferences(steps: readonly PdfSequenceStep[], pages: re
       if (step.resultId) produced.add(pdfSequenceIdentity(step, step.resultId))
     }
     if ('pageId' in params) used.add(params.pageId)
+    if ('pageIds' in params) params.pageIds.forEach(id => used.add(id))
     if ('target' in params && params.target?.kind === 'page') used.add(params.target.pageId)
     if ('change' in params) {
       const change = params.change
@@ -185,6 +186,7 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
     if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) params.patch = { ...params.patch, parentId: requireObject(params.patch.parentId) }
     if (step.resultId && step.id !== 'pdf.command.change-pages') objects.add(pdfSequenceIdentity(step, step.resultId))
     if ('pageId' in params) params.pageId = page(params.pageId)
+    if ('pageIds' in params) params.pageIds = params.pageIds.map(page)
     if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: page(params.target.pageId) }
     if ('change' in params) {
       const change = params.change

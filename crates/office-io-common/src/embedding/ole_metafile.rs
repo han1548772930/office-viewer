@@ -143,7 +143,7 @@ fn header(out: &mut Vec<u8>, emf: bool, w: u32, h: u32, bits: u32) {
     dwords(out, &[40, w, h, 0x0018_0001, 0, bits, 3780, 3780, 0, 0]);
 }
 
-/// Project one full-frame BI_RGB record. Metadata can differ between producers,
+/// Project one full-frame BI_RGB or BI_BITFIELDS record. Metadata can differ between producers,
 /// but every record, source offset, raster operation and payload size must match.
 pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     if input.len() > 3 * 1024 * 1024 {
@@ -174,7 +174,7 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     let signed_height = word(8) as i32;
     let h = signed_height.unsigned_abs();
     let depth = word(12) >> 16;
-    if word(12) & 0xffff != 1 || !matches!(depth, 1 | 4 | 8 | 24 | 32) {
+    if word(12) & 0xffff != 1 || !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32) {
         return None;
     }
     let colors = match (depth, word(32)) {
@@ -183,7 +183,32 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
         (_, 0) => 0,
         _ => return None,
     };
-    let palette_bytes = colors * 4;
+    let (palette_bytes, masks) = match (word(16), depth) {
+        (0, 16) => (0, Some([0x1f, 0x3e0, 0x7c00])),
+        (0, _) => (colors * 4, None),
+        (3, 16 | 32) => {
+            let mut channels = [0_u32; 3];
+            let mut used = 0;
+            for (channel, bytes) in channels
+                .iter_mut()
+                .rev()
+                .zip(data.get(dib + 40..dib + 52)?.chunks_exact(4))
+            {
+                let mask = u32::from_le_bytes(bytes.try_into().ok()?);
+                if mask == 0 || mask & used != 0 || mask.leading_zeros() < 32 - depth {
+                    return None;
+                }
+                let range = mask >> mask.trailing_zeros();
+                if range & range.wrapping_add(1) != 0 {
+                    return None;
+                }
+                used |= mask;
+                *channel = mask;
+            }
+            (12, Some(channels))
+        }
+        _ => return None,
+    };
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
         return None;
     }
@@ -192,7 +217,6 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
     let offset = dib + 40 + palette_bytes as usize;
     if data.len() != offset + bits as usize
         || word(0) != 40
-        || word(16) != 0
         || word(20) != 0 && word(20) != bits
         || word(36) > colors
     {
@@ -250,6 +274,18 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
                 let at = usize::from(index) * 4;
                 bmp.extend_from_slice(palette.get(at..at + 3)?);
             }
+        } else if let Some(channels) = masks {
+            for pixel in pixels.chunks_exact((depth / 8) as usize) {
+                let mut bytes = [0; 4];
+                bytes[..pixel.len()].copy_from_slice(pixel);
+                let value = u32::from_le_bytes(bytes);
+                for mask in channels {
+                    let shift = mask.trailing_zeros();
+                    let max = u64::from(mask >> shift);
+                    let sample = u64::from((value & mask) >> shift);
+                    bmp.push(((sample * 255 + max / 2) / max) as u8);
+                }
+            }
         } else if depth == 24 {
             bmp.extend_from_slice(pixels);
         } else {
@@ -265,6 +301,47 @@ pub fn bitmap(input: &[u8], mime: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{bitmap, encode};
+    #[test]
+    fn rgb555_and_explicit_rgb565_previews_validate_channel_masks() {
+        for (mime, dib) in [("image/emf", 168), ("image/wmf", 96)] {
+            let mut rgb = encode(&[0; 3], 1, 1, mime, 4096).expect("one padded row");
+            rgb[dib + 14] = 16;
+            rgb[dib + 40..dib + 42].copy_from_slice(&0x7c10u16.to_le_bytes());
+            assert_eq!(
+                &bitmap(&rgb, mime).expect("RGB555")[54..],
+                &[132, 0, 255, 0]
+            );
+            let mut file = Vec::new();
+            if dib == 168 {
+                super::emf_header(&mut file, 2, 1, 16);
+                file[140..152].copy_from_slice(&[52, 0, 0, 0, 132, 0, 0, 0, 4, 0, 0, 0]);
+            } else {
+                super::wmf_header(&mut file, 2, 1, 16);
+            }
+            super::dwords(
+                &mut file,
+                &[40, 2, 1, 0x100001, 3, 4, 0, 0, 0, 0, 0xf800, 0x07e0, 0x1f],
+            );
+            super::words(&mut file, &[0x07e0, 0x001f]);
+            if dib == 168 {
+                super::dwords(&mut file, &[14, 20, 0, 0, 20]);
+            } else {
+                super::words(&mut file, &[3, 0, 0]);
+            }
+            assert_eq!(
+                &bitmap(&file, mime).expect("RGB565")[54..],
+                &[0, 255, 0, 255, 0, 0, 0, 0]
+            );
+            for bad in [0_u32, 0x11, 0x3f, 0x10000] {
+                file[dib + 48..dib + 52].copy_from_slice(&bad.to_le_bytes());
+                assert!(
+                    bitmap(&file, mime).is_none(),
+                    "reject invalid blue mask {bad:x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn indexed_previews_use_high_bits_first_and_validate_palette_indices() {
         for (mime, dib) in [("image/emf", 168), ("image/wmf", 96)] {

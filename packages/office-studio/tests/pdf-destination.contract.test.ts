@@ -103,6 +103,14 @@ describe('PDF precise page destinations', () => {
     expect(snapshotPdfOutlineChange({ kind: 'add', id: 'office-outline-new', parentId: null, index: 0, pageId: page.id, title: 'New' }, [page]))
       .toEqual({ kind: 'add', id: 'office-outline-new', parentId: null, index: 0, pageId: page.id, title: 'New', expanded: false })
     expect(() => snapshotPdfOutlineChange({ kind: 'update', id: 'original', title: '' }, [page])).toThrow(/title/)
+    for (const navigation of ['first', 'last', 'previous', 'next'] as const) {
+      const add = { kind: 'add', id: 'office-outline-new', parentId: null, index: 0, title: 'Relative', pageId: null, navigation } as const
+      expect(snapshotPdfOutlineChange(add, [page])).toMatchObject(add)
+      const action = { kind: 'update', id: add.id, target: { kind: navigation } }
+      expect(nativePdfOutlineEdits([add], [page])[1]).toEqual(action)
+      expect(nativePdfOutlineEdits([{ kind: 'update', id: add.id, navigation }], [page])).toEqual([action])
+      expect(() => nativePdfOutlineEdits([{ ...add, pageId: page.id }], [page])).toThrow(/navigation/)
+    }
   })
 })
 

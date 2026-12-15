@@ -3,10 +3,21 @@ import type { LayoutContainerDecoration, LayoutRect } from './document-layout-ty
 /** Relative first-line positioning survives moving a page, table or story fragment. */
 export function documentCalloutIconRect(container: LayoutContainerDecoration, measuredWidth = 0): LayoutRect | undefined {
   const config = container.callout
+  const direction = container.cellDirection
+  const strip = container.verticalFragment
+  if (direction && !strip && !(direction === 'btLr' ? container.last : container.first)) return undefined
   if (container.kind !== 'callout' || !config?.showIcon || !config.icon || config.iconSize <= 0
-    || !container.first && container.calloutFirstLineOffset === undefined) return undefined
+    || !container.first && !strip && container.calloutFirstLineOffset === undefined) return undefined
   const width = Number.isFinite(measuredWidth) ? Math.max(config.iconSize, measuredWidth) : config.iconSize
-  return { x: container.x + config.paddingLeft, y: container.y + (container.calloutFirstLineOffset ?? config.paddingTop) - 3,
+  const blockStart = (container.calloutFirstLineOffset ?? config.paddingTop) - 3
+  if (direction) {
+    const left = direction === 'tbRlV' ? container.width - blockStart - config.iconSize : blockStart
+    const extent = strip?.extent ?? container.height
+    const top = (direction === 'btLr' ? extent - config.paddingLeft - config.iconSize : config.paddingLeft) - (strip?.offset ?? 0)
+    if (strip && (top >= container.height || top + config.iconSize <= 0)) return undefined
+    return { x: container.x + left, y: container.y + top, width, height: config.iconSize }
+  }
+  return { x: container.x + config.paddingLeft, y: container.y + blockStart,
     width, height: config.iconSize }
 }
 

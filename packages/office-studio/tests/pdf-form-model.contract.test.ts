@@ -100,6 +100,11 @@ describe('native PDF form model', () => {
     expect(() => nativePdfFormDesign({ fields: [{ ...spec, commitOnSelection: true }] }, pages)).toThrow()
     const list = { id: 'list', kind: 'list', name: 'List', widgets: spec.widgets, options: [{ value: '1', label: 'One' }], commitOnSelection: true } as const
     expect(nativePdfFormDesign({ fields: [list] }, pages).fields[0]?.commitOnSelection).toBe(true)
+    expect(nativePdfFormDesign({ fields: [{ ...list, topIndex: 0 }] }, pages).fields[0]?.topIndex).toBe(0)
+    for (const topIndex of [-1, 0.5, 1, NaN]) {
+      expect(() => nativePdfFormDesign({ fields: [{ ...list, topIndex }] }, pages)).toThrow()
+    }
+    expect(() => nativePdfFormDesign({ fields: [{ ...list, kind: 'dropdown', topIndex: 0 }] }, pages)).toThrow()
     expect(() => nativePdfFormDesign({ fields: [{ ...spec, defaultValue: { kind: 'text', text: '𠮷A' } }] }, pages)).toThrow()
   })
 

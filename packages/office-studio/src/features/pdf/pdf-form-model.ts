@@ -39,6 +39,8 @@ export interface PdfFormField {
   readonly multiline: boolean
   readonly password: boolean
   readonly commitOnSelection?: boolean
+  /** Zero-based first visible list option. */
+  readonly topIndex?: number
   readonly comb?: boolean
   readonly maxLength: number | null
   readonly editable: boolean
@@ -89,6 +91,8 @@ export interface PdfFormDesignField {
   readonly readOnly?: boolean
   readonly password?: boolean
   readonly commitOnSelection?: boolean
+  /** Zero-based first visible list option. */
+  readonly topIndex?: number
   readonly multiline?: boolean
   readonly comb?: boolean
   readonly maxLength?: number
@@ -214,6 +218,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       throw new TypeError('Invalid PDF form field text alignment.')
     }
     if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
+      || field.topIndex !== undefined && (kind !== 'list' || !Number.isSafeInteger(field.topIndex) || field.topIndex < 0 || field.topIndex >= choices.length)
       || password && (kind !== 'text' || multiline || comb || defaultValue !== undefined)
       || commitOnSelection && kind !== 'dropdown' && kind !== 'list'
       || (noToggleToOff || radiosInUnison) && kind !== 'radio'
@@ -238,6 +243,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
       widgets: placements, ...(radiosInUnison && { radiosInUnison }), ...(doNotSpellCheck && { doNotSpellCheck }),
       ...(password && { password }), ...(commitOnSelection && { commitOnSelection }),
+      ...(field.topIndex !== undefined && { topIndex: field.topIndex }),
       ...(doNotScroll && { doNotScroll }),
       ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }

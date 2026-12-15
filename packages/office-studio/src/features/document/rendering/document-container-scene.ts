@@ -16,11 +16,17 @@ function roundedPoints(rect: RenderRect, radius: number): Array<{ x: number; y: 
 }
 
 /** Rounded/dashed decoration uses primitives supported by both rendering backends. */
-export function appendDocumentContainerDecoration(commands: DrawCommand[], container: LayoutContainerDecoration, rectangle: RenderRect, clip: RenderRect, scale: number): void {
+export function appendDocumentContainerDecoration(commands: DrawCommand[], container: LayoutContainerDecoration, fragment: RenderRect, clip: RenderRect, scale: number): void {
   if (container.kind === 'columns') return
+  const strip = container.verticalFragment
+  const rectangle = strip ? { ...fragment, y: fragment.y - strip.offset * scale, height: strip.extent * scale } : fragment
   if (container.kind === 'quote') {
-    commands.push({ kind: 'line', x1: rectangle.x + 3 * scale, y1: rectangle.y, x2: rectangle.x + 3 * scale,
-      y2: rectangle.y + rectangle.height, color: container.quoteLineColor || DOCUMENT_QUOTE_THEME.lineColor, width: DOCUMENT_QUOTE_THEME.lineWidth * scale, clip })
+    const direction = container.cellDirection
+    if (direction && !strip && !(direction === 'btLr' ? container.last : container.first)) return
+    const x = rectangle.x + (direction ? 0 : 3 * scale)
+    const y = rectangle.y + (direction === 'btLr' ? rectangle.height - 3 * scale : direction ? 3 * scale : 0)
+    commands.push({ kind: 'line', x1: x, y1: y, x2: direction ? x + rectangle.width : x,
+      y2: direction ? y : y + rectangle.height, color: container.quoteLineColor || DOCUMENT_QUOTE_THEME.lineColor, width: DOCUMENT_QUOTE_THEME.lineWidth * scale, clip })
     return
   }
   const config = container.callout, points = roundedPoints(rectangle, (config?.borderRadius ?? 4) * scale)
@@ -43,7 +49,7 @@ export function appendDocumentContainerDecoration(commands: DrawCommand[], conta
     }
   }
   const icon = documentCalloutIconRect(container)
-  if (icon && config) commands.push({ kind: 'text', x: rectangle.x + (icon.x - container.x) * scale,
-    y: rectangle.y + (icon.y - container.y) * scale, text: config.icon, font: `${config.iconSize * scale}px sans-serif`,
+  if (icon && config) commands.push({ kind: 'text', x: fragment.x + (icon.x - container.x) * scale,
+    y: fragment.y + (icon.y - container.y) * scale, text: config.icon, font: `${config.iconSize * scale}px sans-serif`,
     color: '#1B1C1F', baseline: 'top', clip })
 }

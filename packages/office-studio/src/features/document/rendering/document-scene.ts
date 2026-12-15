@@ -324,14 +324,29 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const clip = intersectRect(rect(page), rect(documentNoteLabelClip(item, item.clip ?? page)))
       if (!clip.width || !clip.height) continue
       const painter = new DocumentTextScenePainter(commands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
-      for (const { glyph, baseline } of labels) painter.append(documentGridInkGlyph(glyph), baseline, documentTextColor(glyph.run.color))
-      painter.flush()
-      for (const { glyph, baseline } of labels) {
+      const vertical = item.noteBodyLabel.vertical
+      if (!vertical) {
+        for (const { glyph, baseline } of labels) painter.append(documentGridInkGlyph(glyph), baseline, documentTextColor(glyph.run.color))
+        painter.flush()
+      }
+      for (const { glyph: physical, baseline } of labels) {
+        const glyph = vertical ? { ...physical, width: physical.height, height: physical.width } : physical
+        const first = commands.length
+        if (vertical) {
+          painter.append(documentGridInkGlyph(glyph), baseline, documentTextColor(glyph.run.color))
+          painter.flush()
+        }
         const color = documentTextColor(glyph.run.color)
         const stroke = (at: number) => commands.push({ kind: 'line', x1: x(glyph.x), y1: y(at),
           x2: x(glyph.x + glyph.width), y2: y(at), color, width: Math.max(0.7, scale), clip })
         if (glyph.run.underline) stroke(baseline + 2)
         if (glyph.run.strike) stroke(baseline - glyph.run.fontSize * 0.4)
+        if (vertical) {
+          const matrix = vertical === 'up'
+            ? { a: 0, b: -1, c: 1, d: 0, e: x(physical.x) - y(physical.y), f: y(physical.y + physical.height) + x(physical.x) }
+            : { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
+          for (let index = first; index < commands.length; index++) commands[index]!.matrix = matrix
+        }
       }
     }
     appendShapes(pageIndex, false)
@@ -436,8 +451,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         color: line.markerStyle ? documentTextColor(line.markerStyle.color) : '#445166', align: line.markerStyle ? 'left' : 'right', baseline: 'alphabetic', clip })
     }
     appendTabBars(line, clip)
+    const lineTurn = physical.verticalBaseline == null ? undefined : physical.bottomToTop
+      ? { a: 0, b: -1, c: 1, d: 0, e: x(physical.x) - y(physical.y), f: y(physical.y + physical.height) + x(physical.x) }
+      : { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
     const textCommands: DrawCommand[] = [], decorationCommands: DrawCommand[] = [],
-      painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
+      painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing,
+        lineTurn, rotateEastAsian: line.rotateEastAsian })
     for (const glyph of line.glyphs) {
       const textColor = documentTextColor(glyph.run.color)
       const hyperlink = glyph.run.metadata?.link as { textStyleMode?: string; textColorMode?: string } | undefined
@@ -474,7 +493,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         continue
       }
       const token = code && documentCodeTokenAt(code.tokens, glyph.offset + (line.codeBlock?.sourceOffset ?? 0))
-      const rotate = line.rotateEastAsian && hasEastAsianLetters(glyph.text)
+      const rotate = line.rotateEastAsian && !glyph.comb && hasEastAsianLetters(glyph.text)
       if (rotate) painter.flush()
       const firstCommand = textCommands.length
       painter.append(documentGridInkGlyph(glyph), baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
@@ -498,11 +517,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     appendDocumentSpellingWaves(decorationCommands, spellingPieces, clip, scale, errorColor)
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
-    if (physical.verticalBaseline != null) {
-      const matrix = physical.bottomToTop
-        ? { a: 0, b: -1, c: 1, d: 0, e: x(physical.x) - y(physical.y), f: y(physical.y + physical.height) + x(physical.x) }
-        : { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
-      for (let index = commandStart; index < commands.length; index++) commands[index]!.matrix = matrix
+    if (lineTurn) {
+      for (let index = commandStart; index < commands.length; index++) {
+        const command = commands[index]!
+        command.matrix = command.matrix ? multiplyDrawingAffine(lineTurn, command.matrix) : lineTurn
+      }
     }
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),

@@ -344,10 +344,24 @@ fn project(
             node.fingerprint(),
             budget.objects
         );
-        let shape = node
+        let shape_id = ole.attribute_ns("", "ShapeID").filter(|id| !id.is_empty());
+        let shapes = node
             .descendants("shape")
             .into_iter()
-            .find(|shape| shape.is(VML_NS, "shape"));
+            .filter(|shape| shape.is(VML_NS, "shape"))
+            .collect::<Vec<_>>();
+        let shape = shapes
+            .iter()
+            .find(|shape| {
+                shape_id.is_some()
+                    && (shape.attribute_ns("", "id") == shape_id
+                        || shape.attribute_ns(OLE_NS, "spid") == shape_id)
+            })
+            .or_else(|| {
+                (shapes.len() == 1 || shape_id.is_none())
+                    .then(|| shapes.first())
+                    .flatten()
+            });
         let style = shape
             .as_ref()
             .and_then(|shape| shape.attribute_ns("", "style"))
@@ -356,15 +370,27 @@ fn project(
         let height = dimension(style, "height", 128.0);
         let mut source =
             json!({"version":1,"objectXml":node.render(),"package":closure,"program":program});
-        let (mime, data) = crate::ole_canvas_preview::select(
-            closure.image_resources()?,
-            &mut source,
-            program,
-            width,
-            height,
-            false,
-        )
-        .ok_or("OFFICE_NATIVE_EMBED_INVALID: missing document presentation")?;
+        let mut images = closure.image_resources()?;
+        if shapes.len() > 1 && shape_id.is_some() {
+            let preview = shape
+                .and_then(|shape| {
+                    shape
+                        .descendants("imagedata")
+                        .into_iter()
+                        .find(|node| node.is(VML_NS, "imagedata"))
+                })
+                .and_then(|image| {
+                    image
+                        .attribute_ns(native::REL_NS, "id")
+                        .or_else(|| image.attribute_ns(native::STRICT_REL_NS, "id"))
+                        .or_else(|| image.attribute_ns(OLE_NS, "relid"))
+                        .map(str::to_owned)
+                });
+            images.retain(|image| Some(image.id.as_str()) == preview.as_deref());
+        }
+        let (mime, data) =
+            crate::ole_canvas_preview::select(images, &mut source, program, width, height, false)
+                .ok_or("OFFICE_NATIVE_EMBED_INVALID: missing document presentation")?;
         let preview = format!("data:{mime};base64,{data}");
         if let Some(prior) = prior {
             source["anchor"] = prior;

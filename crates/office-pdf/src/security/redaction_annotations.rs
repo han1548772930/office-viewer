@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError};
-use crate::security::redaction::PdfRedactionPage;
+use crate::security::redaction::{self, PdfRedactionPage};
 
 const MAX_ANNOTATIONS: usize = 32_768;
 const MAX_INLINE_DEPTH: usize = 8;
@@ -17,7 +17,10 @@ const UNSUPPORTED: &str = "PDF redaction cannot verify an independent, unlocked 
 // expands hit rectangles, neither of which should authorize a partial deletion.
 fn covered(page: &PdfRedactionPage, geometry: [f64; 4], bounds: [f64; 4]) -> bool {
     let [left, bottom, right, top] = bounds;
-    let mut contained = false;
+    if left >= right || bottom >= top {
+        return false;
+    }
+    let mut areas = Vec::new();
     for mark in &page.regions {
         let start = page_boxes::user_point(geometry, page.rotation, [mark.x, mark.y]);
         let end = page_boxes::user_point(
@@ -28,11 +31,11 @@ fn covered(page: &PdfRedactionPage, geometry: [f64; 4], bounds: [f64; 4]) -> boo
             if left < r && l < right && bottom < t && b < top {
                 return false;
             }
-        } else if l <= left && b <= bottom && r >= right && t >= top {
-            contained = true;
+        } else if left < r && l < right && bottom < t && b < top {
+            areas.push([l, b, r, t]);
         }
     }
-    contained && left < right && bottom < top
+    redaction::fully_covered(bounds, &areas)
 }
 
 pub(super) fn plan(
@@ -68,10 +71,33 @@ pub(super) fn plan(
         {
             return Err(PdfError::Invalid(UNSUPPORTED));
         }
-        validate(document, id, annotation, retired, &mut budget)?;
     }
     if removed.is_empty() {
         return Ok(None);
+    }
+    for &reference in &removed {
+        let annotation = document.get_dictionary(reference)?;
+        validate(document, id, annotation, retired, &mut budget)?;
+        // Both ends must belong to the same page removal set. A surviving
+        // owner must never retain a dangling reference to the retired popup.
+        let popup = annotation.get(b"Subtype")?.as_name()? == b"Popup";
+        if popup || annotation.has(b"Popup") {
+            let (outgoing, incoming) = if popup {
+                (b"Parent".as_slice(), b"Popup".as_slice())
+            } else {
+                (b"Popup".as_slice(), b"Parent".as_slice())
+            };
+            let other = annotation.get(outgoing)?.as_reference()?;
+            if !removed.contains(&other) {
+                return Err(PdfError::Invalid(UNSUPPORTED));
+            }
+            let pair = document.get_dictionary(other)?;
+            if pair.get(incoming)?.as_reference()? != reference
+                || (pair.get(b"Subtype")?.as_name()? == b"Popup") == popup
+            {
+                return Err(PdfError::Invalid(UNSUPPORTED));
+            }
+        }
     }
     if let Object::Reference(reference) = source {
         if !matches!(document.objects.get(reference), Some(Object::Array(_)))
@@ -105,7 +131,7 @@ fn validate(
     // In particular, NoZoom/NoRotate can make Rect differ from the visible footprint.
     if !matches!(annotation.get(b"Subtype")?.as_name()?,
         b"Text" | b"Square" | b"Circle" | b"Highlight" | b"Underline" | b"StrikeOut"
-            | b"Squiggly" | b"Ink")
+            | b"Squiggly" | b"Ink" | b"Popup")
         || annotation.has(b"Type") && annotation.get(b"Type")?.as_name()? != b"Annot"
         || annotation.has(b"F") && !matches!(annotation.get(b"F")?.as_i64()?, 0 | 4)
         || annotation.has(b"Open") && annotation.get(b"Open")?.as_bool()?
@@ -115,6 +141,8 @@ fn validate(
     for (key, value) in annotation.iter() {
         match key.as_slice() {
             b"P" if value.as_reference()? == page => {}
+            b"Parent" if annotation.get(b"Subtype")?.as_name()? == b"Popup" => {}
+            b"Popup" if annotation.get(b"Subtype")?.as_name()? != b"Popup" => {}
             b"AP" => {
                 let appearance = value.as_dict()?;
                 if appearance.iter().count() != 1 {

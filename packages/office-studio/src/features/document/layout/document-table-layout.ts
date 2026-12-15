@@ -121,7 +121,11 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     if (to <= from + EPSILON) continue
     const { verticalCellAlignmentShift, ...frame } = source
     const shift = source.tableCellId && splitCells.has(source.tableCellId) ? verticalCellAlignmentShift ?? 0 : 0
+    const sliced = source.cellDirection && (source.kind === 'quote' || source.kind === 'callout')
+      && (from > source.y + EPSILON || to < source.y + source.height - EPSILON)
     result.containers.push({ ...frame, x: left + source.x + shift, y: top + from - start, height: to - from, ...location,
+      ...(sliced ? { verticalFragment: { offset: (source.verticalFragment?.offset ?? 0) + from - source.y,
+        extent: source.verticalFragment?.extent ?? source.height } } : {}),
       first: source.first && from <= source.y + EPSILON, last: source.last && to >= source.y + source.height - EPSILON,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }

@@ -1,5 +1,5 @@
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
-import { tableForBlock } from '../model/document-model'
+import { imageForBlock, tableForBlock } from '../model/document-model'
 import { documentTableCellTarget, documentTableGrid, type DocumentTableGridCell } from '../model/document-table-grid'
 import { documentTableAppearanceSlots } from '../model/document-table-merge-origin'
 import { authoredCellBorder, documentTableBorderDefaults, documentTablePageFrameBorders, documentTablePaintBorder, documentTablePaintBorders, documentTableCellFill,
@@ -72,23 +72,33 @@ function verticalBlock(block: DocumentBlock, depth = 0): boolean {
   if (block.metadata?.[OFFICE_EMBEDDED_DOC_BLOCK]) return false
   switch (block.type) {
     case 'paragraph': case 'heading': case 'bullet': case 'numbered': case 'checklist': return true
-    case 'code': return !block.children || block.children.every(child => verticalBlock(child, depth + 1))
-    case 'quote': case 'callout': return !block.children?.length
+    case 'divider': return true
+    case 'image': {
+      const image = imageForBlock(block)
+      return !!image && (image.wrappingStyle ?? 'inline') === 'inline'
+    }
+    case 'code': case 'quote': case 'callout':
+      return !block.children || block.children.every(child => verticalBlock(child, depth + 1))
     default: return false
   }
 }
 
 function verticalCellHeight(part: DocumentBlockContentMeasurement, inline: number): number | undefined {
-  if (part.tables.length || part.pageBreaks?.length || part.images.some(image => !image.listMarkerTarget && !image.anchor)
-    || part.dividers.some(rule => !rule.paragraphBorderSide) || part.containers.some(frame => frame.kind !== 'code')
-    || part.lines.some(line => line.embedded || line.pictureInputAnchorImageId)) return
+  if (part.tables.length || part.pageBreaks?.length || part.images.some(image =>
+    !image.listMarkerTarget && !image.anchor && !(image.objectImage && image.wrappingStyle === 'inline'))
+    || part.dividers.some(rule => rule.noteBodyLabel) || part.containers.some(frame => frame.kind === 'columns')) return
   // Frames and rules span the logical measure, even when their text is
   // shorter. Unwrapped code scrolls inside that measure.
   let height = part.dividers.length || part.containers.length ? inline : 0
   for (const line of part.lines) if (line.height > 0 && !line.codeBlock?.containerId) {
     height = Math.max(height, line.x + line.width + (line.codeBlock ? 8 : 0))
   }
-  for (const image of part.images) height = Math.max(height, image.x + image.width)
+  for (const image of part.images) {
+    height = Math.max(height, image.x + image.width)
+    if (image.noteBodyLabel) for (const { glyph } of [image.noteBodyLabel, ...(image.noteBodyLabel.following ?? [])]) {
+      height = Math.max(height, Math.min(inline, image.x + glyph.x + glyph.width))
+    }
+  }
   return height
 }
 
@@ -118,7 +128,15 @@ export function documentTablePaginationContent(item: LayoutLine | LayoutImage): 
   const start = 'glyphs' in item && item.verticalBaseline != null && item.markerStyle
     ? Math.min(0, item.markerStyle.x - item.x) : 0
   const reverse = 'glyphs' in item && item.bottomToTop
-  const band = start < 0 ? { ...item, y: item.y + (reverse ? 0 : start), height: item.height - start } : item
+  let band = start < 0 ? { ...item, y: item.y + (reverse ? 0 : start), height: item.height - start } : item
+  if ('src' in item && item.noteBodyLabel?.vertical) {
+    let top = item.y, bottom = item.y + item.height
+    for (const { glyph } of [item.noteBodyLabel, ...(item.noteBodyLabel.following ?? [])]) {
+      top = Math.min(top, item.y + glyph.y)
+      bottom = Math.max(bottom, item.y + glyph.y + glyph.height)
+    }
+    band = { ...item, y: top, height: bottom - top }
+  }
   const inner = item.tableInnerClip
   if (!inner || !item.clip) return documentTableVisibleContent(band)
   return documentTableVisibleContent({ ...band, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
@@ -224,13 +242,21 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       return { ...child, style: { ...child.style, direction: 'rtl' as const } }
     })) : groups
     const rotated = direction === 'tbRlV' || direction === 'tbLrV' || direction === 'btLr'
-    const vertical = rotated && containers.every(group => group.every(block => verticalBlock(block)))
-    const rowExtent = rotated ? properties.slice(owner.row, owner.row + owner.rowSpan)
-      .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
+    const only = containers.length === 1 && containers[0]?.length === 1 ? containers[0]?.[0] : undefined
+    const singleEditor = only?.type === 'paragraph' && !!only.metadata?.[OFFICE_EMBEDDED_DOC_BLOCK]
+    const vertical = rotated && (singleEditor || containers.every(group => group.every(block => verticalBlock(block))))
+    const rowsInCell = rotated ? properties.slice(resumed ? firstRow : owner.row, owner.row + owner.rowSpan) : []
+    const rowExtent = rowsInCell.reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0)
     const inlineExtent = rowExtent > 0 ? Math.max(1, rowExtent - (resumed ? consumed : 0))
       : Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : width
-    const usable = Math.max(1, inlineExtent - top - margin.bottom)
+    // A vertical text column is an atomic page item. Preserve the authored
+    // minimum row height but wrap each column to a band that can fit a page.
+    const splitMinimum = Number.isFinite(maximumObjectHeight)
+      && rowsInCell.some(row => row.allowSplit && row.heightRule !== 'exact')
+    const inlineLimit = splitMinimum ? Math.min(inlineExtent, maximumObjectHeight) : inlineExtent
+    const usable = Math.max(1, inlineLimit - top - margin.bottom)
     const measure = (limit: number, mixed = false) => measureDocumentBlockCollectionSteps(containers, { width: limit, markers, measurer,
+      ...(vertical && !mixed ? { verticalCrossLimit: contentWidth } : {}),
       ...(rotated && mixed ? { verticalCell: { direction, inline: usable, accepts: verticalBlock, height: verticalCellHeight } } : {}),
       measureTable: measureDocumentTable, measureTableSteps: measureDocumentTableSteps,
       target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,

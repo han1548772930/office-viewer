@@ -191,6 +191,12 @@ type LabelOwner = Pick<LayoutImage, 'x' | 'y' | 'noteBodyLabel'>
 export function documentNoteLabelClip(owner: LabelOwner, bounds: LayoutRect): LayoutRect {
   const label = owner.noteBodyLabel
   if (label?.clipWidth === undefined) return bounds
+  if (label.vertical) {
+    const top = owner.y + label.glyph.y + (label.vertical === 'up' ? label.glyph.height - label.clipWidth : 0)
+    const y = Math.max(bounds.y, top)
+    return { x: bounds.x, width: bounds.width, y,
+      height: Math.max(0, Math.min(bounds.y + bounds.height, top + label.clipWidth) - y) }
+  }
   const left = owner.x + label.glyph.x, x = Math.max(bounds.x, left)
   return { x, y: bounds.y, height: bounds.height,
     width: Math.max(0, Math.min(bounds.x + bounds.width, left + label.clipWidth) - x) }
@@ -200,7 +206,8 @@ export function documentNoteBlockLabels(owner: LabelOwner) {
   const first = owner.noteBodyLabel
   if (!first) return []
   return [first, ...(first.following ?? [])].map(({ glyph, baseline }) => ({
-    glyph: { ...glyph, x: owner.x + glyph.x, y: owner.y + glyph.y }, baseline: owner.y + baseline,
+    glyph: { ...glyph, x: owner.x + glyph.x, y: owner.y + glyph.y },
+    baseline: owner.y + (first.vertical ? glyph.y : 0) + baseline,
   }))
 }
 

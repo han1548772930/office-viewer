@@ -11,8 +11,11 @@ use office_io_common::{document_custom_xml as opc, document_drawing_package as n
 fn dependency_name(path: &str, index: usize) -> String {
     let (directory, file) = path.rsplit_once('/').unwrap_or(("", path));
     let numeric = |id: &str| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
-    let legacy = directory.strip_prefix("word/drawings/native").is_some_and(numeric);
-    let basename = file.strip_prefix("part")
+    let legacy = directory
+        .strip_prefix("word/drawings/native")
+        .is_some_and(numeric);
+    let basename = file
+        .strip_prefix("part")
         .and_then(|rest| rest.split_once('_'))
         .filter(|(id, name)| legacy && numeric(id) && !matches!(*name, "" | "." | ".."))
         .map_or(file, |(_, name)| name);
@@ -27,6 +30,23 @@ fn dependency_name(path: &str, index: usize) -> String {
     }
 }
 
+/// Resolve by the same canonical part key that validates the OPC closure.
+/// Preserve the author's original file name in the isolated destination.
+fn dependency_paths(
+    parts: &[native::Part],
+    prefix: &str,
+) -> Result<BTreeMap<String, String>, ExportError> {
+    let mut names = BTreeMap::new();
+    for (index, part) in parts.iter().enumerate() {
+        let key = opc::part_name_key(&part.part_name).map_err(ExportError::invalid)?;
+        let suffix = dependency_name(&part.part_name, index);
+        if names.insert(key, format!("{prefix}{suffix}")).is_some() {
+            return Err(invalid("native dependency has duplicate part identities"));
+        }
+    }
+    Ok(names)
+}
+
 pub(super) fn bind(
     context: &mut WriteContext<'_>,
     drawing: &mut Element,
@@ -35,29 +55,25 @@ pub(super) fn bind(
 ) -> Result<(), ExportError> {
     let decoded = source.decoded_parts().map_err(ExportError::invalid)?;
     let prefix = format!("word/drawings/native{native_id}/");
-    let names = source
-        .parts
-        .iter()
-        .enumerate()
-        .map(|(index, part)| {
-            let suffix = dependency_name(&part.part_name, index);
-            (part.part_name.as_str(), format!("{prefix}{suffix}"))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let names = dependency_paths(&source.parts, &prefix)?;
     let target = |owner: &str, relation: &native::Relationship| -> Result<String, ExportError> {
         if relation.external {
             return Ok(relation.target.clone());
         }
         let original =
             opc::resolve_target(owner, &relation.target).map_err(ExportError::invalid)?;
+        let key = opc::part_name_key(&original).map_err(ExportError::invalid)?;
         names
-            .get(original.as_str())
+            .get(&key)
             .map(|name| format!("/{name}"))
             .ok_or_else(|| invalid("native dependency graph has a missing target"))
     };
     for entry in decoded {
         let (part, bytes) = entry.map_err(ExportError::invalid)?;
-        let name = &names[part.part_name.as_str()];
+        let key = opc::part_name_key(&part.part_name).map_err(ExportError::invalid)?;
+        let name = names
+            .get(&key)
+            .ok_or_else(|| invalid("native part lost its destination"))?;
         context
             .package
             .add_binary(name, &part.content_type, bytes)?;
@@ -177,13 +193,48 @@ pub(super) fn identities(
 #[cfg(test)]
 mod dependency_tests {
     #[test]
+    fn part_identity_is_case_insensitive_but_destination_name_is_preserved() {
+        let mut parts = vec![super::native::Part {
+            part_name: "word/Embeddings/Report.Docx".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                .into(),
+            data_base64: String::new(),
+            relationships: Vec::new(),
+        }];
+        let names = super::dependency_paths(&parts, "word/native/").expect("valid OPC name");
+        assert_eq!(
+            names["word/embeddings/report.docx"], "word/native/part0_Report.Docx",
+            "the destination name preserves the source case"
+        );
+        let mut alias = parts[0].clone();
+        alias.part_name = "word/embeddings/report.docx".into();
+        parts.push(alias);
+        assert!(
+            super::dependency_paths(&parts, "word/native/").is_err(),
+            "case aliases cannot silently overwrite the same retained object"
+        );
+    }
+
+    #[test]
     fn repeated_binding_keeps_qualified_workbook_names_and_isolates_twins() {
         for (source, expected) in [
-            ("word/embeddings/part3_Metrics.xlsx", "part2/part3_Metrics.xlsx"),
-            ("word/drawings/native4/part8_Metrics.xlsx", "part2/Metrics.xlsx"),
-            ("word/drawings/native4/part8/part5_Data.XLSM", "part2/part5_Data.XLSM"),
+            (
+                "word/embeddings/part3_Metrics.xlsx",
+                "part2/part3_Metrics.xlsx",
+            ),
+            (
+                "word/drawings/native4/part8_Metrics.xlsx",
+                "part2/Metrics.xlsx",
+            ),
+            (
+                "word/drawings/native4/part8/part5_Data.XLSM",
+                "part2/part5_Data.XLSM",
+            ),
             ("word/drawings/native4/part9_chart.xml", "part2_chart.xml"),
-            ("word/drawings/nativeX/part1_data.xlsx", "part2/part1_data.xlsx"),
+            (
+                "word/drawings/nativeX/part1_data.xlsx",
+                "part2/part1_data.xlsx",
+            ),
         ] {
             let first = super::dependency_name(source, 2);
             assert_eq!(first, expected);

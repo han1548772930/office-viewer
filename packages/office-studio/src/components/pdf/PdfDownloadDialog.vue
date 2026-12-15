@@ -27,7 +27,7 @@ const scopes = computed(() => [{ label: '全部页面', value: 'all' }, { label:
   ...(props.request?.pageIds ? [{ value: 'selection', label: `所选页面（${props.request.pageIds.length} 页）` }] : []),
   { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
 const defaults = () => ({ format: (props.canCopy ? 'txt' : 'png') as PdfDownloadFormat, scope: (props.request?.pageIds ? 'selection' : 'all') as PdfPageExportSelection['scope'], ranges: '',
-  tagged: false, language: '', descriptions: new Map<string, string>(), actualTexts: new Map<string, string>(), descriptionPage: '',
+  tagged: false, language: '', pageLanguages: new Map<string, string>(), descriptions: new Map<string, string>(), actualTexts: new Map<string, string>(), descriptionPage: '',
   dpi: Math.max(props.minimumDpi, Math.min(150, props.maximumDpi)) as number | null, quality: 90 as number | null, includeAnnotations: true })
 const draft = ref(defaults())
 const validation = ref(''), composing = ref(false)
@@ -48,6 +48,10 @@ const descriptionId = computed({
 const description = computed({
   get: () => draft.value.descriptions.get(descriptionId.value ?? '') ?? '',
   set: (value: string) => { if (descriptionId.value) draft.value.descriptions.set(descriptionId.value, value) },
+})
+const pageLanguage = computed({
+  get: () => draft.value.pageLanguages.get(descriptionId.value ?? '') ?? '',
+  set: (value: string) => { if (descriptionId.value) draft.value.pageLanguages.set(descriptionId.value, value) },
 })
 const actualText = computed({
   get: () => draft.value.actualTexts.get(descriptionId.value ?? '') ?? '',
@@ -75,7 +79,8 @@ function confirm(): void {
       if (missing) { descriptionId.value = missing; throw new TypeError('请填写当前归档页的替代文本。') }
       archiveTags = { language: draft.value.language.trim(), pages: pageIds.map(pageId => {
         const text = draft.value.actualTexts.get(pageId)
-        return { pageId, altText: draft.value.descriptions.get(pageId)!, ...(text && { actualText: text }) }
+        const language = draft.value.pageLanguages.get(pageId)?.trim()
+        return { pageId, altText: draft.value.descriptions.get(pageId)!, ...(text && { actualText: text }), ...(language && { language }) }
       }) }
       nativePdfDownload(format, request.pages, { pageIds, archiveTags })
     }
@@ -106,6 +111,7 @@ function confirm(): void {
           <Alert type="info" title="每页按一张图像归档，请逐页描述全部重要内容。不会恢复原文的段落和表格结构。" show-icon />
           <FormItem label="归档语言"><Input v-model:value="draft.language" :maxlength="63" placeholder="zh-CN" aria-label="归档语言" /></FormItem>
           <FormItem label="描述页面" :html-for="`${id}-description`"><Select :id="`${id}-description`" v-model:value="descriptionId" :options="descriptionOptions" /></FormItem>
+          <FormItem label="页面语言（可选）"><Input :key="'lang-' + descriptionId" v-model:value="pageLanguage" :disabled="busy || !descriptionId" :maxlength="63" :placeholder="draft.language" aria-label="页面语言" /></FormItem>
           <FormItem label="替代文本"><Input.TextArea :key="descriptionId" v-model:value="description" :disabled="busy || !descriptionId" :maxlength="8192" :rows="3" aria-label="替代文本" /></FormItem>
           <FormItem label="页面正文（可选）"><Input.TextArea :key="'text-' + descriptionId" v-model:value="actualText" :disabled="busy || !descriptionId" :maxlength="8192" :rows="3" aria-label="页面正文" /></FormItem>
         </template>

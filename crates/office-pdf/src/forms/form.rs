@@ -139,6 +139,9 @@ pub struct PdfNativeFormField {
     pub widget_rotation: i32,
     /// Effective variable-text justification (/Q), including the AcroForm default.
     pub quadding: u8,
+    /// First visible option in the filtered list. Absent for non-list widgets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_index: Option<usize>,
     pub bounds: [f64; 4],
     pub kind: PdfFormWidgetKind,
     pub name: String,
@@ -781,6 +784,8 @@ pub(crate) fn inspect_forms(
                 rotation,
                 widget_rotation: widget_rotation(document, dict(document, widget, b"MK")),
                 quadding: field_quadding(document, form, &tree, widget_id),
+                top_index: (field.kind == PdfFormWidgetKind::List && !field.options.is_empty())
+                    .then(|| list_top_index(document, &tree, widget_id, &field.options)),
                 bounds,
                 kind: field.kind,
                 name: field.name.clone(),
@@ -974,6 +979,21 @@ fn widget_rotation(document: &Document, characteristics: Option<&Dictionary>) ->
         90 | 180 | 270 => degrees as i32,
         _ => 0,
     }
+}
+
+fn list_top_index(
+    document: &Document,
+    tree: &FieldTree,
+    widget: ObjectId,
+    options: &[PdfFormChoice],
+) -> usize {
+    let requested = tree
+        .inherited(document, widget, b"TI")
+        .and_then(|value| value.as_i64().ok())
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(0);
+    let index = options.partition_point(|option| option.native_index < requested);
+    if index < options.len() { index } else { 0 }
 }
 
 fn field_quadding(
@@ -1309,6 +1329,7 @@ fn text_appearance(
     let comb_cells = field.comb_cells();
     let list = field.kind == PdfFormWidgetKind::List;
     let mut selected = BTreeSet::new();
+    let first_option = list_top_index(document, tree, widget_id, &field.options);
     let mut lines = match value {
         PdfFormValue::Text { text } => {
             let display = if field.flags & FLAG_PASSWORD != 0 {
@@ -1320,15 +1341,10 @@ fn text_appearance(
         }
         PdfFormValue::Choice { values } if list => {
             selected.extend(values.iter().map(String::as_str));
-            let top = tree
-                .inherited(document, widget_id, b"TI")
-                .and_then(|value| value.as_i64().ok())
-                .and_then(|value| usize::try_from(value).ok())
-                .unwrap_or(0);
             field
                 .options
                 .iter()
-                .filter(|option| option.native_index >= top)
+                .skip(first_option)
                 .map(|option| option.label.clone())
                 .collect()
         }
@@ -1403,14 +1419,6 @@ fn text_appearance(
         _ => 0,
     };
     let advance = size * 1.2;
-    let top_index = tree
-        .inherited(document, widget_id, b"TI")
-        .and_then(|value| value.as_i64().ok())
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(0);
-    let first_option = field
-        .options
-        .partition_point(|option| option.native_index < top_index);
     for (index, (line, bytes)) in lines.iter().zip(encoded).enumerate() {
         let measured = approximate_width(line) * size;
         let (x, y) = if let Some(cells) = comb_cells {

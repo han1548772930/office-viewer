@@ -1,5 +1,7 @@
 import type { DrawCommand, RenderRect } from '../../../rendering/contracts'
+import { drawingAffinePoint, multiplyDrawingAffine, type DrawingAffineMatrix } from '../../../domain/drawing-affine'
 import type { LayoutGlyph } from '../layout/document-layout-types'
+import { hasEastAsianLetters } from '../model/document-font'
 import { documentBidiInvisible } from '../layout/document-bidi-line'
 import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 
@@ -15,9 +17,11 @@ export class DocumentTextScenePainter {
   private readonly commands: DrawCommand[];
   private readonly options: {
     x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner; printing?: boolean
+    lineTurn?: DrawingAffineMatrix; rotateEastAsian?: boolean
   };
   constructor(commands: DrawCommand[], options: {
     x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner; printing?: boolean
+    lineTurn?: DrawingAffineMatrix; rotateEastAsian?: boolean
   }) {
     this.commands = commands; this.options = options;
     }
@@ -38,8 +42,12 @@ export class DocumentTextScenePainter {
       for (const cell of glyph.comb.cells) {
         const localX = glyph.direction === 'rtl' ? glyph.width - cell.x - cell.width : cell.x
         const left = x(glyph.x + localX), top = y(glyph.y), width = cell.width * scale, height = glyph.height * scale
-        const x1 = Math.max(clip.x, left), y1 = Math.max(clip.y, top)
-        const x2 = Math.min(clip.x + clip.width, left + width), y2 = Math.min(clip.y + clip.height, top + height)
+        // Draw commands turn with the line, but the backends clip in screen coordinates.
+        const turn = this.options.lineTurn
+        const a = turn ? drawingAffinePoint(turn, left, top) : { x: left, y: top }
+        const b = turn ? drawingAffinePoint(turn, left + width, top + height) : { x: left + width, y: top + height }
+        const x1 = Math.max(clip.x, Math.min(a.x, b.x)), y1 = Math.max(clip.y, Math.min(a.y, b.y))
+        const x2 = Math.min(clip.x + clip.width, Math.max(a.x, b.x)), y2 = Math.min(clip.y + clip.height, Math.max(a.y, b.y))
         if (x2 <= x1 || y2 <= y1) continue
         const cellClip = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
         if (border && border.style !== 'none' && strokeWidth > 0) {
@@ -52,8 +60,17 @@ export class DocumentTextScenePainter {
         const painter = new DocumentTextScenePainter(this.commands, { ...this.options, clip: cellClip })
         const inkX = glyph.x + localX + cell.inkX - cell.x
         const cellColor = cell.glyph.run.color === glyph.run.color || cell.glyph.run.color === 'auto' ? color : cell.glyph.run.color
+        const start = this.commands.length
         painter.append({ ...cell.glyph, x: inkX, y: glyph.y, height: glyph.height }, baseline, cellColor)
         painter.flush()
+        if (this.options.rotateEastAsian && hasEastAsianLetters(cell.glyph.text)) {
+          const cx = left + width / 2, cy = top + height / 2
+          const rotation = { a: 0, b: -1, c: 1, d: 0, e: cx - cy, f: cx + cy }
+          for (let index = start; index < this.commands.length; index++) {
+            const command = this.commands[index]!
+            command.matrix = command.matrix ? multiplyDrawingAffine(rotation, command.matrix) : rotation
+          }
+        }
       }
       return
     }

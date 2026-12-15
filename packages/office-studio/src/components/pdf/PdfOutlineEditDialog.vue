@@ -2,6 +2,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import { Alert, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-next'
 import type { PdfOutlineChange } from '../../api/pdf-facade.ts'
+import type { PdfNamedNavigation } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfOutlineEntry } from '../../features/pdf/pdf-native-client.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -21,6 +22,9 @@ const fieldsId = useId()
 const draft = ref({ title: '', pageId: '', parentId: '', position: 1 as number | null, expanded: false })
 const composing = ref(false), validation = ref('')
 const destination = ref<PdfDestination>()
+const navigation = ref<PdfNamedNavigation>()
+const navigationOptions = [{ label: '首页', value: 'first' }, { label: '末页', value: 'last' },
+  { label: '上一页', value: 'previous' }, { label: '下一页', value: 'next' }]
 const title = computed(() => props.request?.mode === 'move' ? '移动书签' : props.request?.mode === 'edit' ? '编辑书签' : '添加书签')
 const pageOptions = computed(() => [{ label: '无目标', value: '' }, ...props.pages.map((page, index) => ({ label: pdfPageCaption(page, index, props.pageLabels).title, value: page.id }))])
 const parentOptions = computed(() => {
@@ -51,6 +55,7 @@ watch(() => props.request, request => {
   validation.value = ''
   composing.value = false
   destination.value = entry?.destination
+  navigation.value = entry?.navigation
 })
 
 function selectParent(value: unknown): void {
@@ -62,7 +67,7 @@ function confirm(): void {
   const request = props.request, value = draft.value
   if (!request || composing.value || props.busy || props.disabled) return
   const { id, mode, entry } = request
-  const parentId = value.parentId || null, pageId = value.pageId || null
+  const parentId = value.parentId || null, pageId = navigation.value ? null : value.pageId || null
   if (mode !== 'move' && (!value.title.trim() || new TextEncoder().encode(value.title).byteLength > 16_384)) {
     validation.value = '请输入有效的书签标题。'
     return
@@ -76,13 +81,14 @@ function confirm(): void {
   if (mode === 'edit' && entry) {
     const changedView = pageId !== null && JSON.stringify(entry.destination) !== JSON.stringify(view)
     const patch = { ...(entry.title === value.title ? {} : { title: value.title }),
-      ...(entry.pageId === pageId && !changedView ? {} : { pageId, ...(view ? { destination: view } : {}) }),
+      ...(navigation.value ? (entry.navigation === navigation.value ? {} : { navigation: navigation.value })
+        : !entry.navigation && entry.pageId === pageId && !changedView ? {} : { pageId, ...(view ? { destination: view } : {}) }),
       ...(entry.expanded === value.expanded ? {} : { expanded: value.expanded }) }
     if (Object.keys(patch).length) emit('submit', { kind: 'update', id, ...patch })
     else emit('close')
   } else if (mode === 'move') emit('submit', { kind: 'move', id, parentId, index: (value.position ?? 1) - 1 })
   else emit('submit', { kind: 'add', id, parentId, index: (value.position ?? 1) - 1, title: value.title, pageId, expanded: value.expanded,
-    ...(view ? { destination: view } : {}) })
+    ...(navigation.value ? { navigation: navigation.value } : {}), ...(view ? { destination: view } : {}) })
 }
 </script>
 
@@ -94,10 +100,13 @@ function confirm(): void {
     <Form v-if="request" layout="vertical" :model="draft" :disabled="busy || disabled" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="request.mode !== 'move'">
         <FormItem label="标题" required><Input v-model:value="draft.title" :maxlength="16384" aria-label="书签标题" /></FormItem>
-        <FormItem label="目标页面" :html-for="`${fieldsId}-page`"><Select :id="`${fieldsId}-page`" v-model:value="draft.pageId"
+        <FormItem label="翻页动作" :html-for="`${fieldsId}-navigation`">
+          <Select :id="`${fieldsId}-navigation`" v-model:value="navigation" :options="navigationOptions" placeholder="指定页面或无目标" allow-clear :virtual="false" />
+        </FormItem>
+        <FormItem v-if="!navigation" label="目标页面" :html-for="`${fieldsId}-page`"><Select :id="`${fieldsId}-page`" v-model:value="draft.pageId"
           :options="pageOptions" :virtual="pageOptions.length > 80" show-search option-filter-prop="label" /></FormItem>
         <FormItem><Checkbox v-model:checked="draft.expanded">打开时展开</Checkbox></FormItem>
-        <PdfDestinationFields v-if="draft.pageId" :value="destination" @change="destination = $event" />
+        <PdfDestinationFields v-if="!navigation && draft.pageId" :value="destination" @change="destination = $event" />
       </template>
       <template v-if="request.mode !== 'edit'">
         <FormItem label="父书签" :html-for="`${fieldsId}-parent`"><Select :id="`${fieldsId}-parent`" :value="draft.parentId"

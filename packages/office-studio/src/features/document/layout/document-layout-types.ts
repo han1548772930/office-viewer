@@ -166,7 +166,7 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
   /** Display only. Relative coordinates follow page and column translations. */
-  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number; clipWidth?: number; following?: readonly { glyph: LayoutGlyph; baseline: number }[] }
+  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number; clipWidth?: number; vertical?: 'up' | 'down'; following?: readonly { glyph: LayoutGlyph; baseline: number }[] }
   listMarkerTarget?: TextTarget
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
@@ -185,6 +185,9 @@ export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlo
   tableCellId?: string; verticalCellAlignmentShift?: number
   blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
   callout?: DocumentCalloutConfig; calloutFirstLineOffset?: number; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number
+  cellDirection?: 'tbRlV' | 'tbLrV' | 'btLr'
+  /** Physical location of this strip in the unsliced vertical decoration. */
+  verticalFragment?: { offset: number; extent: number }
   codeWrap?: boolean
   columnGroup?: { columnIds: string[]; widths: number[]; gap: number; horizontalPadding: number; minHeight: number; stacked: boolean }
 }

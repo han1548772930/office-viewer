@@ -14,6 +14,8 @@ import { layoutDocument } from '../src/features/document/layout/document-layout.
 import { measureDocumentBlockCollections } from '../src/features/document/layout/document-block-measurement.ts'
 import { wrapRuns } from '../src/features/document/layout/document-text-layout.ts'
 import { documentNoteLabelClip, documentNoteLabelBand, documentInlineNotePictureBand, documentFloatingNoteLabel, documentNotePictureMetrics, measureDocumentNoteImageLabel, documentNoteBlockLabel, documentNoteBlockLabels, documentNoteImageLabel } from '../src/features/document/layout/document-note-image-label.ts'
+import { appendVerticalTableContent } from '../src/features/document/layout/document-table-vertical.ts'
+import { documentTablePaginationContent } from '../src/features/document/layout/document-table-measurement.ts'
 import { hitTestDocumentNoteGlyph } from '../src/features/document/layout/document-note-hit.ts'
 import { documentDrawingCoversNote } from '../src/features/document/controllers/document-note-drawing-hit.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -1314,6 +1316,31 @@ test('an overwide atomic note mark clips at its own nested column and never hits
   image.x += 20
   assert.equal(hitTestDocumentNoteGlyph(layout, 60, y), undefined)
   assert.equal(hitTestDocumentNoteGlyph(layout, 80, y)?.rect.width, 24)
+})
+
+test('rotated note image labels share the visible marker band with pagination and hit testing', () => {
+  const { host } = fixture('endnote')
+  const metric = measureDocumentNoteImageLabel({ ...host, label: 'XIV' }, { measure: () => 80 }, undefined, 24)
+  const page = { x: 0, y: 0, index: 0, width: 400, height: 420 }
+  const image = { x: 24, y: 0, width: 20, height: 40, src: 'first', blockId: 'first', page: 0,
+    noteBodyLabel: metric.place(-24, 0, 40), wrappingStyle: 'inline', objectImage: true }
+  const source = { lines: [], images: [image], containers: [], dividers: [] }
+  const clip = { x: 30, y: 15, width: 200, height: 130 }
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const output = { lines: [], images: [], containers: [], dividers: [] }
+    appendVerticalTableContent(source, output, clip, direction, 0)
+    const [placed] = output.images
+    const marker = documentNoteBlockLabel(placed).glyph
+    const labelClip = documentNoteLabelClip(placed, clip)
+    assert.equal(labelClip.height, 24)
+    assert.equal(labelClip.y, direction === 'btLr' ? 121 : 15)
+    const layout = { pages: [page], pageContent: [], pageHeaderFooters: [], auxiliaryContent: [{ host, page: 0, ...output }] }
+    const x = marker.x + marker.width / 2, y = labelClip.y + labelClip.height / 2
+    assert.equal(hitTestDocumentNoteGlyph(layout, x, y)?.rect.height, 24)
+    assert.equal(hitTestDocumentNoteGlyph(layout, x, y, () => false), undefined)
+    const band = documentTablePaginationContent(placed)
+    assert.ok(band.y <= labelClip.y && band.y + band.height >= labelClip.y + labelClip.height)
+  }
 })
 
 test('foreground images occlude only the painted note marker area in the same page', () => {

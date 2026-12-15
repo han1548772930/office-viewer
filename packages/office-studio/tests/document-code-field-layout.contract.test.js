@@ -3,7 +3,7 @@ import { setDocumentImageAtom } from '../src/features/document/images/document-i
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
+import { createParagraph, createRun, createTable, runText } from '../src/features/document/model/document-model.ts'
 import { setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { resolveDocumentPageFieldResult } from '../src/features/document/model/document-page-field-result.ts'
 import { captureDocumentCodeTabSource } from '../src/features/document/code-blocks/document-code-tabs.ts'
@@ -33,6 +33,35 @@ function documentWith(p, config = code, extra = []) {
 }
 const output = (model, page = 16, total = 28, area = bounds) => layoutDocumentAuxiliaryBlocks(model, host, area, 0, page, total, measurer)
 const linesFor = content => content.lines.filter(line => line.target.blockId === 'field-p')
+
+test('vertical header and footer combs map expanded page values back to source cells and caret stops', () => {
+  for (const story of ['header', 'footer']) for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const p = paragraph('1', 'PAGE', 'PAGE', '', 'XY')
+    Object.assign(p.style, { align: 'left' })
+    const table = createTable(1, 1), row = table.rows[0]
+    table.columnWidths = [140]
+    row.height = 140
+    row.heightRule = 'exact'
+    row.cells[0].style = { textDirection: direction }
+    row.cells[0].blocks = [p]
+    const root = { ...createParagraph(), id: 'header-table', type: 'table', metadata: { table }, runs: [] }
+    const content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [root] }).content
+    const model = createBlankDocument()
+    model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, [story]: runText(content.runs), storyContent: { [story]: content } } }
+    model.contentControls = [{ id: 'comb', type: 'text', blockId: p.id, startOffset: 1, endOffset: 3,
+      textForm: { maxCharacters: 2, comb: { widthRule: 'exact', widthTwips: 300 } } }]
+    const before = structuredClone(model)
+    const output = layoutDocumentAuxiliaryBlocks(model, { ...host, story }, bounds, 0, 16, 28, measurer, story === 'footer')
+    const line = output.lines.find(candidate => candidate.target.cellBlockId === p.id)
+    assert.ok(line?.verticalBaseline != null)
+    const comb = line.glyphs.find(glyph => glyph.comb)
+    assert.deepEqual([comb.offset, comb.end], [1, 3])
+    assert.deepEqual(comb.comb.cells.map(({ glyph }) => [glyph.text, glyph.offset, glyph.end]), [['X', 1, 2], ['Y', 2, 3]])
+    const caret = documentStoryCaretRect([line], 2)
+    assert.equal(hitTestDocumentStory([line], caret.x + caret.width / 2, caret.y), 2)
+    assert.deepEqual(model, before)
+  }
+})
 
 test.each([
   ['PAGE', 'PAGE \\*ROMAN', 16, 28, 'XVI'],

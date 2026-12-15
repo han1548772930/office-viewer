@@ -28,6 +28,19 @@ interface VerticalCellContent {
   lines: LayoutLine[]; images: LayoutImage[]; dividers: LayoutDivider[]; containers: LayoutContainerDecoration[]
 }
 
+/** Geometry remains relative to the carrier. Baselines stay logical so
+ * raster and native text can use the same quarter turn as the picture. */
+function verticalPictureLabels(image: LayoutImage, fromLeft: boolean, reverse: boolean) {
+  const label = image.noteBodyLabel!
+  const turn = ({ glyph, baseline }: Pick<typeof label, 'glyph' | 'baseline'>) => ({
+    glyph: { ...glyph, x: fromLeft ? glyph.y : image.height - glyph.y - glyph.height,
+      y: reverse ? image.width - glyph.x - glyph.width : glyph.x, width: glyph.height, height: glyph.width },
+    baseline: baseline - glyph.y,
+  })
+  return { ...label, ...turn(label), vertical: reverse ? 'up' as const : 'down' as const,
+    following: label.following?.map(turn) }
+}
+
 /** Keep inline pictures attached to the projected text. Floating pictures
  * keep the separately measured position used by text wrapping. */
 export function appendVerticalTableContent(source: VerticalCellContent, output: VerticalCellContent, clip: LayoutRect,
@@ -40,7 +53,8 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
   const frameX = (start: number, length: number) => fromLeft
     ? clip.x + offset + start : clip.x + clip.width - offset - start - length
   const frameY = (start: number, length: number) => clip.y + (reverse ? clip.height - start - length : start)
-  const alignment = shift ? { tableCellId: source.lines[0]?.tableCellId, verticalCellAlignmentShift: shift } : {}
+  const tableCellId = source.lines[0]?.tableCellId ?? source.images[0]?.tableCellId ?? source.dividers[0]?.tableCellId
+  const alignment = shift ? { tableCellId, verticalCellAlignmentShift: shift } : {}
   for (const divider of source.dividers) {
     // Divider origins are stroke centres. Only the length changes the
     // origin when the corresponding axis is reversed.
@@ -50,7 +64,7 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
       ...(!vertical ? { vertical: true as const } : {}), ...(borderClip ? { clip: { ...borderClip } } : {}) })
   }
   for (const frame of source.containers) {
-    output.containers.push({ ...frame, ...alignment, x: frameX(frame.y, frame.height), y: frameY(frame.x, frame.width),
+    output.containers.push({ ...frame, ...alignment, cellDirection: direction, x: frameX(frame.y, frame.height), y: frameY(frame.x, frame.width),
       width: frame.height, height: frame.width, clip: { ...clip } })
   }
   const anchors = new Map<string, LayoutLine['glyphs'][number]>()
@@ -62,6 +76,7 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
   }
   for (const image of source.images) {
     const placed = verticalTablePictureMarker(image, right(image), clip.y, clip, shift, reverse)
+    if (image.noteBodyLabel) placed.noteBodyLabel = verticalPictureLabels(image, fromLeft, reverse)
     const glyph = image.anchor && image.wrappingStyle === 'inline' && anchors.get(image.blockId)
     if (glyph) {
       placed.x = glyph.x

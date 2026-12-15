@@ -10,6 +10,7 @@ pub(in crate::content) struct Record {
     pub(in crate::content) id: String,
     pub(in crate::content) text: String,
     pub(in crate::content) join_previous: bool,
+    pub(in crate::content) starts_paint: bool,
 }
 
 pub(in crate::content) fn instances<'a>(
@@ -31,6 +32,7 @@ pub(in crate::content) fn instances<'a>(
             continue;
         }
         let Some(source) = target.sources.first() else {
+            previous = None;
             continue;
         };
         if source.path.operations.len() < 2 {
@@ -43,31 +45,34 @@ pub(in crate::content) fn instances<'a>(
             super::physical_text_box(target.object.bounds, frame, geometry.rotation);
         let aligned =
             (target.object.angle - f64::from(geometry.rotation) + 180.).rem_euclid(360.) - 180.;
-        let join_previous = previous.take().is_some_and(
-            |(parent, end, baseline, size): (super::SourcePath, f64, f64, f64)| {
-                let gap = (left - end) * unit;
-                parent == path
-                    && aligned.abs() < 1e-5
-                    && (top - baseline).abs() * unit < size * 0.1
-                    && gap >= -size * 0.1
-                    && gap <= size * 0.2
-            },
-        );
+        let join_previous =
+            previous
+                .take()
+                .is_some_and(|(end, baseline, size): (f64, f64, f64)| {
+                    let gap = (left - end) * unit;
+                    aligned.abs() < 1e-5
+                        && (top - baseline).abs() * unit < size * 0.1
+                        && gap >= -size * 0.1
+                        && gap <= size * 0.2
+                });
         if aligned.abs() < 1e-5 {
-            previous = Some((path.clone(), right, top, target.object.font_size));
+            previous = Some((right, top, target.object.font_size));
         }
         let id = target.object.id;
         let text = target.object.text;
         remaining = remaining
             .checked_sub(id.len() + text.len() + path.root.len() + 192)
             .ok_or(PdfError::Limit)?;
-        paints.entry(path).or_default().push(Record {
+        let records = paints.entry(path).or_default();
+        records.push(Record {
             id,
             text,
             join_previous,
+            starts_paint: records.is_empty(),
         });
     }
-    let mut result = BTreeMap::new();
+    let mut result = BTreeMap::<usize, Vec<Record>>::new();
+    let mut adjacent = None;
     if paints.is_empty() {
         return Ok(result);
     }
@@ -87,7 +92,15 @@ pub(in crate::content) fn instances<'a>(
                 && let Some(identity) = identity
                 && let Some(records) = paints.remove(&root.path.child(identity))
             {
-                result.insert(position, records);
+                // Preserve paint order even when the graphics state is saved,
+                // translated and restored around each invocation.
+                let first = adjacent
+                    .filter(|_| records[0].join_previous)
+                    .unwrap_or(position);
+                result.entry(first).or_default().extend(records);
+                adjacent = Some(first);
+            } else if !matches!(op.operator.as_str(), "q" | "Q" | "cm") {
+                adjacent = None;
             }
             position += 1;
         }

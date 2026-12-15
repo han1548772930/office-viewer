@@ -406,16 +406,15 @@ fn rewrite_page(
     );
     let mut streams = content_streams(document, dictionary, retired)?;
     let mut layer_budget = input_limit.min(output_limit);
+    let author_cuts: Vec<_> = rewrite.area_regions.regions.iter()
+        .map(|region| region.bbox.map(f64::from)).collect();
     let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget,
         image_budget, &rewrite.area_regions, output_limit, |bounds| {
         if !bounds.iter().all(|&value| valid_coordinate(value)) {
             return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));
         }
         if !overlaps(&regions, &rect(bounds, 0.0), crop) { return Ok(AuthorHit::Keep); }
-        if rewrite.area_regions.regions.iter().any(|region| {
-            let [l, b, r, t] = region.bbox.map(f64::from);
-            bounds[0] >= l && bounds[1] >= b && bounds[2] <= r && bounds[3] <= t
-        }) { return Ok(AuthorHit::Remove); }
+        if fully_covered(bounds, &author_cuts) { return Ok(AuthorHit::Remove); }
         if !rewrite.text_regions.is_empty() || !overlaps(&rewrite.area_regions, &rect(bounds, 0.0), crop) {
             return Err(PdfError::Invalid("PDF text redaction intersects an authored object"));
         }
@@ -1140,6 +1139,20 @@ fn subtract_regions(
 
 /// Independent of axis orientation. The editable layer supplies its own
 /// normalized coordinates and tighter page object limit.
+pub(super) fn fully_covered(bounds: [f64; 4], areas: &[[f64; 4]]) -> bool {
+    let [left, bottom, right, top] = bounds;
+    if areas.iter().any(|&[l, b, r, t]| l <= left && b <= bottom && right <= r && top <= t) {
+        return true;
+    }
+    if areas.len() < 2 || left >= right || bottom >= top {
+        return false;
+    }
+    let hits = areas.iter().copied().filter(|&[l, b, r, t]| {
+        l < right && b < top && left < r && bottom < t
+    });
+    rectangle_fragments(bounds, hits, MAX_REGIONS).is_ok_and(|pieces| pieces.is_empty())
+}
+
 pub(crate) fn rectangle_fragments(
     rectangle: [f64; 4],
     cuts: impl Iterator<Item = [f64; 4]>,
@@ -1176,6 +1189,9 @@ pub(crate) fn rectangle_fragments(
             return Err(PdfError::Limit);
         }
         fragments = kept;
+        if fragments.is_empty() {
+            break;
+        }
     }
     Ok(fragments)
 }
@@ -2384,6 +2400,55 @@ mod tests {
                 assert!(!saved.objects.contains_key(&id));
             }
             assert!(!output.windows(8).any(|window| window == b"PRIVATE-"));
+        }
+    }
+
+    #[test]
+    fn covered_object_requires_no_gaps_between_the_authorized_marks() {
+        let bounds = [0., 0., 10., 20.];
+        let a = [0., 0., 5., 20.];
+        let b = [5., 0., 10., 10.];
+        let c = [5., 10., 10., 20.];
+        assert!(super::fully_covered(bounds, &[c, a, b]), "three tiled areas");
+        assert!(!super::fully_covered(bounds, &[a, a, c]), "duplicate does not cover the gap");
+        assert!(!super::fully_covered(bounds, &[a, b, [5., 10.000001, 10., 20.]]), "retain even a narrow gap");
+    }
+
+    #[test]
+    fn redaction_removes_a_closed_popup_only_with_its_covered_owner() {
+        for case in ["covered", "outside", "locked", "wrong-owner", "missing"] {
+            let (mut input, note, appearance, list) = annotated_fixture();
+            let doc = &mut input.document;
+            let owner = doc.get_dictionary(note).expect("note");
+            let rect = if case == "outside" {
+                Object::Array(vec![220.into(), 165.into(), 235.into(), 175.into()])
+            } else {
+                owner.get(b"Rect").expect("note rect").clone()
+            };
+            let popup = doc.add_object(dictionary! {
+                "Subtype" => "Popup", "P" => input.first, "Rect" => rect,
+                "Parent" => if case == "wrong-owner" { appearance } else { note },
+                "F" => if case == "locked" { 128 } else { 0 },
+            });
+            doc.get_dictionary_mut(note)
+                .expect("owner")
+                .set("Popup", popup);
+            if case != "missing" {
+                doc.objects
+                    .insert(list, Object::Array(vec![popup.into(), note.into()]));
+            }
+            let mut page = rotated_region();
+            page.remove_covered_annotations = true;
+            let result = redact_pdf(&serialize(doc), &[page], WORKING_BYTES, OUTPUT_BYTES);
+            if case != "covered" {
+                assert!(result.is_err(), "refuse partial popup removal for {case}");
+                continue;
+            }
+            let output = result.expect("remove the complete pair");
+            let saved = Document::load_mem(&output).expect("reopen redacted file");
+            for id in [note, popup, list, appearance] {
+                assert!(!saved.objects.contains_key(&id), "retired object {id:?}");
+            }
         }
     }
 

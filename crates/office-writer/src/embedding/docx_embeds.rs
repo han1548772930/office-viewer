@@ -1,7 +1,10 @@
 //! The native Word bookmark follows the edited paragraph. The OPC part carries
 //! its workbench identity without storing server tokens or executable URLs.
 
+use std::collections::BTreeMap;
+
 use office_io_common::conditional_format_xml::{self as xml, Element};
+use office_io_common::document_custom_xml as opc;
 use office_io_common::document_drawing_package as native;
 use office_io_common::document_shape;
 use office_io_common::office_ole::{self, Occurrence};
@@ -85,14 +88,65 @@ const OLE_NS: &str = "urn:schemas-microsoft-com:office:office";
 const VML_NS: &str = "urn:schemas-microsoft-com:vml";
 const INLINE_PREFIX: &str = "office_embed_inline_v1_";
 
+/// Match the parser's source-order selection. Word may identify a preview
+/// by its Office spid while its VML id contains a human-readable name.
+struct ObjectPreview {
+    selected: Option<usize>,
+    visited: usize,
+}
+
+impl ObjectPreview {
+    fn resolve(root: &Element, ole: &Element) -> Self {
+        let id = ole.attribute_ns("", "ShapeID").filter(|id| !id.is_empty());
+        let mut preview = Self {
+            selected: None,
+            visited: 0,
+        };
+        preview.find_shape(root, id);
+        if preview.selected.is_none() && preview.visited == 1 {
+            preview.selected = Some(0);
+        }
+        preview.visited = 0;
+        preview
+    }
+
+    fn find_shape(&mut self, node: &Element, id: Option<&str>) {
+        if node.is(VML_NS, "shape") {
+            if id.is_none()
+                || node.attribute_ns("", "id") == id
+                || node.attribute_ns(OLE_NS, "spid") == id
+            {
+                self.selected = Some(self.visited);
+                return;
+            }
+            self.visited += 1;
+        }
+        for child in &node.children {
+            self.find_shape(child, id);
+            if self.selected.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn visit_shape(&mut self) -> bool {
+        let active = self.selected == Some(self.visited);
+        self.visited += 1;
+        active
+    }
+}
+
 fn rewrite_object(
     node: &mut Element,
     identity: u32,
     relationship: Option<(&str, &str)>,
     size: Option<(f64, f64)>,
+    preview: &mut ObjectPreview,
 ) {
     if node.is(OLE_NS, "OLEObject") {
-        node.set_attr("ShapeID", format!("_OfficeNativeEmbedded{identity}"));
+        if preview.selected.is_some() {
+            node.set_attr("ShapeID", format!("_OfficeNativeEmbedded{identity}"));
+        }
         node.set_attr("ObjectID", format!("_OfficeNativeObject{identity}"));
         if let Some((relation, program)) = relationship {
             let keys = node
@@ -117,7 +171,7 @@ fn rewrite_object(
             node.set_attr("ProgID", program);
             node.remove_attr("LinkType");
         }
-    } else if node.is(VML_NS, "shape") {
+    } else if node.is(VML_NS, "shape") && preview.visit_shape() {
         node.set_attr("id", format!("_OfficeNativeEmbedded{identity}"));
         if let Some((width, height)) = size {
             let style = node.attribute_ns("", "style").unwrap_or_default();
@@ -137,8 +191,71 @@ fn rewrite_object(
         }
     }
     for child in &mut node.children {
-        rewrite_object(child, identity, relationship, size);
+        rewrite_object(child, identity, relationship, size, preview);
     }
+}
+
+/// The native closure is the only copy of an unprojected attachment. Reject a
+/// dangling reference before the destination story allocates new relationship IDs.
+fn validate_retained_object(
+    root: &Element,
+    ole: &Element,
+    package: &native::Package,
+) -> Result<(), ExportError> {
+    let kinds: BTreeMap<_, _> = package
+        .relationships
+        .iter()
+        .map(|relation| (relation.id.as_str(), relation.kind.as_str()))
+        .collect();
+    if native::references(root)
+        .iter()
+        .any(|id| !kinds.contains_key(id.as_str()))
+    {
+        return Err(ExportError::invalid(
+            "Retained Word object is missing a story relationship.",
+        ));
+    }
+    for image in root
+        .descendants("imagedata")
+        .iter()
+        .filter(|node| node.is(VML_NS, "imagedata"))
+    {
+        let ids = [
+            image.attribute_ns(native::REL_NS, "id"),
+            image.attribute_ns(native::STRICT_REL_NS, "id"),
+            image.attribute_ns(OLE_NS, "relid"),
+        ];
+        if ids.into_iter().flatten().any(|id| {
+            !kinds
+                .get(id)
+                .is_some_and(|kind| opc::relationship_is(kind, "image"))
+        }) {
+            return Err(ExportError::invalid(
+                "Retained Word preview must reference an image.",
+            ));
+        }
+    }
+    let id = match (
+        ole.attribute_ns(native::REL_NS, "id"),
+        ole.attribute_ns(native::STRICT_REL_NS, "id"),
+    ) {
+        (None, None) if ole.attribute_ns("", "Type") == Some("Link") => return Ok(()),
+        (Some(id), None) | (None, Some(id)) => id,
+        _ => {
+            return Err(ExportError::invalid(
+                "Retained Word object has no unique relationship.",
+            ));
+        }
+    };
+    let matches = kinds.get(id).is_some_and(|kind| {
+        opc::relationship_is(kind, "oleObject") || opc::relationship_is(kind, "package")
+    });
+    if !matches {
+        return Err(ExportError::invalid(
+            "Retained Word object must reference an Office package or OLE object.",
+        ));
+    }
+    Ok(())
 }
 
 /// Native OLE precedes image output: the atom's preview is never written in
@@ -167,17 +284,21 @@ pub(super) fn inline(
             ExportError::invalid("Native Office object XML is missing or exceeds its budget.")
         })?;
     let mut root = xml::parse(data).map_err(ExportError::invalid)?;
+    let mut objects = root
+        .descendants("OLEObject")
+        .into_iter()
+        .filter(|node| node.is(OLE_NS, "OLEObject"));
+    let Some(ole) = objects.next() else {
+        return Err(ExportError::invalid(
+            "Native Office source is missing a Word OLE object.",
+        ));
+    };
     if root.name != "object"
         || !matches!(
             root.namespace.as_str(),
             document_shape::WORD_NS | "http://purl.oclc.org/ooxml/wordprocessingml/main"
         )
-        || root
-            .descendants("OLEObject")
-            .iter()
-            .filter(|node| node.is(OLE_NS, "OLEObject"))
-            .count()
-            != 1
+        || objects.next().is_some()
     {
         return Err(ExportError::invalid(
             "Native Office source must contain one actual Word OLE object.",
@@ -186,6 +307,9 @@ pub(super) fn inline(
     let mut package: native::Package =
         serde::Deserialize::deserialize(source.get("package").unwrap_or(&Value::Null))
             .map_err(|error| ExportError::invalid(error.to_string()))?;
+    if source.get("nativePackageOnly").and_then(Value::as_bool) == Some(true) {
+        validate_retained_object(&root, &ole, &package)?;
+    }
     crate::embedded_ole_workbook::apply(source, &root, &mut package)?;
     shape_writer::bind_story_resources(context, &mut root, &package)?;
     let anchor = EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedDocInline")
@@ -224,6 +348,7 @@ pub(super) fn inline(
         .filter(|(width, height)| {
             width.is_finite() && height.is_finite() && *width > 0.0 && *height > 0.0
         });
+    let mut preview = ObjectPreview::resolve(&root, &ole);
     rewrite_object(
         &mut root,
         identity,
@@ -231,6 +356,7 @@ pub(super) fn inline(
             .as_ref()
             .map(|(relation, program)| (relation.as_str(), *program)),
         size,
+        &mut preview,
     );
     root.set_attr("xmlns:r", native::REL_NS);
     let properties = context.run_properties(run)?.render(None);
@@ -270,4 +396,87 @@ pub(super) fn inline(
         )));
     }
     Ok(Some(fragment))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OLE_NS, ObjectPreview, VML_NS, native, xml};
+
+    #[test]
+    fn retained_preview_relationship_must_not_point_to_the_payload() {
+        let uri = native::STRICT_REL_NS;
+        let source = format!(
+            r#"<object xmlns:o="{OLE_NS}" xmlns:v="{VML_NS}" xmlns:r="{uri}">
+            <v:shape><v:imagedata o:relid="icon"/></v:shape><o:OLEObject r:id="file"/>
+            </object>"#
+        );
+        let root = xml::parse(&source).expect("valid retained object");
+        let ole = root.descendants("OLEObject").remove(0);
+        let relation = |id: &str, kind: &str| native::Relationship {
+            id: id.into(),
+            kind: format!("{uri}/{kind}"),
+            target: id.into(),
+            external: false,
+        };
+        let mut package = native::Package {
+            version: 1,
+            owner_part: "word/document.xml".into(),
+            relationships: vec![relation("icon", "image"), relation("file", "package")],
+            parts: Vec::new(),
+        };
+        super::validate_retained_object(&root, &ole, &package)
+            .expect("Strict and VML references resolve");
+        package.relationships[0] = relation("icon", "oleObject");
+        assert!(
+            super::validate_retained_object(&root, &ole, &package).is_err(),
+            "a file cannot act as a VML image preview"
+        );
+    }
+
+    #[test]
+    fn vml_shape_alias_or_missing_id_selects_one_preview() {
+        for (key, expected) in [
+            ("slot", Some(1)),
+            ("second", Some(1)),
+            ("", Some(0)),
+            ("missing", None),
+        ] {
+            let source = format!(
+                r#"<object xmlns:o="{OLE_NS}" xmlns:v="{VML_NS}">
+              <v:shape id="first" style="width:9pt"/>
+              <v:group><v:shape id="second" o:spid="slot" style="width:10pt"/></v:group>
+              <o:OLEObject ShapeID="{key}"/></object>"#
+            );
+            let mut root = xml::parse(&source).expect("valid Word object");
+            let ole = root.descendants("OLEObject").remove(0);
+            let mut preview = ObjectPreview::resolve(&root, &ole);
+            assert_eq!(
+                preview.selected, expected,
+                "select a unique source-order preview"
+            );
+            super::rewrite_object(&mut root, 5, None, Some((40.0, 20.0)), &mut preview);
+            let shapes = root.descendants("shape");
+            let selected = shapes
+                .iter()
+                .position(|shape| shape.attribute_ns("", "id") == Some("_OfficeNativeEmbedded5"));
+            assert_eq!(
+                selected, expected,
+                "the writer updates only the chosen preview"
+            );
+            for (index, shape) in shapes.iter().enumerate() {
+                let style = shape.attribute_ns("", "style");
+                assert_eq!(
+                    style,
+                    Some(if selected == Some(index) {
+                        "width:30pt;height:15pt"
+                    } else if index == 0 {
+                        "width:9pt"
+                    } else {
+                        "width:10pt"
+                    }),
+                    "other shape sizes survive"
+                );
+            }
+        }
+    }
 }

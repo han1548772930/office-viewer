@@ -44,6 +44,7 @@ export interface PdfTextEdit {
   readonly joinAdjacentShows?: true
   readonly joinFontChanges?: true
   readonly joinTextStyles?: true
+  readonly joinFormPaints?: true
 }
 
 export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
@@ -55,6 +56,7 @@ export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
     || input.joinAdjacentShows !== undefined && (input.joinAdjacentShows !== true || input.unmanagedSourceOnly !== true && input.occurrence === undefined)
     || input.joinFontChanges !== undefined && (input.joinFontChanges !== true || !input.joinAdjacentShows)
     || input.joinTextStyles !== undefined && (input.joinTextStyles !== true || !input.joinFontChanges)
+    || input.joinFormPaints !== undefined && (input.joinFormPaints !== true || !input.joinTextStyles || input.occurrence === undefined)
     || input.unmanagedSourceOnly !== undefined && (input.unmanagedSourceOnly !== true || input.occurrence !== undefined)) {
     throw new TypeError('Invalid native PDF text replacement.')
   }
@@ -66,7 +68,7 @@ export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
   return Object.freeze({ query, replacement, matchCase, wholeWord, ...(occurrence === undefined ? {} : { occurrence }),
     ...(expectedCount === undefined ? {} : { expectedCount }), ...(unmanagedSourceOnly ? { unmanagedSourceOnly } : {}),
     ...(joinAdjacentShows ? { joinAdjacentShows } : {}), ...(input.joinFontChanges ? { joinFontChanges: true as const } : {}),
-    ...(input.joinTextStyles ? { joinTextStyles: true as const } : {}) })
+    ...(input.joinTextStyles ? { joinTextStyles: true as const } : {}), ...(input.joinFormPaints ? { joinFormPaints: true as const } : {}) })
 }
 
 export function validatePdfTextEdits(pages: readonly PdfPage[]): void {

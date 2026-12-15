@@ -17,7 +17,7 @@ const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | unde
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
   radiosInUnison: false, doNotSpellCheck: false, doNotScroll: false, password: false, commitOnSelection: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
-  exportValue: '', radioExports: [] as string[], options: '', choices: [] as string[] })
+  exportValue: '', radioExports: [] as string[], options: '', choices: [] as string[], firstRow: null as number | null })
 const fields = ref(defaults())
 const validation = ref(''), composing = ref(false)
 const radioValues = computed(() => fields.value.radioValues.map(value => value.trim()))
@@ -87,6 +87,9 @@ function confirm(): void {
     if (!options.length || options.length > 1024 || options.some(item => !item.value) || new Set(options.map(item => item.value)).size !== options.length) {
       validation.value = '请输入不重复的选项值。'; return
     }
+    if (design.kind === 'list' && draft.firstRow !== null && (!Number.isInteger(draft.firstRow) || draft.firstRow < 1 || draft.firstRow > options.length)) {
+      validation.value = '首个可见项超出列表范围。'; return
+    }
     const values = draft.choices.filter(value => options?.some(item => item.value === value))
     defaultValue = { kind: 'choice', values: design.kind === 'list' && draft.multiSelect ? values : values.slice(0, 1) }
   }
@@ -98,6 +101,7 @@ function confirm(): void {
     ...(design.kind === 'text' && draft.password ? { password: true } : {}),
     ...(design.kind === 'text' && draft.doNotScroll ? { doNotScroll: true } : {}),
     ...(choice.value && draft.commitOnSelection ? { commitOnSelection: true } : {}),
+    ...(design.kind === 'list' && draft.firstRow !== null ? { topIndex: draft.firstRow - 1 } : {}),
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff, radiosInUnison: draft.radiosInUnison } : {}),
     ...((design.kind === 'text' || design.kind === 'dropdown' && draft.editable) && draft.doNotSpellCheck ? { doNotSpellCheck: true } : {}),
@@ -161,6 +165,9 @@ function confirm(): void {
           aria-description="每行一个选项，制表符可分隔选项值和标签。" /></FormItem>
         <FormItem v-if="kind === 'dropdown'"><Checkbox v-model:checked="fields.editable">允许输入其他值</Checkbox></FormItem>
         <FormItem v-if="kind === 'list'"><Checkbox v-model:checked="fields.multiSelect">允许多选</Checkbox></FormItem>
+        <FormItem v-if="kind === 'list'" label="首个可见项">
+          <InputNumber v-model:value="fields.firstRow" :min="1" :max="parsed.length || 1" :disabled="!parsed.length" :precision="0" aria-label="首个可见项" />
+        </FormItem>
         <FormItem label="默认值" :html-for="`${id}-choices`"><Select :id="`${id}-choices`" :options="parsed" :virtual="parsed.length > 80" allow-clear
           :value="kind === 'list' && fields.multiSelect ? fields.choices : fields.choices[0]" :mode="kind === 'list' && fields.multiSelect ? 'multiple' : undefined" @update:value="selectDefault" /></FormItem>
       </template>

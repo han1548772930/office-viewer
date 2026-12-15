@@ -49,6 +49,9 @@ test('PDF replay rejects holes and incompatible adjacent-show records before dis
   assert.doesNotThrow(() => validatePdfTextEdits([page]))
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, joinAdjacentShows: undefined, joinFontChanges: true }] }]), TypeError)
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, joinFontChanges: undefined, joinTextStyles: true }] }]), TypeError)
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, joinFormPaints: true }] }]), TypeError)
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, occurrence: undefined, unmanagedSourceOnly: true,
+    joinTextStyles: true, joinFormPaints: true }] }]), TypeError)
   const ordinal = { ...edit, occurrence: 0, unmanagedSourceOnly: undefined }
   assert.doesNotThrow(() => validatePdfTextEdits([{ ...page, textEdits: [ordinal], textEditsBeforeObjects: 1 }]))
   assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...ordinal, occurrence: 16_000 }] }]), TypeError)

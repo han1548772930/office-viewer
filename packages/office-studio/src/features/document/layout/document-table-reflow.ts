@@ -78,7 +78,13 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
           started.add(child.id)
         }
       } else {
-        const objects = [...measurement.images.filter(item => item.blockId === child.id),
+        // A clipped picture and its input line must advance together when the
+        // next column uses a different width and rebuilds the remaining blocks.
+        const images = measurement.images.filter(item => item.blockId === child.id).map(image => {
+          const band = documentTablePaginationContent(image)
+          return band.height > 0 && band.width > 0 ? band : image
+        })
+        const objects = [...images,
           ...measurement.dividers.filter(item => item.blockId === child.id),
           ...measurement.containers.filter(item => item.blockId === child.id)]
         if (objects.length && objects.every(before)) { complete.add(child.id); continue }

@@ -20,6 +20,7 @@ function signerCertificate(value: unknown): value is PdfSignerCertificate {
 
 export interface PdfNativeSignatureReport {
   readonly revocation?: 'good' | 'revoked' | 'unknown'
+  readonly authorityRevocation?: 'good' | 'revoked' | 'unknown'
   readonly certificate?: PdfSignerCertificate
   /** Issuer proof is evaluated against the host's configured pins before publication. */
   readonly authorityFingerprint?: string
@@ -50,9 +51,14 @@ export async function checkPdfRevocation(reports: readonly PdfNativeSignatureRep
   provider: PdfRevocationProvider | undefined, signal: AbortSignal, check: () => void): Promise<readonly PdfNativeSignatureReport[]> {
   if (!provider) return reports
   const results = new Map<string, Awaited<ReturnType<PdfRevocationProvider>>>()
+  const required = new Set<string>()
   for (const report of reports) {
     const key = report.certificate?.fingerprintSha256
-    if (!key || !report.cryptographicValid || !report.digestValid || report.trust === 'blocked' || results.has(key)) continue
+    if (!key || !report.cryptographicValid || !report.digestValid || report.trust === 'blocked') continue
+    required.add(key)
+    if (report.trust === 'authorityPinned' && report.authorityFingerprint) required.add(report.authorityFingerprint)
+  }
+  for (const key of required) {
     check()
     signal.throwIfAborted()
     let rejectAbort: () => void = () => {}
@@ -61,10 +67,11 @@ export async function checkPdfRevocation(reports: readonly PdfNativeSignatureRep
       signal.addEventListener('abort', rejectAbort, { once: true })
     })
     try {
-      const result = await Promise.race([provider(Object.freeze({ fingerprintSha256: key, signal })), aborted])
+      const response = await Promise.race([provider(Object.freeze({ fingerprintSha256: key, signal })), aborted])
+      const result = { ...response }
       if (result?.fingerprintSha256 === key && (result.status === 'good' || result.status === 'revoked')
         && Number.isSafeInteger(result.thisUpdate) && Number.isSafeInteger(result.nextUpdate)) {
-        results.set(key, { ...result })
+        results.set(key, result)
       }
     } catch {
       signal.throwIfAborted()
@@ -75,11 +82,16 @@ export async function checkPdfRevocation(reports: readonly PdfNativeSignatureRep
   }
   signal.throwIfAborted()
   const now = Math.floor(Date.now() / 1000)
-  return reports.map(report => {
-    const result = results.get(report.certificate?.fingerprintSha256 ?? '')
-    const revocation = result && result.thisUpdate >= 0 && result.thisUpdate <= now && result.nextUpdate > now
+  function lookup(key: string | undefined) {
+    const result = results.get(key ?? '')
+    return result && result.thisUpdate >= 0 && result.thisUpdate <= now && result.nextUpdate > now
       ? result.status : 'unknown'
-    return { ...report, revocation }
+  }
+  return reports.map(report => {
+    const revocation = lookup(report.certificate?.fingerprintSha256)
+    const authorityRevocation = report.trust === 'authorityPinned' ? lookup(report.authorityFingerprint) : undefined
+    const trust = revocation === 'revoked' || authorityRevocation === 'revoked' ? 'blocked' : report.trust
+    return { ...report, revocation, trust, ...(authorityRevocation && { authorityRevocation }) }
   })
 }
 type Metadata = Omit<PdfNativeSignatureReport, 'status' | 'cryptographicValid' | 'trust'>
@@ -105,6 +117,7 @@ function isReport(value: unknown, sourceBytes: number): value is PdfNativeSignat
       && /^[a-f0-9]{64}$/.test(value.authorityFingerprint) && value.certificate !== undefined
       && value.authorityFingerprint !== value.certificate.fingerprintSha256 && value.cryptographicValid === true && value.trust === 'untrusted')
     // A Worker may supply proof, never a host trust decision.
+    && value.revocation === undefined && value.authorityRevocation === undefined
     && (value.trust === 'untrusted' || value.trust === 'invalid' || value.trust === 'unsupported' || value.trust === 'notEvaluated')
     && (value.status !== 'valid' || value.digestValid === true && value.cryptographicValid === true && value.currentRevision)
     && (value.cryptographicValid !== true || value.digestValid === true)

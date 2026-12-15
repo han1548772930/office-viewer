@@ -32,6 +32,8 @@ import { translateDocumentLine } from '../src/features/document/layout/document-
 import { logicalTableLine, verticalTableDrawingMatrix, verticalTableLine, verticalTablePictureMarker } from '../src/features/document/layout/document-table-vertical.ts'
 import { documentImageContainsPoint } from '../src/features/document/layout/document-image-layout.ts'
 import { documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../src/features/document/layout/document-code-scroll.ts'
+import { documentCalloutIconHitRect, documentCalloutIconRect } from '../src/features/document/layout/document-callout-icon.ts'
+import { appendDocumentContainerDecoration } from '../src/features/document/rendering/document-container-scene.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
 const measurer = { measure: text => Array.from(text).length * 8 }
@@ -2634,6 +2636,120 @@ test('vertical comb geometry keeps editable UTF-16 cell boundaries in both advan
   }
 })
 
+test('vertical comb cells clip the ink in the same physical order as their caret stops at zoom', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr', 'lrTbV']) {
+    const model = documentWith([verticalTextBlock(direction, '中A')])
+    model.contentControls = [{ id: 'comb', type: 'text', blockId: 'rotated-text', startOffset: 0, endOffset: 2,
+      textForm: { maxCharacters: 2, comb: { widthTwips: 300, widthRule: 'exact', border: { style: 'single', color: '553344' } } } }]
+    const layout = layoutDocument(model, measurer)
+    const scene = sceneFromDocument(model, layout, { width: 900, height: 500, zoom: 125, scrollLeft: 7, scrollTop: 2 })
+    const ink = value => scene.commands.find(command => command.kind === 'text' && command.text === value)
+    const first = ink('中'), last = ink('A')
+    assert.ok(first?.matrix && first.clip && last?.clip)
+    const borders = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#553344')
+    assert.equal(borders.length, 2)
+    if (direction === 'lrTbV') {
+      assert.ok(!last.matrix && borders.every(command => !command.matrix))
+      assert.equal(last.clip.x - first.clip.x, 25)
+    } else {
+      assert.equal(last.clip.y - first.clip.y, direction === 'btLr' ? -25 : 25)
+      assert.equal(first.clip.height, 25)
+      assert.ok(borders.every(command => command.matrix?.b === first.matrix.b))
+    }
+  }
+})
+
+test('callouts, quote rules and icon hit targets use the leading edge of vertical cells', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'ab'), row = tableForBlock(block).rows[0]
+    row.height = 100
+    row.cells[0].blocks = [{ ...paragraph('callout', ''), type: 'callout',
+      callout: { showIcon: true, icon: '!', iconSize: 12, iconGap: 4, paddingTop: 6, paddingBottom: 6, paddingLeft: 6, paddingRight: 6 },
+      children: [{ ...paragraph('quote', ''), type: 'quote', children: [paragraph('inside', 'ab')] }] }]
+    const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 400)
+    const frame = result.containers.find(item => item.kind === 'callout')
+    const quote = result.containers.find(item => item.kind === 'quote')
+    assert.equal(frame.cellDirection, direction)
+    const icon = documentCalloutIconRect(frame)
+    assert.deepEqual(documentCalloutIconHitRect(frame, 12, result.cells[0]), icon)
+    assert.equal(documentCalloutIconHitRect(frame, 22, result.cells[0]).x, icon.x)
+    assert.equal(icon.y, frame.y + (direction === 'btLr' ? frame.height - 18 : 6))
+    const commands = []
+    appendDocumentContainerDecoration(commands, quote, quote, quote.clip, 1)
+    assert.equal(commands[0].y1, commands[0].y2)
+    assert.equal(commands[0].y1, quote.y + (direction === 'btLr' ? quote.height - 3 : 3))
+    const continuation = { ...frame, [direction === 'btLr' ? 'last' : 'first']: false }
+    assert.equal(documentCalloutIconRect(continuation), undefined)
+  }
+})
+
+test('vertical cell fragments share the original callout icon and clip its drawing and hit to each page', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const reverse = direction === 'btLr'
+    const frame = { cellDirection: direction, kind: 'callout', width: 44, x: 13, y: 73, height: 10,
+      callout: { icon: '!', showIcon: true, iconSize: 12, paddingTop: 8, paddingLeft: 4 },
+      calloutFirstLineOffset: 8, first: !reverse, last: reverse, verticalFragment: { extent: 90, offset: reverse ? 80 : 0 } }
+    const continuation = { ...frame, first: false, last: false, verticalFragment: { extent: 90, offset: reverse ? 70 : 10 } }
+    for (const [index, slice] of [frame, continuation].entries()) {
+      const rect = documentCalloutIconRect(slice)
+      const clip = documentCalloutIconHitRect(slice, 12, slice)
+      assert.equal(clip.height, 6)
+      const commands = []
+      appendDocumentContainerDecoration(commands, slice, slice, slice, 1)
+      const ink = commands.find(item => item.kind === 'text')
+      assert.equal(ink.y, rect.y)
+      assert.equal(ink.y, slice.y + (reverse ? -6 + index * 10 : 4 - index * 10))
+      assert.equal(ink.clip, slice)
+    }
+  }
+})
+
+test('vertical pictures and their zero-offset input hosts stay together in plain and mixed cells', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) for (const mixed of [true, false]) {
+    const block = verticalTextBlock(direction, ''), row = tableForBlock(block).rows[0]
+    row.height = 120
+    row.heightRule = 'atLeast'
+    const picture = { ...paragraph('input-image', ''), type: 'image', runs: [], metadata: {
+      pictureInputAnchor: true, anchorBlockId: 'rotated-text', anchorOffset: 0,
+      image: { src: 'test-picture', alt: 'Input', width: 30, height: 16, wrappingStyle: 'inline' } } }
+    row.cells[0].blocks.push(picture)
+    if (mixed) row.cells[0].blocks.unshift(tableBlock('nested', 1, 1))
+    const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 400)
+    const anchor = result.lines.find(line => line.pictureInputAnchorImageId === picture.id)
+    const [image] = result.images
+    assert.ok(anchor?.verticalBaseline != null)
+    assert.equal(anchor.target.cellBlockId, 'rotated-text')
+    assert.equal(anchor.start, 0)
+    assert.equal(anchor.end, 0)
+    assert.equal(anchor.x, image.x)
+    assert.deepEqual([image.width, image.height], [16, 30])
+    assert.equal(image.angle, direction === 'btLr' ? -90 : 90)
+    assert.ok(anchor.y >= image.y && anchor.y + anchor.height <= image.y + image.height)
+    if (!mixed && direction !== 'btLr') {
+      const edge = image.y + image.height / 2
+      image.clip = { ...image.clip, y: image.y, height: image.height / 2 }
+      assert.ok(!captureMarkContinuation(block, result, edge - 1).content.complete.has(picture.id))
+      const continuation = captureMarkContinuation(block, result, edge)
+      assert.ok(continuation.content.complete.has('rotated-text'))
+      assert.ok(continuation.content.complete.has(picture.id))
+      const rest = measureDocumentTable(block, 200, new Map(), measurer, 0, 400, undefined, undefined, continuation)
+      assert.equal(rest.images.length, 0)
+      assert.ok(!rest.lines.some(line => line.pictureInputAnchorImageId === picture.id))
+    }
+  }
+})
+
+test('a sole embedded editor consumes the rotated cell viewport without extending beyond its cross margin', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const block = verticalTextBlock(direction, 'Child')
+    tableForBlock(block).rows[0].cells[0].blocks[0].metadata.officeEmbeddedDocBlock =
+      { version: 1, embeddingId: 'embedding', childId: 'unit' }
+    const [line] = measureDocumentTable(block, 260, new Map(), measurer, 0, 400).lines
+    assert.ok(line.embedded && line.verticalBaseline != null)
+    assert.deepEqual([line.x, line.y, line.width, line.height], [4, 4, 92, 40])
+  }
+})
+
 test('embedded editors and decorated frames retain independent bounds around vertical text', () => {
   for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
     const block = verticalTextBlock(direction, 'ab'), row = tableForBlock(block).rows[0]
@@ -2975,6 +3091,46 @@ test('an oversized split row uses the original right margin and retains vertical
   assert.equal(resumed.lines[0].x, 76)
   assert.equal(resumed.lines[0].y, 0)
   assert.deepEqual(resumed.lines[0].glyphs.map(item => item.y), [0, 8, 16])
+})
+
+test('a tall minimum row wraps vertical columns to the page without reducing its authored height', () => {
+  for (const direction of ['tbRlV', 'tbLrV', 'btLr']) {
+    const text = 'abcdefghijklmnopqrstuvwxyz'
+    const block = verticalTextBlock(direction, text)
+    const row = tableForBlock(block).rows[0]
+    Object.assign(row, { heightRule: 'atLeast', height: 300, allowSplit: true })
+    const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 120)
+    assert.equal(result.rowHeights[0], 300)
+    assert.ok(result.lines.length > 1)
+    assert.ok(result.lines.every(line => line.height <= 112 && line.verticalBaseline != null))
+    assert.equal(rendered(result.lines), text)
+    const layout = layoutDocument(documentWith([block]), measurer)
+    const lines = layout.lines.filter(line => line.target.cellBlockId === 'rotated-text')
+    assert.equal(rendered(lines.sort((a, b) => a.start - b.start)), text)
+    assert.ok(lines.every(line => {
+      const page = layout.pages[line.page].content
+      return line.y >= page.y && line.y + line.height <= page.y + page.height
+    }))
+  }
+})
+
+test('merged vertical continuations wrap to the remaining rows when crossing a column boundary', () => {
+  const block = tableBlock('vertical-span', 3, 1), table = tableForBlock(block)
+  const owner = table.rows[0].cells[0]
+  owner.rowSpan = 3
+  owner.style = { textDirection: 'tbRlV' }
+  owner.blocks = [paragraph('text-in-span', 'abcdefghijklmnop')]
+  for (const [index, row] of table.rows.entries()) {
+    if (index) row.cells = []
+    Object.assign(row, { heightRule: 'atLeast', height: 80, allowSplit: true })
+  }
+  const continuation = { row: 2, rowId: table.rows[2].id, consumedHeight: 8,
+    content: { complete: new Set(), paragraphs: new Map(), started: new Set(), tables: new Map() } }
+  const result = measureDocumentTable(block, 260, new Map(), measurer, 0, 140, undefined, undefined, continuation)
+  assert.ok(result.lines.length >= 2)
+  assert.ok(result.lines.every(line => line.height <= 68))
+  assert.equal(rendered(result.lines), 'abcdefghijklmnop')
+  assert.equal(result.cells[0].continuedBefore, true)
 })
 
 test('a clipped vertical or embedded line is consumed once at its visible edge during column reflow', () => {

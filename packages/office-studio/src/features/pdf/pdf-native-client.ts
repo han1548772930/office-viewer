@@ -474,6 +474,9 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.mappingName !== undefined && !charge(field.mappingName, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
       || field.comb !== undefined && typeof field.comb !== 'boolean'
+      || field.topIndex !== undefined && (field.kind !== 'list' || !Array.isArray(field.options)
+        || typeof field.topIndex !== 'number' || !Number.isSafeInteger(field.topIndex)
+        || field.topIndex < 0 || field.topIndex >= field.options.length)
       || field.commitOnSelection !== undefined && (typeof field.commitOnSelection !== 'boolean'
         || field.commitOnSelection && field.kind !== 'dropdown' && field.kind !== 'list')
       || field.doNotSpellCheck !== undefined && typeof field.doNotSpellCheck !== 'boolean'
