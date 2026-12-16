@@ -436,6 +436,7 @@ test('PDF mobile page menu isolates a single-page action from selection and pres
   await rail.getByRole('button', { name: '第 1 页，更多' }).click()
   await page.getByRole('menuitem', { name: '向右旋转' }).click()
   await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.rotation))).toEqual([90, 0])
+  await expect(page.getByRole('menuitem', { name: '向右旋转' })).toBeHidden()
   await rail.getByRole('button', { name: '更多(2)' }).click()
   await page.getByRole('menuitem', { name: '向左旋转' }).click()
   await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.rotation))).toEqual([0, 270])

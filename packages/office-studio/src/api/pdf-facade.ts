@@ -212,6 +212,8 @@ export interface PdfRenderOptions extends NativePdfTaskOptions {
   includeAnnotations?: boolean
   /** Render one temporary object transform through the native writer without content/history changes. */
   contentObjectPreview?: PdfContentObjectTransformPreview
+  /** Paint the native background without the validated transform target during a drag. */
+  dragBackdrop?: boolean
   /** Temporary native annotation appearance. Requires view and annotation update permissions. */
   annotationPreview?: PdfAnnotationTransformPreview
   /** Temporary normalized position in the rotated page. */
@@ -874,6 +876,10 @@ export class FPdf {
   }
   renderPage(pageId: string, options: PdfRenderOptions = {}): Promise<PdfRenderedPage> {
     return this.owner.renderPage(this.unit, pageId, options)
+  }
+  /** Source pixels are optional. Restricted documents still support native transform previews. */
+  getImagePreviewSource(pageId: string, id: string, options: NativePdfTaskOptions = {}): Promise<Blob | undefined> {
+    return this.owner.imagePreviewSource(this.unit, pageId, id, options)
   }
   /** Whether this Office Studio instance has a print request in progress. */
   isPrinting(): boolean { return this.owner.isPrinting() }
@@ -3454,9 +3460,28 @@ export class PdfUnits {
     return this.snapshotContentObject(unit, page, object, options)
   }
 
-  private async snapshotContentObject(unit: PdfUnit, page: PdfPage, object: PdfContentObject, options: NativePdfTaskOptions,
-    images?: ReadonlyMap<string, Blob>): Promise<PdfObjectClipboardData> {
-    let image = object.image ? images?.get(object.image.assetId) ?? unit.imageAssets.get(object.image.assetId)?.blob : undefined
+  async imagePreviewSource(unit: PdfUnit, pageId: string, id: string, options: NativePdfTaskOptions): Promise<Blob | undefined> {
+    const revision = unit.revision, user = this.commands.currentUserId
+    const check = () => {
+      options.signal?.throwIfAborted()
+      this.assert(unit, 'edit')
+      this.assert(unit, 'copy')
+      this.assertCommandAvailable(PDF_COMMANDS.copyContentObject, unit.id)
+      this.assertCommandAvailable(PDF_COMMANDS.updateContentObject, unit.id)
+      if (revision !== unit.revision || user !== this.commands.currentUserId) throw cancelPdfTask()
+    }
+    check()
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return
+    const object = storedContentObjects(page, this.nativeContentObjects(unit, page)).find(item => item.id === id)
+    if (!object?.image || object.locked || object.visible === false) return
+    const source = await this.contentImageSource(unit, page, object, options)
+    check()
+    return source
+  }
+
+  private async contentImageSource(unit: PdfUnit, page: PdfPage, object: PdfContentObject, options: NativePdfTaskOptions) {
+    let image = object.image ? unit.imageAssets.get(object.image.assetId)?.blob : undefined
     if (object.image && !image) {
       if (!unit.source || page.sourceIndex === null) throw new Error('The PDF clipboard image resource is missing.')
       const original = this.nativeContentObjects(unit, page).find(candidate => candidate.image?.assetId === object.image?.assetId)
@@ -3476,6 +3501,12 @@ export class PdfUnits {
         image = new Blob([result.bytes], { type: `image/${result.format}` })
       } finally { unit.tasks.delete(controller) }
     }
+    return image
+  }
+
+  private async snapshotContentObject(unit: PdfUnit, page: PdfPage, object: PdfContentObject, options: NativePdfTaskOptions,
+    images?: ReadonlyMap<string, Blob>): Promise<PdfObjectClipboardData> {
+    const image = object.image && (images?.get(object.image.assetId) ?? await this.contentImageSource(unit, page, object, options))
     const flipX = object.kind === 'line' && Math.abs(page.rotation - object.basisRotation) % 180 === 90 ? !object.flipX : object.flipX
     return normalizePdfObjectClipboard({ object: { ...object, flipX }, ...(image ? { image } : {}) })
   }
@@ -3903,6 +3934,7 @@ export class PdfUnits {
     const preview = options.contentObjectPreview, editing = options.editingContentObjectId ?? options.editingTextBoxId
     const annotation = options.annotationPreview, link = options.linkPreview
     const previews = [annotation, link, preview, options.editingContentObjectId, options.editingTextBoxId].filter(value => value !== undefined)
+    if (options.dragBackdrop && !annotation && !link && !preview) throw new TypeError('PDF drag backing requires a transform.')
     if (previews.length > 1) {
       throw new TypeError('Conflicting PDF edit previews.')
     }
@@ -3942,13 +3974,16 @@ export class PdfUnits {
       }
     } else if (annotation !== undefined) {
       if (!includeAnnotations) throw new TypeError('Annotation preview requires visible annotations.')
-      renderPage = previewAnnotationTransform(page, this.nativeAnnotations(unit, page), annotation)
+      renderPage = previewAnnotationTransform(page, this.nativeAnnotations(unit, page), annotation, options.dragBackdrop)
       validateAnnotationEdits(unit.pages.map(candidate => candidate === page ? renderPage : candidate))
       if (revision !== unit.revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
     } else if (preview !== undefined || editing !== undefined) {
       const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
-      if (preview !== undefined) renderPage = this.withContentObjects(unit, page, previewContentObjectTransform(page, objects, preview))
-      else {
+      if (preview !== undefined) {
+        const transformed = previewContentObjectTransform(page, objects, preview)
+        renderPage = this.withContentObjects(unit, page, options.dragBackdrop
+          ? objects.map(object => object.id === preview.objectId ? { ...object, visible: false } : object) : transformed)
+      } else {
         const box = objects.find(object => object.id === editing && !object.wordArt
           && (options.editingContentObjectId === undefined ? object.kind === 'text' : object.kind === 'text' || !!object.body))
         if (!box) throw new RangeError('PDF editing text object not found.')
@@ -3969,7 +4004,7 @@ export class PdfUnits {
         && (!!renderPage.contentObjects?.length || includeAnnotations && !!renderPage.annotations?.length)
       const usesSource = sourceIndex !== null || retainFrame
       const plan = { ...textPagePlan(renderPage),
-        ...(includeAnnotations && pdfLinkAppearancePlan(renderPage, sourceIndex === null ? [] : unit.links.get(sourceIndex) ?? [], link)),
+        ...(includeAnnotations && pdfLinkAppearancePlan(renderPage, sourceIndex === null ? [] : unit.links.get(sourceIndex) ?? [], link, options.dragBackdrop)),
         ...(page.formValues?.length ? { formValues: page.formValues } : {}),
         ...annotationPlan(renderPage, this.nativeAnnotations(unit, page)) }
       if (!usesSource) delete plan.blankFrameSourceIndex

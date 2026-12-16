@@ -78,7 +78,7 @@ export function withAnnotationReplacement(page: PdfPage, native: readonly Native
   return { ...page, annotations: Object.freeze(annotations), removedAnnotations: Object.freeze([...removed]) }
 }
 
-export function previewAnnotationTransform(page: PdfPage, native: readonly NativePdfAnnotation[], preview: PdfAnnotationTransformPreview): PdfPage {
+export function previewAnnotationTransform(page: PdfPage, native: readonly NativePdfAnnotation[], preview: PdfAnnotationTransformPreview, backdrop = false): PdfPage {
   if (!preview || !validAnnotationId(preview.annotationId) || !Array.isArray(preview.bounds) || preview.bounds.length !== 4
     || !Number.isFinite(preview.angle)) throw new TypeError('Invalid annotation transform preview.')
   const previous = visibleAnnotations(page, native).find(item => item.id === preview.annotationId)
@@ -88,6 +88,8 @@ export function previewAnnotationTransform(page: PdfPage, native: readonly Nativ
   const patch = transformPdfAnnotation(previous, { bounds: preview.bounds, angle: preview.angle % 360 || 0,
     flipX: previous.frame?.flipX ?? false, flipY: previous.frame?.flipY ?? false },
   page.rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width])
+  if (backdrop) return withAnnotationReplacement(page, native, Object.freeze({ ...normalizeAnnotation({ ...previous, visible: false }),
+    id: previous.id, rotation: page.rotation }))
   if (!patch.bounds) return page
   return withAnnotationReplacement(page, native, Object.freeze({ ...normalizeAnnotation({ ...previous, ...patch }),
     id: previous.id, rotation: page.rotation }))

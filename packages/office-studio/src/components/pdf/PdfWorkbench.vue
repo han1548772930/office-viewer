@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
-import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
+import { Alert, Button, ConfigProvider, Spin, Splitter, SplitterPanel, Tooltip, theme } from 'antdv-next'
 import { ArrowLeftRight, ArrowUpDown } from 'lucide-vue-next'
 import { ListOrdered, Subscript, Superscript } from 'lucide-vue-next'
 import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, Brush, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, ClipboardPaste, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Highlighter, ImagePlus, ImageUp, Info, Keyboard, Link2, List, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, RemoveFormatting, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
@@ -317,6 +317,16 @@ const chartRequest = shallowRef<{ pdf: FPdf; studio: OfficeStudio; revision: num
 const chartError = ref('')
 const fullscreen = ref(false)
 const sidebar = ref<'thumbnails' | 'outline' | null>(props.studio.pdfEditorEnabled && !props.studio.pdfMobilePagePanel ? 'thumbnails' : null)
+const thumbnailDock = computed(() => sidebar.value === 'thumbnails' && !organizerOpen.value
+  && !props.studio.pdfMobilePagePanel && extensions.value?.isUIVisible('left-sidebar') !== false)
+const thumbnailWidth = ref(220)
+const thumbnailSplitterStyles = {
+  root: { flex: '1 1 0', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
+  panel: { display: 'flex', minWidth: 0, minHeight: 0, overflow: 'hidden' },
+}
+function resizeThumbnailDock([width]: number[]) {
+  if (thumbnailDock.value && width !== undefined && Number.isFinite(width)) thumbnailWidth.value = width
+}
 const shortcutPanelOpen = ref(false)
 const recording = computed(() => props.pdf.isRecording())
 let recordingOwner: FPdf | undefined
@@ -799,9 +809,13 @@ watch(viewport, (element, _, cleanup) => {
   const measure = () => { viewportSize.value = { width: element.clientWidth, height: element.clientHeight } }
   measure()
   if (typeof ResizeObserver === 'undefined') return
-  const observer = new ResizeObserver(measure)
+  let frame = 0
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(measure)
+  })
   observer.observe(element)
-  cleanup(() => observer.disconnect())
+  cleanup(() => { observer.disconnect(); cancelAnimationFrame(frame) })
 }, { flush: 'post' })
 
 watch(root, (element, _, cleanup) => {
@@ -3797,8 +3811,10 @@ defineExpose({ save, saveCopy, focus })
       <main v-if="canView" v-show="extensions?.isUIVisible('content') !== false" class="pdf-content">
         <WorkbenchUIPart part="custom-left" :unit-id="unitId" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="unitId" />
-        <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
-          <PdfThumbnailHost v-if="sidebar === 'thumbnails' && !organizerOpen" :mobile="studio.pdfMobilePagePanel"
+        <Splitter class="pdf-page-splitter" :styles="thumbnailSplitterStyles" :destroy-on-hidden="false" @resize="resizeThumbnailDock">
+          <SplitterPanel :size="thumbnailDock ? thumbnailWidth : 0" :min="thumbnailDock ? 120 : 0" max="50%"
+            :resizable="thumbnailDock" :destroy-on-hidden="false">
+          <PdfThumbnailHost v-if="sidebar === 'thumbnails' && !organizerOpen && extensions?.isUIVisible('left-sidebar') !== false" :mobile="studio.pdfMobilePagePanel"
             :locked="actionLocked(actions.thumbnails)" @close="execute(actions.thumbnails)">
             <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" :mobile="studio.pdfMobilePagePanel" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
               :viewport-regions="visiblePageRegions" :context-items="thumbnailContextItems" :decorate-items="decorateThumbnailItems" @context-command="execute"
@@ -3807,11 +3823,12 @@ defineExpose({ save, saveCopy, focus })
               :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
               @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
           </PdfThumbnailHost>
-          <PdfPageOutline v-show="sidebar === 'outline'" :visible="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
+          </SplitterPanel>
+          <SplitterPanel :resizable="thumbnailDock">
+          <PdfPageOutline v-if="extensions?.isUIVisible('left-sidebar') !== false" v-show="sidebar === 'outline'" :visible="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
             :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
             :is-action-disabled="actionLocked" @close="execute(actions.outline)"
             @select="id => execute(actions.selectBookmark, { value: id })" @execute="(command, id) => execute(command, { value: id })" />
-        </template>
         <div ref="viewport" class="pdf-viewport" :class="{ 'is-mobile-editor': studio.pdfMobileNavigation && studio.pdfEditorEnabled, 'is-mobile-reader': studio.pdfMobileNavigation && !studio.pdfEditorEnabled, 'is-hand-mode': handEnabled(), 'is-grabbing': grabbing, 'is-format-painter': !!formatPainter }" tabindex="0" role="region"
           :aria-busy="!!formatPainter?.task"
           :aria-label="`PDF 第 ${selectedIndex + 1} 页，共 ${pages.length} 页`"
@@ -3882,6 +3899,8 @@ defineExpose({ save, saveCopy, focus })
           </div>
           </div>
         </div>
+          </SplitterPanel>
+        </Splitter>
         <PdfAnnotationPanel v-if="annotationPanelOpen && !fillMode" :annotations="panelAnnotations" :user-id="studio.currentUserId" :unread="unreadMentions" :selected="selectedAnnotation?.id" :page-id="currentId" :scope="annotationScope"
           :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
           :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"

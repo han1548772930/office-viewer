@@ -26,19 +26,86 @@ function fixture() {
     requests.push({ signal: options.signal, task })
     return task.promise
   })
-  const pdf = { can, renderPage } as unknown as FPdf
+  const pressedImage = ref<string>()
+  const getImagePreviewSource = vi.fn(async () => new Blob())
+  const pdf = { can, renderPage, getImagePreviewSource } as unknown as FPdf
   const queue: PdfRasterQueue = { run: render => render() }
   const preview = scope.run(() => usePdfObjectPreview({ pdf: () => pdf, page: () => page.value,
     owner: () => owner.value, revision: () => revision.value, dpi: () => dpi.value, width: () => width.value, height: () => height.value,
     includeAnnotations: () => annotations.value, queue: () => queue, enabled: () => enabled.value, ready: () => ready.value,
-    selected: () => selected.value, preview: () => pointer.value, ownerDocument: () => ownerDocument.value }))!
+    selected: () => selected.value, preview: () => pointer.value, ownerDocument: () => ownerDocument.value,
+    pressedImage: () => pressedImage.value }))!
   const start = async () => { pointer.value = { kind: 'rectangle', bounds: [.3, .3, .7, .6], angle: 28.5, flipX: false, moving: true }; await nextTick() }
   const complete = async () => { requests.at(-1)!.task.resolve(browser.image(4)); await settlePdfRaster() }
   return { ...browser, scope, page, selected, revision, dpi, width, height, annotations, enabled, ready, owner,
-    pointer, requests, can, renderPage, preview, start, complete, ownerDocument }
+    pointer, requests, can, renderPage, preview, start, complete, ownerDocument, pressedImage, getImagePreviewSource }
+}
+
+function imageFixture() {
+  const h = fixture()
+  h.selected.value = { ...normalizeContentObject({ kind: 'image', bounds: [.1, .1, .5, .5], flipX: true,
+    image: { assetId: 'sample', width: 100, height: 80, crop: [.25, 0, .75, 1], opacity: .5 } }), id: 'object', basisRotation: 0 }
+  h.pressedImage.value = 'object'
+  return h
 }
 
 describe('PDF native object preview ownership and Canvas lifetime', () => {
+  it('prepares once on press, then paints the exact release geometry even before the next move frame', async () => {
+    const h = imageFixture(), bitmap = { width: 100, height: 80, close: vi.fn() }
+    vi.stubGlobal('createImageBitmap', async () => bitmap)
+    try {
+      await settlePdfRaster()
+      await h.complete()
+      expect(h.preview.frame.value).toBeUndefined()
+      h.pointer.value = { kind: 'image', bounds: [.2, .2, .6, .6], angle: 0, flipX: true, moving: true }
+      await nextTick()
+      expect(h.preview.frame.value?.overlay).toMatchObject({ source: bitmap, flipX: true, opacity: .5,
+        sourceRect: { x: .25, y: 0, width: .5, height: 1 } })
+      const canvas = h.preview.frame.value!.canvas
+      const context = { save: vi.fn(), restore: vi.fn(), translate: vi.fn(), rotate: vi.fn(), scale: vi.fn(), drawImage: vi.fn() }
+      Object.assign(canvas, { getContext: () => context })
+      h.pointer.value = undefined
+      h.pressedImage.value = undefined
+      const final = { objectId: 'object', bounds: [.25, .25, .75, .75] as const, angle: 90 }
+      expect(h.preview.takeFrame(final)).toMatchObject({ canvas, transform: final })
+      expect(context.translate).toHaveBeenCalledWith(1.5, 1)
+      expect(context.rotate).toHaveBeenCalledWith(Math.PI / 2)
+      expect(context.scale).toHaveBeenCalledWith(-1, 1)
+      expect(context.drawImage).toHaveBeenCalledWith(bitmap, 25, 0, 50, 80, -.75, -.5, 1.5, 1)
+      expect(bitmap.close).toHaveBeenCalledTimes(1)
+      expect(h.renderPage).toHaveBeenCalledTimes(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('disposes a decoded image arriving after a page switch', async () => {
+    const h = imageFixture(), bitmap = { close: vi.fn() }
+    let finish!: () => void
+    vi.stubGlobal('createImageBitmap', () => new Promise(resolve => { finish = () => resolve(bitmap) }))
+    try {
+      await settlePdfRaster()
+      await h.complete()
+      h.page.value = { ...h.page.value, id: 'another-page' }
+      finish()
+      await settlePdfRaster()
+      expect(bitmap.close).toHaveBeenCalledTimes(1)
+      expect(h.preview.frame.value).toBeUndefined()
+    } finally { h.scope.stop() }
+  })
+
+  it('uses native movement without reading image assets when copying is forbidden', async () => {
+    const h = imageFixture()
+    h.can.mockImplementation(action => action !== 'copy')
+    try {
+      await settlePdfRaster()
+      expect(h.renderPage).not.toHaveBeenCalled()
+      h.pointer.value = { kind: 'image', bounds: [.2, .2, .6, .6], angle: 0, flipX: true, moving: true }
+      await nextTick()
+      await h.complete()
+      expect(h.getImagePreviewSource).not.toHaveBeenCalled()
+      expect(h.preview.frame.value?.transform).toMatchObject({ objectId: 'object', bounds: h.pointer.value.bounds })
+    } finally { h.scope.stop() }
+  })
+
   it('renders the displayed transform without changing the selected model and publishes a real native Canvas', async () => {
     const h = fixture()
     try {

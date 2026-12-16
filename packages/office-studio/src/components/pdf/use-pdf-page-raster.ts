@@ -153,5 +153,9 @@ export function usePdfPageRaster(options: {
   }
 
   onScopeDispose(() => { disposed = true; pending?.abort(); pending = undefined; clear(); loading.value = false })
-  return { frame, loading, error, retain }
+  function currentCanvas() {
+    if (rendered && !rendered.editingContentObjectId && !rendered.editingTextBoxId
+      && rendered.dpi === options.dpi() && matches(rendered)) return canvas
+  }
+  return { frame, loading, error, retain, currentCanvas }
 }

@@ -50,12 +50,14 @@ export function usePdfObjectPointer(options: {
   const preview = shallowRef<PdfObjectPreview>()
   const cursor = shallowRef<string>()
   const activeHandle = shallowRef<PdfObjectControl>()
+  const pressedImage = shallowRef<string>()
   let gesture: Gesture | undefined
 
   function cancel(pointerId?: number): void {
     const before = gesture
     if (pointerId !== undefined && before?.pointerId !== pointerId) return
     cursor.value = undefined
+    pressedImage.value = undefined
     gesture = undefined
     activeHandle.value = undefined
     marquee.value = undefined
@@ -99,6 +101,7 @@ export function usePdfObjectPointer(options: {
     gesture = { element, marquee: box, pointerId: event.pointerId, revision, origin, point: origin, tool, width, height,
       pageWidth: pageSize.width, pageHeight: pageSize.height, rotation, owner, pageId, transformable, object, handle, lifetime, link, touch: event.pointerType === 'touch' }
     activeHandle.value = handle
+    if (transformable && object?.image) pressedImage.value = object.id
     cursor.value = link ? 'move' : object ? (handle ? pdfResizeCursor(handle, object.angle) : !transformable ? 'pointer' : 'move') : 'crosshair'
     if (!capturePdfPointer(element, event.pointerId)) cancel()
     return true
@@ -218,5 +221,5 @@ export function usePdfObjectPointer(options: {
   }, { flush: 'sync' })
   watch(options.transformLocked, locked => { if (locked && !gesture?.link) cancel() }, { flush: 'sync' })
   onScopeDispose(cancel)
-  return { activeHandle, preview, marquee, linkPreview, cursor, start, move, end, cancel, lost }
+  return { activeHandle, pressedImage, preview, marquee, linkPreview, cursor, start, move, end, cancel, lost }
 }

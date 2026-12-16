@@ -2,11 +2,20 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { PdfContentObject } from '../../packages/office-studio/src/features/pdf/pdf-content-object-model.ts'
+import type { FPdf } from '../../packages/office-studio/src/api/pdf-facade.ts'
 
 // These PDFs have native Tj/TJ/Do content and no
 // OfficeViewerObjects. Parsing, rendering and writing use the production Worker.
 declare global {
-  interface Window { pdfNativeImportPermission?: { dispose(): void } }
+  interface Window {
+    pdfNativeImportPermission?: { dispose(): void }
+    imageDragProbe?: {
+      finish(): void
+      read(): { renders: number; bytes: number; frames: number; preparing: number; matched: number; elapsed: number; maxFrame: number
+        longTasks: number; retained: boolean; oldFrame: boolean; heapDelta: number }
+      restore(): void
+    }
+  }
 }
 
 async function importFixture(page: Page, signatureMarker = false) {
@@ -189,6 +198,53 @@ test('a legacy raw PDF replacement restores its current editable text and surviv
 })
 
 for (const pageIndex of [0, 1]) {
+  test(`native text drag preserves the rendered glyphs on page ${pageIndex + 1}`, async ({ page }) => {
+    await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }) })
+    const { workbench, viewport, errors } = await importFixture(page)
+    const paper = await currentPaper(page, workbench, pageIndex)
+    await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+      studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 100 })
+    })
+    await expect(paper).toHaveAttribute('aria-busy', 'false')
+    const before = await model(page, pageIndex)
+    const target = before.objects.find(item => item.text === `Native Tj page ${pageIndex + 1}`)!
+    const position = await objectPosition(paper, target), box = (await paper.boundingBox())!
+    const signature = (dx: number, dy: number) => paper.evaluate((element, { bounds, angle, dx, dy }) => {
+      const canvas = element.querySelector<HTMLCanvasElement>('canvas[data-render-backend]')!
+      const cx = (bounds[0] + bounds[2]) * canvas.width / 2, cy = (bounds[1] + bounds[3]) * canvas.height / 2
+      const a = (bounds[2] - bounds[0]) * canvas.width / 2, b = (bounds[3] - bounds[1]) * canvas.height / 2
+      const [rx, ry] = angle === 90 ? [b, a] as const : [a, b] as const
+      const x = Math.floor(cx - rx) + dx, y = Math.floor(cy - ry) + dy
+      const w = Math.ceil(cx + rx) + dx - x, h = Math.ceil(cy + ry) + dy - y
+      const data = canvas.getContext('2d')!.getImageData(x, y, w, h).data
+      let hash = 0, ink = 0
+      for (let i = 0; i < data.length; i += 4) {
+        hash = (hash * 31 + data[i]!) | 0
+        if (data[i]! < 128) ink++
+      }
+      return { hash, ink }
+    }, { bounds: target.bounds, angle: target.angle, dx, dy })
+    const original = await signature(0, 0)
+    expect(original.ink).toBeGreaterThan(0)
+    await page.mouse.move(box.x + position.x, box.y + position.y)
+    await page.mouse.down()
+    const dx = pageIndex === 0 ? 24 : 8
+    await page.mouse.move(box.x + position.x + dx, box.y + position.y + 12, { steps: 8 })
+    await expect(paper).toHaveAttribute('data-pdf-object-preview', /objectId/)
+    await expect.poll(() => signature(dx, 12)).toEqual(original)
+    await page.mouse.up()
+    await expect(paper).toHaveAttribute('aria-busy', 'false')
+    const after = await model(page, pageIndex)
+    expect(after.revision).toBe(before.revision + 1)
+    expect(after.objects.find(item => item.id === target.id)).toMatchObject({
+      fontName: target.fontName, fontSize: target.fontSize, nativeMetrics: target.nativeMetrics, text: target.text,
+    })
+    expect(Math.abs((await signature(dx, 12)).ink - original.ink)).toBeLessThan(original.ink * .02)
+    await viewport.press('ControlOrMeta+z')
+    expect((await model(page, pageIndex)).objects).toEqual(before.objects)
+    expect(errors).toEqual([])
+  })
+
   for (const operator of ['Tj', 'TJ']) {
     test(`ordinary PDF ${operator} text is editable by default, with one history and native reopen: page ${pageIndex + 1}`, async ({ page }) => {
       const { workbench, viewport, errors } = await importFixture(page)
@@ -281,6 +337,122 @@ for (const pageIndex of [0, 1]) {
     expect(errors).toEqual([])
   })
 }
+
+test('desktop thumbnail divider resizes both panes and preserves page navigation', async ({ page }) => {
+  const { workbench, viewport, errors } = await importFixture(page)
+  const bar = workbench.locator('.pdf-thumbnails'), handle = workbench.locator('.pdf-page-splitter .ant-splitter-bar-dragger')
+  const thumbnail = bar.locator('.pdf-region-control').first()
+  await expect(thumbnail).toBeVisible()
+  const width = (item: Locator) => item.evaluate(element => element.clientWidth)
+  const initial = await width(bar), paper = await width(thumbnail), content = await width(viewport)
+  const resize = async (delta: number) => {
+    const bounds = (await handle.boundingBox())!
+    const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + delta, y, { steps: 5 })
+    await page.mouse.up()
+  }
+  await resize(-80)
+  await expect.poll(() => width(bar)).toBeLessThan(initial - 65)
+  await expect.poll(() => width(viewport)).toBeGreaterThan(content + 65)
+  await expect.poll(() => width(thumbnail)).toBeLessThan(paper)
+  await bar.getByRole('button', { name: '第 2 页', exact: true }).click()
+  await expect(viewport).toHaveAttribute('aria-label', /第 2 页/)
+  // Separate gestures outside the Splitter double-click window.
+  await page.waitForTimeout(310)
+  await resize(100)
+  await expect.poll(() => width(bar)).toBeGreaterThan(initial)
+  await bar.getByRole('button', { name: '关闭缩略图' }).click()
+  await expect(bar).toBeHidden()
+  await expect.poll(() => width(viewport)).toBeGreaterThan(content + 180)
+  expect(errors).toEqual([])
+})
+
+test('native image tracks the pointer and retains its final Canvas while the committed render is delayed', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }) })
+  const { workbench, errors } = await importFixture(page)
+  const paper = await currentPaper(page, workbench, 0), before = await model(page, 0)
+  const target = before.objects.filter(object => object.kind === 'image')
+    .sort((a, b) => (b.bounds[2] - b.bounds[0]) - (a.bounds[2] - a.bounds[0]))[0]!
+  const position = await objectPosition(paper, target), box = (await paper.boundingBox())!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, prototype = Object.getPrototypeOf(pdf) as FPdf
+    const revision = pdf.getRevision(), pageId = pdf.getPages()[0]!.id
+    const render = prototype.renderPage, draw = CanvasRenderingContext2D.prototype.drawImage
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-pdf-current-page=true] canvas[data-render-backend]')!
+    const host = canvas.closest('.pdf-page-canvas')!
+    const heap = () => (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0
+    const start = performance.now(), memory = heap()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let renders = 0, bytes = 0, frames = 0, matched = 0, longTasks = 0, maxFrame = 0, previous = '', last = 0
+    let preparing = 0, finished = false, retained = false, oldFrame = false, preview: HTMLCanvasElement | undefined
+    const observer = new PerformanceObserver(entries => { longTasks += entries.getEntries().length })
+    observer.observe({ type: 'longtask' })
+    prototype.renderPage = async function (id, options = {}) {
+      if (id !== pageId || options.thumbnail) return render.call(this, id, options)
+      if (this.getRevision() > revision) await gate
+      renders++
+      const image = await render.call(this, id, options)
+      bytes += image.pixels.byteLength
+      return image
+    }
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, source, ...args: number[]) {
+      if (this.canvas === canvas && source instanceof HTMLCanvasElement) {
+        if (!finished && host.hasAttribute('data-pdf-object-preview')) preview = source
+        if (finished && source === preview) retained = true
+        if (finished && source !== preview) oldFrame = true
+      }
+      Reflect.apply(draw, this, [source, ...args])
+    }
+    let frame = 0
+    const sample = (now: number) => {
+      if (last) maxFrame = Math.max(maxFrame, now - last)
+      last = now
+      const controls = host.getAttribute('data-pdf-object-controls')
+      if (controls && previous && controls !== previous) {
+        frames++
+        const { outline, width } = JSON.parse(controls)
+        const transform = JSON.parse(host.getAttribute('data-pdf-object-preview') ?? 'null')
+        if (!transform && !preview) preparing++
+        if (transform && Math.abs(outline[0].x + 3 - transform.bounds[0] * width) < .2) matched++
+      }
+      previous = controls ?? ''
+      frame = requestAnimationFrame(sample)
+    }
+    frame = requestAnimationFrame(sample)
+    window.imageDragProbe = {
+      finish() { finished = true; cancelAnimationFrame(frame) },
+      read: () => ({ renders, bytes, frames, preparing, matched, elapsed: performance.now() - start, maxFrame, longTasks, retained, oldFrame, heapDelta: heap() - memory }),
+      restore() {
+        release(); observer.disconnect(); cancelAnimationFrame(frame)
+        prototype.renderPage = render; CanvasRenderingContext2D.prototype.drawImage = draw
+        delete window.imageDragProbe
+      },
+    }
+  })
+  try {
+    await paper.click({ position })
+    await expect(paper).toHaveAttribute('data-pdf-selected-object', target.id)
+    await page.mouse.move(box.x + position.x, box.y + position.y)
+    await page.mouse.down()
+    await page.mouse.move(box.x + position.x + 36, box.y + position.y + 24, { steps: 24 })
+    await page.evaluate(() => window.imageDragProbe!.finish())
+    await page.mouse.up()
+    await expect(paper).toHaveAttribute('aria-busy', 'true')
+    const result = await page.evaluate(() => window.imageDragProbe!.read())
+    console.log('Native PDF image drag', result)
+    expect(result.retained).toBe(true)
+    expect(result.oldFrame).toBe(false)
+    expect(result.renders).toBe(1)
+    // Count the cold Worker start separately. Once visible, even one stale frame is a regression.
+    expect(result.matched).toBeGreaterThan(result.frames / 2)
+    expect(result.matched + result.preparing).toBe(result.frames)
+  } finally { await page.evaluate(() => window.imageDragProbe?.restore()) }
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  expect(errors).toEqual([])
+})
 
 test('an ordinary native PDF image can be selected and dragged with one reversible edit and native reopen', async ({ page }) => {
   const { workbench, viewport, errors } = await importFixture(page)

@@ -1,8 +1,22 @@
-import type { ReadonlyRenderScene, RectCommand, RenderDriver, RenderRect, RetainedSceneBackground } from './contracts'
+import type { ImageCommand, ReadonlyRenderScene, RectCommand, RenderDriver, RenderRect, RetainedSceneBackground } from './contracts'
 import { imageCommandGeometry, imageSourceDimensions } from './image-geometry.ts'
 import { pixelAlignedStrokeRects } from './geometry.ts'
 import { dashedStrokeLines } from './dashed-stroke'
 import { SHEET_PATTERN_TILE_SIZE, sheetPatternTile } from './pattern-tile.ts'
+
+/** Paint local image geometry inside the caller's saved context and scene transform. */
+export function drawCanvasImage(context: CanvasRenderingContext2D, command: ImageCommand): void {
+  const geometry = imageCommandGeometry(command)
+  if (!geometry) return
+  const dimensions = imageSourceDimensions(command.source), centerX = command.x + command.width / 2, centerY = command.y + command.height / 2
+  context.globalAlpha = command.opacity ?? 1
+  context.translate(centerX, centerY)
+  context.rotate(((command.rotation ?? 0) % 360) * Math.PI / 180)
+  context.scale(command.flipX ? -1 : 1, command.flipY ? -1 : 1)
+  context.drawImage(command.source, geometry.sourceRect.x * dimensions.width, geometry.sourceRect.y * dimensions.height,
+    geometry.sourceRect.width * dimensions.width, geometry.sourceRect.height * dimensions.height,
+    geometry.rect.x - centerX, geometry.rect.y - centerY, geometry.rect.width, geometry.rect.height)
+}
 
 export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   const context = canvas.getContext('2d', { alpha: true })
@@ -168,19 +182,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
             } else context.fillText(command.text, command.x, command.y, command.maxWidth)
             break
           }
-          case 'image': {
-            const geometry = imageCommandGeometry(command)
-            if (!geometry) break
-            const dimensions = imageSourceDimensions(command.source), centerX = command.x + command.width / 2, centerY = command.y + command.height / 2
-            context.globalAlpha = command.opacity ?? 1
-            context.translate(centerX, centerY)
-            context.rotate(((command.rotation ?? 0) % 360) * Math.PI / 180)
-            context.scale(command.flipX ? -1 : 1, command.flipY ? -1 : 1)
-            context.drawImage(command.source, geometry.sourceRect.x * dimensions.width, geometry.sourceRect.y * dimensions.height,
-              geometry.sourceRect.width * dimensions.width, geometry.sourceRect.height * dimensions.height,
-              geometry.rect.x - centerX, geometry.rect.y - centerY, geometry.rect.width, geometry.rect.height)
-            break
-          }
+          case 'image': drawCanvasImage(context, command); break
         }
         context.restore()
       }

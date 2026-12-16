@@ -11,6 +11,7 @@ interface PreviewSession<Request> {
 export function createPdfTransformPreview<Request, Result>(options: {
   render: (request: Request, signal: AbortSignal) => Promise<Result>
   apply: (request: Request, result: Result) => void
+  discard?: (result: Result) => void
   clear: () => void
   failed: (reason: unknown) => void
   minimumInterval?: number
@@ -37,6 +38,7 @@ export function createPdfTransformPreview<Request, Result>(options: {
     try {
       const result = await options.render(request, owner.controller.signal)
       if (owns(owner)) options.apply(request, result)
+      else options.discard?.(result)
     } catch (reason) {
       if (owns(owner)) {
         owner.failed = true

@@ -15,7 +15,7 @@ export function pdfLinkTranslation(original: PdfLinkBounds, next: PdfLinkBounds)
 
 /** A temporary single page has no destination page tree. Only move or remove
  * existing annotation appearances. New links have a zero border and no AP. */
-export function pdfLinkAppearancePlan(page: PdfPage, source: readonly NativePdfLink[], preview?: PdfLinkTransformPreview):
+export function pdfLinkAppearancePlan(page: PdfPage, source: readonly NativePdfLink[], preview?: PdfLinkTransformPreview, backdrop = false):
   Pick<NativePdfWritePage, 'links' | 'removeLinkOrdinals'> {
   if (!preview && !page.removedLinks?.length) return {}
   const edits = new Map(page.links?.map(link => [link.id, link] as const))
@@ -29,6 +29,7 @@ export function pdfLinkAppearancePlan(page: PdfPage, source: readonly NativePdfL
     if (preview && preview.linkId === id) {
       found = true
       bounds = pdfLinkPositionBounds(original.bounds, bounds, page.rotation, preview, original.unclippedBounds)
+      if (backdrop) { removeLinkOrdinals.push(original.ordinal); continue }
     }
     const translation = pdfLinkTranslation(original.bounds, bounds)
     if (translation) links.push({ id, bounds, translation, replaceOrdinal: original.ordinal, target: { kind: 'original' } })

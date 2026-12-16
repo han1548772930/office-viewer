@@ -349,7 +349,7 @@ onBeforeUnmount(() => observer?.disconnect())
       </Tooltip>
     </header>
     <div v-if="mobile && editable" class="pdf-thumbnail-mobile-actions">
-      <Button :aria-pressed="selecting" @click="selecting = !selecting">{{ selecting ? '完成' : '选择页面' }}</Button>
+      <Button :aria-label="selecting ? '完成' : '选择页面'" :aria-pressed="selecting" @click="selecting = !selecting">{{ selecting ? '完成' : '选择页面' }}</Button>
       <Dropdown v-if="selecting" :trigger="['click']" :disabled="!firstSelected" :open="!!firstSelected && menuOpen === firstSelected && menuContext?.source === 'group'"
         :menu="menuProps(firstSelected ?? '', 'group')" @open-change="open => changeMenu(open, firstSelected ?? '', 'group')">
         <Button :disabled="!firstSelected">更多({{ selection.size }})</Button>
@@ -396,7 +396,7 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style scoped>
-.pdf-thumbnails { box-sizing: border-box; flex: 0 0 220px; width: 220px; padding: 10px; display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
+.pdf-thumbnails { box-sizing: border-box; flex: 1 1 auto; width: 100%; min-width: 0; padding: 10px; display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
 .pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 12px; }
 .pdf-thumbnail-add { flex: 1; }
 .pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; overflow-anchor: none; }

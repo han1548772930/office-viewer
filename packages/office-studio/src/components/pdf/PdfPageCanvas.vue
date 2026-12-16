@@ -221,7 +221,8 @@ const objectPointer = usePdfObjectPointer({
   linkAt: point => pdfLinkAt(props.links, point),
   selectedLink: () => props.selectedLinkId,
   selectLink: id => props.pickLink?.(id) === true,
-  moveLink: (id, at, revision, owner) => emit('moveLink', id, at, revision, owner),
+  moveLink: (id, at, revision, owner) => commitPreview(linkRaster.takeFrame({ linkId: id, x: at.x, y: at.y }),
+    revision, owner, () => props.selectedLinkId === id, () => emit('moveLink', id, at, revision, owner)),
   transform: transformObject,
 })
 const linkFrame = computed(() => {
@@ -240,10 +241,13 @@ const pagePointer = usePdfPagePointer({
   valid: context => currentInteraction(context.owner, context.revision, context.page.id),
   selectedAnnotation: () => props.selectedAnnotation?.id, stampAt,
   annotationHit: selectedAnnotationHit,
-  applyAnnotation: (id, placement, revision) => emit('transformAnnotation', id, placement.bounds, placement.angle, revision),
+  applyAnnotation: (id, placement, revision) => commitPreview(annotationRaster.takeFrame({ annotationId: id, ...placement }),
+    revision, props.interactionOwner ?? props.pdf, () => props.selectedAnnotation?.id === id,
+    () => emit('transformAnnotation', id, placement.bounds, placement.angle, revision)),
   selectStamp: id => pickAnnotation(id, false),
   placeRegion: region => emit('placeRegion', region),
-  moveStamp: (id, bounds, revision) => emit('moveStamp', id, bounds, revision),
+  moveStamp: (id, bounds, revision) => commitPreview(annotationRaster.takeFrame({ annotationId: id, bounds, angle: props.selectedAnnotation?.frame?.angle ?? 0 }),
+    revision, props.interactionOwner ?? props.pdf, () => props.selectedAnnotation?.id === id, () => emit('moveStamp', id, bounds, revision)),
   moveText: point => emit('moveText', point), textSettled: () => emit('textSettled'),
   drawInk: points => emit('drawInk', points), placeNote: point => emit('placeNote', point),
 })
@@ -642,11 +646,14 @@ const previewContext = {
 const objectRaster = usePdfObjectPreview({
   ...previewContext,
   enabled: () => !props.thumbnail && props.objectTool === 'select-object' && !props.transformLocked && !props.paintingFormat,
-  selected: () => props.selectedObject, preview: () => objectPointer.preview.value,
+  selected: () => props.selectedObject, preview: () => objectPointer.preview.value, pressedImage: () => objectPointer.pressedImage.value,
+  translationSource: () => objectPointer.activeHandle.value ? undefined : raster.currentCanvas(),
 })
 const linkRaster = usePdfLinkPreview({
   ...previewContext,
   enabled: () => !!props.linkMovable && !props.backgroundPage && !props.thumbnail && props.objectTool === 'select-object' && !props.paintingFormat,
+  rectangle: () => props.links?.find(item => item.id === props.selectedLinkId)?.rectangle,
+  translationSource: raster.currentCanvas,
   selected: () => props.selectedLinkId, preview: () => objectPointer.linkPreview.value,
 })
 const annotationRaster = usePdfAnnotationPreview({
@@ -654,21 +661,27 @@ const annotationRaster = usePdfAnnotationPreview({
   enabled: () => !props.thumbnail && !props.backgroundPage && !props.objectTool && !props.filling &&
     (!!props.annotationTransformable || props.selectedAnnotation?.kind === 'stamp' && !!props.stampMovable),
   selected: () => props.selectedAnnotation,
+  translationSource: () => pagePointer.activeHandle.value ? undefined : raster.currentCanvas(),
   preview: () => stampPreview.value ? { bounds: stampPreview.value, angle: props.selectedAnnotation?.frame?.angle ?? 0 } : pagePointer.annotationPreview.value,
 })
 
 function transformObject(id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown): void {
-  const completed = objectRaster.takeFrame({ objectId: id, bounds, angle }), pdf = props.pdf, page = props.page
-  const width = props.width, height = props.height, dpi = geometry.value.dpi
+  commitPreview(objectRaster.takeFrame({ objectId: id, bounds, angle }), revision, owner, () => props.selectedObject?.id === id, () => {
+    if (props.applyObjectTransform) return props.applyObjectTransform(id, bounds, revision, angle, owner)
+    emit('transformObject', id, bounds, revision, angle, owner)
+  })
+}
+
+// All canvas edit handlers publish synchronously. retain checks the new revision
+// before taking ownership, including when an event was vetoed or cancelled.
+function commitPreview(completed: ReturnType<typeof objectRaster.takeFrame>, revision: number, owner: unknown,
+  selected: () => boolean, commit: () => void | boolean): void {
+  const pdf = props.pdf, page = props.page, width = props.width, height = props.height, dpi = geometry.value.dpi
   let retained = false
   try {
-    if (!props.applyObjectTransform) { emit('transformObject', id, bounds, revision, angle, owner); return }
-    const changed = props.applyObjectTransform(id, bounds, revision, angle, owner)
-    if (changed && completed && 'objectId' in completed.transform && completed.transform.objectId === id
-      && completed.transform.angle === angle && completed.transform.bounds.every((value, index) => value === bounds[index])
-      && active && props.pdf === pdf && props.page.id === page.id
+    if (commit() !== false && completed && active && props.pdf === pdf && props.page.id === page.id
       && (props.interactionOwner ?? props.pdf) === owner && props.width === width && props.height === height
-      && geometry.value.dpi === dpi && props.selectedObject?.id === id) {
+      && geometry.value.dpi === dpi && selected()) {
       retained = raster.retain(completed, revision + 1)
     }
   } finally {
