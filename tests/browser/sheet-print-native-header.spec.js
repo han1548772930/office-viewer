@@ -126,12 +126,21 @@ if (process.env.OFFICE_NATIVE_HEADER_EXCEL_REIMPORT) test('retains native page v
   expect(await page.evaluate(() => window.nativeHeaderFixture.dispose())).toEqual({ frames: 0, canvases: 0 })
 })
 
+test('synthetic header logo remains blocked by invalid area until replacement and reopens on WebGPU', async ({ page }) => {
+  await verifyInvalidArea(page, fileURLToPath(new URL('../fixtures/exchange/native-header-invalid-area.xlsx', import.meta.url)))
+})
+
 if (process.env.OFFICE_NATIVE_HEADER_SAMPLE) test('original header logo remains blocked by invalid area until the area is explicitly replaced', async ({ page }) => {
-  const path = process.env.OFFICE_NATIVE_HEADER_SAMPLE, bytes = await readFile(path)
+  await verifyInvalidArea(page, process.env.OFFICE_NATIVE_HEADER_SAMPLE)
+})
+
+async function verifyInvalidArea(page, path) {
+  const bytes = await readFile(path)
   await page.goto(fixture); await page.waitForFunction(() => !!window.nativeHeaderFixture)
   const original = await page.evaluate(({ bytes, name }) => window.nativeHeaderFixture.load(bytes, name), { bytes: [...bytes], name: path.split(/[\\/]/).at(-1) })
   expect(original.unresolved).toContain('SHEET_PRINT_NATIVE_DYNAMIC_AREA')
   expect(original.source.nativeHeaderFooter.pictures.LH).toMatchObject({ width: 143, height: 41 })
+  await expect(page.evaluate(() => window.nativeHeaderFixture.prepareOriginal())).rejects.toThrow(/SHEET_PRINT_NATIVE_DYNAMIC_AREA/)
   const prepared = await page.evaluate(() => window.nativeHeaderFixture.prepare())
   expect(prepared.pages).toBe(1)
   const before = await page.evaluate(() => window.nativeHeaderFixture.render('canvas2d', 0))
@@ -141,4 +150,4 @@ if (process.env.OFFICE_NATIVE_HEADER_SAMPLE) test('original header logo remains 
   const after = await page.evaluate(() => window.nativeHeaderFixture.render('webgpu', 0))
   expect(after.backend).toBe('webgpu'); expect(after.pictures[0].ink).toBeGreaterThan(200)
   expect(await page.evaluate(() => window.nativeHeaderFixture.dispose())).toEqual({ frames: 0, canvases: 0 })
-})
+}

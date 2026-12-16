@@ -4,8 +4,28 @@ import { documentInputLocation, sameDocumentInputLocation, cloneDocumentInputSes
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import type { DocumentSelection } from '../model/document-model'
 import type { DocumentStructureCommand } from '../commands/document-structure-commands'
-import type { LayoutContainerDecoration } from '../layout/document-layout-types'
+import type { LayoutContainerDecoration, LayoutRect } from '../layout/document-layout-types'
 import { documentColumnWidths } from '../layout/document-structural-layout'
+
+// At small scales a clamped CSS button can cover the drawing and its resize
+// handles. Keep the normal gutter when possible and use existing Canvas bounds.
+export function documentParagraphToolLeft(left: number, top: number, height: number, viewportWidth: number,
+  drawings: readonly LayoutRect[], offset: { x: number; y: number }, scale: number): number {
+  const grip = 12, button = 28, inset = 4, handles = 8
+  const occupied: { start: number; end: number }[] = []
+  for (const drawing of drawings) {
+    const y = offset.y + drawing.y * scale
+    if (y - handles >= top + height || y + drawing.height * scale + handles <= top) continue
+    const x = offset.x + drawing.x * scale
+    occupied.push({ start: x - handles - button, end: x + drawing.width * scale + handles + grip })
+  }
+  let next = left
+  for (const { start, end } of occupied.sort((a, b) => a.start - b.start)) {
+    if (next <= start) break
+    if (next < end) next = end
+  }
+  return next + button <= viewportWidth - inset ? next : left
+}
 
 export interface DocumentStructuredCanvasTarget {
   source: DocumentModel

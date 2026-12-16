@@ -69,10 +69,18 @@ enum Phase {
 
 /// Bounded scalar search with an external authoritative formula evaluator.
 ///
-/// ```ignore
+/// ```
+/// use office_compute::{GoalSeek, GoalSeekParams, GoalSeekStatus};
+///
+/// let mut owner = GoalSeek::new(GoalSeekParams::new(1.0, 2.0)).unwrap();
 /// while let Some(x) = owner.state().next_value {
-///     owner.observe(evaluate_existing_formula(x))?;
+///     owner.observe(x * x).unwrap();
 /// }
+/// let result = owner.state();
+/// assert_eq!(result.status, GoalSeekStatus::Converged);
+/// let input = result.changing_value.unwrap();
+/// assert_eq!(result.current_value, Some(input * input));
+/// assert!((input * input - 2.0).abs() < 1e-4);
 /// ```
 pub struct GoalSeek {
     params: GoalSeekParams,

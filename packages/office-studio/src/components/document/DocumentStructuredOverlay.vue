@@ -21,7 +21,7 @@ import { officeEmbedClientPoint } from '../../features/embedding/office-embed-cl
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
 import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableBlockMenuPosition, documentTableBlockMenuFragment, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
-import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary, documentColumnResizeLabels, documentColumnResizeBands,
+import { documentParagraphToolLeft, captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary, documentColumnResizeLabels, documentColumnResizeBands,
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
   type DocumentColumnResizeResult } from '../../features/document/controllers/document-structured-canvas'
 import { documentTableBlockMenuItems, type DocumentStructureRibbonContext, type DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
@@ -36,7 +36,7 @@ import { documentLatexContextItems, documentLatexMountedMenuItem } from './docum
 import { useI18n } from 'vue-i18n'
 import { createRibbonTranslator, type OfficeLocale } from '../../i18n/office-i18n'
 
-const props = defineProps<{ source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
+const props = defineProps<{ drawings?: readonly LayoutRect[]; source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   host?: DocumentAuxiliaryBlockHost; permission?: DocumentPermissionContext; captureInputSession?: (source?: DocumentModel) => DocumentInputSession | undefined;
   codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean; chartCommandDisabled?: boolean;
   tableCommandLocked?: (id: string) => boolean; tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
@@ -119,6 +119,11 @@ function paragraphGutter(x: number, page: number) {
   return table ? Math.min(left, offset.value.x + documentTableVisibleRect(table).x * scale.value
     - DOCUMENT_TABLE_CORNER_OFFSET - DOCUMENT_TABLE_CORNER_SIZE / 2) : left
 }
+function paragraphToolStyle(left: number, top: number) {
+  const x = documentParagraphToolLeft(Math.max(4, left), top, token.value.controlHeightSM,
+    props.viewport.width, props.drawings ?? [], offset.value, scale.value)
+  return { left: `${x}px`, top: `${top}px` }
+}
 const paragraphStyle = computed(() => {
   const line = paragraphLine.value
   if (!line || !visible(line)) return { display: 'none' }
@@ -126,7 +131,7 @@ const paragraphStyle = computed(() => {
   // Headings already use the inner gutter for their collapse button.
   const block = findDocumentBlock(props.model, focusId.value)
   const markerGutter = (block?.type === 'heading' ? 28 : block?.type === 'checklist' ? 24 : 0) * scale.value
-  return { left: `${Math.max(4, paragraphGutter(gutter, line.page) - 30 - markerGutter)}px`, top: `${offset.value.y + line.y * scale.value}px` }
+  return paragraphToolStyle(paragraphGutter(gutter, line.page) - 30 - markerGutter, offset.value.y + line.y * scale.value)
 })
 function capture(): DocumentStructuredCanvasTarget {
   return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source), context.value.userId)
@@ -216,8 +221,12 @@ const contentInsert = computed(() => {
     : props.layout.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === focusId.value && line.end === runText(block?.runs ?? []).length && visible(line))
   const anchor = candidates.find(value => value.page === props.selection.focus.pageAffinity) ?? candidates[0]
   if (!anchor) return undefined
-  return { key: `content:${paragraphContext.value.afterBlockId}`, context: paragraphContext.value, style: {
-    left: `${Math.max(4, paragraphGutter(anchor.x, anchor.page) - 28)}px`, top: `${offset.value.y + (anchor.y + anchor.height) * scale.value + 2}px` } }
+  const top = offset.value.y + (anchor.y + anchor.height) * scale.value + 2
+  const paragraphTop = Number.parseFloat(paragraphStyle.value.top ?? '')
+  const below = props.viewport.width > 640 && Number.isFinite(paragraphTop)
+    ? Math.max(top, paragraphTop + token.value.controlHeightSM + 2) : top
+  return { key: `content:${paragraphContext.value.afterBlockId}`, context: paragraphContext.value,
+    style: paragraphToolStyle(paragraphGutter(anchor.x, anchor.page) - 28, below) }
 })
 const tableControls = computed(() => {
   if (props.inactive) return []

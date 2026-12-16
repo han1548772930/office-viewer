@@ -74,20 +74,32 @@ async function changeOwner(kind) {
   if (kind === 'host') await action('switchSheet', ids.other)
 }
 
-for (const [kind, sourceLabel] of [['pivot', 'Output · 透视表 1'], ['ownedPivotChart', 'Dashboard · 透视图 1']]) test(`real ${kind} insertion uses the shared source dialog and formal Timeline Info before Canvas/history publish`, async () => {
-    await mount(); const before = await state()
+for (const [kind, chartId] of [['pivot', 'linked-chart'], ['ownedPivotChart', 'owned-chart']]) test(`real ${kind} insertion uses the shared source dialog and formal Timeline Info before Canvas/history publish`, async () => {
+    await mount(); const before = await action('selectChart', chartId)
     await page.getByRole('tab', { name: '数据', exact: true }).click()
-    await page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '时间线', exact: true }).click()
+    const timeline = page.getByRole('button', { name: '时间线', exact: true })
+    if (!await timeline.count()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+    await expect(timeline).toBeEnabled(); await timeline.click()
     const insert = page.getByRole('dialog', { name: '插入时间线', exact: true }); await expect(insert).toBeVisible()
-    await option(insert, '切片器来源', sourceLabel); await option(insert, '字段', 'Date')
+    await expect(insert.getByRole('combobox', { name: '切片器来源' })).toHaveCount(0)
+    await option(insert, '字段', 'Date')
     assert.deepEqual((await state()).model, before.model)
     await insert.getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
     const saved = await state(), created = saved.model.slicers.find(view => !before.model.slicers.some(prior => prior.id === view.id))
     assert.equal(created.type, 'timeline'); assert.equal(created.sourceFieldId, 'date-source')
     const event = saved.commands.find(command => command.id === 'sheet.command.insert-timeline')
     assert.equal(event.params.info.dataSource.kind, 'pivot'); assert.equal(Object.hasOwn(event.params.info, 'type'), false)
-    if (kind === 'ownedPivotChart') assert.deepEqual(event.params.info.dataSource.ownedPivotCharts, [{ subUnitId: ids.host, pivotChartId: 'owned-chart' }])
+    if (kind === 'ownedPivotChart') {
+      assert.deepEqual(event.params.info.dataSource.ownedPivotCharts, [{ subUnitId: ids.host, pivotChartId: chartId }])
+      assert.equal(created.hostSheetId, ids.host)
+    } else {
+      assert.deepEqual(event.params.info.dataSource.pivotTables, [{ subUnitId: ids.other, pivotTableId: 'ordinary-report' }])
+      assert.equal(created.hostSheetId, ids.other)
+      assert.equal(saved.model.activeSheetId, ids.host)
+      await action('switchSheet', ids.other)
+    }
     await expect(page.locator(`[data-slicer-id="${created.id}"]`).first()).toBeVisible()
+    if (kind === 'pivot') await action('switchSheet', ids.host)
     await action('undo'); assert.deepEqual((await state()).model, before.model)
   })
 

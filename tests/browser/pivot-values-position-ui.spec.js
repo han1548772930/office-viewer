@@ -163,7 +163,9 @@ for (const ownership of ['owned', 'linked']) test(`${ownership} chart panel None
 for (const ownership of ['owned', 'linked']) test(`${ownership} single measure retains legacy row preference while the synthetic field stays hidden`, async () => {
   const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, multipleValues: false, valuePosition: 'row', valueIndex: 1 })
   await expect(valuesCard()).toHaveCount(0); const current = await state(); assert.deepEqual(current.valuesPosition, { position: 'row', index: 1 })
-  assert.equal(current.reportMatrix[1][1], 'Values'); assert.equal(report(current).fields.filter(field => field.area === 'value').length, 1)
+  assert.equal(current.reportMatrix.flat().includes('Values'), false)
+  assert.deepEqual(current.reportMatrix.find(row => row.includes('Region')).slice(0, 2), ['Region', 'Date'])
+  assert.equal(report(current).fields.filter(field => field.area === 'value').length, 1)
 })
 
 for (const [ownership, position, index] of ['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(position => [0, 1].map(index => [ownership, position, index])))) test(`${ownership} overlay Values menu ${position}/${index} uses a real owner-bearing report edit and actual axis placement`, async () => {

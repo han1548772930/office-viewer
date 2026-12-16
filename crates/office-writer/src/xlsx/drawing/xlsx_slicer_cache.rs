@@ -410,13 +410,26 @@ fn take_author_configuration(
     let configuration = pivot_report_author::read(&root.render(), &sheet, range)
         .map_err(invalid)?
         .ok_or_else(|| invalid("author configuration is missing"))?;
-    if let Some(extensions) = root.child_mut("extLst") {
-        extensions.children.retain(|node| {
-            node.attrs.get("uri").map(String::as_str) != Some(pivot_report_author::EXTENSION)
-        });
+    // Element tracks mixed content by child index. Removing only from children
+    // lets the next cache reuse a stale index and emit the author payload twice.
+    for list in root
+        .children
+        .iter_mut()
+        .filter(|node| node.is_main("extLst"))
+    {
+        list.replace_children(
+            |node| {
+                node.is_main("ext")
+                    && node.attrs.get("uri").map(String::as_str)
+                        == Some(pivot_report_author::EXTENSION)
+            },
+            Vec::new(),
+        );
     }
-    root.children
-        .retain(|node| node.name != "extLst" || !node.children.is_empty());
+    root.replace_children(
+        |node| node.is_main("extLst") && node.children.is_empty(),
+        Vec::new(),
+    );
     Ok(Some((sheet, range, configuration)))
 }
 

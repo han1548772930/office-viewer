@@ -186,17 +186,24 @@ for (const [name, steer] of [
   ['history replacement', f => f.studio.editor.history.clear(f.unitId)],
   ['newer content', f => f.book.getSlicer(ids.slicer).updatePresentation({ caption: 'Newer content' })],
 ]) test(`candidate completion after ${name} cannot become a current panel snapshot`, async () => {
-  const f = setup()
+  const f = setup(), original = api.FSheetSlicer.prototype.getConnectionCandidates
+  let resume, calls = 0
+  const gate = new Promise(resolve => { resume = resolve })
+  api.FSheetSlicer.prototype.getConnectionCandidates = async function() {
+    calls++
+    const candidates = await original.call(this)
+    await gate
+    return candidates
+  }
   try {
-    // Candidate enumeration reads the captured model synchronously. Its Promise
-    // may reach the UI after navigation; the returned owner must stay revoked.
     const pending = connections.readPanelSlicerConnections(f.studio, target(f), ids.slicer)
+    assert.equal(calls, 1)
     await steer(f)
-    const before = json(model(f)), baseline = history(f), snapshot = await pending
-    assert.equal(connections.slicerConnectionsPanelCurrent(snapshot), false)
-    await assert.rejects(connections.applyPanelSlicerConnections(snapshot, snapshot.options.map(connections.slicerConnectionKey)), code('STALE_CONNECTION_SOURCE'))
+    const before = json(model(f)), baseline = history(f)
+    resume()
+    await assert.rejects(pending, code('STALE_CONNECTION_SOURCE'))
     assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline)
-  } finally { f.dispose() }
+  } finally { resume(); api.FSheetSlicer.prototype.getConnectionCandidates = original; f.dispose() }
 })
 
 test('independent chart insertion uses the canonical source field instead of its report-local field instance', async () => {

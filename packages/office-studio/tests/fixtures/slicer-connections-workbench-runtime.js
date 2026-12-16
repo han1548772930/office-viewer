@@ -14,8 +14,8 @@ import { preparePivotFixtureReports } from './prepare-pivot-fixture.js'
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
 watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], originalCandidates = FSheetSlicer.prototype.getConnectionCandidates
-const originalConnections = FSheetSlicer.prototype.setConnections, originalPresentation = FSheetSlicer.prototype.updatePresentation
-const originalSettings = FSheetSlicer.prototype.updateSettings, originalCacheOptions = FSheetSlicer.prototype.setCacheOptions
+const commandIds = { connections: 'sheet.command.set-slicer-connections', presentation: 'sheet.command.update-slicer-presentation',
+  settings: 'sheet.command.update-slicer-settings', cacheOptions: 'sheet.command.patch-slicer-cache-options' }
 let app, stopView, pending = [], mutations = []
 const json = value => JSON.parse(JSON.stringify(value)), studio = () => slot.value, book = () => FOffice.newAPI(studio()).getActiveWorkbook()
 const model = () => studio().getWorkbookModel(book().getId()), unitId = () => book().getId()
@@ -42,8 +42,6 @@ async function release() {
   pickerLock?.dispose(); pickerLock = undefined; confirmations = []
   pending.splice(0).forEach(resolve => resolve()); FSheetSlicer.prototype.getConnectionCandidates = originalCandidates
   mutations.splice(0).forEach(value => value.resolve())
-  FSheetSlicer.prototype.setConnections = originalConnections; FSheetSlicer.prototype.updatePresentation = originalPresentation
-  FSheetSlicer.prototype.updateSettings = originalSettings; FSheetSlicer.prototype.setCacheOptions = originalCacheOptions
   app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled()
 }
 async function mount(options = {}) {
@@ -120,10 +118,13 @@ const readyFixture = { ids, mount, state, history: historyState,
   },
   async releaseCandidates() { FSheetSlicer.prototype.getConnectionCandidates = originalCandidates; pending.splice(0).forEach(resolve => resolve()); await settled(); return state() },
   delayMutation(kind) {
-    const method = kind === 'connections' ? 'setConnections' : kind === 'settings' ? 'updateSettings' : kind === 'cacheOptions' ? 'setCacheOptions' : 'updatePresentation'
-    const original = method === 'setConnections' ? originalConnections : method === 'updateSettings' ? originalSettings : method === 'setCacheOptions' ? originalCacheOptions : originalPresentation
-    FSheetSlicer.prototype[method] = async function(...args) {
-      await new Promise(resolve => mutations.push({ kind, resolve })); return original.apply(this, args)
+    const commandId = commandIds[kind], owner = studio(), workbookId = unitId(), execute = owner.executeCommand
+    if (!commandId) throw new Error(`Unknown slicer command gate: ${kind}`)
+    // The panel dispatches through its host and matches receipts by the original input object.
+    owner.executeCommand = function(id, params, ...rest) {
+      const dispatch = () => execute.call(this, id, params, ...rest)
+      if (id !== commandId || params?.unitId !== workbookId || !params.signal) return dispatch()
+      return new Promise(resolve => mutations.push({ kind, resolve })).then(dispatch)
     }
   },
   pendingMutations(kind) { return mutations.filter(value => value.kind === kind).length },

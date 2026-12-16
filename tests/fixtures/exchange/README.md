@@ -1,5 +1,14 @@
 # Office compatibility fixtures
 
+`native-header-invalid-area.xlsx` is a synthetic derivative of
+`native-header-picture.xlsx`. It uses a sheet-local `#REF!` print area,
+a 107.25 × 30.75 pt VML logo, the odd header on page one and no manual
+page breaks. The browser test checks rejection before area replacement,
+then renders and reopens the repaired workbook. The optional external
+sample runs separately via `OFFICE_NATIVE_HEADER_SAMPLE`.
+
+SHA-256 `af3adcea56c2ee7fc887bc5e571e13b5d80c2519f010a6f71e80320436ab8969`.
+
 The two `exchange-synthetic-*` files contain fictional test content already used
 by the production import/export suite.
 

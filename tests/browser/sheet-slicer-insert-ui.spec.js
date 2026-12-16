@@ -71,10 +71,16 @@ test('pivot source insertion accepts a value source field and commits one histor
     const parser = await import(parserURL)
     await writer.default()
     const model = window.slicerConnectionsFixture.state().model
-    const output = await writer.write_office_utf8('workbook', new TextEncoder().encode(JSON.stringify(model)), writeContext, { format: 'xlsx' })
     let bytes
-    try { bytes = output.copy_bytes() } finally { output.free() }
-    const parsed = await parser.parseOfficeFile(new File([bytes], 'slicer-value-source.xlsx'))
+    try {
+      const output = await writer.write_office_utf8('workbook', new TextEncoder().encode(JSON.stringify(model)), writeContext, { format: 'xlsx' })
+      try { bytes = output.copy_bytes() } finally { output.free() }
+    } catch (reason) {
+      throw reason instanceof Error ? reason : new Error(`Native XLSX export failed: ${JSON.stringify(reason)}`)
+    }
+    const parsed = await parser.parseOfficeFile(new File([bytes], 'slicer-value-source.xlsx')).catch(reason => {
+      throw reason instanceof Error ? reason : new Error(`Native XLSX reopen failed: ${JSON.stringify(reason)}`)
+    })
     if (parsed.kind !== 'workbook') throw new Error('Expected native XLSX workbook')
     const control = parsed.model.slicers?.find(item => item.id === id || item.sourceFieldId === '2')
     return { sourceFieldId: control?.sourceFieldId, count: parsed.model.slicers?.length }
@@ -120,13 +126,14 @@ test('timeline insertion can be dragged to the viewport edge without changing th
   const before = await call(page, 'state')
   await (await dataButton(page, '时间线')).click()
   const panel = page.getByRole('dialog', { name: '插入时间线', exact: true })
-  const title = panel.locator('.slicer-dialog-title')
+  const title = panel.locator('.slicer-dialog-title'), surface = panel.locator('.ant-modal-container')
   await expect(title).toBeVisible()
+  await expect.poll(async () => Math.round((await surface.boundingBox()).width)).toBe(400)
   const bounds = await title.boundingBox()
   await page.mouse.move(bounds.x + 8, bounds.y + 8); await page.mouse.down()
   await page.mouse.move(0, 0, { steps: 8 }); await page.mouse.up()
-  await expect.poll(async () => Math.round((await panel.boundingBox()).x)).toBe(0)
-  await expect.poll(async () => Math.round((await panel.boundingBox()).y)).toBe(0)
+  await expect.poll(async () => Math.round((await surface.boundingBox()).x)).toBe(0)
+  await expect.poll(async () => Math.round((await surface.boundingBox()).y)).toBe(0)
   await expect(panel.locator('.ant-select')).toContainText('Date')
   await panel.getByRole('button', { name: '取消', exact: true }).click()
   assert.equal((await call(page, 'state')).history.undo, before.history.undo)

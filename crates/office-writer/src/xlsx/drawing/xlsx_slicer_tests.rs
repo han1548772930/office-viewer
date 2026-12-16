@@ -200,6 +200,44 @@ fn scalar_selection_and_timeline_keep_valid_author_configuration() {
 }
 
 #[test]
+fn repeated_slicer_updates_keep_one_author_payload_without_hidden_fields() {
+    let mut value = workbook();
+    value["pivotTables"][0]["fields"][1]["area"] = json!("filter");
+    value["slicerCaches"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("timelineDateRange");
+    value["pivotCaches"][0]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"2","sourceColumn":2}));
+    value["slicerCaches"].as_array_mut().unwrap().push(json!({
+        "id":"amounts","name":"AmountCache","type":"slicer",
+        "source":{"kind":"pivot","pivotCacheId":"shared","sourceFieldId":"2"},
+        "connections":{"pivotTables":[{"subUnitId":"reports","pivotTableId":"p0"}]}
+    }));
+    value["slicers"].as_array_mut().unwrap().push(json!({
+        "id":"amount","name":"Amounts","type":"slicer","hostSheetId":"reports","cacheId":"amounts"
+    }));
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let mut report = part(&package, "xl/pivotTables/pivotTable1.xml").unwrap();
+    assert_eq!(report.descendants("pivotReport").len(), 1);
+    let author =
+        office_io_common::pivot_report_author::read(&report.render(), "Data", [0, 0, 3, 2])
+            .unwrap()
+            .unwrap();
+    assert_eq!(author["fields"][1]["area"], "filter");
+    assert_eq!(author["fields"][2]["area"], "value");
+
+    let list = report.child_mut("extLst").unwrap();
+    list.push(list.children[0].clone());
+    let error = office_io_common::pivot_report_author::read(&report.render(), "Data", [0, 0, 3, 2])
+        .unwrap_err();
+    assert!(error.contains("duplicate pivot report author configuration"));
+}
+
+#[test]
 fn slicer_and_timeline_write_independent_frame_locks_and_visibility() {
     let mut value = workbook();
     for (index, visible) in [false, true].into_iter().enumerate() {

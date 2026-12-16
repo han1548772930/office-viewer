@@ -202,7 +202,10 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   }
 
   // Own the history unit, not a model object that content commands replace.
-  watch(() => [options.studio(), options.unitId(), options.active()] as const, ([studio, unitId, active], _previous, onCleanup) => {
+  watch([options.studio, options.unitId, options.active, () => {
+    const studio = options.studio(), unitId = options.unitId()
+    return studio && !studio.isDisposed && unitId ? studio.editor.history.units[unitId] : undefined
+  }], ([studio, unitId, active], _previous, onCleanup) => {
     if (!studio || studio.isDisposed || !unitId || !active || !studio.getWorkbookModel(unitId)) return
     const history = studio.editor.history.units[unitId]
     const binding = bindSheetPivotChartUiHost(studio, unitId, { id: options.hostId,

@@ -1,4 +1,5 @@
 import { getSlicerCache, getSlicerConnections, getSlicerConnectionCandidates } from './slicer-connections.ts'
+import { FOffice } from '../../api/facade'
 import { canViewWorksheetProtection, canViewProtectedRanges } from '../sheet-protection/range-protection.ts'
 import { sheetDrawingRefAffectedRanges } from '../sheet-drawings/sheet-drawing-host.ts'
 import type { SheetSlicerConnections, SlicerConnectionCandidate } from '../../domain/model'
@@ -43,7 +44,14 @@ export async function readPanelSlicerConnections(host: SlicerPanelHost, target: 
   const owner = captureSlicerPanelOwner(host, target), { workbook, view } = readSlicerPanelControl(owner, slicerId)
   const connections = getSlicerConnections(workbook, view), cacheId = getSlicerCache(workbook, view).id
   if (!connections) throw new SlicerPanelError('UNSUPPORTED_CONNECTIONS', '表格切片器使用本表筛选；请选择透视表或透视图切片器。')
-  const candidates = getSlicerConnectionCandidates(workbook, view).filter(candidate => {
+  let reports: SlicerConnectionCandidate[]
+  if (owner.studio) {
+    const control = FOffice.newAPI(owner.studio).getWorkbook(owner.unitId)?.getSheetBySheetId(owner.sheetId)?.getSlicerControl(slicerId)
+    if (!control) throw new SlicerPanelError('SLICER_NOT_FOUND', '所选切片器已删除或属于其他工作表，请重新选择。')
+    reports = await control.getConnectionCandidates()
+    if (!slicerPanelOwnerCurrent(owner)) throw new SlicerPanelError('STALE_CONNECTION_SOURCE', '连接列表已过期，请重新读取。')
+  } else reports = getSlicerConnectionCandidates(workbook, view)
+  const candidates = reports.filter(candidate => {
     const sheet = workbook.sheets.find(sheet => sheet.id === candidate.subUnitId)
     if (!sheet || !canViewWorksheetProtection(sheet, owner.userId)) return false
     const report = candidate.kind === 'pivotTable' ? workbook.pivotTables?.find(report => report.id === candidate.id)

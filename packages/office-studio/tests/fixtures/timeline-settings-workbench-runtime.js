@@ -69,6 +69,7 @@ async function mount(options = {}) {
   app.mount('#app'); await settled(); return state()
 }
 const readyFixture = { ids, mount, state, history: historyState,
+  async selectChart(id) { setSheetDrawingSelection(studio(), unitId(), model().activeSheetId, [{ kind: 'chart', id }]); await settled(); return state() },
   async select(id = ids.primary) { const control = book().getTimeline(id).getModel(); setSheetDrawingSelection(studio(), unitId(), control.hostSheetId, [{ kind: 'timeline', id }]); await settled(); return state() },
   async clearSelection() { setSheetDrawingSelection(studio(), unitId(), model().activeSheetId, []); await settled(); return state() },
   async updateSettings(id, patch) { const accepted = await book().getTimeline(id).updateSettings(patch); await settled(); return { accepted, ...state() } },

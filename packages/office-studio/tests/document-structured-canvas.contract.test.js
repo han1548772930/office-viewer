@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
-// Deferred contracts for actual layout, view projection and checked Canvas command targets. Not executed in this batch.
+// Contracts for layout, view projection and checked Canvas command targets.
 let server, domain, modelUtils, layout, structuralLayout, scroll, canvas, input, ribbon, languages, tableMeasurement, tokenizer, codeFonts, scene
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/document-structured-canvas', optimizeDeps: { noDiscovery: true },
@@ -18,6 +18,19 @@ beforeAll(async () => {
   ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
 })
 afterAll(async () => { await server?.close() })
+
+test('clamped paragraph tools clear the active drawing, handles and grip in the projected gutter', () => {
+  const first = { x: 100, y: 170, width: 360, height: 320 }
+  const second = { ...first, x: 720, width: 100 }
+  const left = (drawings, scale, offset, width = 766) => canvas.documentParagraphToolLeft(4, 6, 24, width, drawings, offset, scale)
+  assert.equal(left([], .05, { x: -1, y: 0 }), 4)
+  assert.equal(left([first], 1, { x: 0, y: 0 }), 4)
+  assert.equal(left([first], .05, { x: -1, y: 0 }), 42)
+  assert.equal(left([second, first], .05, { x: -1, y: 0 }), 60)
+  assert.equal(left([first, second], .05, { x: -1, y: -40 }), 4)
+  assert.equal(left([first], .05, { x: -1, y: 0 }, 48), 4)
+})
+
 const copy = value => structuredClone(value)
 const measurer = { measure: text => Array.from(text).length * 8 }
 const close = (actual, expected, tolerance = 0.03) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} != ${expected}`)

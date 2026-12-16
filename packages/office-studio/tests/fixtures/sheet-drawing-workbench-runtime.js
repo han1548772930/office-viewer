@@ -181,6 +181,28 @@ function chartPointerPoint() {
     y: (plot.y + plot.height * .61) * frame.height / chart.size.height })
 }
 function slicerControlPoint(id, kind, index = 0, requested, ratios = { x: 0.5, y: 0.5 }) {
+  // Grouped drawings have no individual controls. Their pointer belongs to the
+  // drawing layer, so keep the independent scene projection for that path.
+  if (!selected().some(ref => ref.kind === 'group')) {
+    const selector = kind === 'thumb' ? '[data-slicer-control="scroll"] [role="slider"]'
+      : kind === 'scrollbar' ? '[data-slicer-control="scroll"]'
+        : `[data-slicer-control="${kind}"]${kind === 'item' || kind === 'period' ? `[data-slicer-index="${index}"]` : ''}`
+    const controls = canvas().root.querySelectorAll(`[data-slicer-id="${id}"] ${selector}`)
+    for (const control of controls) {
+      const rect = control.getBoundingClientRect()
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(control.closest('.slicer-object-controls')).transform)
+      // A frozen split may clip the center in both projected copies.
+      const candidates = controls.length > 1 && kind === 'item'
+        ? [ratios, ...[.25, .75, .1, .9].flatMap(x => [.5, .2, .8].map(y => ({ x, y })))] : [ratios]
+      for (const ratio of candidates) {
+        const dx = (ratio.x - .5) * control.offsetWidth, dy = (ratio.y - .5) * control.offsetHeight
+        const x = rect.left + rect.width / 2 + matrix.a * dx + matrix.c * dy
+        const y = rect.top + rect.height / 2 + matrix.b * dx + matrix.d * dy
+        if (control.contains(document.elementFromPoint(x, y))) return { x, y }
+      }
+    }
+    throw new Error(`No visible slicer control for ${id}/${kind}/${index} across ${controls.length} pane copies`)
+  }
   const { geometry } = canvas(), layout = slicerObjectLayouts(geometry, slicerDrawingControls(model()), model().date1904 ?? false).find(layout => layout.id === id)
   if (!layout) throw new Error('No native slicer layout')
   const target = kind === 'item' ? layout.items.find(item => item.index === index)?.rect

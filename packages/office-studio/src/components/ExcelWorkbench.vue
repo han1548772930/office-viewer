@@ -7215,6 +7215,9 @@ watch(hyperlinkDialogOpen, open => {
     && previous.sheetId === activeSheetId.value && previous.expectedUserId === userId.value && !hyperlinkDialogOpen.value
     && !editingKey.value && !editComposing.value && workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
 watch(() => [props.studio, workbook.value.id, activeSheetId.value, userId.value, workbenchActive.value, contextReadOnly.value, sparklineSourceEpoch.value], () => {
+  // A successful edit publishes a revision and closes the form in the same tick.
+  // Only invalidate a still-open form, preserving its explicit close focus policy.
+  if (!hyperlinkDialogOpen.value) return
   const target = hyperlinkCell.value
   if (linkPicking.value) {
     if (!linkPickerModel()) dismissHyperlinkEditor(false)

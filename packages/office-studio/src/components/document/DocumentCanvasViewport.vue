@@ -3873,7 +3873,7 @@ defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, 
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />
-    <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :code-scroll-regions="sourceCodeScrollRegions" :selection="displaySelection" :viewport="viewport"
+    <DocumentStructuredOverlay ref="structuredOverlay" :drawings="drawingObjects" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :code-scroll-regions="sourceCodeScrollRegions" :selection="displaySelection" :viewport="viewport"
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets" :content-control-label="!!activeContentControl && activeContentControl.appearance !== 'hidden'"
       :inactive="legacyStoryActive || !contentControlActive || !documentVisible" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :chart-command-disabled="chartCommandDisabled"
       :table-command-locked="tableCommandLocked" :table-block-menu-override="tableBlockMenuOverride"

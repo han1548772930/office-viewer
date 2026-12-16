@@ -32,11 +32,11 @@ const pageTexts = async (page: Page) => {
 const footer = (page: Page) => page.locator('.document-statusbar')
 const scroller = (page: Page) => page.locator('.document-scroll')
 async function ready(page: Page) { await expect.poll(async () => (await state(page)).ready).toBe(true) }
-async function mount(page: Page, backend: 'canvas2d' | 'default' = 'canvas2d') {
+async function mount(page: Page, backend: 'canvas2d' | 'default' = 'canvas2d', flavor: 'traditional' | 'modern' = 'traditional') {
   page.on('pageerror', error => console.error(error.stack ?? error.message))
   if (backend === 'canvas2d') await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.setViewportSize({ width: 1024, height: 760 }); await page.goto(url); await ready(page)
-  await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
+  await page.setViewportSize({ width: 1024, height: 760 }); await page.goto(flavor === 'modern' ? url + '?flavor=modern' : url); await ready(page)
+  if (flavor === 'traditional') await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
   expect((await state(page)).content.undo).toBe(0)
 }
 test.afterEach(async ({ page }) => { await page.evaluate(() => window.documentPagePresentationFixture?.dispose()) })
@@ -68,8 +68,13 @@ for (const backend of ['canvas2d', 'default'] as const) for (const variant of ['
     expect((await state(page)).content).toEqual(before.content)
     await scroller(page).evaluate(element => { element.scrollTop = 0 })
     const point = await page.evaluate(() => window.documentPagePresentationFixture.point(1))
-    console.log('page 2 target', point, await page.evaluate(({ x, y }) => document.elementFromPoint(x,y)?.outerHTML.slice(0, 150), point))
-    await page.mouse.click(point.x, point.y)
+    const trace = async () => page.evaluate(({x,y}) => (window.documentPagePresentationFixture as any).trace(x,y), point)
+    await page.mouse.move(point.x, point.y)
+    console.log('move', JSON.stringify(await trace()))
+    await page.mouse.down()
+    console.log('down', JSON.stringify(await trace()))
+    await page.mouse.up()
+    console.log('up', JSON.stringify(await trace()))
     await expect.poll(async () => (await state(page)).content.selection).toMatchObject({ kind: 'body', selection: { focus: { blockId: 'presentation-body-1' } } })
     const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
     await expect(input).toBeFocused(); await input.press('End'); await input.pressSequentially('!')
@@ -264,16 +269,10 @@ test('a denied fit viewer cannot receive old resize scrolling, and permission re
 })
 
 test('changing only fit padding invalidates a pressed heading control at the same user and view zoom', async ({ page }) => {
-  await mount(page)
+  await mount(page, 'canvas2d', 'modern')
   await page.evaluate(() => window.documentPagePresentationFixture.configureFit({ mode: 'fit-width', target: 'container', align: 'start', paddingX: 20, minScale: 1, maxScale: 1 }, 980))
   await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const button = page.locator('[data-heading-collapse="presentation-heading-0"]')
-  console.log('heading overlay', await page.evaluate(() => {
-    const overlay = document.querySelector('.document-heading-collapse-overlay') as any
-    const setup = overlay?.__vueParentComponent?.setupState
-    return { hasOverlay: !!overlay, entries: setup?.entries?.map((item: any) => item.section.paragraphId),
-      viewport: overlay?.__vueParentComponent?.props.viewport, sections: setup?.visibility?.sections.map((item: any) => item.paragraphId) }
-  }))
   await expect(button).toHaveAttribute('aria-expanded', 'true')
   const before = await state(page)
   await button.dispatchEvent('pointerdown', { button: 0, pointerId: 9, pointerType: 'mouse' })

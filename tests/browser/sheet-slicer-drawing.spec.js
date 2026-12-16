@@ -34,7 +34,7 @@ async function clickControl(id, kind, index = 0, modifier) {
   if (modifier) await page.keyboard.down(modifier)
   try { await page.mouse.click(point.x, point.y) } finally { if (modifier) await page.keyboard.up(modifier) }
 }
-async function waitHistory(expected) { await page.waitForFunction(expected => window.sheetDrawingFixture.history().undo === expected, expected) }
+async function waitHistory(expected) { await expect.poll(() => page.evaluate(() => window.sheetDrawingFixture.history().undo)).toBe(expected) }
 async function menuAction(button, label) {
   await toolbar().getByRole('button', { name: button, exact: true }).click()
   await page.getByRole('menuitem', { name: label, exact: true }).last().click()

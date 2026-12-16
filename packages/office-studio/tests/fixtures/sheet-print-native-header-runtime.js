@@ -38,6 +38,11 @@ window.nativeHeaderFixture = {
     const sheet = model.sheets[0]
     return { source: copy(sheet.metadata.printOfficeSource), unresolved: unresolvedSheetPrintSource(model, sheet.id, model.printSettings) }
   },
+  async prepareOriginal() {
+    release()
+    prepared = await prepareSheetPrint(model, model.printSettings)
+    return prepared.plan.pages.length
+  },
   async prepare(threePages = false) {
     release()
     const settings = copy(model.printSettings), sheet = model.sheets[0], perSheet = settings.sheets[sheet.id]

@@ -84,7 +84,8 @@ test('Excel native table slicer and pivot timeline retain filtering, history and
       reopened: { ...reopened, bytes: undefined } }, null, 2))
     expect(reopened.slicers.find(item => item.name === 'RegionTableControl')?.selected).toEqual(['North'])
     expect(reopened.slicers.find(item => item.name === 'RegionReportControl')?.selected).toEqual(['South'])
-    expect(reopened.timelines).toEqual([{ name: 'DateReportControl', range: { startDate: 46023, endDate: 46026, useWholeDay: true } }])
+    // Omitted useWholeDay retains exact serial bounds. XLSX writes this mode explicitly.
+    expect(reopened.timelines).toEqual([{ name: 'DateReportControl', range: { ...selected.dateRange, useWholeDay: false } }])
     expect(reopened.tableHidden).toEqual([2, 3, 5])
     // Disposing while the host is mounted must retire its observers safely.
     await runtime.evaluate(runtime => runtime.studio.dispose())

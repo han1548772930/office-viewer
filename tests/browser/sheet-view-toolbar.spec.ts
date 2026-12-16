@@ -566,6 +566,7 @@ test('keyboard activation rechecks the workbook after a candidate tab focus list
 })
 
 test('secondary window sheet tabs commit the current draft and restore its own native selection without moving the main tab', async ({ page }) => {
+  page.on('pageerror', reason => console.log('secondary error', reason.message))
   const ownerName = await addReferencePeer(page)
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
@@ -603,6 +604,8 @@ test('secondary window sheet tabs commit the current draft and restore its own n
   const address = window.getByRole('textbox', { name: '名称框', exact: true })
   const before = await capture(page)
   await expect(first).toHaveAttribute('aria-selected', 'true')
+  await expect(window.getByRole('button', { name: '保存窗口设置' })).toBeEnabled()
+  console.log('secondary ready', await window.evaluate(el => el.innerText.slice(0, 300)))
   await expect(peer).toBeEnabled()
   await expect(address).toHaveValue('A1')
   await window.getByRole('grid', { name: '工作表画布', exact: true }).press('F2')

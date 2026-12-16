@@ -1821,6 +1821,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const controlInputFocused = !!activeElement?.closest('.content-control-overlay, .content-control-editor, .document-character-picker, .document-character-picker__variants, .document-character-picker__tone-menu')
   const restoreFocus = !searchPanelDispatch && !activeElement?.closest('.find-replace-toolbar') && !applyingOpenFieldCache && !applyingPageSetup && !applyingHeaderFooterOperation && !pageSettingsOpen.value
     && !(tableProperties.value?.open && activeElement?.closest('[role="tab"]'))
+    && !activeElement?.closest('.document-table-text-panel, .document-table-border-panel')
   const controlFocusReleased = () => !controlInputFocused || !activeElement?.isConnected
     && workbenchRef.value?.ownerDocument.activeElement === workbenchRef.value?.ownerDocument.body
   const current = () => {

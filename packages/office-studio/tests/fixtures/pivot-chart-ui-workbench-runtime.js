@@ -56,6 +56,7 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display)
   app.mount('#app'); await settled(); return state()
 }
+await mount()
 window.pivotChartUIFixture = { ids, sourceRange, mount, state,
   cellPoint(row, column, zoomRatio) {
     const root = document.querySelector('.spreadsheet-canvas'), selected = document.querySelector('.sheet-tabs [role="tab"][aria-selected="true"]'),
@@ -143,4 +144,3 @@ window.pivotChartUIFixture = { ids, sourceRange, mount, state,
   },
   async dispose() { await release() },
 }
-await mount()

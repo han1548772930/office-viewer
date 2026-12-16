@@ -62,6 +62,7 @@ async function selectChart(id = ids.owned) {
   currentChartId = id; const chart = pivot(id).getInfo(); book().setActiveSheet(chart.sheetId)
   setSheetDrawingSelection(studio(), book().getId(), chart.sheetId, [{ kind: 'chart', id }]); view.value = toExcelWorkbookView(model()); await settled(); return state()
 }
+await mount()
 window.pivotChartFieldButtonsFixture = { ids, mount, state, selectChart,
   field(name, area, chartId = currentChartId) { return json(pivotChartFieldButtonField(model(), chartId, name, area)) },
   async changeSource(value = 11) { book().getSheetBySheetId(ids.source).getRange('E4').setValue(value); await settled(); return state() },
@@ -121,4 +122,3 @@ window.pivotChartFieldButtonsFixture = { ids, mount, state, selectChart,
   },
   async dispose() { await release() },
 }
-await mount()

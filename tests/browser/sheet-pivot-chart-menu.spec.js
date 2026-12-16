@@ -15,7 +15,19 @@ test.beforeEach(async ({ page: next }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotChartUIFixture?.state().model.charts.length === 3)
 })
-test.afterEach(async () => { await page.evaluate(() => window.pivotChartUIFixture?.dispose()); assert.deepEqual(errors, []) })
+test.afterEach(async () => {
+  if (test.info().status !== 'passed') {
+    const snapshot = await page.evaluate(() => {
+      const { commands, model, history, notices } = window.pivotChartUIFixture.state()
+      return { history, events: commands.map(event => event.id), notices, chartCount: model.charts.length, ranges: model.pivotTables.map(item => item.outputRange), selection: window.pivotChartUIFixture.state().cellSelections[model.activeSheetId],
+        tableCount: model.pivotTables.length, focus: document.activeElement?.outerHTML.slice(0, 110),
+        panels: [...document.querySelectorAll('aside, [role="complementary"], [role="dialog"], .sheet-context-panel')].map(node =>
+          [node.outerHTML.slice(0, 120), node.offsetWidth, node.offsetHeight, node.textContent.slice(0, 60)]) }
+    })
+    console.log('panel-state', JSON.stringify(snapshot), errors)
+  }
+  await page.evaluate(() => window.pivotChartUIFixture?.dispose()); assert.deepEqual(errors, [])
+})
 const state = () => page.evaluate(() => window.pivotChartUIFixture.state())
 const selector = () => page.getByRole('dialog', { name: '插入数据透视表', exact: true })
 const sidebar = () => page.getByRole('complementary', { name: '数据透视图', exact: true })
@@ -56,18 +68,21 @@ test('cell and column context commands open the pivot selector with their clicke
   const before = await state(), point = await page.evaluate(() => window.pivotChartUIFixture.cellPoint(2, 3))
   const gridPosition = await grid().boundingBox()
   assert.ok(gridPosition)
+  await expect(address).toHaveValue('J10')
   for (const [y, reference] of [[point.y, "'Data'!D3:H7"], [gridPosition.y + 8, "'Data'!D1:D120"]]) {
     await page.mouse.click(point.x, y, { button: 'right' })
+    const selected = await state(), addressAtOpen = await address.inputValue()
+    assert.equal(selected.cellSelections[ids.source].primary.column, 3)
     await page.locator('.sheet-context-menu:visible').getByRole('menuitem', { name: '数据透视表', exact: true }).click()
     await expect(selector()).toBeVisible()
     await expect(selector().getByRole('textbox', { name: '数据源范围', exact: true })).toHaveValue(reference)
     await selector().getByRole('button', { name: /^取\s*消$/ }).click()
     await expect(selector()).not.toBeVisible(); await expect(grid()).toBeFocused()
-    await expect(address).toHaveValue('J10')
+    await expect(address).toHaveValue(addressAtOpen)
+    assert.deepEqual((await state()).cellSelections, selected.cellSelections)
   }
   const after = await state()
   assert.deepEqual(after.model, before.model)
-  assert.deepEqual(after.cellSelections, before.cellSelections)
   assert.equal(after.history.undo, before.history.undo)
 })
 
@@ -153,10 +168,12 @@ test('synthetic IME blocks confirm, close and Escape until composition ends and 
 
 test('the unmasked range dialog title drags by pointer displacement', async () => {
   await source(); await openMenu('withPivotTable'); const title = selector().locator('.sheet-pivot-table-insert-title')
-  const before = await selector().boundingBox(), point = await title.boundingBox()
+  await expect.poll(async () => (await selector().boundingBox())?.width).toBeCloseTo(400, 0)
+  const surface = selector().locator('.ant-modal-container')
+  const before = await surface.boundingBox(), point = await title.boundingBox()
   await page.mouse.move(point.x + 20, point.y + point.height / 2); await page.mouse.down()
   await page.mouse.move(point.x + 52, point.y + point.height / 2 + 24); await page.mouse.up()
-  const after = await selector().boundingBox(); assert.ok(Math.abs(after.x - before.x - 32) <= 2); assert.ok(Math.abs(after.y - before.y - 24) <= 2)
+  const after = await surface.boundingBox(); assert.ok(Math.abs(after.x - before.x - 32) <= 2); assert.ok(Math.abs(after.y - before.y - 24) <= 2)
   await selector().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(grid()).toBeFocused()
 })
 
@@ -168,6 +185,7 @@ test('canceling the canonical panel command keeps the published chart and histor
 })
 
 async function moveSelector(dx = 440) {
+  await expect.poll(async () => (await selector().boundingBox())?.width).toBeCloseTo(400, 0)
   const title = await selector().locator('.sheet-pivot-table-insert-title').boundingBox()
   await page.mouse.move(title.x + 20, title.y + title.height / 2); await page.mouse.down()
   await page.mouse.move(title.x + 20 + dx, title.y + title.height / 2); await page.mouse.up()

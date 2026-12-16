@@ -23,7 +23,7 @@ initial.blocks = [0, 1, 2].flatMap(index => [
   { ...createParagraph(`Heading ${index + 1}`), id: `presentation-heading-${index}`, type: 'heading', level: 1 },
   { ...createParagraph(`Page ${index + 1} public words`), id: `presentation-body-${index}` },
 ])
-initial.metadata = { ...initial.metadata, documentFlavor: 1, documentZoomRatio: 1 }
+initial.metadata = { ...initial.metadata, documentFlavor: new URLSearchParams(location.search).get('flavor') === 'modern' ? 2 : 1, documentZoomRatio: 1 }
 const studio = new OfficeStudio({ document: initial, currentUserId: 'editor' })
 studio.activateDocument(initial.id)
 const office = FOffice.newAPI(studio), api = new FDocument(studio, initial.id)
@@ -132,6 +132,12 @@ window.documentPagePresentationFixture = {
       throw new Error('Expected the public floating-toolbar operation to succeed')
     }
     await settled(); return state()
+  },
+  trace(clientX, clientY) {
+    const { canvas, root, state } = live(), core = canvas.$.setupState, evt = { clientX, clientY }
+    return { target: document.elementFromPoint(clientX,clientY)?.outerHTML.slice(0,130), view: core.viewport, scrollLeft: root.scrollLeft,
+      xy: core.coordinatesFromEvent(evt), point: core.pointFromEvent(evt), selected: state.selection, api: content().selection,
+      active: document.activeElement?.outerHTML.slice(0,80), pages: core.editingLayout.pageContent.map(p => p.lines.map(l=>l.target.blockId)) }
   },
   point(index = 0, offset = 1) {
     const { canvas, root } = live(), layout = canvas?.getLayout(), view = canvas?.$?.setupState.viewport,

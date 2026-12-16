@@ -40,14 +40,21 @@ async function choose(name, label, target = dialog()) {
 async function appearance() { await dialog().getByRole('tab', { name: '图表设置', exact: true }).click() }
 async function fieldsTab() { await dialog().getByRole('tab', { name: '字段', exact: true }).click() }
 async function titleInput() { await appearance(); return dialog().getByRole('textbox', { name: '图表标题', exact: true }) }
-async function waitHistory(count) { await page.waitForFunction(count => window.pivotChartUIFixture.state().history.undo === count, count) }
+async function waitHistory(count) {
+  await page.waitForFunction(count => window.pivotChartUIFixture.state().history.undo === count, count)
+    .catch(async error => {
+      const { notices, commands } = await state()
+      throw new Error(JSON.stringify({ message: error.message, notices, commands: commands.map(event => event.id),
+        alerts: await dialog().getByRole('alert').allTextContents() }))
+    })
+}
 async function close() { await dialog().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await expect(dialog()).not.toBeVisible() }
 
 for (const variant of ['classic', 'grid']) test(`${variant} opens range authoring from the real Ribbon without an existing PivotTable`, async () => {
   await page.evaluate(variant => window.pivotChartUIFixture.mount({ existing: false, variant }), variant)
   await page.evaluate(() => window.pivotChartUIFixture.selectSourceRange()); const before = await state()
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  const root = page.locator('[data-ribbon-item="sheet.operation.open-pivot-chart"]:visible').getByRole('button', { name: '透视图编辑器', exact: true }).first()
+  const root = page.locator('[data-ribbon-item="sheet.operation.open-pivot-chart"]:visible').getByRole('button', { name: '数据透视图', exact: true }).first()
   await expect(root).toBeEnabled(); await root.click(); await expect(dialog()).toBeVisible()
   await expect(dialog().getByRole('textbox', { name: '透视图来源区域', exact: true })).toHaveValue('D3:H7')
   for (const area of ['筛选', '轴（类别）', '图例（系列）', '值']) await expect(dialog().getByRole('combobox', { name: `添加${area}字段`, exact: true })).toBeVisible()
@@ -276,7 +283,15 @@ test('theme and Ribbon variant switches preserve field text while Ant modal surf
 for (const [name, options] of [['host', { readonly: true }], ['chart', { protectedChart: true }], ['linked output', { protectedOutput: true }]])
   test(`${name} protection disables panel apply and the real public configure refuses a mutation`, async () => {
     await page.evaluate(options => window.pivotChartUIFixture.mount({ ...options, currentUserId: 'peer' }), options)
-    const chartId = name === 'linked output' ? ids.linked : ids.owned; await open(chartId); await expect(apply()).toBeDisabled()
+    const chartId = name === 'linked output' ? ids.linked : ids.owned
+    if (options.readonly) {
+      await page.evaluate(id => window.pivotChartUIFixture.selectChart(id), chartId)
+      await page.getByRole('tab', { name: '数据', exact: true }).click()
+      await expect(page.locator('[data-ribbon-item="sheet.operation.open-pivot-chart"]:visible')).toHaveCount(0)
+      await expect(dialog()).toHaveCount(0)
+    } else {
+      await open(chartId); await expect(apply()).toBeDisabled()
+    }
     const before = await state(), rejected = await page.evaluate(async chartId => {
       try { return await window.pivotChartUIFixture.configure(chartId, { patch: { title: 'Forbidden' }, fieldsConfig: { fields: [] } }) }
       catch (error) { return { rejected: true, message: error.message } }

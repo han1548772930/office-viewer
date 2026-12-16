@@ -57,6 +57,7 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display).provide(OfficeDirectionKey, direction)
   app.mount('#app'); await settled(); return state()
 }
+await mount()
 window.pivotTableFieldFilterFixture = { ids, mount, state,
   async activate(address = 'A25', sheetId = ids.host) { book().setActiveSheet(sheetId); book().getActiveSheet().getRange(address).activate(); await settled(); return state() },
   async dateGroup(type = 'year') { await studio().executeCommand('sheet.command.set-pivot-date-group-type', {
@@ -112,4 +113,3 @@ window.pivotTableFieldFilterFixture = { ids, mount, state,
   async releaseEdit(index = 0, restore = true) { if (restore) restoreEdits(); pendingEdits.splice(index, 1)[0]?.resolve(); await settled(); return state() },
   async dispose() { await release() },
 }
-await mount()
