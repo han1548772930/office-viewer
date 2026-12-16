@@ -236,7 +236,7 @@ export function usePdfInlineText(host: {
       const next = normalizePdfStructuredContent(formatRange(body, id, start, end, style))
       draft.value = { ...editing, body: next }
       pendingStyle.value = undefined
-      scheduleReflow()
+      scheduleReflow(style.fontSize !== undefined)
       return true
     } catch (reason) { host.report(reason); return false }
   }
@@ -296,14 +296,15 @@ export function usePdfInlineText(host: {
     draft.value = { ...draft.value, composing }
     if (!composing) scheduleReflow()
   }
-  function scheduleReflow(): void {
+  function scheduleReflow(immediate = false): void {
     if (reflowTimer !== undefined) clearTimeout(reflowTimer)
     reflowTimer = undefined
     if (!draft.value?.body || draft.value.body === draft.value.layoutBody || draft.value.composing || busy.value || !current()) return
     // Keep one native layout in flight. Restarting its Worker on each keystroke
     // repeatedly discards initialization and parsing; the latest body is queued
     // instead, and an older result can never replace the current input draft.
-    reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
+    if (immediate) void reflow()
+    else reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
   }
   function autoFits(object: PdfContentObject, body: PdfStructuredContent): boolean {
     return object.autoFit === 'resizeShape' && body.kind === 'paragraph'

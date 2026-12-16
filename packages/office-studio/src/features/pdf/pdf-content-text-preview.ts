@@ -3,7 +3,9 @@ import type { PdfStructuredContent } from './pdf-structured-content.ts'
 
 /** The native page backing has no draft glyphs, including table-cell runs. */
 export function pdfContentBodyBackdrop(body: PdfStructuredContent): PdfStructuredContent {
-  const empty = <T extends { text: string }>(record: T): T & { list: null } => ({ ...record, text: '', textRuns: undefined, list: null })
+  // Whole-record formatting lives on textStyle, not textRuns. Neither has
+  // pixels on the text-free backing. Keep cell styles and table borders.
+  const empty = <T extends { text: string }>(record: T): T & { list: null } => ({ ...record, text: '', textStyle: undefined, textRuns: undefined, list: null })
   return body.kind === 'paragraph' ? { ...body, blocks: body.blocks.map(empty) }
     : body.kind === 'list' ? { ...body, items: body.items.map(item => ({ ...empty(item), level: 0, paragraph: true })) }
       : { ...body, cells: body.cells.map(empty) }

@@ -3,6 +3,7 @@ use office_wasm_bridge::{
     self as bridge, BoundaryCopyStats, BridgeError, RetainedBuffer, TaskControl, TaskKind,
 };
 use pdf_oxide::PdfDocument;
+use pdf_oxide::fonts::bundled;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -41,6 +42,13 @@ use crate::security::protection::{self, PdfAccess, PdfPermissionSettings, Unlock
 use crate::security::redaction::{self, PdfRedactionPage};
 use crate::security::sanitize::{self, PdfMetadataPatch, PdfSanitizeOptions};
 use crate::security::signatures::{self, PdfSignatureRecord};
+
+/// Workers have no system font directories. Register the writer's bundled
+/// faces before pdf_oxide caches its first font database for this instance.
+#[wasm_bindgen(start)]
+pub fn register_render_fonts() {
+    fontdb::register_wasm_fonts(&[bundled::DEJAVU_SANS, bundled::DEJAVU_SANS_BOLD]);
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

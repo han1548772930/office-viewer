@@ -130,6 +130,12 @@ export function read_native_pdf_text(control: any, source: Uint8Array | null | u
  */
 export function read_retained_native_pdf_text(control: any, source: Uint8Array | null | undefined, page: any, key: string, byte_length: number): Promise<any>;
 
+/**
+ * Workers have no system font directories. Register the writer's bundled
+ * faces before pdf_oxide caches its first font database for this instance.
+ */
+export function register_render_fonts(): void;
+
 export function render_native_pdf_page(control: any, source: Uint8Array | null | undefined, input: any, images: Uint8Array | null | undefined, manifest: any, password?: Uint8Array | null): Promise<any>;
 
 /**
@@ -203,6 +209,7 @@ export interface InitOutput {
     readonly read_native_pdf_object_image: (a: any, b: any, c: any, d: number) => any;
     readonly read_native_pdf_text: (a: any, b: number, c: any, d: number, e: any, f: number) => any;
     readonly read_retained_native_pdf_text: (a: any, b: number, c: any, d: number, e: number, f: number) => any;
+    readonly register_render_fonts: () => void;
     readonly render_native_pdf_page: (a: any, b: number, c: any, d: number, e: any, f: number) => any;
     readonly render_retained_native_pdf_page: (a: any, b: number, c: any, d: number, e: number, f: number) => any;
     readonly search_native_pdf: (a: any, b: number, c: any, d: number, e: any, f: number) => any;

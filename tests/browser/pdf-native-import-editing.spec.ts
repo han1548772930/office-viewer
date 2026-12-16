@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { PdfContentObject } from '../../packages/office-studio/src/features/pdf/pdf-content-object-model.ts'
 
-// Unified-validation drafts. These PDFs have native Tj/TJ/Do content and no
+// These PDFs have native Tj/TJ/Do content and no
 // OfficeViewerObjects. Parsing, rendering and writing use the production Worker.
 declare global {
   interface Window { pdfNativeImportPermission?: { dispose(): void } }
@@ -79,6 +79,35 @@ const reopen = (page: Page) => evaluateWorkbench(page, async ({ officeAPI }) => 
 
 const occurrences = (value: string, query: string) => value.split(query).length - 1
 
+test('unembedded Helvetica paints letter strokes in page and Form text in the Worker', async ({ page }) => {
+  await importFixture(page)
+  const counts = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const counts: number[] = []
+    // First word of each show in PDF points. Solid fallback rectangles repeat
+    // the same scanline through the entire letter height.
+    const samples = [[42, 458, 18], [42, 412, 16], [46, 238, 12], [46, 158, 12]] as const
+    for (const index of [0, 1]) {
+      const { pixels, width, height } = await pdf.getPageByIndex(index)!.render({ dpi: 144 })
+      const scale = (index === 0 ? width : height) / 360
+      for (const [left, baseline, size] of samples) {
+        const patterns = new Set<string>()
+        for (let y = Math.floor(baseline * scale); y < (baseline + size) * scale; y++) {
+          let row = ''
+          for (let x = Math.floor(left * scale); x < (left + size * 3) * scale; x++) {
+            const offset = index === 0 ? (height - 1 - y) * width + x : x * width + y
+            row += pixels[offset * 4]! < 128 ? '1' : '0'
+          }
+          if (row.includes('1')) patterns.add(row)
+        }
+        counts.push(patterns.size)
+      }
+    }
+    return counts
+  })
+  expect(Math.min(...counts), JSON.stringify(counts)).toBeGreaterThan(4)
+})
+
 test('the image inspector and Facade edit imported image opacity through one durable action', async ({ page }) => {
   const { workbench } = await importFixture(page)
   const paper = await currentPaper(page, workbench, 0)
@@ -91,7 +120,7 @@ test('the image inspector and Facade edit imported image opacity through one dur
   const opacity = workbench.getByRole('spinbutton', { name: '图片不透明度' })
   await expect(opacity).toHaveValue('100')
   await opacity.fill('50')
-  await workbench.getByRole('button', { name: /^应\s*用$/ }).click()
+  await workbench.getByRole('button', { name: '应用属性', exact: true }).click()
   const inspect = () => evaluateWorkbench(page, ({ officeAPI }, id) => {
     const pdf = officeAPI.getActivePdf()!, image = pdf.getPageByIndex(0)!.getImages().find(entry => entry.getId() === id)!
     return { opacity: image.getOpacity(), asset: image.getAssetId(), revision: pdf.getRevision() }

@@ -304,7 +304,8 @@ export function usePdfContentObjects(options: {
     return bounds.some((value, i) => value !== object.bounds[i]) && transform(object.id, bounds, options.revision.value)
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], stop)
+  // Clear the old document's tools before the workbench selects the new document's default.
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], stop, { flush: 'sync' })
   watch(() => options.page()?.id, () => {
     clearSelection()
     const pending = stagedImage, owner = capture()

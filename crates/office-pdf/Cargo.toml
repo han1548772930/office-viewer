@@ -27,6 +27,7 @@ zip = { version = "=9.9.0", default-features = false }
 zeroize = "=1.9.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+fontdb = "=0.24.0"
 getrandom = { version = "=0.4.4", features = ["wasm_js"] }
 lopdf = { version = "=0.48.0", default-features = false, features = ["wasm_js"] }
 office-wasm-bridge = { path = "../office-wasm-bridge" }
@@ -36,6 +37,10 @@ js-sys = "0.3.107"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.80"
+
+# pdf_oxide constructs its own font database on first render.
+[patch.crates-io]
+fontdb = { path = "../fontdb" }
 
 [profile.release]
 opt-level = "s"

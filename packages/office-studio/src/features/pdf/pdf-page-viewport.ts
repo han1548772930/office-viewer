@@ -155,12 +155,14 @@ export function pdfActivePageIndex(frames: readonly PositionedPdfPage[], top: nu
   current: number, padding = PDF_EDITOR_PAGE_VIEWPORT.padding): number {
   if (!frames.length) return -1
   const last = frames.length - 1, end = top + Math.max(0, viewport.height)
+  const valid = Number.isInteger(current) && current >= 0 && current <= last
+  // Zooming out can clamp scrollTop to zero while every page is in view.
+  if (valid && top <= frames[0]!.top && end >= frames[last]!.top + frames[last]!.height) return current
   if (top <= frames[0]!.top) return 0
   if (end >= frames[last]!.top + frames[last]!.height) return last
   const width = Math.max(0, viewport.width - 2 * padding)
   const overlap = (page: PositionedPdfPage) => Math.min(page.width, width)
     * Math.max(0, Math.min(end, page.top + page.height) - Math.max(top, page.top))
-  const valid = Number.isInteger(current) && current >= 0 && current <= last
   let best = valid ? current : 0
   const previous = overlap(frames[best]!)
   let largest = previous

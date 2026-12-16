@@ -35,6 +35,7 @@ export const office_wasm_yield: () => any;
 export const read_native_pdf_object_image: (a: any, b: any, c: any, d: number) => any;
 export const read_native_pdf_text: (a: any, b: number, c: any, d: number, e: any, f: number) => any;
 export const read_retained_native_pdf_text: (a: any, b: number, c: any, d: number, e: number, f: number) => any;
+export const register_render_fonts: () => void;
 export const render_native_pdf_page: (a: any, b: number, c: any, d: number, e: any, f: number) => any;
 export const render_retained_native_pdf_page: (a: any, b: number, c: any, d: number, e: number, f: number) => any;
 export const search_native_pdf: (a: any, b: number, c: any, d: number, e: any, f: number) => any;

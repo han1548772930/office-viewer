@@ -133,12 +133,18 @@ export function usePdfObjectPointer(options: {
   function project(owner: Gesture): PdfObjectPreview | undefined {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (owner.object) {
-      if (!owner.transformable || options.transformLocked() || Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
       const { kind, bounds, angle, basisRotation } = owner.object
+      const textGrip = kind === 'text' && !!owner.handle && owner.handle !== 'rotate'
+      const distance = Math.hypot(dx * owner.width, dy * owner.height)
+      if (!owner.transformable || options.transformLocked() || (textGrip ? distance === 0 : distance < 3)) return undefined
       const flipX = kind === 'line' ? (owner.object.flipX !== !!owner.object.flipY) !== (Math.abs(owner.rotation - basisRotation) % 180 === 90) : owner.object.flipX
       if (owner.handle === 'rotate') return { kind, bounds, angle: rotatedObjectAngle(bounds, owner.origin, owner.point, owner.width, owner.height, angle), flipX, moving: true }
-      return { kind, bounds: movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle,
-        { keepRatio: true, minimumWidth: 20 / owner.pageWidth, minimumHeight: 20 / owner.pageHeight }), angle, flipX, moving: true }
+      // PDF 1.6.3 resolves each edge in local page units, even at a corner.
+      const minimum = textGrip ? 1 : 20
+      const next = movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle,
+        { keepRatio: !textGrip, minimumWidth: minimum / owner.pageWidth, minimumHeight: minimum / owner.pageHeight })
+      if (textGrip && next.every((value, i) => Math.abs(value - bounds[i]!) < 1e-12)) return undefined
+      return { kind, bounds: next, angle, flipX, moving: true }
     }
     if (owner.tool === 'select-object') return undefined
     const spec = options.placement?.() ?? (owner.tool === 'text' ? { kind: 'text' as const, vertical: options.verticalText?.() } : undefined)

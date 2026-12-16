@@ -343,6 +343,40 @@ fn editing_one_native_text_suppresses_it_and_survives_native_save_reopen() {
 }
 
 #[test]
+fn edits_share_one_marked_copy_of_a_native_image() {
+    let (mut document, pages) = fixture();
+    let mut plans = plans(&document, &pages);
+    for plan in &mut plans {
+        let image = plan
+            .content_objects
+            .as_mut()
+            .expect("native page objects")
+            .iter_mut()
+            .find_map(|object| object.image.as_mut())
+            .expect("each page paints the same image");
+        image.opacity = Some(0.5);
+    }
+    write_objects(&mut document, &pages, &plans);
+    let original = document
+        .get_object((6, 0))
+        .expect("original image")
+        .as_stream()
+        .expect("image stream");
+    assert!(
+        !original.dict.has(b"OfficeViewerImage"),
+        "the other Form instances still use the unmarked original"
+    );
+    let mut copies = document
+        .objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| stream.dict.has(b"OfficeViewerImage"));
+    let copy = copies.next().expect("promoted image resource");
+    assert_eq!(copy.content, original.content, "preserve encoded pixels");
+    assert!(copies.next().is_none(), "share the copy across both pages");
+}
+
+#[test]
 fn deleting_one_native_image_keeps_shared_image_bytes_and_other_paints() {
     let (mut document, pages) = fixture();
     let image_bytes = document

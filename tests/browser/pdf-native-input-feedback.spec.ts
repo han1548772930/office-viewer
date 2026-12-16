@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { FPdf } from '../../packages/office-studio/src/api/pdf-facade.ts'
 
-// Unified-validation drafts. The native fixture is imported through the file
+// The native fixture is imported through the file
 // chooser; rendering and layout use production Workers. These are interaction
 // checks, not end-to-end performance measurements.
 declare global {
@@ -32,11 +32,13 @@ async function nativeInput(page: Page, pageIndex: number, zoom: number) {
     .getByRole('button', { name: `第 ${pageIndex + 1} 页`, exact: true }).click()
   const initial = await evaluateWorkbench(page, ({ officeAPI, studio }, { pageIndex, zoom }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(pageIndex)!
-    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom })
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: zoom * 100 })
     const object = target.getContentObjects().find(object => object.kind === 'text' && object.text === `Native Tj page ${pageIndex + 1}`)
     if (!object) throw new Error('Ordinary native PDF text has no editable target')
     return { object, page: target.getGeometry(), revision: pdf.getRevision() }
   }, { pageIndex, zoom })
+  await expect(workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })).toHaveValue(`${zoom * 100}%`)
+  await expect(workbench.getByRole('spinbutton', { name: '跳转页码' })).toHaveValue(String(pageIndex + 1))
   const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const box = (await paper.boundingBox())!, object = initial.object
@@ -49,6 +51,79 @@ async function nativeInput(page: Page, pageIndex: number, zoom: number) {
   await expect(editor).toHaveClass(/pdf-inline-canvas/)
   return { initial, paper, input, editor, viewport: workbench.locator('.pdf-viewport'), errors }
 }
+
+test('measure native text pointer and font response', async ({ page }) => {
+  const { initial, paper, input, editor, errors } = await nativeInput(page, 0, 1)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  await input.press('Control+a')
+  const stats = await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, proto = Object.getPrototypeOf(pdf) as FPdf
+    const render = proto.renderPage, layout = proto.getContentLayout
+    const start = performance.now()
+    let renders = 0, layouts = 0, bytes = 0, longTasks = 0
+    const observer = new PerformanceObserver(entries => { longTasks += entries.getEntries().length })
+    observer.observe({type:'longtask'})
+    proto.renderPage = async function(...args) {
+      renders++
+      const image = await render.apply(this,args)
+      bytes += image.pixels.byteLength
+      return image
+    }
+    proto.getContentLayout = function(...args) { layouts++; return layout.apply(this,args) }
+    const page = document.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!
+    const times: number[] = []
+    let frame = 0, moved = 0, matched = 0, previous = '', last = 0
+    const collect = (now: number) => {
+      if (last) times.push(now - last)
+      last = now
+      const controls = page.getAttribute('data-pdf-object-controls')
+      if (controls && previous && controls !== previous) {
+        moved++
+        const preview = JSON.parse(page.getAttribute('data-pdf-object-preview') ?? 'null')
+        const { outline, width } = JSON.parse(controls)
+        if (preview && Math.abs(outline[0].x + 3 - preview.bounds[0] * width) < .2) matched++
+      }
+      previous = controls ?? ''
+      frame = requestAnimationFrame(collect)
+    }
+    frame = requestAnimationFrame(collect)
+    const result = () => {
+      const sorted = [...times].sort((a,b)=>a-b)
+      return { renders, layouts, bytes, longTasks, moved, matched, ms: performance.now()-start, frames: times.length,
+        p50: sorted[Math.floor(times.length*.5)], p95: sorted[Math.floor(times.length*.95)],
+        heap: (performance as any).memory?.usedJSHeapSize, backend: page.querySelector('[data-render-backend]')?.getAttribute('data-render-backend') }
+    }
+    ;(window as any).measureDone = () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      proto.renderPage = render
+      proto.getContentLayout = layout
+      return result()
+    }
+    const accepted = []
+    let ready = 0
+    for (const value of [17,16,15,14,15,16,17,16,15,14,15,16]) {
+      accepted.push(studio.executeCommandSync('pdf.ui.text-size', { unitId: pdf.getId(), value }))
+      await new Promise(r => setTimeout(r, 65))
+      if (page.querySelector('.pdf-inline-text[data-pdf-layout-current="true"]')) ready++
+    }
+    return { ...result(), ready, accepted }
+  })
+  await expect(editor).toHaveAttribute('data-pdf-layout-current','true')
+  console.log('FONT', JSON.stringify(stats))
+  await input.press('Escape')
+  await expect(editor).toBeHidden()
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const box = (await paper.boundingBox())!, {bounds} = initial.object
+  const x = box.x + (bounds[0]+bounds[2])*box.width/2, y = box.y + (bounds[1]+bounds[3])*box.height/2
+  await page.mouse.move(x,y)
+  await page.mouse.down()
+  await page.mouse.move(x+120,y+24,{steps:48})
+  const end = await page.evaluate(() => (window as any).measureDone())
+  console.log('TOTAL', JSON.stringify({ ...end, browser: page.context().browser()?.version(), bounds, box, object: initial.object }))
+  await page.mouse.up()
+  expect(errors).toEqual([])
+})
 
 for (const pageIndex of [0, 1]) for (const zoom of [.5, 1, 2]) {
   test(`native 18 pt input uses the displayed page scale once: page ${pageIndex + 1}, zoom ${zoom}`, async ({ page }) => {

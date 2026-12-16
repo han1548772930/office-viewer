@@ -470,6 +470,14 @@ export function read_retained_native_pdf_text(control, source, page, key, byte_l
 }
 
 /**
+ * Workers have no system font directories. Register the writer's bundled
+ * faces before pdf_oxide caches its first font database for this instance.
+ */
+export function register_render_fonts() {
+    wasm.register_render_fonts();
+}
+
+/**
  * @param {any} control
  * @param {Uint8Array | null | undefined} source
  * @param {any} input

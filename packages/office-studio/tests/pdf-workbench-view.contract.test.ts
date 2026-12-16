@@ -67,6 +67,10 @@ describe('PDF page viewport', () => {
     expect(active(331, 1)).toBe(1)
     expect(active(330, 1)).toBe(0)
     expect(active(1072, 1)).toBe(2)
+    const allVisible = { ...view, height: 1300 }
+    expect(pdfActivePageIndex(frames, 0, allVisible, 2)).toBe(2)
+    expect(pdfActivePageIndex(frames, 0, allVisible, 1)).toBe(1)
+    expect(pdfActivePageIndex(frames, 0, allVisible, -1)).toBe(0)
     frames[0]!.width = 100
     expect(active(320, 0)).toBe(1)
     expect(pdfActivePageIndex([], 0, view, 0)).toBe(-1)

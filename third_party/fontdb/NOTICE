@@ -1,0 +1,13 @@
+fontdb 0.24.0, MIT. See LICENSE for copyright and licensing terms.
+Source https://crates.io/crates/fontdb/0.24.0
+Upstream https://github.com/RazrFalcon/fontdb/tree/ecb707e6096b59146b750f66a32c125a43515192
+Crate SHA-256 2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f
+
+The office-pdf Cargo patch uses the published src directory, Cargo.toml.orig
+as Cargo.toml with publishing disabled, and README.md under ../../crates/fontdb.
+The only code changes are in src/lib.rs and include the u64::MAX spelling.
+On wasm32 the host can supply static font data once for load_system_fonts.
+PDF Oxide 0.3.78 constructs its own database internally. The PDF Worker
+registers the two DejaVu Sans faces already shipped with PDF Oxide, retaining
+the original embedded-font precedence and PDF advances. No extra font files
+are distributed here. See ../pdf-oxide/LICENSE-DejaVu.

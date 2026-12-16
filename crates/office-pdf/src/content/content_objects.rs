@@ -2057,11 +2057,13 @@ struct LayerImages<'source> {
     imported: ImageAssets<'source>,
     embedded: EmbeddedImages,
     created: BTreeMap<String, NativeImage>,
+    promoted: BTreeMap<ObjectId, ObjectId>,
 }
 
 impl LayerImages<'_> {
     fn resolve(
         &mut self,
+        document: &Document,
         page: ObjectId,
         id: &str,
         spec: &PdfContentImageSpec,
@@ -2083,9 +2085,33 @@ impl LayerImages<'_> {
             self.created.insert(spec.asset_id.clone(), image);
             image
         } else {
-            self.embedded
+            let mut image = self
+                .embedded
                 .lookup(page, id, &spec.asset_id)
-                .ok_or(PdfError::Invalid("Missing or ambiguous PDF image asset"))?
+                .ok_or(PdfError::Invalid("Missing or ambiguous PDF image asset"))?;
+            let source = document.get_object(image.id)?.as_stream()?;
+            // The authored reader requires a marked XObject. Other pages and
+            // nested Forms can still paint the original image independently.
+            if !source
+                .dict
+                .get_deref(b"OfficeViewerImage", document)
+                .and_then(Object::as_bool)
+                .unwrap_or(false)
+            {
+                let promoted = if let Some(&id) = self.promoted.get(&image.id) {
+                    id
+                } else {
+                    charge(&mut changes.copy_budget, source.content.len())?;
+                    let mut dict = changes.copy_dictionary(&source.dict, Some(b"Length"))?;
+                    dict.set("OfficeViewerImage", true);
+                    dict.set("OfficeViewerOrientation", i64::from(image.orientation));
+                    let id = changes.add_stream(Stream::new(dict, source.content.clone()))?;
+                    self.promoted.insert(image.id, id);
+                    id
+                };
+                image.id = promoted;
+            }
+            image
         };
         if spec.width.is_some_and(|value| value != native.info.width)
             || spec.height.is_some_and(|value| value != native.info.height)
@@ -2122,7 +2148,7 @@ fn build_layer(
         let image = spec
             .image
             .as_ref()
-            .map(|image| images.resolve(page, &spec.id, image, changes))
+            .map(|image| images.resolve(document, page, &spec.id, image, changes))
             .transpose()?;
         let mut form = object_form(
             document,
@@ -2413,6 +2439,7 @@ pub(crate) fn write_content_objects_with_assets(
         imported,
         embedded: EmbeddedImages::default(),
         created,
+        promoted: BTreeMap::new(),
     };
     if plans.iter().any(|plan| {
         plan.content_objects
