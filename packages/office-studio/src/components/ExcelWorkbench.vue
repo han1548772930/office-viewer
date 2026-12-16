@@ -5413,8 +5413,10 @@ function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: Work
       applyCommandWorkbook(toExcelWorkbookView(plan.workbook))
       commitHistory()
     }
-    const active = activeSheetId.value, owner = snapshotSheetTabContext(getSheetTabContext())
+    // The inline editor owns Enter focus restoration and must also respect a blur to another control.
     const focusOrigin = typeof document === 'undefined' ? null : document.activeElement
+    if (command === WORKSHEET_LIFECYCLE_COMMANDS.rename && focusOrigin?.closest('.sheet-tab-rename')) return true
+    const active = activeSheetId.value, owner = snapshotSheetTabContext(getSheetTabContext())
     nextTick(() => {
       const currentFocus = typeof document === 'undefined' ? null : document.activeElement
       if (typeof Element !== 'undefined' && focusOrigin instanceof Element && focusOrigin.closest('[role="dialog"]')?.isConnected

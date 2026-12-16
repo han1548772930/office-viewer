@@ -20,6 +20,17 @@ test('table selection includes totals, adds header, expands to sheet, and loops 
   assert.equal(nextSheetSelectAll(sheet, [table], whole.last, undefined, keyboard), undefined)
 })
 
+test('the selection cycle restores the explicit range type without tagging intermediate table selections', () => {
+  const typed = { ...start, range: { ...start.range, rangeType: 0 } }
+  const body = nextSheetSelectAll(sheet, [table], typed, undefined, keyboard)
+  assert.equal(body.last.range.rangeType, undefined)
+  const entire = nextSheetSelectAll(sheet, [table], body.last, body, keyboard)
+  const whole = nextSheetSelectAll(sheet, [table], entire.last, entire, keyboard)
+  const restored = nextSheetSelectAll(sheet, [table], whole.last, whole, keyboard)
+  assert.deepEqual(restored.last, typed)
+  assert.notEqual(restored.last.range, typed.range)
+})
+
 test('headerless tables keep their first data row and partial overlaps never become table requests', () => {
   assert.deepEqual(sheetTableSelectAllRange([{ ...table, showHeaderRow: false }], 's', start.range), range)
   assert.equal(sheetTableSelectAllRange([table], 's', { ...start.range, startCol: 1 }), undefined)

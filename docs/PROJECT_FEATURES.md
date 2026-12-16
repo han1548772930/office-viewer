@@ -4,7 +4,7 @@
 
 ## 2026-12-16 验证结果
 
-**单元回归已通过。** 首轮 975 个文件共 14,903 项，14,383 项通过。原有 520 项失败分批复测后清零，打印输出与签名同步的 2 个未处理错误均未再现。复测覆盖全部 86 个失败文件，含 5 项改名和 4 项新增用例。按每个文件的最近结果合并，975 个文件共 14,907 项通过，见 `coverage-audit.json`。下表各轮有重叠，不累加计数。
+**单元回归已通过。** 首轮 975 个文件共 14,903 项，14,383 项通过。原有 520 项失败分批复测后清零，打印输出与签名同步的 2 个未处理错误均未再现。复测覆盖全部 86 个失败文件，含 5 项改名和 4 项新增用例。按每个文件的最近结果合并，975 个文件共 14,909 项通过（含 `docs-scale-unit`、`select-all-unit` 新增的视口和选区用例），见 `coverage-audit.json`。下表各轮有重叠，不累加计数。
 
 | 验证范围 | 结果 | 可复核的记录 |
 | --- | --- | --- |
@@ -16,12 +16,15 @@
 | Docs 编号和格式往返 | 已通过 | `numbering` 3/3，含真实 DOCX 下载与重导入 |
 | Office 生产文件往返 | 已通过 | `office-fresh-export` 14/14。Word、Excel 分别另存 2 个本轮导出文件，`office-fresh-import` 4/4。批次 20261216094827634，日志含输入和输出哈希 |
 | Sheets 画布 | 已通过 | `canvas-dpr` 3/3，含实际编辑、Canvas2D 和 WebGPU 在 DPR 1.5 下的选区边框、接缝和零宽线 |
-| Docs 单元专项 | 已通过 | 按文件最近一次回归结果去重，270 个文件共 4,255 项。各组举例及计数见 `docs-unit-coverage.json`，跨组样例不累加 |
-| Docs 浏览器专项 | 部分通过 | `pw-docs-recovery` 4/4、`pw-docs-watermark` 15/15、`shared-check` 内容控件 2/2。弹窗经 `docs-modal-check` 累计 22/22，工作台经 `docs-workbench-check`、`docs-chart-reopen` 累计 41/41。命令组首轮 74/165，`docs-actions-check` 67/91，余 24 项 |
+| Docs 单元专项 | 已通过 | 按文件最近一次回归结果去重，270 个文件共 4,256 项。各组举例及计数见 `docs-unit-coverage.json`，视口和缩放复测见 `docs-scale-unit` 26/26，跨组样例不累加 |
+| Docs 浏览器专项 | 部分通过 | `pw-docs-recovery` 4/4、`pw-docs-watermark` 15/15、`shared-check` 内容控件 2/2。弹窗经 `docs-modal-check` 累计 22/22，工作台经 `docs-workbench-check`、`docs-chart-reopen` 累计 41/41。命令组首轮 74/165，经 `docs-actions-check` 至 `docs-actions-r4` 分批通过 155/165，余 10 项 |
 | 协作和同步 | 专项已通过 | `pw-collab` 3/3，含联合日志事务 |
 | PDF 浏览器三组 | 分批复测通过 | 对象 66/66、布局 212/212、内容 49/49。最后通过记录见 `density-check`、`pdf-signature-final`、`pdf-font-reopen` 和 `pdf-table-final`。合计 327 项，未在最终工作树单轮重跑 |
 | 共享工作台 | 分批复测通过 | 首轮 47/52，`shared-check` 4/5，`rename-check` 1/1。重复名称错误弹窗关闭后重新聚焦行内输入框 |
-| 其余浏览器、组件及性能 | 验证中 | Sheets 绘图首轮 93/133，复测中 |
+| Sheets 绘图 | 分批复测通过 | 首轮 93/133，新增用例及复测后累计 136/136。最后两项图片与形状旋转避让浮动工具栏见 `draw-final` 2/2 |
+| Sheets 编辑 | 分批复测通过 | 首轮 232/250，`edit-check` 18/18。`edit-extra` 3/3 含 1 项新增的异步粘贴保留外部焦点用例，合计 251 项 |
+| Sheets 工具栏、输入 | 部分通过 | 工具栏经 `toolbar-retest` 累计 91/93，输入首轮 `pw-sheet-input` 306/329 |
+| 其余浏览器、组件及性能 | 验证中 | 按队列串行验证 |
 
 日志和参考资料保存在本机 `.codex-artifacts/validation-batch/`。本轮关闭页面截图、录像和追踪。画布检查使用提交帧数值，未验证系统合成的原生输入字形。Docs 尾注多栏为项目扩展，固定源码采用单栏。
 

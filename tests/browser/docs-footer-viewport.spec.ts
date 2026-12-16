@@ -183,10 +183,12 @@ test('independent note inspection suppresses physical page controls and returnin
   await seed(page, 'grid')
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const source = officeAPI.getActiveDocument()!.saveModel(), paragraph = source.blocks[0]!
-    officeAPI.createDocument({ ...source, id: 'footer-inspection', footnotes: {
+    const document = officeAPI.createDocument({ ...source, id: 'footer-inspection', footnotes: {
       orphan: { id: 'orphan', text: 'Independent note', referenceBlockId: '', referenceRunId: '',
         content: { blocks: [{ ...paragraph, id: 'footer-orphan-paragraph', runs: [{ ...paragraph.runs[0]!, id: 'footer-orphan-run', text: 'Independent note' }] }] } },
     } })
+    const point = { blockId: paragraph.id, offset: 0 }
+    document.setInputSelection({ anchor: point, focus: point })
   })
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
   const before = await contentState(page)

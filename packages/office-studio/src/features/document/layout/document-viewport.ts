@@ -116,14 +116,16 @@ export function documentViewportLocation(layout: ViewportLayout, viewport: Docum
 }
 
 /** Keep the reading position under the same CSS-pixel anchor when the editor zoom changes. */
-export function zoomedDocumentScrollOffset(layout: ViewportLayout, viewport: DocumentViewport, zoom: number, anchor = { x: viewport.width / 2, y: viewport.height / 2 }): DocumentScrollOffset {
+export function zoomedDocumentScrollOffset(layout: ViewportLayout, viewport: DocumentViewport, zoom: number, anchor?: { x: number; y: number }, width = viewport.width): DocumentScrollOffset {
   const previous = scale(viewport.zoom)
   const next = scale(zoom)
-  const logicalX = (viewport.scrollLeft + anchor.x - documentHorizontalSceneOrigin(layout, viewport)) / previous
-  const logicalY = (viewport.scrollTop + anchor.y) / previous
-  return clampScroll(layout, { ...viewport, zoom }, {
-    left: documentHorizontalSceneOrigin(layout, { ...viewport, zoom }) + logicalX * next - anchor.x,
-    top: logicalY * next - anchor.y,
+  const x = anchor?.x ?? viewport.width / 2, y = anchor?.y ?? viewport.height / 2
+  const logicalX = (viewport.scrollLeft + x - documentHorizontalSceneOrigin(layout, viewport)) / previous
+  const logicalY = (viewport.scrollTop + y) / previous
+  const target = { ...viewport, width, zoom }
+  return clampScroll(layout, target, {
+    left: documentHorizontalSceneOrigin(layout, target) + logicalX * next - (anchor?.x ?? width / 2),
+    top: logicalY * next - y,
   })
 }
 

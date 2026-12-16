@@ -259,6 +259,15 @@ test('narrow Ribbon keeps new format controls executable through overflow and Pr
   await format(page, '货币')
   await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50 ')
   await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
+  await expect(await control(page, '切片器')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('D1:E3').setValues([['Region', 'Sales'], ['West', 10], ['East', 20]])
+    await sheet.addTable('SalesData', { startRow: 0, endRow: 2, startColumn: 3, endColumn: 4 }, 'sales-table')
+  })
+  await address(page, 'D2')
+  await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
   await click(page, '切片器')
   await expect(page.getByRole('dialog', { name: '插入切片器', exact: true })).toBeVisible()
 })
@@ -902,6 +911,7 @@ test('a stale hyperlink editor cannot write to a newly activated workbook', asyn
 })
 
 test('anchored link form follows the frozen row, hides behind the split and restores the draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
   const scroll = grid.locator('.canvas-scroll')
   const dialog = page.getByRole('dialog', { name: '插入超链接' })
@@ -913,8 +923,8 @@ test('anchored link form follows the frozen row, hides behind the split and rest
   await grid.press('Control+k')
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('显示文字')).toBeFocused()
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBeCloseTo(296, 0)
   const original = (await anchor.boundingBox())!, popup = (await dialog.boundingBox())!
-  expect(popup.width).toBeCloseTo(296, 0)
   expect(popup.y).toBeGreaterThanOrEqual(original.y + original.height - 1)
   const draft = 'https://example.test/keep-me'
   await dialog.getByLabel('链接地址').fill(draft)

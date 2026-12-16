@@ -289,13 +289,29 @@ test('arranging after a transparency commit keeps both changes after Cancel', as
 })
 
 test('switching preset via public command closes once and keeps the new crop open until canceled', async ({ page }) => {
-  const { target, read, initial, grid } = await openCropPreview(page)
+  const { target, read, initial, grid, trigger } = await openCropPreview(page)
   const changed = await evaluateWorkbench(page, ({ studio }, params) => studio.executeCommand('sheet.operation.Auto-image-crop',
     { ...params, cropType: '1' }), target)
   expect(changed).toBe(true); await expect(grid).toBeFocused()
+  await expect(trigger).toHaveText('1:1')
   await expect(page.getByRole('button', { name: '完成裁剪' })).toBeVisible()
   const saved = await read()
   expect(saved.revision).toBe(initial.revision + 1); expect(saved.image.crop?.top).toBeCloseTo(6.6)
   await page.keyboard.press('Escape'); await expect(page.getByRole('button', { name: '完成裁剪' })).toBeHidden()
   expect(await read()).toEqual(saved)
+})
+
+for (const reason of ['cancel', 'edit'] as const) test('a pending preset cannot reopen after a synchronous ' + reason, async ({ page }) => {
+  const { target, read, initial } = await openCropPreview(page)
+  const switched = await evaluateWorkbench(page, ({ studio, officeAPI }, { target, reason }) => {
+    const accepted = studio.executeCommandSync('sheet.operation.Auto-image-crop', { ...target, cropType: '1' })
+    if (reason === 'cancel') studio.executeCommandSync('sheet.operation.close-image-crop', { ...target, isCancel: true })
+    else officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue('new content')
+    return accepted
+  }, { target, reason })
+  expect(switched).toBe(true)
+  await expect(page.getByRole('button', { name: '完成裁剪' })).toBeHidden()
+  const saved = await read()
+  expect(saved.revision).toBe(initial.revision + (reason === 'edit' ? 2 : 1))
+  expect(saved.image.crop?.top).toBeCloseTo(6.6)
 })

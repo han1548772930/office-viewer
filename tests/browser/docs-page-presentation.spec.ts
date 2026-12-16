@@ -25,10 +25,15 @@ declare global { interface Window { documentPagePresentationFixture: {
   dispose(): Promise<void>;
 } } }
 const state = (page: Page) => page.evaluate(() => window.documentPagePresentationFixture.state())
+const pageTexts = async (page: Page) => {
+  const { blocks } = (await state(page)).content.model as { blocks: { id: string; runs: { text: string }[] }[] }
+  return blocks.filter(block => block.id.startsWith('presentation-body-')).map(block => block.runs.map(run => run.text).join(''))
+}
 const footer = (page: Page) => page.locator('.document-statusbar')
 const scroller = (page: Page) => page.locator('.document-scroll')
 async function ready(page: Page) { await expect.poll(async () => (await state(page)).ready).toBe(true) }
 async function mount(page: Page, backend: 'canvas2d' | 'default' = 'canvas2d') {
+  page.on('pageerror', error => console.error(error.stack ?? error.message))
   if (backend === 'canvas2d') await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.setViewportSize({ width: 1024, height: 760 }); await page.goto(url); await ready(page)
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
@@ -61,16 +66,19 @@ for (const backend of ['canvas2d', 'default'] as const) for (const variant of ['
     await expect(footer(page).locator('.page-status')).toHaveText('第 2 页，共 3 页')
     await expect.poll(async () => { const current = await state(page); return Math.abs((current.scrollLeft + current.width / 2) / (current.zoom / 100) - physicalCenterX) }).toBeLessThan(2)
     expect((await state(page)).content).toEqual(before.content)
+    await scroller(page).evaluate(element => { element.scrollTop = 0 })
     const point = await page.evaluate(() => window.documentPagePresentationFixture.point(1))
+    console.log('page 2 target', point, await page.evaluate(({ x, y }) => document.elementFromPoint(x,y)?.outerHTML.slice(0, 150), point))
     await page.mouse.click(point.x, point.y)
+    await expect.poll(async () => (await state(page)).content.selection).toMatchObject({ kind: 'body', selection: { focus: { blockId: 'presentation-body-1' } } })
     const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
     await expect(input).toBeFocused(); await input.press('End'); await input.pressSequentially('!')
     await expect.poll(async () => (await state(page)).content.undo).toBe(before.content.undo + 1)
-    expect(JSON.stringify((await state(page)).content.model)).toContain('Page 2 public words!')
+    expect(await pageTexts(page)).toEqual(['Page 1 public words', 'Page 2 public words!', 'Page 3 public words'])
     await page.evaluate(() => window.documentPagePresentationFixture.undo())
     expect((await state(page)).content.model).toEqual(before.content.model)
     await page.evaluate(() => window.documentPagePresentationFixture.redo())
-    expect(JSON.stringify((await state(page)).content.model)).toContain('Page 2 public words!')
+    expect(await pageTexts(page)).toEqual(['Page 1 public words', 'Page 2 public words!', 'Page 3 public words'])
   })
 }
 
@@ -171,12 +179,13 @@ for (const kind of ['selector', 'id', 'element'] as const) test(`fit start resol
   current = await state(page)
   expect(current.viewZoom).toBeCloseTo(504 / 520 * 100, 8)
   expect(current.pagePaddingX).toBe(42); expect(current.content).toEqual(before.content)
+  await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const point = await page.evaluate(() => window.documentPagePresentationFixture.point(0))
   await page.mouse.click(point.x, point.y)
   const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
   await expect(input).toBeFocused(); await input.press('End'); await input.pressSequentially('!')
   await expect.poll(async () => (await state(page)).content.undo).toBe(before.content.undo + 1)
-  expect(JSON.stringify((await state(page)).content.model)).toContain('Page 1 public words!')
+  expect(await pageTexts(page)).toEqual(['Page 1 public words!', 'Page 2 public words', 'Page 3 public words'])
   await page.evaluate(() => window.documentPagePresentationFixture.undo())
   expect((await state(page)).content.model).toEqual(before.content.model)
 })
@@ -257,7 +266,14 @@ test('a denied fit viewer cannot receive old resize scrolling, and permission re
 test('changing only fit padding invalidates a pressed heading control at the same user and view zoom', async ({ page }) => {
   await mount(page)
   await page.evaluate(() => window.documentPagePresentationFixture.configureFit({ mode: 'fit-width', target: 'container', align: 'start', paddingX: 20, minScale: 1, maxScale: 1 }, 980))
+  await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const button = page.locator('[data-heading-collapse="presentation-heading-0"]')
+  console.log('heading overlay', await page.evaluate(() => {
+    const overlay = document.querySelector('.document-heading-collapse-overlay') as any
+    const setup = overlay?.__vueParentComponent?.setupState
+    return { hasOverlay: !!overlay, entries: setup?.entries?.map((item: any) => item.section.paragraphId),
+      viewport: overlay?.__vueParentComponent?.props.viewport, sections: setup?.visibility?.sections.map((item: any) => item.paragraphId) }
+  }))
   await expect(button).toHaveAttribute('aria-expanded', 'true')
   const before = await state(page)
   await button.dispatchEvent('pointerdown', { button: 0, pointerId: 9, pointerType: 'mouse' })
@@ -276,7 +292,9 @@ test('a five-percent fit view retains actual Canvas drawing controls and one res
   await page.evaluate(() => window.documentPagePresentationFixture.configureFit({ mode: 'fit-width', target: 'container', align: 'start', paddingX: 0, minScale: 0 }, 260))
   await ready(page)
   expect((await state(page)).zoom).toBe(10); expect((await state(page)).viewZoom).toBe(5)
+  await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const center = await page.evaluate(() => window.documentPagePresentationFixture.drawingPoint())
+  console.log('shape target', center, await page.evaluate(({ x, y }) => document.elementFromPoint(x,y)?.outerHTML.slice(0, 180), center))
   await page.mouse.click(center.x, center.y)
   await expect.poll(() => page.evaluate(() => window.documentPagePresentationFixture.drawingState().selected)).toBe(true)
   // The stock UI operation hides the real toolbar so the small drawing's

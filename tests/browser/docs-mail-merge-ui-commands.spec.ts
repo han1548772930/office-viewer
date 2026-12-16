@@ -30,6 +30,7 @@ async function open(page: Page) {
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!
     .executeWorkbenchUiCommand('doc.operation.open-mail-merge'))).toBe(true)
   await expect(panel(page)).toBeVisible()
+  await expect.poll(async () => (await panel(page).boundingBox())?.width).toBeCloseTo(720, 0)
 }
 
 test.beforeEach(async ({ page }) => {
@@ -133,6 +134,8 @@ test('mail merge IME keeps the input live and prevents Escape, closing or saving
   await expect(panel(page).getByRole('button', { name: '保存数据源', exact: true })).toBeDisabled()
   await page.keyboard.press('Escape'); await expect(panel(page)).toBeVisible()
   await field.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '名' })))
+  await expect(panel(page).getByRole('button', { name: /^(Close|关闭)$/ })).toBeEnabled()
+  await expect(field).toBeFocused()
   await page.keyboard.press('Escape'); await expect(panel(page)).toBeHidden(); await expect(input(page)).toBeFocused()
   expect(await snapshot(page)).toEqual(before)
 })

@@ -172,7 +172,9 @@ test('a single affine chart focused through Canvas nudges in worksheet pixels wh
   await resize.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 229, isComposing: true, bubbles: true, cancelable: true })))
   await resize.press('Control+ArrowRight'); assert.deepEqual((await state()).model, after.model)
   await resize.press('ArrowRight'); await waitHistory(after.history.undo + 1)
-  const resized = await state(); near(resized.model.charts[0].size.width, after.model.charts[0].size.width + 1)
+  // The resize command projects the worksheet step through the inverse linear transform.
+  const resized = await state(), { a, b, c, d } = next.matrix
+  near(resized.model.charts[0].size.width, after.model.charts[0].size.width + d / (a * d - b * c))
   assert.deepEqual(resized.model.charts[0].source, after.model.charts[0].source)
 })
 
@@ -338,6 +340,25 @@ for (const cancel of [false, true]) test('native touch ' + (cancel ? 'cancel' : 
   } finally { await client.send('Emulation.setTouchEmulationEnabled', { enabled: false }); await client.detach() }
 })
 
+test('ordinary touch panning still scrolls on cells outside the selected chart', async () => {
+  await selectChartOnly()
+  const before = await state(), client = await page.context().newCDPSession(page), surface = page.locator('.canvas-scroll')
+  const origin = await surface.evaluate(element => {
+    const rect = element.getBoundingClientRect()
+    return { x: rect.left + .8 * rect.width, y: rect.top + .8 * rect.height, top: element.scrollTop }
+  })
+  try {
+    await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: origin.x, y: origin.y }] })
+    for (let i = 1; i <= 5; i++) await client.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: origin.x, y: origin.y - i * 20 }],
+    })
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect.poll(() => surface.evaluate(element => element.scrollTop)).toBeGreaterThan(origin.top)
+    assert.deepEqual((await state()).history, before.history)
+  } finally { await client.send('Emulation.setTouchEmulationEnabled', { enabled: false }); await client.detach() }
+})
+
 for (const [name, delta, handle] of [
   ['shear', { a: 1.1, b: .18, c: .25, d: 1, e: 20, f: 0 }, 'n'],
   ['reflection', { a: -1, b: .15, c: .2, d: 1, e: 900, f: 0 }, 'w'],
@@ -442,7 +463,8 @@ test('synchronous range screenshots clear the chart bitmap axis-pointer while pr
     const source = window.sheetDrawingFixture.screenshot()
     return { source, bitmap: window.sheetDrawingFixture.chartBitmap(), state: window.sheetDrawingFixture.state() }
   })
-  assert.equal(immediate.source, clean.source); assert.equal(immediate.bitmap, clean.bitmap)
+  assert.ok(immediate.bitmap === clean.bitmap, 'Synchronous export must clear the chart axis pointer')
+  assert.ok(immediate.source === clean.source, 'The exported range must match the clean range')
   assert.deepEqual(immediate.state.model, before.model); assert.deepEqual(immediate.state.history, before.history)
   assert.deepEqual(immediate.state.selection, before.selection); await expect(page.locator('.chart-resize-handle')).toHaveCount(8)
 })
@@ -521,7 +543,10 @@ for (const selection of [[key('image', 'a')], [key('shape', 'shape')], [key('ima
     assert.ok((old.matrix.a * old.matrix.d - old.matrix.b * old.matrix.c) * (next.matrix.a * next.matrix.d - next.matrix.b * next.matrix.c) > 0)
     assert.ok(Math.abs(next.matrix.b) > .01); assert.ok(Math.abs(next.matrix.c) > .01)
   }
-  await page.evaluate(() => window.sheetDrawingFixture.reopen()); assert.deepEqual((await state()).model, after.model)
+  // Saving writes the active zoom to the worksheet without editing its content.
+  const reopened = await page.evaluate(() => window.sheetDrawingFixture.reopen())
+  assert.deepEqual(reopened.model, { ...after.model, sheets: after.model.sheets.map(sheet =>
+    sheet.id === after.model.activeSheetId ? { ...sheet, zoom: 1.25 } : sheet) })
 })
 
 for (const [frozenX, frozenY, id] of [[true, true, 'a'], [false, true, 'd'], [true, false, 'a'], [false, false, 'd']]) test('image control in frozen pane ' + frozenX + ':' + frozenY + ' shares scroll/zoom projection and captures one model delta', async () => {
@@ -584,7 +609,8 @@ for (const kind of ['image', 'shape']) test(kind + ' rotation avoids the measure
   assert.equal(initial.side, 'bottom')
   await menu.evaluate((element, target) => {
     element.dataset.originalStyle = element.getAttribute('style') ?? ''
-    element.style.left = `${target.x - 120}px`; element.style.top = `${target.y - 16}px`
+    // Vue owns left/top. Offset the actual measured host across the control.
+    element.style.transform = `translate(${target.x - element.offsetLeft - 120}px, ${target.y - element.offsetTop - 16}px)`
     element.style.width = '240px'; element.style.height = '32px'; element.style.boxSizing = 'border-box'
   }, initial.local)
   const hasAdjusted = async () => {
@@ -602,7 +628,9 @@ for (const kind of ['image', 'shape']) test(kind + ' rotation avoids the measure
     await page.mouse.move(initial.x, initial.y)
     return page.evaluate(({ x, y }) => getComputedStyle(document.elementFromPoint(x, y)).cursor, initial)
   }).toBe('move')
-  await menu.evaluate(element => { element.setAttribute('style', element.dataset.originalStyle); delete element.dataset.originalStyle })
+  await grid().locator('[data-original-style][role="toolbar"]').evaluate(element => {
+    element.setAttribute('style', element.dataset.originalStyle); delete element.dataset.originalStyle
+  })
   await page.evaluate(() => window.sheetDrawingFixture.appearance(true, 'grid'))
   await expect(menu).toBeVisible(); adjusted = await drawingControl('rotate'); await expectHitCursor(adjusted, 'move')
   assert.deepEqual((await state()).history, before.history); assert.deepEqual((await state()).model, before.model)

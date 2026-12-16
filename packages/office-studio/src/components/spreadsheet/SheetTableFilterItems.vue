@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Checkbox, FormItem, Input, theme } from 'antdv-next'
-import { computed, ref, watch } from 'vue'
+import { Checkbox, FormItem, Input, theme, type InputRef } from 'antdv-next'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { DataPanelValue } from '../../features/sheet-sort-filter/sheet-data-panel-state.ts'
 
 const props = defineProps<{
@@ -10,6 +10,17 @@ const props = defineProps<{
 const emit = defineEmits<{ search: [value: string]; select: [value: boolean]; toggle: [key: string] }>()
 const { token } = theme.useToken()
 const list = ref<HTMLElement>()
+const searchInput = ref<InputRef>()
+function focusSearch(): void {
+  const dialog = list.value?.closest('[role="dialog"]')
+  if (!dialog || props.disabled) return
+  const active = dialog.ownerDocument.activeElement
+  // A delayed modal transition must not steal focus from another field.
+  if (active && dialog.contains(active) && active.matches('input, textarea, button, [contenteditable="true"]')) return
+  searchInput.value?.focus({ preventScroll: true })
+}
+onMounted(focusSearch)
+defineExpose({ focusSearch })
 // Keep the previous page size as a render chunk. Selection always spans the complete search result.
 const chunk = 20
 const limit = ref(chunk)
@@ -26,7 +37,7 @@ function extendList(): void {
 
 <template>
   <FormItem>
-    <Input autofocus :value="search" aria-label="搜索筛选值" placeholder="使用空格分隔关键字" @update:value="value => emit('search', value)" />
+    <Input ref="searchInput" :value="search" aria-label="搜索筛选值" placeholder="使用空格分隔关键字" @update:value="value => emit('search', value)" />
   </FormItem>
   <div ref="list" class="table-members" role="group" aria-label="表格筛选成员" @scroll.passive="extendList" @focusin="extendList">
     <Checkbox :checked="selection.all" :indeterminate="selection.partial" :disabled="disabled || !items.length"

@@ -12,6 +12,7 @@ import { sheetColumnWidth } from '../../src/domain/sheet-axis'
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '../../src/services/excelViewAdapter'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene'
+import { parseSheetClipboardHtml } from '../../src/features/sheet-workbench/sheet-clipboard-content'
 const copy = value => JSON.parse(JSON.stringify(value))
 function prepareFixtureStyles(value) {
   for (const sheet of value.sheets) for (const cell of Object.values(sheet.cells)) {
@@ -84,6 +85,7 @@ function replace(value) {
   else { base = value; view.value = toExcelWorkbookView(value); delete view.value.id }
 }
 window.sheetClipboardFixture = {
+  parseSheetClipboardHtml,
   snapshot: () => copy(current()), commands: () => copy(commands), notifications: () => copy(notices),
   valueChanges: () => copy(valueChanges), dimensionChanges: () => copy(dimensionChanges), changeEvents: () => copy(changeEvents),
   columnWidth: (column, sheet = 0) => sheetColumnWidth(current().sheets[sheet], column),

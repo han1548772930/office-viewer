@@ -35,6 +35,8 @@ test('the modeless table selector can move and pick a range without replacing th
   const before = await snapshot(), oldHistory = await history()
   await open()
   const heading = dialog().locator('.sheet-table-selector-title')
+  // Start measuring only once the opening transform has settled.
+  await heading.hover()
   const title = await heading.boundingBox()
   await page.mouse.move(title.x + 30, title.y + title.height / 2)
   await page.mouse.down()

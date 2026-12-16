@@ -139,12 +139,13 @@ onBeforeUnmount(() => { task?.abort(); emit('composing', false) })
 </script>
 
 <template>
-  <Modal :closable="{ disabled: composing || closeDisabled, afterClose: afterClose }" :keyboard="!composing && !closeDisabled" :focus-trigger-after-close="false"
+  <Modal :closable="{ disabled: composing || closeDisabled, afterClose: afterClose }" :keyboard="!composing && !closeDisabled" :focusable="{ trap: false, focusTriggerAfterClose: false }"
     :open="open" title="邮件合并" :width="720" :footer="null" @cancel="close">
     <div ref="panelContent">
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Alert v-if="outputError" type="error" :message="outputError" show-icon />
-    <Form :model="draft" layout="vertical" @compositionstart.capture="setComposing(true)" @compositionend.capture="setComposing(false)">
+    <Form :model="draft" layout="vertical" @compositionstart.capture="setComposing(true)" @compositionend.capture="setComposing(false)"
+      @keydown.esc="event => { if (!event.defaultPrevented && !event.isComposing && event.keyCode !== 229) { event.stopPropagation(); close() } }">
       <FormItem label="收件人数据">
         <Space wrap>
           <Upload accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsb,.ods" :show-upload-list="false" :before-upload="importFile" :disabled="actionsDisabled">

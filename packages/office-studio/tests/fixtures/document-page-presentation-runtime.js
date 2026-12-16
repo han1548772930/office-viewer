@@ -1,5 +1,6 @@
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
+import '../../src/style.css'
 import { createApp, h, nextTick, ref, shallowRef } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '../../src/api/office-studio.ts'
@@ -35,7 +36,7 @@ async function settled() {
 }
 function live() {
   const component = workbench.value?.$, state = component?.setupState, canvas = state?.canvasRef
-  return { component, state, canvas, publication: state?.footerLayoutPublication, root: document.querySelector('.document-scroll') }
+  return { component, state, canvas, publication: state?.footerLayoutPublication, root: canvas?.$?.setupState.scrollRef }
 }
 function ownerId(owner) {
   if (!owner) return undefined
@@ -157,7 +158,7 @@ window.documentPagePresentationFixture = {
     // Retire only the child vnode in this dev fixture. The Workbench, its model
     // and Facade stay alive; the next actual render mounts a fresh Canvas.
     canvas.$.vnode.key = Symbol('retired-document-canvas')
-    component.proxy.$forceUpdate(); await settled(); return state()
+    canvas.$.parent.proxy.$forceUpdate(); await settled(); return state()
   },
   publishRetired() {
     if (!retired) throw new Error('Expected a truly unmounted Canvas')

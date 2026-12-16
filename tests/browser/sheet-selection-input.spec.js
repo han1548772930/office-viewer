@@ -480,7 +480,7 @@ test('formula and name inputs share one theme focus frame without nested Ant bor
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
   }
   await page.getByRole('button', { name: '展开公式栏', exact: true }).click()
-  assert.equal(await page.locator('[data-testid="sheet-formula-bar"]').evaluate(element => element.getBoundingClientRect().height), 80)
+  await expect(page.getByTestId('sheet-formula-bar')).toHaveCSS('height', '80px')
   await expect(formula()).toBeFocused()
   await formula().press('Escape'); await expect(grid()).toBeFocused()
 })

@@ -1538,7 +1538,8 @@ watch([viewZoom, horizontalView, () => fitOptions.value.mode, () => fitOptions.v
   documentScrollbars.cancel(); cancelDrawingGesture(); cancelShapeGesture(); cancelImageGesture(); freehand.cancel()
   closeObjectContexts(); clearHyperlinkHover(); chartContentHover.clear()
   tableOverlay.value?.cancelInteraction()
-  const offset = zoomedDocumentScrollOffset(layout.value, viewport.value, zoom)
+  const previousView = viewport.value
+  const offset = zoomedDocumentScrollOffset(layout.value, previousView, zoom)
   // DocPageLayoutService resets X when applying fit positioning, including
   // target/padding changes; normal user zoom retains its existing anchor.
   if (mode === 'fit-width' || previous[2] !== mode || previous[3] !== fitOptions.value.target) offset.left = 0
@@ -1555,7 +1556,10 @@ watch([viewZoom, horizontalView, () => fitOptions.value.mode, () => fitOptions.v
       || canonical !== sourceLayout.value || generation !== layoutGeneration || layoutSource !== source
       || user !== props.permissionContext?.userId || !sameDocumentBlockHost(host, props.host)
       || !sameDocumentBlockHost(inspection, props.inspectionHost)) return
-    root.scrollLeft = offset.left
+    // Zoom can move the outline from a dock into an overlay in this same render.
+    root.scrollLeft = mode !== 'fit-width' && previous[2] === mode && previous[3] === fitOptions.value.target
+      && root.clientWidth !== previousView.width
+      ? zoomedDocumentScrollOffset(layout.value, previousView, zoom, undefined, root.clientWidth).left : offset.left
     root.scrollTop = offset.top
     syncViewport('zoom')
   })
@@ -1766,6 +1770,11 @@ function resize() {
   }
   const width = scrollRef.value.clientWidth
   const height = scrollRef.value.clientHeight
+  const previous = viewport.value
+  if (previous.width > 1 && previous.width !== width && width > 0 && fitOptions.value.mode !== 'fit-width'
+    && previous.scrollLeft === scrollRef.value.scrollLeft && previous.scrollLeft > 0) {
+    scrollRef.value.scrollLeft = zoomedDocumentScrollOffset(layout.value, previous, previous.zoom, undefined, width).left
+  }
   const dpr = Math.max(1, window.devicePixelRatio || 1)
   viewport.value = { ...viewport.value, width, height, scrollLeft: scrollRef.value.scrollLeft, scrollTop: scrollRef.value.scrollTop }
   if (surface && (lastSurfaceSize?.width !== width || lastSurfaceSize.height !== height || lastSurfaceSize.dpr !== dpr)) {

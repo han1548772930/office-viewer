@@ -26,6 +26,30 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.cell-note-preview[data-sheet-note="A1"]')).toBeVisible()
 })
 
+test('protected notes stay read-only in the preview, inline editor and details dialog', async ({ page }) => {
+  expect(await evaluateWorkbench(page, ({ officeAPI }) =>
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.protectSheet('', { objects: true }))).toBe(true)
+  const before = await snapshot(page)
+  const preview = page.locator('.cell-note-preview[data-sheet-note="A1"] textarea')
+  await expect(preview).toHaveJSProperty('readOnly', true)
+  await preview.click()
+  await expect(area(page)).toHaveJSProperty('readOnly', true)
+  await expect(area(page)).toHaveCSS('resize', 'none')
+  await area(page).press('x')
+  await expect(area(page)).toHaveValue('initial')
+  await popup(page).getByRole('button', { name: '批注选项', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const text = dialog.getByRole('textbox', { name: '批注', exact: true })
+  await expect(text).toHaveJSProperty('readOnly', true)
+  await text.press('x')
+  await expect(text).toHaveValue('initial')
+  await expect(dialog.getByRole('switch')).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^保\s*存$/u })).toHaveCount(0)
+  await dialog.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(await snapshot(page)).toEqual(before)
+})
+
 test('pinned note reuses the focused textarea across two receipts, then cancels a pending burst', async ({ page }) => {
   const before = await snapshot(page)
   await page.locator('.cell-note-preview[data-sheet-note="A1"] textarea').click()
@@ -99,7 +123,8 @@ test('merged notes keep the clicked physical anchor and never replace their sibl
     sheet.cellNotes = [{ row: 0, col: 0, text: 'first', author: 'Alice', visible: false },
       { row: 1, col: 1, text: 'second', author: 'Bob', visible: true }]
   }))
-  const preview = page.locator('.cell-note-preview[data-sheet-note="A1"] textarea')
+  const preview = page.locator('.cell-note-preview[data-sheet-note="B2"] textarea')
+  await expect(preview).toHaveAccessibleName('批注 B2')
   await expect(preview).toHaveValue('second')
   await preview.click()
   const dialog = page.getByRole('dialog'), text = dialog.getByRole('textbox', { name: '批注', exact: true })

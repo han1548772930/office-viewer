@@ -25,6 +25,6 @@ test('permission operation resolves a live rule by both IDs without publishing h
   expect(await invoke('wrong')).toBe(false)
   expect(await invoke('open')).toBe(true)
   await expect(page.getByLabel('保护应用区域')).toHaveValue('C2:D7')
-  await expect(page.getByLabel('保护说明', { exact: true })).toHaveValue('Current content')
+  await expect(page.getByRole('textbox', { name: '说明', exact: true })).toHaveValue('Current content')
   expect(await invoke('read')).toBe(revision)
 })

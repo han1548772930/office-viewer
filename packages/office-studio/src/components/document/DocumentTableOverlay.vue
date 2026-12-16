@@ -874,7 +874,7 @@ function setParagraphType(value: unknown) {
       </template>
     </div>
     <Teleport v-if="floatingPortalTarget && (floatingAnchor || keepPanel)" :to="floatingPortalTarget">
-      <div ref="floatingPortal" class="document-table-floating-popup-host" @keydown="escape" />
+      <div ref="floatingPortal" class="document-table-floating-popup-host" @keydown.capture="event => { if (!popup && floatingPanel) escape(event) }" @keydown="escape" />
     </Teleport>
     <ConfigProvider v-if="(floatingAnchor || keepPanel) && target" :get-popup-container="floatingPopupContainer">
     <div ref="floatingElement" class="document-table-floating-toolbar" :style="toolbarStyle" role="toolbar" aria-label="表格浮动工具栏" @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop>

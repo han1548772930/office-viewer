@@ -552,9 +552,33 @@ export function useSheetImages(context: SheetImageUiContext) {
     const saver = bindSheetImageSaver(studio, unitId, requestSaver)
     const imageEditor = bindSheetImageEditor(studio, unitId, input => { if (!input.imageId || editor.value) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) })
     const preview = bindSheetImageOpacityPreview(studio, unitId, externalPreview)
+    let pendingClose: CapturedImageHost | undefined, cropRequest = 0
     const cropper = bindSheetImageCropper(studio, unitId, (id, input) => {
+      const closed = pendingClose, request = ++cropRequest
+      pendingClose = undefined
       if (!context.active() || pending.value || editor.value || saving.value || !finishEdit()) return { handled: false }
       const state = capture(input); assertCurrent(state)
+      if (id === SHEET_IMAGE_CROP_OPERATIONS.close) {
+        const result = context.crop?.(id, state.input) ?? { handled: false }
+        if (input.isAuto && result.handled && result.image && request === cropRequest) {
+          pendingClose = state
+          void nextTick(() => { if (pendingClose === state) pendingClose = undefined })
+        }
+        return result
+      }
+      // A synchronous preset switch commits the old crop before Vue publishes
+      // the new sheet to Canvas. Only resume this exact close on its own revision.
+      if (closed && closed.input.expectedRevision !== undefined && state.input.expectedRevision === closed.input.expectedRevision + 1
+        && closed.input.imageId === input.imageId && closed.host.sheetId === state.host.sheetId && closed.generation === generation
+        && closed.input.expectedHistoryGeneration === state.input.expectedHistoryGeneration && closed.userId === state.userId) {
+        void nextTick(() => {
+          if (request !== cropRequest || !currentVersion(state) || pending.value || editor.value || saving.value || cropReader.read()
+            || selectedImageIds.value.length !== 1 || selectedImageId.value !== state.input.imageId
+            || studio.getCommandDisabledReasons(id, unitId).length) return
+          context.crop?.(id, state.input)
+        })
+        return { handled: true }
+      }
       return context.crop?.(id, state.input) ?? { handled: false }
     }, () => {
       if (!context.active() || pending.value || editor.value || saving.value || studio.isDisposed || studio !== context.studio()

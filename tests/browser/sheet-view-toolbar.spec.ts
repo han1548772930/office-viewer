@@ -346,6 +346,8 @@ test('zoom scales the current origin and returning to a tab restores its own zoo
   })
   const footer = page.getByTestId('sheet-footer'), scroller = page.locator('.canvas-scroll').filter({ visible: true })
   const readScroll = () => scroller.evaluate(element => [element.scrollLeft, element.scrollTop])
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await expect.poll(() => scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBeGreaterThanOrEqual(224)
   await scroller.evaluate(element => { element.scrollTo(224, 260) })
   await expect.poll(readScroll).toEqual([224, 260])
   const before = await capture(page)
@@ -569,7 +571,7 @@ test('secondary window sheet tabs commit the current draft and restore its own n
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { officeAPI } = await import(path) as Runtime
     const book = officeAPI.getActiveWorkbook()!, first = book.getActiveSheet()!.getSheetId(), peer = book.getSheetByName("Peer's data")!.getSheetId()
-    book.setNativeWorkbookWindows([{ activeSheetId: first }, { activeSheetId: first, visibility: 'visible', sheetViews: [
+    book.setNativeWorkbookWindows([{ ...book.getNativeWorkbookWindows()[0]!, activeSheetId: first }, { activeSheetId: first, visibility: 'visible', sheetViews: [
       { sheetId: first, activeCell: 'A1', ranges: ['A1'] }, { sheetId: peer, activeCell: 'C5', ranges: ['C5'], zoomPercent: 140 },
     ] }])
   })
@@ -578,7 +580,8 @@ test('secondary window sheet tabs commit the current draft and restore its own n
   await page.getByRole('button', { name: '工作簿窗口', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '工作簿窗口', exact: true })
   await settings.getByRole('combobox', { name: '选择工作簿窗口', exact: true }).click()
-  await page.getByRole('option', { name: '窗口 2', exact: true }).click()
+  const secondaryOption = page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^窗口 2$/ })
+  await secondaryOption.click()
   const openSecondary = settings.getByRole('button', { name: '打开次窗口', exact: true })
   const sheetTabs = settings.getByRole('checkbox', { name: '工作表标签' })
   const draftSnapshot = await capture(page)
@@ -591,7 +594,7 @@ test('secondary window sheet tabs commit the current draft and restore its own n
   if (!await entry.isVisible()) await ribbon.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('button', { name: '工作簿窗口', exact: true }).click()
   await settings.getByRole('combobox', { name: '选择工作簿窗口', exact: true }).click()
-  await page.getByRole('option', { name: '窗口 2', exact: true }).click()
+  await secondaryOption.click()
   await expect(sheetTabs).toBeChecked()
   await openSecondary.click()
 
@@ -658,7 +661,8 @@ test('canceling footer activation keeps the protection panel closed until that t
     Object.assign(window, { releaseFooterActivationCancellation: () => hook.dispose() })
   })
   await peer.click({ button: 'right' })
-  await page.getByRole('menuitem', { name: '保护工作表', exact: true }).click()
+  await expect(peer).toHaveAttribute('aria-selected', 'false')
+  await expect(page.getByRole('menuitem', { name: '保护工作表', exact: true })).toHaveCount(0)
   await expect(page.getByRole('dialog', { name: '保护工作表', exact: true })).toHaveCount(0)
   expect(await capture(page)).toEqual(before)
   await page.evaluate(() => (window as Window & { releaseFooterActivationCancellation(): void }).releaseFooterActivationCancellation())
@@ -691,6 +695,8 @@ async function setTabColorDraft(page: Page, name: string, color = '112233') {
   await dialog.locator('.ant-color-picker-trigger[aria-label="工作表标签颜色"]').click()
   const hex = page.locator('.ant-color-picker-hex-input:visible input, input.ant-color-picker-hex-input:visible')
   await hex.fill(color); await hex.press('Enter')
+  await dialog.locator('.ant-modal-title').click()
+  await expect(hex).toBeHidden()
   return dialog
 }
 async function beginTabDrag(page: Page, name: string) {
@@ -804,7 +810,7 @@ test('dominant footer wheel deltas scroll tab overflow by the fixed source modes
 
 test('canceling custom tab color restores the current tab and creates no content history', async ({ page }) => {
   const name = await addReferencePeer(page), before = await capture(page), dialog = await setTabColorDraft(page, name)
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })).toBeFocused()
   expect(await capture(page)).toEqual(before)
@@ -847,7 +853,7 @@ test('a canceled color command keeps the dialog draft until a later accepted con
 
 test('a color close callback leaves a newer formula draft focused and does not commit it', async ({ page }) => {
   const name = await addReferencePeer(page), before = await capture(page), dialog = await openTabColor(page, name)
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   const formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
   await formula.fill('New focused draft')
   await expect(dialog).toBeHidden(); await expect(formula).toBeFocused(); await expect(formula).toHaveValue('New focused draft')
@@ -870,8 +876,8 @@ test('an obsolete color dialog cannot steal focus after switching its workbook h
   expect(current.model.id).toBe('footer-color-new-owner'); expect(current.undo).toBe(0)
   expect(await page.evaluate(async id => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
-    return officeAPI.getWorkbook(id)!.save()
+    const { studio } = await import(path) as Runtime
+    return JSON.parse(JSON.stringify(studio.getWorkbookModel(id)))
   }, original.model.id!)).toEqual(original.model)
 })
 
@@ -902,7 +908,7 @@ test('inline custom color cancel restores its palette without changing content, 
   await palette.getByRole('button', { name: '更多颜色', exact: true }).click()
   await palette.getByRole('textbox', { name: 'HEX', exact: true }).fill('112233')
   await palette.getByRole('combobox', { name: '颜色格式', exact: true }).click()
-  await page.getByRole('option', { name: 'RGB', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^RGB$/ }).click()
   await expect(palette).toBeVisible()
   await palette.getByRole('button', { name: '取消', exact: true }).click()
   await expect(palette.getByRole('button', { name: '更多颜色', exact: true })).toBeFocused()
@@ -949,7 +955,9 @@ test('a large-sheet delete keeps the accepted content history and omits an incor
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { officeAPI } = await import(path) as Runtime
-    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:BH100')
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    if (sheet.getMaxColumns() < 60) sheet.insertColumnsAfter(sheet.getMaxColumns() - 1, 60 - sheet.getMaxColumns())
+    sheet.getRange('A1:BH100')
       .setValues(Array.from({ length: 100 }, (_, row) => Array.from({ length: 60 }, (_, column) => row * 60 + column)))
   })
   const before = await capture(page), name = before.model.sheets.find(sheet => sheet.id === before.model.activeSheetId)!.name
@@ -1089,8 +1097,8 @@ test('replacing the workbook closes an obsolete inline draft and leaves the new 
   expect((await capture(page)).undo).toBe(0)
   expect(await page.evaluate(async id => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
-    return officeAPI.getWorkbook(id)!.save()
+    const { studio } = await import(path) as Runtime
+    return JSON.parse(JSON.stringify(studio.getWorkbookModel(id)))
   }, original.model.id!)).toEqual(original.model)
 })
 
@@ -1098,7 +1106,7 @@ test('delete confirmation and cancellation preserve content until the accepted c
   await addReferencePeer(page); const before = await capture(page), dialog = page.getByRole('dialog', { name: '删除工作表', exact: true })
   expect(await invokeTabUi(page, 'sheet.command.remove-sheet-confirm')).toBe(true)
   await expect(dialog).toBeVisible(); expect(await capture(page)).toEqual(before)
-  await dialog.getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog).toBeHidden(); expect(await capture(page)).toEqual(before)
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog).toBeHidden(); expect(await capture(page)).toEqual(before)
   expect(await invokeTabUi(page, 'sheet.command.remove-sheet-confirm')).toBe(true)
   await dialog.getByRole('button', { name: '确定', exact: true }).click(); await expect(dialog).toBeHidden()
   const after = await capture(page); expect(after.model.sheets.map(sheet => sheet.name)).toEqual(["Peer's data"]); expect(after.undo).toBe(before.undo + 1)
@@ -1183,7 +1191,7 @@ test('footer menu configuration and plugin unload share real commands and curren
     const contribution = officeAPI.createMenu({ id: 'footer-contract-plugin', title: 'Footer plugin action', action: () => {
       officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D1').setValue('Plugin content')
     } })
-    contribution.appendTo('contextMenu.footerTabs|footer-contract-group')
+    contribution.appendTo(['contextMenu.footerTabs', 'contextMenu.footer-contract-group'])
     Object.assign(window, { releaseFooterPlugin: () => contribution.dispose() })
   })
   const before = await capture(page), tab = page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })
@@ -1230,8 +1238,11 @@ test('the footer keeps its swatch token across live highlight palette changes wi
   await open.click()
   const chips = group.getByRole('button')
   await expect(chips).toHaveCount(16)
-  const first = (await chips.first().boundingBox())!, next = (await chips.nth(1).boundingBox())!, below = (await chips.nth(8).boundingBox())!
-  expect([first.width, first.height, next.x - first.x, below.y - first.y]).toEqual([20, 20, 28, 32])
+  await expect.poll(async () => (await chips.first().boundingBox())?.width).toBe(20)
+  await expect.poll(async () => {
+    const first = (await chips.first().boundingBox())!, next = (await chips.nth(1).boundingBox())!, below = (await chips.nth(8).boundingBox())!
+    return [first.width, first.height, next.x - first.x, below.y - first.y]
+  }).toEqual([20, 20, 28, 32])
   await chips.nth(8).click()
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'

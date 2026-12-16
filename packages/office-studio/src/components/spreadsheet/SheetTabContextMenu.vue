@@ -20,6 +20,14 @@ function submenus(items: MenuItemType[]): MenuItemType[] {
     popupClassName: `office-command-submenu ${submenuOwner}`, children: submenus(item.children) } : item)
 }
 const items = computed(() => submenus(props.items))
+const openKeys = ref<string[]>([])
+function changeOpenKeys(keys: string[]) {
+  // Switching from swatches to the taller editor repositions the popup under
+  // the pointer. A hover leave must not dismiss the focused color draft.
+  const active = props.request.root.ownerDocument.activeElement
+  if (!keys.length && openKeys.value.includes('tab-color') && active?.closest(`.${submenuOwner} .sheet-color-custom`)) return
+  openKeys.value = keys
+}
 function align() {
   if (!alive || !props.current(props.request)) { emit('close', false); return }
   const bounds = props.request.anchor.getBoundingClientRect(), root = props.request.root.getBoundingClientRect()
@@ -50,7 +58,7 @@ onMounted(() => {
   document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', key, true)
   window.addEventListener('scroll', viewport, true); window.addEventListener('resize', viewport)
   observer = new ResizeObserver(align); if (panel.value) observer.observe(panel.value); observer.observe(props.request.anchor)
-  void nextTick(() => { if (!alive || !props.current(props.request)) return; align(); menu.value?.focus({ preventScroll: true }) })
+  void nextTick(() => { if (!alive || !props.current(props.request)) return; align(); menu.value?.menu?.list?.setAttribute('aria-label', '工作表上下文菜单'); menu.value?.focus({ preventScroll: true }) })
 })
 onUnmounted(() => {
   alive = false; observer?.disconnect()
@@ -63,7 +71,7 @@ onUnmounted(() => {
 <template>
   <Teleport to="body"><div ref="panel" class="sheet-tab-context-menu" :dir="direction" :style="style" :data-ribbon-editor-owner="editorOwner">
     <Menu ref="menu" class="office-command-menu" mode="vertical" aria-label="工作表上下文菜单" :items="items" :selected-keys="selectedKeys" :selectable="false"
-      @click="({ key }) => current(request) && emit('select', String(key))" />
+      :open-keys="openKeys" @open-change="changeOpenKeys" @click="({ key }) => current(request) && emit('select', String(key))" />
   </div></Teleport>
 </template>
 

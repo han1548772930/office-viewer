@@ -381,8 +381,10 @@ test.describe('touch table tools', () => {
     await layout.getByRole('menuitem', { name: '插入', exact: true }).tap()
     const insert = page.getByRole('dialog', { name: '插入', exact: true })
     await insert.getByRole('menuitem', { name: '在下方插入行', exact: true }).tap()
+    // Boundary insertion preserves the original cells, now a range inside a larger table.
+    await expect.poll(async () => table((await snapshot(page)).model).rows.length).toBe(4)
     await expect.poll(async () => (await bodySelection(page))?.tableSelection).toMatchObject({
-      tableId: 'table-ui-browser', pageAffinity: 0, kind: 'table', range: { startRow: 0, endRow: 2 },
+      tableId: 'table-ui-browser', kind: 'range', range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 2 },
     })
     await expect(insert).toBeVisible()
     await insert.getByRole('button', { name: '收起表格面板' }).press('Escape')
@@ -613,7 +615,9 @@ for (const variant of ['classic', 'grid'] as const) {
     expect(await openProperties(page)).toBe(true)
     await expect(dialog(page)).toBeVisible()
     const next = ribbon(page).getByRole('tab', { name: '插入', exact: true })
+    await expect.poll(async () => (await dialog(page).boundingBox())?.width).toBeCloseTo(440, 0)
     await next.focus()
+    await expect(next).toBeFocused()
     const before = await snapshot(page)
     await evaluateWorkbench(page, ({ officeAPI }) => {
       const document = officeAPI.getActiveDocument()!, source = document.getModel().blocks.find(block => block.id === 'table-ui-browser')!.metadata.table as DocumentTable

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Select, SpaceCompact } from 'antdv-next'
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { ExternalLink, PanelsTopLeft, Plus, Trash2 } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { NATIVE_WORKBOOK_WINDOW_LIMIT, type NativeWorkbookWindow } from '../../domain/workbook-views.ts'
@@ -9,6 +9,7 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 import { workbookWindows } from '../../features/sheet-protection/workbook-window-settings.ts'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 
+const selectorId = useId()
 const props = defineProps<{ open: boolean; studio?: OfficeStudio; unitId: string; sheetId: string;
   active: boolean; standalone?: SheetProtectionStandaloneContext; canOpenWindow?: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: []; view: [index: number] }>()
@@ -127,9 +128,9 @@ function save(): void {
     :ok-button-props="{ disabled: !editable }" :focusable="{ focusTriggerAfterClose: false }" @ok="save"
     @cancel="emit('update:open', false)" >
     <Form v-if="current" layout="vertical" @finish="save">
-      <FormItem label="窗口">
+      <FormItem label="选择工作簿窗口" :html-for="selectorId">
         <SpaceCompact block>
-          <Select v-model:value="selected" :options="windowOptions" aria-label="选择工作簿窗口" />
+          <Select :id="selectorId" v-model:value="selected" :options="windowOptions" aria-label="选择工作簿窗口" />
           <Button title="新增窗口" aria-label="新增窗口" :disabled="!editable || windows.length >= NATIVE_WORKBOOK_WINDOW_LIMIT" @click="newWindow">
             <template #icon><Plus :size="16" /></template>
           </Button>

@@ -1448,8 +1448,11 @@ watch([() => props.sheet, () => props.workbookRevision, () => JSON.stringify(pro
   smartArtCanvas.composing], () => {
   const origin = drawingPanel.value
   if (!origin) return
+  // One command can publish a new revision followed by the corresponding
+  // view projection. Both transitions need a fresh session for the same selection.
   const retain = origin.canRestoreFocus() && drawingCanvas.editable.value && drawingCanvas.sharedControls.value
-    && origin.revision !== undefined && props.workbookRevision === origin.revision + 1
+    && origin.revision !== undefined && (props.workbookRevision === origin.revision + 1
+      || props.workbookRevision === origin.revision && !!props.workbookOwner)
   closeDrawingPanel(origin, false)
   if (retain) showDrawingPanel()
 }, { flush: 'post' })
@@ -2606,6 +2609,12 @@ function updateFormulaReferenceDrag(position: { x: number; y: number }): void {
   if (range?.startRow === previous?.startRow && range?.endRow === previous?.endRow && range?.startColumn === previous?.startColumn && range?.endColumn === previous?.endColumn) return
   formulaReferencePreview.value = range
   if (range) pick.onPreview?.({ ...range })
+}
+function onScrollTouchStart(event: TouchEvent) {
+  // The inner scroll container can take a touch away from a captured
+  // drawing after pointerdown. Only suppress panning for a claimed gesture.
+  if (event.cancelable && (props.chartGestureActive?.() || imageCanvas.hasGesture() || drawingCanvas.hasGesture()
+    || shapeHandles.hasGesture() || smartArtCanvas.hasGesture() || freehandCanvas.inProgress())) event.preventDefault()
 }
 function onPointerDown(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
@@ -3930,7 +3939,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     @copy="event => onClipboard(event, 'copy')" @cut="event => onClipboard(event, 'cut')"
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <SheetCellImageGallery v-if="galleryImage && gallerySource" :resource="galleryImage.resource" :source="gallerySource" @close="dismissGallery" />
-    <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
+    <div ref="scroller" class="canvas-scroll" @scroll="onScroll" @touchstart="onScrollTouchStart"><div :style="fullSize" /></div>
     <div ref="canvasHost" class="canvas-surface" aria-hidden="true" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
     <slot name="overlay" :geometry="geometry" :viewport="viewport" :scrollHost="scrollEmbeddedHost" :cancelGesture="clearPointerGesture" :focusGrid="focus" :hostPointer="beginEmbeddingHostGesture" />
     <slot name="hyperlink" :anchor="hyperlinkEditorAnchor" />
@@ -4108,7 +4117,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       :data-sheet-note="key" :data-pinned="note.visible" @click.stop="activateNotePreview(note.row, note.col)"
       @keydown.enter.prevent="!$event.isComposing && $event.keyCode !== 229 && activateNotePreview(note.row, note.col)" @pointerdown.stop @pointermove.stop @pointerup.stop @dblclick.stop @contextmenu.stop
       @keydown.stop @keyup.stop @copy.stop @cut.stop @paste.stop>
-      <Input.TextArea :aria-label="`批注 ${key}`" :title="note.author || undefined" :value="note.text" read-only />
+      <Input.TextArea :aria-label="`批注 ${key}`" :title="note.author || undefined" :value="note.text" readonly />
     </div>
     <Tooltip v-if="threadTooltip" :key="`thread:${threadTooltip.key}`" :open="true" placement="rightTop">
       <template #title><div class="cell-note-tooltip">

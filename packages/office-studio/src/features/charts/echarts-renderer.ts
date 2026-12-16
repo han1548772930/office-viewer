@@ -348,7 +348,11 @@ export class EChartsCanvasRenderer {
       const id = `${chartId}:axis-pointer`
       this.updateGraphicGroup(entry, id, visible ? chartGraphics(commands, id) : [], 100_000)
     }
-    entry.instance.getZr().refreshImmediately()
+    const zr = entry.instance.getZr()
+    // Native axis highlighting queues downplay until the next frame. Apply
+    // it before synchronous range exports read the shared bitmap.
+    if (pointer.mode === 'native' && !visible) zr.animation.trigger('frame', 0)
+    zr.refreshImmediately()
     entry.pointerSignature = signature
     entry.sourceVersion += 1
     return { source: entry.canvas, sourceVersion: entry.sourceVersion }

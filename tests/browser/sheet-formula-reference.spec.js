@@ -92,6 +92,7 @@ test('external formula pointer picking keeps the author active and saves the nat
   await page.mouse.down(); await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 8 }); await page.mouse.up()
   await expect(picker.getByRole('textbox', { name: '引用区域', exact: true })).toHaveValue('A1:A2')
   await picker.getByRole('button', { name: '插入引用', exact: true }).click()
+  await expect(picker).toBeHidden()
   await expect(formula()).toHaveValue("=SUM('[Quarter''s Source.xlsx]Peer Data'!$A$1:$A$2)")
   assert.equal((await snapshot()).id, before.id)
   assert.equal((await snapshot()).externalLinks, undefined)

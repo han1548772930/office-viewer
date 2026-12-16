@@ -559,14 +559,25 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
             </template>
           </Input>
         </FormItem>
-        <FormItem v-if="ruleType !== 'office'" label="规则类型"><Select v-model:value="ruleType" aria-label="规则类型" :options="typeOptions" /></FormItem>
+        <FormItem v-if="ruleType !== 'office'" label="规则类型" :html-for="`${controlId}-rule-type`">
+          <Select :id="`${controlId}-rule-type`" v-model:value="ruleType" aria-label="规则类型" :options="typeOptions" />
+        </FormItem>
         <Alert v-else type="info" title="原有条件规则" description="保留原有条件，可调整应用范围、格式和顺序。" show-icon />
-        <FormItem v-if="ruleType === 'highlightCell'" label="条件类型"><Select v-model:value="highlightSubtype" aria-label="条件类型" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'timePeriod',label:'日期期间'},{value:'duplicateValues',label:'重复值'},{value:'uniqueValues',label:'唯一值'}]" /></FormItem>
-        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number'" :label="t('conditional.operator', '条件')"><Select v-model:value="operator" :options="operatorOptions" /></FormItem>
-        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'text'" label="文本条件"><Select v-model:value="operator" aria-label="文本条件" :options="[{value:'containsText',label:'包含'},{value:'notContainsText',label:'不包含'},{value:'beginsWith',label:'开头为'},{value:'endsWith',label:'结尾为'},{value:'equal',label:'等于'},{value:'notEqual',label:'不等于'},{value:'containsBlanks',label:'包含空白'},{value:'notContainsBlanks',label:'不包含空白'},{value:'containsErrors',label:'包含错误'},{value:'notContainsErrors',label:'不包含错误'}]" /></FormItem>
-        <FormItem v-if="ruleType === 'top10'" label="排名类型"><Select v-model:value="operator" :options="[{value:'isNotBottom',label:'前几项'},{value:'isBottom',label:'后几项'},{value:'greaterThanAverage',label:'高于平均值'},{value:'greaterThanOrEqualAverage',label:'高于或等于平均值'},{value:'lessThanAverage',label:'低于平均值'},{value:'lessThanOrEqualAverage',label:'低于或等于平均值'},{value:'equalAverage',label:'等于平均值'},{value:'notEqualAverage',label:'不等于平均值'}]" /></FormItem>
+        <FormItem v-if="ruleType === 'highlightCell'" label="条件类型" :html-for="`${controlId}-highlight-subtype`">
+          <Select :id="`${controlId}-highlight-subtype`" v-model:value="highlightSubtype" aria-label="条件类型" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'timePeriod',label:'日期期间'},{value:'duplicateValues',label:'重复值'},{value:'uniqueValues',label:'唯一值'}]" />
+        </FormItem>
+        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number'" :label="t('conditional.operator', '条件')" :html-for="`${controlId}-number-operator`">
+          <Select :id="`${controlId}-number-operator`" v-model:value="operator" :options="operatorOptions" />
+        </FormItem>
+        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'text'" label="文本条件" :html-for="`${controlId}-text-operator`">
+          <Select :id="`${controlId}-text-operator`" v-model:value="operator" aria-label="文本条件" :options="[{value:'containsText',label:'包含'},{value:'notContainsText',label:'不包含'},{value:'beginsWith',label:'开头为'},{value:'endsWith',label:'结尾为'},{value:'equal',label:'等于'},{value:'notEqual',label:'不等于'},{value:'containsBlanks',label:'包含空白'},{value:'notContainsBlanks',label:'不包含空白'},{value:'containsErrors',label:'包含错误'},{value:'notContainsErrors',label:'不包含错误'}]" />
+        </FormItem>
+        <FormItem v-if="ruleType === 'top10'" label="排名类型" :html-for="`${controlId}-rank-operator`">
+          <Select :id="`${controlId}-rank-operator`" v-model:value="operator" :options="[{value:'isNotBottom',label:'前几项'},{value:'isBottom',label:'后几项'},{value:'greaterThanAverage',label:'高于平均值'},{value:'greaterThanOrEqualAverage',label:'高于或等于平均值'},{value:'lessThanAverage',label:'低于平均值'},{value:'lessThanOrEqualAverage',label:'低于或等于平均值'},{value:'equalAverage',label:'等于平均值'},{value:'notEqualAverage',label:'不等于平均值'}]" />
+        </FormItem>
         <div v-if="typeNeedsValue || ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" class="conditional-values">
-          <FormItem :label="formulaLabel"><Select v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'yesterday',label:'昨天'},{value:'today',label:'今天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'lastWeek',label:'上周'},{value:'thisWeek',label:'本周'},{value:'nextWeek',label:'下周'},{value:'lastMonth',label:'上月'},{value:'thisMonth',label:'本月'},{value:'nextMonth',label:'下月'}]" />
+          <FormItem :label="formulaLabel" :html-for="`${controlId}-period`">
+            <Select :id="`${controlId}-period`" v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'yesterday',label:'昨天'},{value:'today',label:'今天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'lastWeek',label:'上周'},{value:'thisWeek',label:'本周'},{value:'nextWeek',label:'下周'},{value:'lastMonth',label:'上月'},{value:'thisMonth',label:'本月'},{value:'nextMonth',label:'下月'}]" />
             <SheetConditionalFormulaInput v-else-if="ruleType === 'expression' || highlightSubtype === 'number'" v-model:value="formula1"
               :label="formulaLabel" :disabled="editorDisabled || rangePickerOpen" @operand="setOperand" />
             <Input v-else v-model:value="formula1" :aria-label="formulaLabel" /></FormItem>
@@ -588,11 +599,17 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
           <div v-else class="conditional-colors"><FormItem label="最小值颜色"><ColorPicker v-model:value="minimumColor" value-format="hex" /></FormItem><FormItem v-if="useMidpoint" label="中间值颜色"><ColorPicker v-model:value="midpointColor" value-format="hex" /></FormItem><FormItem label="最大值颜色"><ColorPicker v-model:value="maximumColor" value-format="hex" /></FormItem></div>
         </div>
         <div v-if="ruleType === 'iconSet'" class="conditional-rule-editor">
-          <FormItem label="图标集"><Select :value="iconSet" :options="iconSetOptions" @update:value="changeIconSet" /></FormItem>
+          <FormItem label="图标集" :html-for="`${controlId}-icon-set`">
+            <Select :id="`${controlId}-icon-set`" :value="iconSet" :options="iconSetOptions" @update:value="changeIconSet" />
+          </FormItem>
           <div class="conditional-icon-preview" :aria-label="iconSetLabel(iconSet)"><ConditionalIcon v-for="(icon, index) in previewIcons" :key="index" :icon-type="icon.iconType ?? 'EMPTY_ICON_TYPE'" :icon-id="icon.iconId ?? ''" /></div>
           <div v-for="(threshold, index) in iconThresholds" :key="index" class="conditional-icon-threshold">
-            <FormItem :label="`图标 ${index + 1}`"><Select :value="`${threshold.iconType}:${threshold.iconId}`" :options="individualIconOptions" @update:value="changeIndividualIcon(threshold, $event)" /></FormItem>
-            <FormItem v-if="index < iconThresholds.length - 1" label="比较"><Select v-model:value="threshold.operator" :options="[{value:'greaterThanOrEqual',label:'大于或等于'},{value:'greaterThan',label:'大于'}]" /></FormItem>
+            <FormItem :label="`图标 ${index + 1}`" :html-for="`${controlId}-icon-${index}`">
+              <Select :id="`${controlId}-icon-${index}`" :value="`${threshold.iconType}:${threshold.iconId}`" :options="individualIconOptions" @update:value="changeIndividualIcon(threshold, $event)" />
+            </FormItem>
+            <FormItem v-if="index < iconThresholds.length - 1" label="比较" :html-for="`${controlId}-icon-operator-${index}`">
+              <Select :id="`${controlId}-icon-operator-${index}`" v-model:value="threshold.operator" :options="[{value:'greaterThanOrEqual',label:'大于或等于'},{value:'greaterThan',label:'大于'}]" />
+            </FormItem>
             <ConditionalThresholdInput @operand="setOperand" v-if="index < iconThresholds.length - 1" v-model:value="threshold.value" :disabled="editorDisabled" :label="`阈值 ${index + 1}`" />
             <span v-else class="conditional-hint">其余值使用此图标。</span>
           </div>

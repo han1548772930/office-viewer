@@ -206,7 +206,8 @@ watch(() => palette.value?.enabled, enabled => { if (colorKey.value && !enabled)
         :disabled="!palette.enabled" :open="popup === 'custom'" overflow @update:open="value => setPopup('custom', value)" @insert="applyColor" />
       <Button :disabled="!palette.enabled" @click="applyColor(documentColorParams(palette.field, null))">{{ palette.field === 'highlight' ? '无背景' : '自动颜色' }}</Button>
     </div>
-    <div v-else-if="drawer === 'style'" ref="styleRoot" class="document-table-mobile-style">
+    <div v-else-if="drawer === 'style'" ref="styleRoot" class="document-table-mobile-style"
+      @keydown.esc="event => { if (!event.defaultPrevented && !event.isComposing && !popup) { event.stopPropagation(); close(true) } }">
       <Tabs v-if="!noteView" v-model:active-key="activeStyle" :items="[{ key: 'text', label: '文字格式' }, { key: 'cell', label: '单元格' }]" :animated="false" />
       <template v-if="!noteView && activeStyle === 'text'">
         <DocumentTableFloatingTextPanel :id="`${id}-mobile-text`" :table-id="tableId" :range="range" :marks="marks" :align="align" :vertical="vertical"

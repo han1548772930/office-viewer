@@ -4,6 +4,7 @@ import { computed, createApp, h, ref } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '../../src/api/office-studio'
 import { FOffice } from '../../src/api/facade'
+import { SHEET_SHAPE_COMMANDS } from '../../src/api/sheet-shape-commands'
 import ExcelWorkbench from '../../src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createCell, defaultCellStyle } from '../../src/domain/model'
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '../../src/services/excelViewAdapter'
@@ -84,6 +85,7 @@ window.painterFixture = {
     model.charts[0].position = { x: 600, y: 200 }; model.charts[0].size = { width: 450, height: 300 }
     replace(model); emitted = 0
   },
+  showDrawingObjects: () => workbenchRef.value.$.setupState.shapeUi.run(SHEET_SHAPE_COMMANDS.objects),
   sharedModel: () => {
     const setup = workbenchRef.value.$.setupState, model = setup.readStandaloneModel()
     const chart = findComponent(workbenchRef.value.$.subTree, 'ChartOverlay')?.setupState.domainWorkbook

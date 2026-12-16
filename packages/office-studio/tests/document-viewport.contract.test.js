@@ -118,6 +118,14 @@ test('zoom respects centered narrow documents, explicit anchors and scroll limit
   assert.deepEqual(zoomedDocumentScrollOffset(layout, { ...viewport, width: 500, scrollLeft: 100, scrollTop: 900 }, 200, { x: 20, y: 40 }), { left: 220, top: 1840 })
 })
 
+test('zoom centers the same physical point when the outline moves out of the dock', () => {
+  const pages = { ...layout, width: 1640 }
+  const before = { ...viewport, width: 766, scrollLeft: 544 }
+  const offset = zoomedDocumentScrollOffset(pages, before, 150, undefined, 1022)
+  assert.equal((offset.left + 511) / 1.5, 544 + 383)
+  assert.equal(zoomedDocumentScrollOffset(pages, before, 150, { x: 40, y: 0 }, 1022).left, (544 + 40) * 1.5 - 40)
+})
+
 test('caret visibility scrolls only the minimum distance and retains a visible caret', () => {
   assert.deepEqual(documentRectScrollOffset(layout, viewport, { x: 100, y: 100, width: 1, height: 20 }), { left: 0, top: 0 })
   assert.deepEqual(documentRectScrollOffset(layout, { ...viewport, width: 500 }, { x: 650, y: 900, width: 1, height: 20 }), { left: 179, top: 348 })

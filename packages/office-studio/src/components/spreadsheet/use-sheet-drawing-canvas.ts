@@ -114,8 +114,11 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   const menuPosition = computed(() => {
     if (context.blocked() || !sharedControls.value) return undefined
     const layout = layouts.value[0], view = context.viewport()
-    return layout ? { left: Math.max(44, Math.min(view.width - 270, Math.max(layout.bounds.x, layout.clip.x))),
-      top: Math.max(26, Math.min(view.height - 36, Math.max(layout.bounds.y, layout.clip.y) - 34)) } : undefined
+    if (!layout) return
+    const topEdge = Math.min(layout.bounds.y, ...layout.controls.resize.map(control =>
+      control.center.y - (Math.abs(Math.sin(control.angle)) * control.width + Math.abs(Math.cos(control.angle)) * control.height + 1.5) / 2))
+    return { left: Math.max(44, Math.min(view.width - 270, Math.max(layout.bounds.x, layout.clip.x))),
+      top: Math.max(26, Math.min(view.height - 36, Math.max(topEdge, layout.clip.y) - 34)) }
   })
   const pick = (position: { x: number; y: number }) => {
     const scene = context.scene()

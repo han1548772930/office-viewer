@@ -64,7 +64,7 @@ test('protection list scopes hover to the active sheet and opens a peer rule in 
   await expect(page.locator('.member-row')).toHaveCount(1)
   await expect(page.locator('.member-row')).toContainText('alpha')
   expect((await run('read')).history).toEqual(before.history)
-  await page.getByLabel('保护说明', { exact: true }).fill('only-second')
+  await page.getByRole('textbox', { name: '说明', exact: true }).fill('only-second')
   await page.getByRole('button', { name: '保存规则' }).click()
   await expect(list.getByText('only-second')).toBeVisible()
   await expect.poll(() => run('read')).toMatchObject({ active: 'second', history: before.history + 1, descriptions: ['rule-first', 'only-second'] })

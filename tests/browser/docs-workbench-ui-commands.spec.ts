@@ -265,7 +265,7 @@ test('paragraph and section sidebars use public operations and the same 300 px s
   await expect(lineSpacing).toHaveAttribute('aria-valuemin', '1')
   await expect(lineSpacing).toHaveAttribute('aria-valuemax', '5')
   await paragraph.getByRole('combobox', { name: /^行距规则\s*[:：]?$/ }).click()
-  await page.getByRole('option', { name: '固定值', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^固定值$/ }).click()
   await expect(paragraph.getByRole('spinbutton', { name: '行距 (px)', exact: true })).toHaveAttribute('aria-valuemax', '100')
   const formatted = await snapshot(page)
   expect(formatted.undo).toBe(before.undo + 1)

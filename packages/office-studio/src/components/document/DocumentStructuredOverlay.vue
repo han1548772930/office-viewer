@@ -53,8 +53,17 @@ const columnBlock = computed(() => props.inactive ? undefined : documentStructur
 const focusId = computed(() => props.selection.tableSelection?.tableId ?? props.selection.focus.cellBlockId ?? props.selection.focus.blockId)
 const columnId = computed(() => columnBlock.value?.columns?.columns.find(column => !!documentBlockAncestry({ blocks: column.blocks }, focusId.value))?.id)
 const context = computed(() => props.permission ?? { documentId: props.source.id ?? '', userId: 'local-user' })
-const disabled = computed(() => !!props.disabled || !!props.inactive || !resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit',
-  permissionTargetsForSelection(props.model, props.selection)).allowed)
+const disabled = computed(() => {
+  if (props.disabled || props.inactive) return true
+  try {
+    return !resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit',
+      permissionTargetsForSelection(props.model, props.selection)).allowed
+  } catch (error) {
+    // A table deletion can publish the new grid before the rebased selection.
+    if (props.selection.tableSelection && error instanceof RangeError) return true
+    throw error
+  }
+})
 const inputBusy = computed(() => !!props.disabled || !!props.inactive)
 const style = computed(() => ({ '--structured-bg': token.value.colorBgElevated, '--structured-border': token.value.colorBorder,
   '--structured-primary': token.value.colorPrimary, '--structured-text': token.value.colorText, '--structured-shadow': token.value.boxShadowSecondary }))

@@ -88,6 +88,8 @@ test('standalone in-place host updates remain editable and a model echo publishe
 test('standalone shared consumers update chart data, checkbox values and drawing reads after a real cell edit', async () => {
   await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
   await page.evaluate(() => window.painterFixture.seedSharedModel())
+  // The object list resolves its scene lazily when the host opens the panel.
+  expect(await page.evaluate(() => window.painterFixture.showDrawingObjects())).toBe(true)
   await expect.poll(() => page.evaluate(() => window.painterFixture.sharedModel())).toEqual({
     chartShared: true, sparklineShared: true, activeSheetId: 'data', chartValue: 7, drawingCount: 2,
   })
@@ -1329,8 +1331,8 @@ for (const variant of ['classic', 'grid']) for (const type of ['whole', 'checkbo
     await command('sheet.menu.data-validation')
     await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
     const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
-    if (await panel.getByRole('button', { name: '返回规则列表', exact: true }).isVisible()) await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
-  await panel.locator('.validation-rule-main').first().click()
+    await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
+    await panel.locator('.validation-rule-main').first().click()
     await chooseAntSelect(page, panel.locator('#sheet-validation-type'), type === 'list' ? '多选列表' : '下拉列表')
     if (type === 'whole' || type === 'checkbox') await panel.getByRole('textbox', { name: '数据验证列表选项', exact: true }).fill('Accepted')
     await panel.getByRole('button', { name: /应\s*用/ }).click()

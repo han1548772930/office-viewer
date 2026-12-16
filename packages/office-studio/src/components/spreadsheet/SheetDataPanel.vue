@@ -118,6 +118,10 @@ const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }
   ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
 const tableFilterTabs = [{ label: '按值', value: 'values' }, { label: '按颜色', value: 'color' }, { label: '按条件', value: 'tableCondition' }]
 const tableFilterTab = computed(() => kind.value === 'values' || kind.value === 'color' ? kind.value : 'tableCondition')
+const tableMembers = ref<InstanceType<typeof SheetTableFilterItems>>()
+function focusTableMembers(shown: boolean): void {
+  if (shown && props.open && !tableAnchorHidden.value) tableMembers.value?.focusSearch()
+}
 const conditionKind = ref<'condition' | 'compound' | 'tableCondition'>('tableCondition')
 function switchTableFilterTab(value: unknown): void {
   if (controlsDisabled.value || value === tableFilterTab.value) return
@@ -632,7 +636,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 </script>
 
 <template>
-  <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing && !sortDrag" @cancel="close">
+  <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing && !sortDrag" :after-open-change="focusTableMembers" @cancel="close">
     <Form v-if="!tableAnchorHidden" layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
       :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="ime.start" @compositionend="ime.end" @keydown.capture="onPanelKey">
       <span v-if="tableAnchored" :ref="setFilterAnchorMarker" hidden />
@@ -687,7 +691,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
         <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
         </template>
         <div class="table-filter-body">
-        <SheetTableFilterItems v-if="tableAnchored && tableItems && kind === 'values'" :key="column"
+        <SheetTableFilterItems v-if="tableAnchored && tableItems && kind === 'values'" ref="tableMembers" :key="column"
           :items="matched" :selected="checkedKeys" :search="search" :counts="recordCounts" :selection="displayedSelection" :disabled="controlsDisabled"
           @search="updateValueSearch" @select="selectMatched" @toggle="toggle" />
         <template v-else-if="kind === 'values'">

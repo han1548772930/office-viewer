@@ -772,7 +772,10 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (host.sameTarget()) report(result)
       return result
     } catch (error) {
-      if (!(error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED') && host.sameTarget() && task === requestNumber) context.notify({ type: 'error', message: error instanceof Error ? error.message : '剪贴板操作失败。' })
+      if (!(error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED') && host.sameTarget() && task === requestNumber) {
+        context.notify({ type: 'error', message: error instanceof Error ? error.message : '剪贴板操作失败。' })
+        if (action.action === 'paste') focusWhenCurrent(host, () => host.current() && host.selectionUnchanged(), task)
+      }
       return undefined
     }
   }

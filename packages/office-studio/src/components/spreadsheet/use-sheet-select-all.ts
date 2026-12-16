@@ -22,14 +22,16 @@ export function provideSheetSelectAll(host: SheetSortFilterWorkbenchOptions): vo
       || !canViewWorksheetProtection(sheet, userId)) return false
     const source = selected.ranges[selected.activeRangeIndex ?? -1] ?? selected.ranges.at(-1)
     if (!source) return false
-    const range = { startRow: source.startRow, endRow: source.endRow, startCol: source.startColumn, endCol: source.endColumn }
+    const range = { startRow: source.startRow, endRow: source.endRow, startCol: source.startColumn, endCol: source.endColumn,
+      ...(source.rangeType === undefined ? {} : { rangeType: source.rangeType }) }
     try {
       const next = nextSheetSelectAll(sheet, model.tables ?? [], { range, primary: selected.primary }, selected.ranges.length === 1 ? cycle : undefined, options)
       if (!next) return true
       const target = next.last.range
       if (!canViewProtectedRanges(sheet, [target], userId)) throw new Error('目标选区包含不可查看的单元格。')
       studio.setSelections(unitId, sheetId, [{ startRow: target.startRow, endRow: target.endRow,
-        startColumn: target.startCol, endColumn: target.endCol }], { primary: next.last.primary, activeRangeIndex: 0 })
+        startColumn: target.startCol, endColumn: target.endCol, ...(target.rangeType === undefined ? {} : { rangeType: target.rangeType }) }],
+      { primary: next.last.primary, activeRangeIndex: 0 })
       const actual = studio.getSelectionState(unitId, sheetId), applied = actual?.ranges[0]
       if (actual?.primary && applied && actual.ranges.length === 1 && applied.startRow === target.startRow && applied.endRow === target.endRow
         && applied.startColumn === target.startCol && applied.endColumn === target.endCol && host.state().unitId === unitId && host.state().sheetId === sheetId) {

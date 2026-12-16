@@ -73,7 +73,7 @@ test('the active non-last selection supplies clipboard data instead of the bound
 test('recent paste uses the library menu to replace the original history redo across all six modes', async () => {
   const content = await copySelection(); await select('E5'); await dispatch('paste', content)
   await expect(optionsButton()).toBeVisible()
-  for (const label of ['仅粘贴值', '仅粘贴公式', '仅粘贴格式', '仅粘贴列宽', '保留目标边框粘贴', '全部粘贴']) {
+  for (const label of ['仅粘贴值', '仅粘贴公式', '仅粘贴格式', '仅粘贴列宽', '仅粘贴边框以外内容', '全部粘贴']) {
     await optional(label); assert.equal((await history()).undo, 1)
   }
   assert.equal((await cell(4, 5)).formula, '=E6+$A$2'); await grid().press('Control+z'); assert.equal(await cell(4, 4), undefined)
@@ -250,6 +250,24 @@ test('an async paste keeps a new external Input focus with an unchanged selectio
     const actual = await history(); assert.equal(actual.hasStudio, !standalone)
     assert.equal(standalone ? actual.updates : actual.undo, 1)
   }
+})
+
+test('a failed asynchronous paste leaves a newer input focused and the target unchanged', async () => {
+  await page.evaluate(() => window.sheetClipboardFixture.delay(true))
+  await select('E5')
+  const before = await snapshot(), depth = await history()
+  await pasteAll()
+  await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(1)
+  const outside = page.getByRole('textbox', { name: '外部文本', exact: true })
+  await outside.focus()
+  await page.evaluate(() => window.sheetClipboardFixture.resolveRead(0, {
+    text: 'incomplete',
+    html: '<table data-office-clipboard-id="invalid" data-office-clipboard-model="{}"><tr><td>incomplete</td></tr></table>',
+  }))
+  await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().at(-1)?.type)).toBe('error')
+  await expect(outside).toBeFocused()
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await history(), depth)
 })
 
 test('late reads after sheet, unit, same-ID reopen, studio replacement and new edits never publish the old candidate', async () => {
@@ -476,7 +494,7 @@ test('recent formula, width and except-border modes restore target data and geom
     [{ startRow: 0, endRow: 79, startColumn: 4, endColumn: 4 }])
   assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.changeEvents().slice(-2).map(event => event.kind)), ['value', 'dimension'])
   await page.evaluate(() => window.sheetClipboardFixture.appearance(true))
-  await optional('保留目标边框粘贴')
+  await optional('仅粘贴边框以外内容')
   assert.deepEqual((await cell(4, 4)).richText, source.richText); assert.deepEqual((await cell(4, 4)).style.border, target.style.border)
   assert.deepEqual((await cell(4, 4)).authoredStyle.border, target.style.border); assert.equal((await cell(4, 4)).hyperlink, source.hyperlink)
   assert.equal((await cell(4, 5)).formula, '=E6+$A$2'); assert.equal((await cell(4, 6)).value, 8)
@@ -487,7 +505,7 @@ test('recent formula, width and except-border modes restore target data and geom
   assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.changeEvents().slice(-2).map(event => event.kind)), ['value', 'dimension'])
   assert.equal((await history()).undo, 1); await expect(grid()).toBeFocused()
   const pasted = await snapshot(), eventCount = await page.evaluate(() => window.sheetClipboardFixture.changeEvents().length)
-  await optional('保留目标边框粘贴')
+  await optional('仅粘贴边框以外内容')
   assert.deepEqual(await snapshot(), pasted); assert.equal((await history()).undo, 1)
   assert.equal(await page.evaluate(() => window.sheetClipboardFixture.changeEvents().length), eventCount)
   await grid().press('Control+z'); assert.deepEqual((await snapshot()).sheets[0].cells, original.sheets[0].cells)
@@ -563,9 +581,8 @@ test('a handled paste shortcut stays handled and shadow focus is not stolen duri
 })
 
 test('native Excel HTML inserts an implicit column group for direct col children', async () => {
-  const widths = await page.evaluate(async () => {
-    const { parseSheetClipboardHtml } = await import('/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-content.ts')
-    return parseSheetClipboardHtml('<style>.wide{width:90pt}</style><table><col span="2" style="width:30pt"><col class="wide">'
+  const widths = await page.evaluate(() => {
+    return window.sheetClipboardFixture.parseSheetClipboardHtml('<style>.wide{width:90pt}</style><table><col span="2" style="width:30pt"><col class="wide">'
       + '<tr><td>A</td><td>B</td><td>C</td></tr></table>').columnWidths
   })
   assert.deepEqual(widths, [40, 40, 120])

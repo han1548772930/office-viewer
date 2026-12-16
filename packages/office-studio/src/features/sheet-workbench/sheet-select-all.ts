@@ -1,10 +1,11 @@
 import type { CellRange, SheetTableModel, SpreadsheetSheet } from '../../domain/model.ts'
 import { sheetRangesEqual } from './sheet-range-command.ts'
 import { expandSheetContinuousRange } from './sheet-continuous-range.ts'
+import type { SheetSelectionRange } from './sheet-selection.ts'
 
 export const SHEET_SELECT_ALL_COMMAND = 'sheet.command.select-all'
 export interface SheetSelectAllOptions { expandToGapFirst?: boolean; loop?: boolean }
-export interface SheetSelectAllState { range: CellRange; primary: { row: number; column: number } }
+export interface SheetSelectAllState { range: SheetSelectionRange; primary: { row: number; column: number } }
 export interface SheetSelectAllCycle { initial: SheetSelectAllState; last: SheetSelectAllState }
 
 function copy(state: SheetSelectAllState): SheetSelectAllState {

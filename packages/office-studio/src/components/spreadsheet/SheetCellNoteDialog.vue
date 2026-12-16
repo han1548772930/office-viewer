@@ -182,7 +182,7 @@ onDeactivated(dispose)
         <div ref="field" class="cell-note-field">
           <FormItem name="text" no-style>
             <Input.TextArea v-model:value="draft.text" aria-label="批注" :placeholder="writable ? placeholder : undefined"
-              :read-only="!writable" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
+              :readonly="!writable" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
           </FormItem>
         </div>
         <Button class="cell-note-details" size="small" type="text" aria-label="批注选项" :disabled="busy" @click="details = true">…</Button>
@@ -201,7 +201,7 @@ onDeactivated(dispose)
       <FormItem v-if="note?.author" label="作者">{{ note.author }}</FormItem>
       <div ref="field" @compositionstart.capture="input.start" @compositionend.capture="input.end" @keydown="keydown">
         <FormItem name="text" label="批注">
-          <Input.TextArea aria-label="批注" v-model:value="draft.text" :placeholder="writable ? placeholder : undefined" :read-only="!writable" :rows="6" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
+          <Input.TextArea aria-label="批注" v-model:value="draft.text" :placeholder="writable ? placeholder : undefined" :readonly="!writable" :rows="6" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
         </FormItem>
       </div>
       <FormItem name="visible" label="始终显示在工作表上">

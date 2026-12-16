@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, watchPostEffect } from 'vue'
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
 import { ArrowDownAZ, ArrowDownToLine, ArrowDownWideNarrow, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Table2, Trash2 } from 'lucide-vue-next'
@@ -232,6 +232,10 @@ function alignPanel(): void {
   element.style.left = `${Math.max(4, Math.min(props.x, window.innerWidth - bounds.width - 4))}px`
   element.style.top = `${Math.max(4, Math.min(props.y, window.innerHeight - bounds.height - 4))}px`
 }
+// Ant Menu forwards class and style only. Label the same list that owns keyboard focus.
+watchPostEffect(() => {
+  menuRef.value?.menu?.list?.setAttribute('aria-label', translate('sheet.context-menu.aria-label', '单元格上下文菜单'))
+})
 watch(panel, element => {
   panelObserver?.disconnect()
   if (element) { panelObserver ??= new ResizeObserver(alignPanel); panelObserver.observe(element) }
@@ -284,7 +288,7 @@ onBeforeUnmount(() => {
           </span>
         </Tooltip>
       </div>
-      <Menu v-if="menuItems.length" ref="menuRef" class="office-command-menu" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')"
+      <Menu v-if="menuItems.length" ref="menuRef" class="office-command-menu" mode="vertical"
         :items="menuItems" :selected-keys="selectedKeys" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
     </div>
   </Teleport>

@@ -691,7 +691,9 @@ test('custom format composition leaves the draft open and publishes a preview on
   assert.deepEqual(await snapshot(), before)
   await input.evaluate(element => {
     element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
-    for (const key of ['Enter', 'Escape']) element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    for (const key of ['Enter', 'Escape']) {
+      for (const type of ['keydown', 'keyup']) element.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }))
+    }
   })
   await expect(panel).toBeVisible()
   await expect(cellText()).toHaveText('A1 12.25')
@@ -867,7 +869,8 @@ test('name and formula input composition does not navigate or commit, and addres
   assert.equal(await dispatchKey(address, { key: 'Enter' }), false)
   await address.dispatchEvent('compositionend'); await address.press('Enter')
   await expect(cellText()).toHaveText('B2 空白')
-  await address.fill('XFE1'); await address.press('Enter')
+  // XFE1 can be a defined name. A malformed range is invalid as both an address and a name.
+  await address.fill('A1:'); await address.press('Enter')
   const error = page.locator('.formula-error.ant-alert')
   await expect(error).toBeVisible(); await expect(address).toHaveAttribute('aria-invalid', 'true')
   const background = await error.evaluate(element => getComputedStyle(element).backgroundColor)

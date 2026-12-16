@@ -3,10 +3,10 @@ import { expect, test } from '@playwright/test'
 test('protection detail converts a range to the whole worksheet and back with one history entry per change', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  const state = (open = false) => page.evaluate(async open => {
+  const state = (create = false) => page.evaluate(async create => {
     const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
     const { studio } = await import(path), unitId = 'protection-conversion'
-    if (open) {
+    if (create) {
       const book = JSON.parse(JSON.stringify(studio.getWorkbookModel(studio.activeWorkbookId)))
       book.id = unitId
       book.activeSheetId = 'target'
@@ -15,13 +15,18 @@ test('protection detail converts a range to the whole worksheet and back with on
           editState: 'designedUserCanEdit', viewState: 'othersCanView', allowedUserIds: ['alpha'],
           ranges: [{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }] }] }]
       studio.createWorkbook(book)
-      studio.executeCommandSync('sheet.command.view-sheet-permission-from-sheet-bar', { unitId, sheetId: 'target' })
     }
     const sheet = studio.getWorkbookModel(unitId).sheets[0], whole = sheet.worksheetProtection
     return { whole: !!whole, ranges: sheet.rangeProtectionRules?.[0]?.ranges ?? [],
       members: (whole ?? sheet.rangeProtectionRules?.[0])?.allowedUserIds, depth: studio.editor.history.units[unitId]?.undo.length ?? 0 }
-  }, open)
+  }, create)
   const { depth } = await state(true)
+  await expect(page.getByRole('tab', { name: 'Target', exact: true })).toHaveAttribute('aria-selected', 'true')
+  expect(await page.evaluate(async () => {
+    const path = '/src/runtime.ts'
+    const { studio } = await import(path)
+    return studio.executeCommandSync('sheet.command.view-sheet-permission-from-sheet-bar', { unitId: 'protection-conversion', sheetId: 'target' })
+  })).toBe(true)
   const entry = page.locator('.protection-list').getByText('Budget')
   await entry.click()
   await page.getByLabel('保护应用区域').fill('A1:L50')
