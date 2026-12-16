@@ -258,7 +258,7 @@ test('uploaded signature white removal uses computed PNG alpha and unchecking re
 
 async function insertSelectedRepeatingSection() {
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()
-  await page.getByRole('button', { name: '内容控件选项', exact: true }).click()
+  await page.getByRole('button', { name: '内容控件', exact: true }).click()
   await page.getByRole('menuitem', { name: '重复节控件', exact: true }).click()
   await expect.poll(async () => (await snapshot()).contentControls.filter(control => control.type === 'repeatingSectionItem').length).toBe(1)
   const item = (await snapshot()).contentControls.find(control => control.type === 'repeatingSectionItem')

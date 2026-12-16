@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { PdfObjectControls } from '../../packages/office-studio/src/components/pdf/pdf-object-controls.ts'
 import type { FPdf, PdfRenderOptions } from '../../packages/office-studio/src/api/pdf-facade.ts'
@@ -24,6 +24,14 @@ async function open(page: Page) {
 
 const objects = (page: Page) => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects())
 
+async function selectPaintedObject(canvas: Locator, id: string, x: number, y: number) {
+  await expect(canvas).toHaveAttribute('data-pdf-object-tool', 'select-object')
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: paper.width * x, y: paper.height * y } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+}
+
 async function chooseHorizontalText(page: Page) {
   const workbench = page.locator('.pdf-workbench')
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
@@ -43,9 +51,7 @@ test('object property drafts survive unrelated edits and thumbnail keyboard navi
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return { text, other }
   })
-  const paper = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: paper.width * .4, y: paper.height * .27 } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', ids.text)
+  await selectPaintedObject(canvas, ids.text, .4, .27)
   await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   const text = panel.getByRole('textbox', { name: '对象文字' })
@@ -100,9 +106,7 @@ test('object property conflicts keep the local input until an explicit reload wi
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return id
   })
-  const paper = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: paper.width * .4, y: paper.height * .27 } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await selectPaintedObject(canvas, id, .4, .27)
   await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' }), text = panel.getByRole('textbox', { name: '对象文字' })
   await text.fill('Local draft')
@@ -150,7 +154,8 @@ for (const rotation of [0, 90] as const) test(`ribbon text drag on a ${rotation}
   await page.mouse.up()
   const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
   await expect(editor).toBeFocused()
-  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await expect(canvas).toHaveAttribute('data-pdf-object-tool', 'select-object')
+  await expect(workbench.getByRole('tab', { name: '文字', exact: true })).toHaveAttribute('aria-selected', 'true')
   const boxes = await objects(page)
   expect(boxes).toHaveLength(1)
   const box = boxes[0]!, { width, height } = before.geometry
@@ -160,6 +165,8 @@ for (const rotation of [0, 90] as const) test(`ribbon text drag on a ${rotation}
   expect(box.bounds[3] - box.bounds[1]).toBeCloseTo(rotation ? 132 / width : 33 / height, 4)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
   await editor.press('Escape')
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
   await viewport.press('ControlOrMeta+z')
   expect(await objects(page)).toHaveLength(0)
   await viewport.press('ControlOrMeta+y')
@@ -189,7 +196,10 @@ test(`ribbon text drag cancelled by ${reason} preserves the current model and ca
   await page.mouse.move(paper.x + paper.width * .3, paper.y + paper.height * .3, { steps: 8 })
   expect(await objects(page)).toHaveLength(0)
   if (reason === 'Escape') await page.keyboard.press('Escape')
-  else if (reason === 'blur' || reason === 'pagehide') await page.evaluate(reason => window.dispatchEvent(new Event(reason)), reason)
+  else if (reason === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  // A non-persisted pagehide disposes the entire workbench. A cached page
+  // must drop the active drag while preserving its document and history.
+  else if (reason === 'pagehide') await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
   else await evaluateWorkbench(page, ({ officeAPI, studio }, reason) => {
     const pdf = officeAPI.getActivePdf()!
     if (reason === 'revision') pdf.getPageByIndex(0)!.addContentObject({ kind: 'rectangle', bounds: [.65, .6, .85, .8] })
@@ -297,9 +307,7 @@ test('PDF selection nudges route keyboard and Facade through a cancellable comma
     Object.assign(window, { releasePdfNudge: () => cancel.dispose() })
     return { id, revision: pdf.getRevision(), width: target.getGeometry().width }
   })
-  const box = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: .4 * box.width, y: .4 * box.height } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.id)
+  await selectPaintedObject(canvas, before.id, .4, .4)
   await viewport.press('Shift+ArrowRight')
   expect((await objects(page))[0]?.bounds).toEqual([.2, .2, .6, .6])
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.nudgeSelectedObject('down'))).toBe(false)
@@ -349,9 +357,7 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return id
   })
-  const size = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: size.width * .3, y: size.height * .25 } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await selectPaintedObject(canvas, id, .3, .25)
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, params = { unitId: pdf.getId(), pageId: pdf.getPageByIndex(1)!.id }
     return ['pdf.ui.copy', 'pdf.ui.cut', 'pdf.ui.paste', 'pdf.ui.copy-text', 'pdf.ui.hand', 'pdf.ui.select-text', 'pdf.ui.select-object', 'pdf.ui.select-all-text'].map(id => studio.executeCommandSync(id, params))
@@ -376,9 +382,7 @@ test('PDF session copy works without browser clipboard and hand mode rejects all
     const target = officeAPI.getActivePdf()!.getPageByIndex(0)!, { width, height } = target.getGeometry()
     return { id: target.addContentObject({ kind: 'rectangle', bounds: [.1, .2, .4, .45] })!, width, height }
   })
-  const frame = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: frame.width * .1, y: frame.height * .3 } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await selectPaintedObject(canvas, id, .1, .3)
   await workbench.getByRole('button', { name: '复制', exact: true }).click()
   await workbench.getByRole('button', { name: '粘贴', exact: true }).click()
   await expect.poll(async () => (await objects(page)).length).toBe(2)
@@ -452,6 +456,9 @@ test('changing screen density repaints the selected text grips without resizing 
   const size = page.viewportSize()!
   try {
     await session.send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: dpr, mobile: false })
+    await expect.poll(() => page.evaluate(ratio => ({
+      dpr: window.devicePixelRatio, matches: window.matchMedia(`(resolution: ${ratio}dppx)`).matches,
+    }), dpr)).toEqual({ dpr, matches: true })
     await expect.poll(metrics).toEqual([Math.ceil(cssWidth! * dpr), cssWidth])
   } finally {
     await session.send('Emulation.clearDeviceMetricsOverride')

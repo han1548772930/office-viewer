@@ -38,8 +38,8 @@ test('PDF classic and grid present the four Univer tabs and their leading contro
 
   await page.setViewportSize({ width: 480, height: 850 })
   await tab('视图').click()
-  await grid.getByRole('button', { name: '更多功能', exact: true }).click()
   const files = page.getByRole('button', { name: '文件工具', exact: true })
+  if (!await files.isVisible()) await grid.getByRole('button', { name: '更多功能', exact: true }).click()
   await expect(files).toBeVisible()
   await files.click()
   await expect(tab('文件')).toHaveAttribute('aria-selected', 'true')
@@ -169,7 +169,7 @@ test('PDF commands share cancellable events and unit locks across toolbar, menu,
 
 test('PDF zoom buttons preserve odd percentages and the slider uses bounded keyboard steps', async ({ page }) => {
   const workbench = await openPdf(page)
-  const status = workbench.getByRole('contentinfo', { name: 'PDF 状态栏' })
+  const status = workbench.locator('footer[aria-label="PDF 状态栏"]')
   const slider = status.getByRole('slider', { name: 'PDF 缩放' })
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 114 })
@@ -188,7 +188,10 @@ test('PDF zoom buttons preserve odd percentages and the slider uses bounded keyb
 test('PDF percent entry commits once, restores rejected values and shares its command with presets', async ({ page }) => {
   const workbench = await openPdf(page)
   const input = workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
+  await expect(workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  await input.click()
   await input.fill(' 124.8% ')
+  await expect(input).toHaveValue(' 124.8% ')
   await input.press('Enter')
   await expect(input).toHaveValue('125%')
   await input.fill('125%px')
@@ -215,7 +218,8 @@ test('PDF percent entry commits once, restores rejected values and shares its co
 
 test('PDF zoom aliases and footer respect shared locks and cancellable zoom events', async ({ page }) => {
   const workbench = await openPdf(page)
-  const status = workbench.getByRole('contentinfo', { name: 'PDF 状态栏' })
+  const status = workbench.locator('footer[aria-label="PDF 状态栏"]')
+  const percentage = status.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const unitId = officeAPI.getActivePdf()!.getId()
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId, zoom: 100 })
@@ -224,7 +228,9 @@ test('PDF zoom aliases and footer respect shared locks and cancellable zoom even
     studio.executeCommandSync('pdf.ui.zoom-in', { unitId })
     studio.executeCommandSync('pdf.ui.fit-width', { unitId })
   })
-  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('100%')
+  await expect(percentage).toHaveValue('100%')
+  await expect(percentage).toBeDisabled()
+  await expect(status.getByRole('button', { name: 'PDF 缩放重置为 100%' })).toBeDisabled()
   await expect(status.getByRole('button', { name: '放大', exact: true })).toBeDisabled()
   await expect(status.getByRole('button', { name: '缩小', exact: true })).toBeDisabled()
   await page.evaluate(() => (window as Window & { releasePdfZoomLock: () => void }).releasePdfZoomLock())
@@ -235,17 +241,17 @@ test('PDF zoom aliases and footer respect shared locks and cancellable zoom even
     Object.assign(window, { releasePdfZoomEvent: () => cancel.dispose() })
   })
   await status.getByRole('button', { name: '放大', exact: true }).click()
-  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('100%')
+  await expect(percentage).toHaveValue('100%')
   await page.evaluate(() => (window as Window & { releasePdfZoomEvent: () => void }).releasePdfZoomEvent())
   await status.getByRole('button', { name: '放大', exact: true }).click()
-  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('110%')
+  await expect(percentage).toHaveValue('110%')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
 test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only', async ({ page }) => {
   const workbench = await openPdf(page)
   const viewport = workbench.locator('.pdf-viewport')
-  const percentage = workbench.getByRole('button', { name: '重置缩放' })
+  const percentage = workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 100 })
   })
@@ -254,9 +260,9 @@ test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only
     !el.dispatchEvent(new WheelEvent('wheel', { ...init, bubbles: true, cancelable: true })), { ctrlKey, metaKey, deltaY })
   expect(await wheel(false, false, -80)).toBe(false)
   expect(await wheel(true, false, -80)).toBe(true)
-  await expect(percentage).toHaveText('190%')
+  await expect(percentage).toHaveValue('190%')
   expect(await wheel(false, true, 80)).toBe(true)
-  await expect(percentage).toHaveText('100%')
+  await expect(percentage).toHaveValue('100%')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
@@ -267,7 +273,9 @@ test('PDF wheel zoom flushes the last sample on pointer-down and keeps the paper
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 170 })
   })
-  await expect(workbench.getByRole('button', { name: '重置缩放' })).toHaveText('170%')
+  const percentage = workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
+  await expect(percentage).toHaveValue('170%')
+  await viewport.focus()
   const anchor = await viewport.evaluate(element => {
     element.scrollTop = (element.scrollHeight - element.clientHeight) / 3
     element.scrollLeft = (element.scrollWidth - element.clientWidth) / 3
@@ -283,7 +291,7 @@ test('PDF wheel zoom flushes the last sample on pointer-down and keeps the paper
     return { x, y, clientX, clientY, blocked: wheel.defaultPrevented }
   })
   expect(anchor.blocked).toBe(true)
-  await expect(workbench.getByRole('button', { name: '重置缩放' })).toHaveText('234%')
+  await expect(percentage).toHaveValue('234%')
   await expect.poll(() => viewport.evaluate((element, point) => {
     const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!.getBoundingClientRect()
     return Math.max(Math.abs(paper.left + paper.width * point.x - point.clientX),
@@ -501,12 +509,12 @@ test('dragging inside the thumbnail viewport preserves the grab offset without p
 
 for (const rotation of [90, 180, 270] as const) test(`thumbnail pan uses the final release in the ${rotation} degree display frame`, async ({ page }) => {
   const workbench = await openPdf(page)
-  const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+  const before = await evaluateWorkbench(page, ({ studio, officeAPI }, rotation) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPages()[0]!
     pdf.getPageById(first.id)!.rotate(rotation === 270 ? -90 : rotation)
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 300 })
     return pdf.getRevision()
-  })
+  }, rotation)
   const viewport = workbench.locator('.pdf-viewport')
   await viewport.evaluate(element => { element.scrollLeft = 300; element.scrollTop = 400 })
   const thumb = workbench.locator('.pdf-region-control').first(), marker = thumb.locator('[data-pdf-thumbnail-viewport-selection]')
@@ -541,10 +549,15 @@ for (const reason of ['blur', 'escape', 'lock'] as const) test(`thumbnail resize
   }, { once: true }))
   await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2); await page.mouse.down()
   if (reason === 'lock') await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const handle = document.querySelector('[data-pdf-thumbnail-viewport-resize-handle]')!
+    const pointerId = (window as Window & { pdfThumbnailPointerId: number }).pdfThumbnailPointerId
+    const rect = handle.getBoundingClientRect()
+    handle.dispatchEvent(new PointerEvent('pointermove', { pointerId, bubbles: true, cancelable: true, clientX: rect.left - 20, clientY: rect.top - 20 }))
+    // Lock in the same task, before the queued frame runs and the handle unmounts.
     const lock = studio.acquireCommandLock(['pdf.ui.set-zoom'], { id: 'thumbnail-resize', message: '缩放已锁定' }, { unitId: officeAPI.getActivePdf()!.getId() })
     Object.assign(window, { releaseThumbnailResizeLock: () => lock.dispose() })
   })
-  await grip.evaluate((element, reason) => {
+  else await grip.evaluate((element, reason) => {
     const pointerId = (window as Window & { pdfThumbnailPointerId: number }).pdfThumbnailPointerId, rect = element.getBoundingClientRect()
     element.dispatchEvent(new PointerEvent('pointermove', { pointerId, bubbles: true, cancelable: true, clientX: rect.left - 20, clientY: rect.top - 20 }))
     if (reason === 'blur') window.dispatchEvent(new Event('blur'))
@@ -881,6 +894,9 @@ test('switching from an inline draft to another PDF tool commits once and respec
   await expect(input).toBeFocused()
   await input.fill('After')
   await input.dispatchEvent('compositionstart')
+  await expect(workbench.getByRole('tab', { name: '文字', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await workbench.getByRole('tab', { name: '开始', exact: true }).click()
+  await expect(input).toBeVisible()
   await expect(workbench.getByRole('button', { name: '格式刷', exact: true })).toBeDisabled()
   await expect(workbench.getByRole('button', { name: '清除格式', exact: true })).toBeDisabled()
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
@@ -920,8 +936,9 @@ test('continuous PDF format painter applies to two objects, keeps native history
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   let size = (await paper.boundingBox())!
   await paper.click({ position: { x: size.width * .3, y: size.height * .2 } })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', ids[0]!)
   const painter = workbench.getByRole('button', { name: '格式刷', exact: true })
-  await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId(), value: 'open' }))).toBe(true)
   const fontSize = workbench.getByRole('spinbutton', { name: '对象字号' })
   await fontSize.fill('29')
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {

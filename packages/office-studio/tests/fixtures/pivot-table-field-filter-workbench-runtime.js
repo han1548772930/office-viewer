@@ -9,7 +9,7 @@ import { OfficeDirectionKey } from '../../src/i18n/office-i18n.ts'
 import ExcelWorkbench from '../../src/components/ExcelWorkbench.vue'
 import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook } from './pivot-chart-field-buttons-fixture.js'
 import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.js'
-import { gatePivotPanelRead, gatePivotStudioCommands } from './pivot-panel-browser-gates.js'
+import { gatePivotOwnerRead, gatePivotPanelRead, gatePivotStudioCommands } from './pivot-panel-browser-gates.js'
 
 // Production Ribbon -> ExcelWorkbench -> PivotTablePanel; no duplicate hand-mounted panel.
 // Reuses the real sparse source and typed/grouped models. Gates resume the real owner or command.
@@ -86,6 +86,18 @@ window.pivotTableFieldFilterFixture = { ids, mount, state,
   async reopen() { return mount({ model: json(book().save()), currentUserId: studio().currentUserId, dark: dark.value, direction: direction.value,
     zoom: display.value.zoom, variant: variant.value, pivotId }) },
   delayMembers() { restoreMembers?.(); restoreMembers = gatePivotPanelRead('getFieldItems', pendingMembers, 'members') },
+  delayCanvasMembers() {
+    restoreMembers?.()
+    let component = document.querySelector('[data-pivot-control="filter"]')?.__vueParentComponent
+    while (component && component.type.__name !== 'ExcelWorkbench') component = component.parent
+    if (!component) throw new Error('Missing mounted workbook for the Canvas filter')
+    // Canvas filters create a separate owner on click, before the dialog mounts.
+    let restore
+    const stop = watch(() => component.setupState.pivotFilterSession?.owner, owner => {
+      if (owner && !restore) restore = gatePivotOwnerRead(owner, 'getFieldItems', pendingMembers, 'members')
+    }, { flush: 'sync' })
+    restoreMembers = () => { stop(); restore?.() }
+  },
   pendingMembers() { return pendingMembers.map(({ pivotId, fieldId }) => ({ pivotId, fieldId })) },
   async releaseMember(index = 0, restore = true) { if (restore) { restoreMembers?.(); restoreMembers = undefined }; pendingMembers.splice(index, 1)[0]?.resolve(); await settled(); return state() },
   delayEdits(kinds = ['manual', 'date', 'label', 'sort', 'clearSort', 'clear']) {

@@ -93,7 +93,11 @@ async function changeOwner(kind) {
 async function reread() { await main().getByRole('button', { name: '重新读取', exact: true }).click() }
 
 const reportSidebar = () => page.getByRole('complementary', { name: '数据透视表', exact: true })
-const reportSourcePicker = () => page.getByRole('dialog', { name: '数据源', exact: true })
+const reportSourcePicker = () => page.getByRole('dialog', { name: '选择一个数据范围', exact: true })
+async function openAdvancedConfig(side) {
+  await side.locator('.pivot-sidebar-modes').getByText('高级配置', { exact: true }).click()
+  await expect(side.getByRole('radio', { name: '高级配置', exact: true })).toBeChecked()
+}
 async function openReportSidebar() {
   await page.evaluate(() => window.pivotTableFieldFilterFixture.activate('A25'))
   await expect(reportSidebar()).toBeVisible()
@@ -113,7 +117,7 @@ test.each(['classic', 'grid'])('%s primary report selection opens the fixed side
 
 test('sidebar options execute real commands immediately and survive undo, redo and snapshot reopening', async () => {
   await openReportSidebar(); const side = reportSidebar(), before = await state()
-  await side.getByRole('radio', { name: '高级配置', exact: true }).check()
+  await openAdvancedConfig(side)
   await expect(side.getByTestId('pivot-table-config-fields')).toBeVisible()
   await choose('报表布局', '大纲形式', side); await waitHistory(before.history.undo + 1)
   await choose('行小计位置', '组的底部', side); await waitHistory(before.history.undo + 2)
@@ -150,7 +154,7 @@ test('the real source picker previews the source sheet, cancels with Escape, and
   await openReportSidebar(); const before = await state()
   await reportSidebar().getByRole('button', { name: '选择范围', exact: true }).click()
   await expect(reportSourcePicker()).toBeVisible()
-  const input = reportSourcePicker().getByRole('textbox', { name: '数据源', exact: true })
+  const input = reportSourcePicker().getByRole('textbox', { name: '选择一个数据范围', exact: true })
   await expect(input).toHaveValue("'Data'!D3:H7")
   const preview = await state()
   assert.deepEqual(preview.model, before.model); assert.deepEqual(preview.selection, before.selection)
@@ -159,14 +163,14 @@ test('the real source picker previews the source sheet, cancels with Escape, and
   const after = await state(); assert.deepEqual(after.model, before.model); assert.deepEqual(after.selection, before.selection)
   assert.deepEqual(after.history, before.history)
   await reportSidebar().getByRole('button', { name: '选择范围', exact: true }).click()
-  await reportSourcePicker().getByRole('button', { name: /^确\s*定$/ }).click()
+  await reportSourcePicker().getByRole('button', { name: /^确\s*认$/ }).click()
   await expect(reportSourcePicker()).not.toBeVisible(); assert.deepEqual((await state()).history, before.history)
 })
 
 test('date mode confirmation clears the actual date grouping once and undo restores it', async () => {
   await page.evaluate(() => window.pivotTableFieldFilterFixture.dateGroup('year'))
   await openReportSidebar(); const side = reportSidebar(), before = await state()
-  await side.getByRole('radio', { name: '高级配置', exact: true }).check()
+  await openAdvancedConfig(side)
   await choose('日期分组模式', '按日期单位（Excel 样式）', side)
   const dialog = page.getByRole('dialog', { name: '更改日期分组模式？', exact: true })
   await expect(dialog).toBeVisible(); assert.deepEqual((await state()).history, before.history)
@@ -455,10 +459,16 @@ async function canvasControl(name, kind = 'filter') {
 for (const [variant, direction, dark] of [['classic', 'ltr', false], ['grid', 'rtl', true]]) test(`${variant}/${direction} Canvas filter uses Ant dialog, dragging, one content command, history and snapshot reopen`, async () => {
   await mount({ variant, direction, dark }); const before = await state(), trigger = await canvasControl('Region')
   await expect(trigger).toBeVisible(); await trigger.click(); await expect(canvasFilterPopup()).toBeVisible()
-  const heading = canvasFilterPopup().locator('.field-heading'), initial = await heading.boundingBox()
-  await page.mouse.move(initial.x + 20, initial.y + 8); await page.mouse.down()
-  await page.mouse.move(initial.x + 55, initial.y + 23); await page.mouse.up()
-  const moved = await heading.boundingBox(); assert.ok(moved.x > initial.x + 20); assert.ok(moved.y > initial.y + 10)
+  const heading = canvasFilterPopup().locator('.field-heading')
+  await expect(canvasFilterPopup().getByRole('checkbox', { name: '全选所有项目', exact: true })).toBeEnabled()
+  await heading.hover()
+  const initial = await heading.boundingBox(), x = initial.x + initial.width / 2, y = initial.y + initial.height / 2
+  await page.mouse.move(x, y); await page.mouse.down()
+  await page.mouse.move(x + 35, y + 15, { steps: 3 }); await page.mouse.up()
+  await expect.poll(async () => {
+    const moved = await heading.boundingBox()
+    return moved && [Math.round(moved.x - initial.x), Math.round(moved.y - initial.y)]
+  }).toEqual([35, 15])
   await canvasFilterPopup().getByRole('checkbox', { name: '全选所有项目', exact: true }).uncheck()
   await canvasFilterPopup().getByRole('checkbox', { name: '选择透视表标签South', exact: true }).check()
   await canvasFilterPopup().getByRole('button', { name: '应用透视表字段筛选', exact: true }).click()
@@ -490,7 +500,7 @@ test('Canvas filters exclude right clicks, support keyboard activation and retir
 })
 
 for (const change of ['source', 'history', 'user', 'sheet', 'selection']) test(`late Canvas filter members cannot reopen after ${change} invalidates the owner`, async () => {
-  await page.evaluate(() => window.pivotTableFieldFilterFixture.delayMembers())
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.delayCanvasMembers())
   await (await canvasControl('Region')).click()
   await page.waitForFunction(() => window.pivotTableFieldFilterFixture.pendingMembers().length === 1)
   if (change === 'source') await page.evaluate(() => window.pivotTableFieldFilterFixture.changeSource())

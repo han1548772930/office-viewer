@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Form, FormItem, InputNumber, Modal, Switch, TextArea } from 'antdv-next'
-import { computed, inject, reactive, ref, watch } from 'vue'
+import { computed, inject, reactive, ref, useId, watch } from 'vue'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import type { DocumentTableInsertOptions } from '../../features/document/commands/table-command-types'
 import { documentTableValuesFromTsv } from '../../features/document/services/document-table-data'
 
 const props = defineProps<{ open: boolean; disabled?: boolean }>()
+const formId = useId()
 const emit = defineEmits<{
   'update:open': [open: boolean]
   insert: [size: { rows: number; columns: number; options: DocumentTableInsertOptions }]
@@ -54,11 +55,11 @@ function insert() {
     @cancel="emit('update:open', false)"
   >
     <Form :model="form" :disabled="disabled" class="table-insert-form" layout="vertical" @finish="insert">
-      <FormItem name="rows" :label="t('doc.table-insert.rows', '行数')">
-        <InputNumber v-model:value="form.rows" :min="1" :max="rowLimit" :precision="0" />
+      <FormItem name="rows" :label="t('doc.table-insert.rows', '行数')" :html-for="`${formId}-rows`">
+        <InputNumber :id="`${formId}-rows`" v-model:value="form.rows" :min="1" :max="rowLimit" :precision="0" />
       </FormItem>
-      <FormItem name="columns" :label="t('doc.table-insert.columns', '列数')">
-        <InputNumber v-model:value="form.columns" :min="1" :max="columnLimit" :precision="0" />
+      <FormItem name="columns" :label="t('doc.table-insert.columns', '列数')" :html-for="`${formId}-columns`">
+        <InputNumber :id="`${formId}-columns`" v-model:value="form.columns" :min="1" :max="columnLimit" :precision="0" />
       </FormItem>
       <FormItem class="table-insert-data"><Switch v-model:checked="extended" :aria-label="t('doc.table-insert.extended', '扩展插入选项')" /> {{ t('doc.table-insert.extended', '扩展插入选项') }}</FormItem>
       <template v-if="extended">

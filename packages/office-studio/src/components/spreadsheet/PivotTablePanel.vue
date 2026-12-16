@@ -960,7 +960,7 @@ watch(() => busy.value || sourcePickBusy.value || !!dateGroupingRequest.value ||
 
 <style scoped>
 .pivot-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.pivot-table-sidebar { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; }
+.pivot-table-sidebar { display: flex; flex-direction: column; flex: 1; width: 100%; height: 100%; min-width: 0; overflow: hidden; }
 .pivot-sidebar-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--pivot-border); font-size: 14px; font-weight: 500; }
 .pivot-sidebar-modes { flex: 0 0 auto; margin: 12px; }
 .pivot-table-sidebar > .pivot-panel { flex: 1; min-height: 0; padding: 0 12px 16px; overflow-y: auto; }

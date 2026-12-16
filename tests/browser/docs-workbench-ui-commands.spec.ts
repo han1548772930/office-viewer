@@ -25,12 +25,12 @@ async function snapshot(page: Page) {
 }
 async function seedTrackedReview(page: Page) {
   await seed(page, 'grid')
-  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const document = officeAPI.getActiveDocument()!, first = document.getModel().blocks.find(block => block.type === 'paragraph')!
     document.setRevisionTracking(true)
     const point = { blockId: first.id, offset: 0 }
     document.executeCommand({ id: 'doc.command.replace-text', text: 'Tracked review text' }, { anchor: point, focus: point })
-    document.setInputSelection({ anchor: point, focus: point }); studio.editor.history.clear(document.id)
+    document.setInputSelection({ anchor: point, focus: point })
   })
 }
 

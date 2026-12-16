@@ -9,8 +9,11 @@ type NativeContract = { fileName: string; kind: string; contains?: string[]; cel
 const contracts = JSON.parse(readFileSync(new URL('../fixtures/exchange/native-office-expectations.json', import.meta.url), 'utf8')) as NativeContract[]
 for (const contract of contracts) {
   test(`reimports the actual native Office save of ${contract.fileName}`, async ({ page }, testInfo) => {
-    const report = JSON.parse(await readFile(resolve('test-results/native-office-roundtrip.json'), 'utf8')) as { cases: NativeCase[] }
+    const reportPath = resolve(process.env.OFFICE_NATIVE_ROUNDTRIP_REPORT || 'test-results/native-office-roundtrip.json')
+    const report = JSON.parse(await readFile(reportPath, 'utf8')) as { cases: NativeCase[] }
+    expect(report.cases.filter(candidate => candidate.fileName === contract.fileName)).toHaveLength(1)
     const native = report.cases.find(candidate => candidate.fileName === contract.fileName)
+    expect(native?.kind).toBe(contract.kind)
     expect(native?.status).toBe('passed')
     expect(native?.sourcePath).toBeTruthy()
     expect(native?.roundtripPath).toBeTruthy()

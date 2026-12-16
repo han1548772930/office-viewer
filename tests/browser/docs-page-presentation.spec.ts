@@ -22,7 +22,7 @@ declare global { interface Window { documentPagePresentationFixture: {
   toggleDrawingToolbar(): Promise<State>;
   setViewAllowed(allowed: boolean, options?: Presentation): Promise<State>; refreshLayout(): Promise<State>;
   remountCanvas(): Promise<State>; publishRetired(): State; undo(): Promise<State>; redo(): Promise<State>;
-  clearHistory(): Promise<State>; dispose(): Promise<void>;
+  dispose(): Promise<void>;
 } } }
 const state = (page: Page) => page.evaluate(() => window.documentPagePresentationFixture.state())
 const footer = (page: Page) => page.locator('.document-statusbar')
@@ -32,7 +32,7 @@ async function mount(page: Page, backend: 'canvas2d' | 'default' = 'canvas2d') {
   if (backend === 'canvas2d') await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.setViewportSize({ width: 1024, height: 760 }); await page.goto(url); await ready(page)
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
-  await page.evaluate(() => window.documentPagePresentationFixture.clearHistory())
+  expect((await state(page)).content.undo).toBe(0)
 }
 test.afterEach(async ({ page }) => { await page.evaluate(() => window.documentPagePresentationFixture?.dispose()) })
 

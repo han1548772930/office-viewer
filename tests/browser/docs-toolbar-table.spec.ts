@@ -256,9 +256,9 @@ test('symbol and compound emoji pickers replace the preserved Canvas selection a
   await expect.poll(async () => (await state(page)).text).toBe('')
 })
 
-test('the content-control split menu starts the chosen real control type', async ({ page }) => {
+test('the content-control menu starts the chosen real control type', async ({ page }) => {
   await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
-  await ribbon(page).getByRole('button', { name: '内容控件选项', exact: true }).click()
+  await ribbon(page).getByRole('button', { name: '内容控件', exact: true }).click()
   await page.getByRole('menuitem', { name: '复选框控件', exact: true }).click()
   await expect.poll(async () => (await state(page)).model.contentControls?.[0]?.type).toBe('checkbox')
 })

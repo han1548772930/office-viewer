@@ -383,7 +383,7 @@ for (const fixture of [
   { path: '../fixtures/exchange/exchange-synthetic-docs.docx', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
   { path: '../fixtures/exchange/exchange-synthetic-sheets.xlsx', kind: 'workbook', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
   { path: '../fixtures/legacy/poi-simple.doc', kind: 'document', mime: 'application/msword' },
-  { path: '../fixtures/legacy/poi-simple.xls', kind: 'workbook', mime: 'application/vnd.ms-excel' },
+  { path: '../fixtures/legacy/poi-Simple.xls', kind: 'workbook', mime: 'application/vnd.ms-excel' },
 ] as const) {
   const sourcePath = fileURLToPath(new URL(fixture.path, import.meta.url))
   const fileName = sourcePath.split(/[\\/]/u).at(-1)!

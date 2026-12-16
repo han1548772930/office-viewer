@@ -64,7 +64,7 @@ test('divider inspector removes the stroke, preserves selection and native reope
   await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '属性', exact: true }).click()
   const inspector = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  const stroke = inspector.getByRole('combobox', { name: '分割线描边' })
+  const stroke = inspector.getByRole('combobox', { name: '描边', exact: true })
   await stroke.click()
   await page.getByRole('option', { name: '—', exact: true }).click()
   await expect.poll(async () => (await dividers(page))[0]!.stroke.enabled).toBe(false)

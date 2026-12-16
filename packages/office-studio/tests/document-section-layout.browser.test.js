@@ -702,7 +702,8 @@ test('mixed page geometry stays clickable after a section change and theme/Ribbo
   const geometry = await page.evaluate(async () => window.documentSectionFixture.geometry())
   assert.equal(geometry[0].width, 440)
   assert.equal(geometry.at(-1).width, 620)
-  assert.equal(geometry[0].x - geometry.at(-1).x, 90)
+  // In vertical flow all physical pages share the same left margin.
+  assert.ok(geometry.every(page => page.x === 20))
   const point = await page.evaluate(async () => window.documentSectionFixture.pointInColumn(0))
   await page.mouse.click(point.x, point.y)
   await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()

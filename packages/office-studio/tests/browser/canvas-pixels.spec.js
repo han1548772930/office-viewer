@@ -106,15 +106,18 @@ for (const preferredBackend of ['canvas2d', 'webgpu']) {
     if (preferredBackend === 'webgpu' && !await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter({ powerPreference: 'low-power' })))) {
       skip('This browser does not expose a WebGPU adapter; Canvas2D is reported separately')
     }
+    // Vitest rewrites dynamic imports in callbacks to its Node-only SSR helper.
+    // Resolve the same Vite URLs in the browser's own module loader instead.
+    await page.evaluate('window.loadCanvasModule = url => import(url)')
     const result = await page.evaluate(async (preferredBackend) => {
       const moduleURL = suffix => {
         const entry = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname.endsWith(suffix))
         if (!entry) throw new Error(`Vite did not load ${suffix}`)
         return entry.name
       }
-      const { createRenderSurface } = await import(moduleURL('/rendering/createRenderSurface.ts'))
-      const { SpreadsheetGeometry } = await import(moduleURL('/rendering/spreadsheet/layout.ts'))
-      const { createSpreadsheetScene } = await import(moduleURL('/rendering/spreadsheet/scene.ts'))
+      const { createRenderSurface } = await window.loadCanvasModule(moduleURL('/rendering/createRenderSurface.ts'))
+      const { SpreadsheetGeometry } = await window.loadCanvasModule(moduleURL('/rendering/spreadsheet/layout.ts'))
+      const { createSpreadsheetScene } = await window.loadCanvasModule(moduleURL('/rendering/spreadsheet/scene.ts'))
       const host = document.createElement('div')
       Object.assign(host.style, { position: 'fixed', left: '1400px', top: '0' })
       document.body.append(host)

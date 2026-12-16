@@ -2178,8 +2178,9 @@ watch(root, (host, _, cleanup) => {
       const kind = placementActions.find(([, id]) => id === action)?.[0]
       if (!kind) return
       const owner = canvasInteractionOwner.value, pageId = currentId.value
-      const owns = () => owner === canvasInteractionOwner.value && pageId === currentId.value
-      return { owns, current: () => owns() && commandHost.current() && !modalOpen.value && canEditContent.value && !actionLocked(action),
+      // A page change invalidates placement but still permits clearing the old editor's tool.
+      const owns = () => owner === canvasInteractionOwner.value
+      return { owns, current: () => owns() && pageId === currentId.value && commandHost.current() && !modalOpen.value && canEditContent.value && !actionLocked(action),
         active: () => kind === objectMode.value,
         begin: () => execute(action, { pageId, ...(kind === 'text' ? { value: textWritingMode.value } :
           kind === 'table' ? paletteTableSize : kind === 'list' ? { value: paletteListPreset } : {}) }) }

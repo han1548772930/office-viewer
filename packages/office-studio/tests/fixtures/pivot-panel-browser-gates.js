@@ -4,7 +4,11 @@ export function gatePivotPanelRead(method, pending, kind) {
   let component = document.querySelector('[data-testid="pivot-table-panel"]')?.__vueParentComponent
   while (component && component.type.__name !== 'PivotTablePanel') component = component.parent
   const captured = component?.setupState.owner
-  const owner = captured?.value ?? captured, original = owner?.[method]
+  return gatePivotOwnerRead(captured?.value ?? captured, method, pending, kind)
+}
+
+export function gatePivotOwnerRead(owner, method, pending, kind) {
+  const original = owner?.[method]
   if (typeof original !== 'function') throw new Error(`Mounted pivot owner read ${method} is unavailable`)
   const delayed = async function(pivotId, fieldId, ...rest) {
     await new Promise(resolve => pending.push({ kind, pivotId, fieldId, resolve }))

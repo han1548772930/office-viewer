@@ -10,7 +10,7 @@ const scroller = (page: Page) => page.locator('.document-scroll').first()
 const input = (page: Page) => page.getByRole('textbox', { name: '文档文字输入', exact: true })
 
 async function seed(page: Page, variant: 'classic' | 'grid', flavor = 1) {
-  await evaluateWorkbench(page, ({ officeAPI, studio }, { variant, flavor }) => {
+  await evaluateWorkbench(page, ({ officeAPI }, { variant, flavor }) => {
     officeAPI.setRibbonType(variant)
     const source = officeAPI.getActiveDocument()!.saveModel(), first = source.blocks[0]!
     const paragraph = (index: number) => ({ ...first, id: `footer-paragraph-${index}`, type: 'paragraph' as const,
@@ -21,7 +21,6 @@ async function seed(page: Page, variant: 'classic' | 'grid', flavor = 1) {
       metadata: { ...source.metadata, documentFlavor: flavor, documentZoomRatio: 1 } })
     const point = { blockId: document.getModel().blocks[0]!.id, offset: 0 }
     document.setInputSelection({ anchor: point, focus: point })
-    studio.editor.history.clear(document.id)
   }, { variant, flavor })
   await expect(footer(page)).toBeVisible()
   if (flavor === 1) await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')

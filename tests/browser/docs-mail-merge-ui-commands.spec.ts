@@ -9,14 +9,14 @@ const urlInput = (page: Page) => panel(page).getByPlaceholder('https://example.c
 const fieldInput = (page: Page) => panel(page).getByPlaceholder('字段名称')
 
 async function seed(page: Page, variant: 'classic' | 'grid' = 'grid') {
-  await evaluateWorkbench(page, ({ officeAPI, studio }, variant) => {
+  await evaluateWorkbench(page, ({ officeAPI }, variant) => {
     officeAPI.setRibbonType(variant)
     const document = officeAPI.createDocument({}), first = document.getModel().blocks[0]!
     const start = { blockId: first.id, offset: 0 }
     document.executeCommand({ id: 'doc.command.replace-text', text: 'Dear ' }, { anchor: start, focus: start })
     document.setMailMergeData({ version: 1, fields: ['Name', 'City'], records: [['Alice', 'North'], ['Bob', 'South']] })
     const point = { blockId: first.id, offset: 5 }
-    document.setInputSelection({ anchor: point, focus: point }); studio.editor.history.clear(document.id)
+    document.setInputSelection({ anchor: point, focus: point })
   }, variant)
 }
 async function snapshot(page: Page) {

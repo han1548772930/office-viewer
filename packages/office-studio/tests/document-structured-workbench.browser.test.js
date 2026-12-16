@@ -102,13 +102,28 @@ test('page settings keeps its draft when page setup is locked, without treating 
   assert.equal((await history()).undo, before.undo + 1)
 })
 
+// The fixed picker guard disables both menus when the selection intersects a CODE range.
+test('the emoji and symbol menus reject a Code range without changing its text or history', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1, 'code-p', 3))
+  const before = await source(), previous = await history()
+  await page.locator('[data-testid="workbench-ribbon"] [data-tab-id="insert"]').click()
+  for (const id of ['doc-emoji', 'doc-symbol']) {
+    const button = page.locator('[data-ribbon-item="' + id + '"]:visible button').first()
+    await expect(button).toBeVisible()
+    await expect(button).toBeDisabled()
+  }
+  assert.equal(await source(), before)
+  assert.deepEqual(await history(), previous)
+})
+
+const characterText = () => page.evaluate(() => window.documentStructuredFixture.block('tail').runs.map(run => run.text).join(''))
 const characterPopupCases = [
-  ['classic', false, '', 'code-p', undefined],
-  ['grid', true, '?auxiliary', 'header-code-p', { kind: 'story', sectionId: 'first', story: 'header' }],
+  ['classic', false, '', 'tail', undefined],
+  ['grid', true, '?auxiliary', 'header-columns-p-0', { kind: 'story', sectionId: 'first', story: 'header' }],
 ].flatMap(([variant, dark, query, paragraphId, host]) => [
   ['doc-emoji', '表情', '👨‍👩‍👧‍👦'], ['doc-symbol', '符号', '|a|e\u0301'], ['doc-symbol', '符号', ' '], ['doc-symbol', '符号', '\u00a0'],
 ].map(([itemId, title, value]) => ({ variant, dark, query, paragraphId, host, itemId, title, value,
-  testName: `the ${variant} ${title} popup inserts ${JSON.stringify(value)} in Code with focus, themes, geometry and persistence` })))
+  testName: `the ${variant} ${title} popup inserts ${JSON.stringify(value)} in regular text with focus, themes, geometry and persistence` })))
 
 for (const { testName, variant, dark, paragraphId, host, itemId, title, value } of characterPopupCases) test(testName, async () => {
   await page.evaluate(({ variant, dark, paragraphId, host }) => {
@@ -180,8 +195,8 @@ const characterSearch = picker => picker.locator('.document-character-picker__se
 const chosenCharacters = () => page.evaluate(() => window.documentStructuredFixture.characterPreferences())
 
 test('tone arrows wrap within the open chooser and change only the preference; Escape returns to its trigger', async () => {
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
-  const before = await source(), previous = await history(), picker = await openCharacterPicker('emoji')
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
+  const before = await characterText(), previous = await history(), picker = await openCharacterPicker('emoji')
   const trigger = picker.locator('[data-tone-trigger]')
   await trigger.click()
   const radios = page.locator('.document-character-picker__tone-menu:visible').getByRole('radio')
@@ -193,12 +208,12 @@ test('tone arrows wrap within the open chooser and change only the preference; E
   }
   await page.keyboard.press('Escape')
   await expect(trigger).toBeFocused(); await expect(picker).toBeVisible()
-  assert.equal(await source(), before); assert.deepEqual(await history(), previous)
+  assert.equal(await characterText(), before); assert.deepEqual(await history(), previous)
 })
 
 test('catalog and uniform/mixed-tone inserts keep the real popup open, advance one caret and promote only accepted preferences', async () => {
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
-  const before = await source(), previous = await history(), picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
+  const before = await characterText(), previous = await history(), picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   const tone = picker.locator('button[data-tone-trigger]')
   await tone.click()
   const tones = page.locator('.document-character-picker__tone-menu:visible')
@@ -209,7 +224,7 @@ test('catalog and uniform/mixed-tone inserts keep the real popup open, advance o
   const thumb = picker.locator('button[data-character-key][data-character-value="👍🏽"]')
   await thumb.click(); await thumb.click()
   await expect(picker).toBeVisible(); await expect(thumb).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(source).toBe(before.slice(0, 1) + '👍🏽👍🏽' + before.slice(1))
+  await expect.poll(characterText).toBe(before.slice(0, 1) + '👍🏽👍🏽' + before.slice(1))
   assert.equal((await history()).undo, previous.undo + 2)
   assert.equal((await chosenCharacters()).recentEmojis.filter(value => value.startsWith('👍')).length, 1)
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).not.toBeFocused()
@@ -222,7 +237,7 @@ test('catalog and uniform/mixed-tone inserts keep the real popup open, advance o
   await expect(variants).toBeHidden(); await expect(variantsTrigger).toBeFocused(); await expect(picker).toBeVisible()
   await variantsTrigger.click(); await mixed.click()
   await expect(picker).toBeVisible(); await expect(variantsTrigger).toBeFocused()
-  await expect.poll(source).toBe(before.slice(0, 1) + '👍🏽👍🏽🫱🏻‍🫲🏿' + before.slice(1))
+  await expect.poll(characterText).toBe(before.slice(0, 1) + '👍🏽👍🏽🫱🏻‍🫲🏿' + before.slice(1))
   const chosen = await chosenCharacters()
   assert.equal(chosen.activeEmoji, '🫱🏻‍🫲🏿'); assert.equal(chosen.recentEmojis[0], '🫱🏻‍🫲🏿')
   assert.equal((await history()).undo, previous.undo + 3)
@@ -233,24 +248,25 @@ test('catalog and uniform/mixed-tone inserts keep the real popup open, advance o
 })
 
 test('random catalog insertion and rejected commands preserve the popup and keep rejected values out of history and recents', async () => {
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   await search.fill('🦊')
   const fox = picker.locator('button[data-character-key][data-character-value="🦊"]')
-  const before = await source(), state = await chosenCharacters(), previous = await history()
+  const before = await characterText(), state = await chosenCharacters(), previous = await history()
   await page.evaluate(() => window.documentStructuredFixture.denyCharacters()); await fox.click()
-  await expect(picker).toBeVisible(); assert.equal(await source(), before); assert.deepEqual(await history(), previous)
+  await expect(picker).toBeVisible(); assert.equal(await characterText(), before); assert.deepEqual(await history(), previous)
   assert.deepEqual(await chosenCharacters(), state)
   await page.evaluate(() => window.documentStructuredFixture.permitCharacters())
   await fox.click(); await expect(picker).toBeVisible(); assert.equal((await chosenCharacters()).recentEmojis[0], '🦊')
   await picker.locator('button.document-character-picker__utility:not([data-tone-trigger])').click()
   const chosen = await chosenCharacters(), random = chosen.activeEmoji
   assert.equal(await page.evaluate(value => window.documentStructuredFixture.isCatalogEmoji(value), random), true)
-  await expect.poll(source).toBe(before.slice(0, 1) + '🦊' + random + before.slice(1))
+  await expect.poll(characterText).toBe(before.slice(0, 1) + '🦊' + random + before.slice(1))
   assert.equal((await history()).undo, previous.undo + 2)
 })
 
 test('lazy localized search, RTL keyboard navigation and virtual-list tail retain full catalog access and react to theme changes', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   for (const locale of ['en-US', 'ar-SA', 'ja-JP', 'zh-HK']) {
     await page.evaluate(locale => window.documentStructuredFixture.setLocale(locale), locale)
@@ -278,6 +294,7 @@ test('lazy localized search, RTL keyboard navigation and virtual-list tail retai
 }, 60_000)
 
 test('shared character hints follow the current cell and scrolling or changing the catalog clears only the active variant palette', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   const hints = page.locator('.document-character-picker__shared-hint:visible')
   const cells = picker.locator('button[data-character-key]')
@@ -314,6 +331,7 @@ test('shared character hints follow the current cell and scrolling or changing t
 })
 
 test('a failed lazy locale request keeps English search usable and exposes a retry without applying a stale language', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   const localePath = '**/emoji-locales/fr-FR.generated.json*'
   await page.route(localePath, route => route.abort('failed'))
@@ -330,18 +348,18 @@ test('a failed lazy locale request keeps English search usable and exposes a ret
 }, 60_000)
 
 test('character preferences survive document switching and application reopening while content undo remains independent', async () => {
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   await search.fill('🦊'); await picker.locator('button[data-character-key][data-character-value="🦊"]').click()
-  const chosen = await chosenCharacters(), after = await source()
+  const chosen = await chosenCharacters(), after = await characterText()
   await page.evaluate(() => window.documentStructuredFixture.undo())
   assert.deepEqual(await chosenCharacters(), chosen)
-  await page.evaluate(() => window.documentStructuredFixture.redo()); assert.equal(await source(), after)
+  await page.evaluate(() => window.documentStructuredFixture.redo()); assert.equal(await characterText(), after)
   await page.evaluate(() => window.documentStructuredFixture.switchDocument('character-other'))
   assert.deepEqual(await chosenCharacters(), chosen); assert.equal((await history()).undo, 0)
   await page.evaluate(() => window.documentStructuredFixture.switchDocument('structured-browser'))
-  assert.deepEqual(await chosenCharacters(), chosen); assert.equal(await source(), after)
-  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen())
+  assert.deepEqual(await chosenCharacters(), chosen); assert.equal(await characterText(), after)
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('tail'))
   await openCharacterPicker('emoji'); assert.deepEqual(await chosenCharacters(), chosen)
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.storedCharacters()), chosen)
   assert.equal(await page.evaluate(() => JSON.stringify(window.documentStructuredFixture.publicSnapshot()).includes('character-preferences')), false)
@@ -370,48 +388,48 @@ test('table-cell catalog and custom inserts preserve the complete cell coordinat
   assert.equal(await page.evaluate(() => window.documentStructuredFixture.block('table-cell').runs.map(run => run.text).join('')), expected)
 })
 
-test('continuous catalog inserts in a header Code paragraph retain the auxiliary host through history and public reopening', async () => {
+test('continuous catalog inserts in a header column paragraph retain the auxiliary host through history and public reopening', async () => {
   await page.goto(baseURL + '?auxiliary'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const host = { kind: 'story', sectionId: 'first', story: 'header' }
-  await page.evaluate(host => window.documentStructuredFixture.select('header-code-p', 1, 'header-code-p', 1, host), host)
-  const before = await page.evaluate(host => window.documentStructuredFixture.block('header-code-p', host), host), previous = await history()
+  await page.evaluate(host => window.documentStructuredFixture.select('header-columns-p-0', 1, 'header-columns-p-0', 1, host), host)
+  const before = await page.evaluate(host => window.documentStructuredFixture.block('header-columns-p-0', host), host), previous = await history()
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
   await search.fill('🦊')
   const fox = picker.locator('button[data-character-key][data-character-value="🦊"]')
   await fox.click(); await fox.click(); await expect(picker).toBeVisible()
   const expected = before.runs.map(run => run.text).join('').slice(0, 1) + '🦊🦊' + before.runs.map(run => run.text).join('').slice(1)
-  const read = () => page.evaluate(host => window.documentStructuredFixture.block('header-code-p', host).runs.map(run => run.text).join(''), host)
+  const read = () => page.evaluate(host => window.documentStructuredFixture.block('header-columns-p-0', host).runs.map(run => run.text).join(''), host)
   await expect.poll(read).toBe(expected)
   const location = await page.evaluate(() => window.documentStructuredFixture.selection())
-  assert.deepEqual(location.host, host); assert.equal(location.selection.focus.blockId, 'header-code-p')
+  assert.deepEqual(location.host, host); assert.equal(location.selection.focus.blockId, 'header-columns-p-0')
   assert.equal(location.selection.focus.offset, 1 + '🦊🦊'.length); assert.equal((await history()).undo, previous.undo + 2)
   const preferences = await chosenCharacters()
   await page.evaluate(() => window.documentStructuredFixture.undo()); assert.deepEqual(await chosenCharacters(), preferences)
   await page.evaluate(() => window.documentStructuredFixture.redo())
-  await page.evaluate(host => window.documentStructuredFixture.saveAndReopen('header-code-p', host), host)
+  await page.evaluate(host => window.documentStructuredFixture.saveAndReopen('header-columns-p-0', host), host)
   assert.equal(await read(), expected); assert.deepEqual(await chosenCharacters(), preferences)
 })
 
 test('character search/custom composition guards and closed outer Ribbon popups cannot issue late insertions or retain nested popups', async () => {
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
-  const picker = await openCharacterPicker('emoji'), search = characterSearch(picker), previous = await history(), before = await source()
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
+  const picker = await openCharacterPicker('emoji'), search = characterSearch(picker), previous = await history(), before = await characterText()
   const custom = picker.getByRole('textbox', { name: '自定义字符', exact: true }), insert = picker.getByRole('button', { name: /^插\s*入$/ })
   await custom.fill('😀')
   await search.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(insert).toBeDisabled(); await custom.press('Enter'); assert.equal(await source(), before); assert.deepEqual(await history(), previous)
+  await expect(insert).toBeDisabled(); await custom.press('Enter'); assert.equal(await characterText(), before); assert.deepEqual(await history(), previous)
   await search.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })))
   await custom.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(insert).toBeDisabled(); await custom.press('Enter'); assert.equal(await source(), before)
+  await expect(insert).toBeDisabled(); await custom.press('Enter'); assert.equal(await characterText(), before)
   await custom.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })))
   await picker.locator('button[data-tone-trigger]').click(); await expect(page.locator('.document-character-picker__tone-menu:visible')).toBeVisible()
   await page.locator('[data-tab-id="view"]:visible').click()
   await expect(picker).toBeHidden(); await expect(page.locator('.document-character-picker__tone-menu:visible')).toHaveCount(0)
-  assert.deepEqual(await history(), previous); assert.equal(await source(), before)
+  assert.deepEqual(await history(), previous); assert.equal(await characterText(), before)
 })
 
 test('the character picker remains reachable from Ribbon More and keeps its actual rows within a narrow viewport', async () => {
   await page.setViewportSize({ width: 260, height: 900 })
-  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
+  await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
   await page.locator('[data-tab-id="insert"]:visible').click()
   await page.locator('.ribbon-more-button:visible').click()
   const trigger = page.locator('.ribbon-overflow-panel:visible [data-ribbon-item="doc-emoji"]').getByRole('button')

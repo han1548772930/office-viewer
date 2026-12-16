@@ -167,7 +167,6 @@ window.documentPagePresentationFixture = {
   },
   async undo() { api.undo(); model.value = api.getModel(); await settled(); return state() },
   async redo() { api.redo(); model.value = api.getModel(); await settled(); return state() },
-  async clearHistory() { studio.editor.history.clear(api.id); await settled(); return state() },
   async dispose() { app.unmount(); studio.dispose(); await nextTick() },
 }
 window.addEventListener('pagehide', () => { app.unmount(); studio.dispose() }, { once: true })

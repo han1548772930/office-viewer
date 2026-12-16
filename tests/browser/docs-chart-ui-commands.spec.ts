@@ -12,7 +12,7 @@ const editing = (page: Page) => page.getByRole('dialog', { name: '编辑图表',
 const dataGrid = (page: Page) => page.getByRole('dialog', { name: '编辑图表数据', exact: true })
 
 async function seed(page: Page, variant: 'classic' | 'grid') {
-  await evaluateWorkbench(page, ({ officeAPI, studio }, variant) => {
+  await evaluateWorkbench(page, ({ officeAPI }, variant) => {
     officeAPI.setRibbonType(variant)
     const document = officeAPI.getActiveDocument()!, first = document.getModel().blocks.find(block => block.type === 'paragraph')!
     if (!first) throw new Error('Expected a real document paragraph')
@@ -20,7 +20,6 @@ async function seed(page: Page, variant: 'classic' | 'grid') {
     document.executeCommand({ id: 'doc.command.replace-text', text: 'Chart source text' }, { anchor: start, focus: end })
     const point = { blockId: first.id, offset: 6 }
     document.setInputSelection({ anchor: point, focus: point })
-    studio.editor.history.clear(document.id)
   }, variant)
   await expect(ribbon(page)).toBeVisible()
 }
@@ -87,7 +86,7 @@ async function openLargeChartDefaults(page: Page, invalid = false) {
 type ChartContextMount = 'quick-current' | 'quick-below' | 'content-below' | 'context-current' | 'context-below'
 async function seedContext(page: Page, variant: 'classic' | 'grid', mount: ChartContextMount) {
   await seed(page, variant)
-  return evaluateWorkbench(page, ({ officeAPI, studio }, mount) => {
+  return evaluateWorkbench(page, ({ officeAPI }, mount) => {
     const document = officeAPI.getActiveDocument()!
     let paragraph = document.getModel().blocks.find(block => block.type === 'paragraph')!
     if (mount === 'quick-current' || mount === 'context-current') {
@@ -101,7 +100,6 @@ async function seedContext(page: Page, variant: 'classic' | 'grid', mount: Chart
     const text = mount === 'quick-current' || mount === 'context-current' ? '' : 'Terminal chart source'
     const point = { blockId: paragraph.id, offset: text.length }
     document.setInputSelection({ anchor: point, focus: point })
-    studio.editor.history.clear(document.id)
     return { paragraphId: paragraph.id, text }
   }, mount)
 }
