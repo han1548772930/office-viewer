@@ -24,8 +24,8 @@
     "./style.css": "./dist/office-studio.css"
   },
   "scripts": {
-    "check:types": "vue-tsc -p tsconfig.json --noEmit && vue-tsc -p tsconfig.tests.json --noEmit",
-    "build": "vue-tsc -p tsconfig.build.json && vite build"
+    "check:types": "node --max-old-space-size=8192 ../../node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.json --noEmit && node --max-old-space-size=8192 ../../node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.tests.json --noEmit",
+    "build": "node --max-old-space-size=8192 ../../node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.build.json && vite build"
   },
   "dependencies": {
     "@mathjax/mathjax-newcm-font": "4.1.3",

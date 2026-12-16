@@ -18,13 +18,14 @@ const emit = defineEmits<{
 const origin = props.session, frame = props.frame, prefix = useId()
 const fields = { width: '宽度', height: '高度', left: '水平位置', top: '垂直位置', angle: '旋转' } as const
 const draft = ref(sheetDrawingPanelValues(frame)), message = ref('')
-let composing = false, dirty: SheetDrawingPanelField | undefined
+const composing = ref(false)
+let dirty: SheetDrawingPanelField | undefined
 function edit(field: SheetDrawingPanelField, value: number | string | null) {
   dirty = field
   draft.value[field] = typeof value === 'number' ? value : NaN
 }
 function commit(field: SheetDrawingPanelField) {
-  if (dirty !== field || composing || !origin.current() || !props.transformable) return
+  if (dirty !== field || composing.value || !origin.current() || !props.transformable) return
   dirty = undefined
   try {
     const updated = sheetDrawingPanelFrame(frame, field, draft.value[field], props.keepRatio)
@@ -34,7 +35,7 @@ function commit(field: SheetDrawingPanelField) {
   draft.value = sheetDrawingPanelValues(frame)
 }
 function keydown(event: KeyboardEvent) {
-  if (event.isComposing || composing || event.keyCode === 229) { event.stopPropagation(); return }
+  if (event.isComposing || composing.value || event.keyCode === 229) { event.stopPropagation(); return }
   if (event.key === 'Escape') { dirty = undefined; emit('close', origin) }
   else if (event.key === 'Enter' && dirty) { event.preventDefault(); commit(dirty) }
 }

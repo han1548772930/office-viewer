@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check:types": "vue-tsc -p tsconfig.json --noEmit",
+    "check:types": "node --max-old-space-size=8192 ../../node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.json --noEmit",
     "build": "vite build",
     "dev": "vite",
     "preview": "vite preview"

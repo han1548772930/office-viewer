@@ -50,8 +50,7 @@ export function recordingReferences(steps: readonly PdfSequenceStep[], pages: re
     const { id, params } = step
     if ('pageId' in params) {
       const reference = 'id' in params ? params.id : 'objectId' in params ? params.objectId : 'linkId' in params ? params.linkId
-        : 'input' in params && 'parentId' in params.input ? params.input.parentId
-        : 'patch' in params && 'parentId' in params.patch ? params.patch.parentId : undefined
+        : step.id === 'pdf.command.add-annotation' ? step.params.input.parentId : undefined
       const track = (value: string) => {
         const key = pdfSequenceIdentity(step, value)
         if (produced.has(key) || external.has(key)) return
@@ -59,7 +58,7 @@ export function recordingReferences(steps: readonly PdfSequenceStep[], pages: re
         external.set(key, Object.freeze({ key, layer, pageId: params.pageId, id: value }))
       }
       if (reference) track(reference)
-      if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) track(params.patch.parentId)
+      if (step.id === 'pdf.command.update-annotation' && step.params.patch.parentId) track(step.params.patch.parentId)
       if (step.resultId) produced.add(pdfSequenceIdentity(step, step.resultId))
     }
     if ('pageId' in params) used.add(params.pageId)
@@ -156,9 +155,8 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
     return mapped
   }
   const translated = steps.map((step): PdfSequenceStep => {
-    const params = step.params
-    const sourceKey = 'id' in params ? pdfSequenceIdentity(step, params.id)
-      : 'objectId' in params ? pdfSequenceIdentity(step, params.objectId) : undefined
+    const sourceKey = 'id' in step.params ? pdfSequenceIdentity(step, step.params.id)
+      : 'objectId' in step.params ? pdfSequenceIdentity(step, step.params.objectId) : undefined
     let cropAsset: string | undefined
     const requireObject = (id: string) => {
       const key = pdfSequenceIdentity(step, id)
@@ -175,12 +173,13 @@ export function mapPdfRecording(take: PdfRecordingTake, mapping: PdfRecordingMap
       if (step.id.startsWith('pdf.command.remove-')) objects.delete(key)
       return id
     }
-    if ('id' in params) params.id = requireObject(params.id)
     if (step.id === 'pdf.command.crop-image') {
       const objectId = requireObject(step.params.objectId)
       return { ...step, params: { ...step.params, objectId, pageId: page(step.params.pageId),
         assetId: replacements.get(sourceKey!) ?? cropAsset ?? asset(step.params.assetId, 'image') } }
     }
+    const params = step.params
+    if ('id' in params) params.id = requireObject(params.id)
     if ('linkId' in params) params.linkId = requireObject(params.linkId)
     if ('input' in params && 'parentId' in params.input && params.input.parentId) params.input = { ...params.input, parentId: requireObject(params.input.parentId) }
     if ('patch' in params && 'parentId' in params.patch && params.patch.parentId) params.patch = { ...params.patch, parentId: requireObject(params.patch.parentId) }
