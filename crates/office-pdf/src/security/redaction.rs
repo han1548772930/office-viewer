@@ -2414,6 +2414,64 @@ mod tests {
     }
 
     #[test]
+    fn covered_native_note_icon_requires_the_exact_writer_marker() {
+        for case in [
+            "native",
+            "other-type",
+            "false",
+            "string",
+            "reference",
+            "unknown",
+        ] {
+            let (mut input, annotation, appearance, list) = annotated_fixture();
+            let note = input
+                .document
+                .get_dictionary_mut(annotation)
+                .expect("fixture annotation");
+            if case != "other-type" {
+                note.set("Subtype", "Text");
+            }
+            note.set("Name", "Comment");
+            note.set("Open", false);
+            note.set(
+                "OfficeViewerNoteIcon",
+                match case {
+                    "false" => Object::Boolean(false),
+                    "string" => Object::string_literal("true"),
+                    "reference" => Object::Reference(appearance),
+                    _ => Object::Boolean(true),
+                },
+            );
+            if case == "unknown" {
+                note.set("OfficeViewerUnknown", true);
+            }
+            let mut target = rotated_region();
+            target.remove_covered_annotations = true;
+            let bytes = serialize(&mut input.document);
+            let result = redact_pdf(&bytes, &[target], WORKING_BYTES, OUTPUT_BYTES);
+            if case != "native" {
+                assert!(
+                    result.is_err(),
+                    "unrecognized annotation metadata must fail for {case}"
+                );
+                continue;
+            }
+            let output = result.expect("the generated note icon is safe to remove");
+            let saved = Document::load_mem(&output).expect("reopen redacted PDF");
+            for id in [annotation, appearance, list] {
+                assert!(
+                    !saved.objects.contains_key(&id),
+                    "retired note object {id:?}"
+                );
+            }
+            assert!(
+                !output.windows(8).any(|window| window == b"PRIVATE-"),
+                "the note and its private appearance must both be gone"
+            );
+        }
+    }
+
+    #[test]
     fn covered_object_requires_no_gaps_between_the_authorized_marks() {
         let bounds = [0., 0., 10., 20.];
         let a = [0., 0., 5., 20.];

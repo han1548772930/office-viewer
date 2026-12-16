@@ -29,7 +29,7 @@ async function seedTrackedReview(page: Page) {
     const document = officeAPI.getActiveDocument()!, first = document.getModel().blocks.find(block => block.type === 'paragraph')!
     document.setRevisionTracking(true)
     const point = { blockId: first.id, offset: 0 }
-    document.executeCommand({ id: 'doc.command.replace-text', text: 'Tracked review text' }, { anchor: point, focus: point })
+    document.executeCommand({ id: 'doc.command.insert-text', text: 'Tracked review text' }, { anchor: point, focus: point })
     document.setInputSelection({ anchor: point, focus: point })
   })
 }
@@ -197,7 +197,7 @@ test('an accepted review close cannot steal focus from a newer title input or ne
     const point = { blockId: first.id, offset: Math.min(1, first.runs.map(run => run.text).join('').length) }
     document.setInputSelection({ anchor: point, focus: point })
   })
-  const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+  const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
   await title.focus(); await expect(review(page)).toBeHidden(); await expect(title).toBeFocused()
 })
 
@@ -264,7 +264,7 @@ test('paragraph and section sidebars use public operations and the same 300 px s
   const lineSpacing = paragraph.getByRole('spinbutton', { name: '行距 (×)', exact: true })
   await expect(lineSpacing).toHaveAttribute('aria-valuemin', '1')
   await expect(lineSpacing).toHaveAttribute('aria-valuemax', '5')
-  await paragraph.getByRole('combobox', { name: '行距规则', exact: true }).click()
+  await paragraph.getByRole('combobox', { name: /^行距规则\s*[:：]?$/ }).click()
   await page.getByRole('option', { name: '固定值', exact: true }).click()
   await expect(paragraph.getByRole('spinbutton', { name: '行距 (px)', exact: true })).toHaveAttribute('aria-valuemax', '100')
   const formatted = await snapshot(page)

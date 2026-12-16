@@ -78,6 +78,7 @@ test('single chart movement paints in the preview frame without rebuilding EChar
 })
 
 for (const variant of ['classic', 'grid']) test(variant + ' native drawing focus hides cell layout menus and clearing it restores them without content history', async () => {
+  await page.evaluate(() => window.sheetDrawingFixture.mount({ withShape: true }))
   await page.setViewportSize({ width: 1800, height: 1000 })
   await page.evaluate(variant => window.sheetDrawingFixture.appearance(false, variant), variant)
   const roots = ['sheet.menu.horizontal-align', 'sheet.menu.vertical-align', 'sheet.menu.text-wrap', 'sheet.menu.text-rotation', 'sheet.menu.merge']
@@ -167,7 +168,7 @@ test('a single affine chart focused through Canvas nudges in worksheet pixels wh
   assert.deepEqual((await state()).model, after.model)
   const name = page.getByRole('textbox', { name: '名称框', exact: true }); await name.focus(); await name.press('ArrowRight')
   assert.deepEqual((await state()).model, after.model)
-  const resize = page.getByRole('button', { name: '调整图表大小', exact: true }); await resize.focus()
+  const resize = page.getByRole('button', { name: '右边调整图表大小', exact: true }); await resize.focus()
   await resize.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 229, isComposing: true, bubbles: true, cancelable: true })))
   await resize.press('Control+ArrowRight'); assert.deepEqual((await state()).model, after.model)
   await resize.press('ArrowRight'); await waitHistory(after.history.undo + 1)
@@ -408,6 +409,7 @@ for (const kind of ['veto', 'reentry']) test('whole-chart resize rejects command
 })
 
 test('worksheet edit revocation during a chart resize retires the preview and a later pointerup cannot commit', async () => {
+  await page.evaluate(() => window.sheetDrawingFixture.mount({ allowIdentityChange: true }))
   await selectChartOnly(); const before = await state(), start = await chartControl('se'); await resizePreview(start, 30, 20)
   const revoked = await page.evaluate(() => window.sheetDrawingFixture.revokeChartEdit()); await page.mouse.up()
   const after = await state(); assert.deepEqual(after.model.charts, before.model.charts); assert.deepEqual(after.history, revoked.history)
@@ -462,7 +464,7 @@ for (const kind of ['image', 'shape']) for (const handle of ['nw', 'n', 'ne', 'w
   samePoint(oppositeChartAnchor(next, handle), oppositeChartAnchor(old, handle))
   if (handle.length === 2) near(nextSize.width / nextSize.height, oldSize.width / oldSize.height)
   else { near(nextSize.width - oldSize.width, dx ? 30 : 0); near(nextSize.height - oldSize.height, dy ? 10 : 0) }
-  assert.equal(after.commands.slice(before.commands.length).filter(command => command.id === (kind === 'image' ? 'sheet.command.set-sheet-image' : 'sheet.command.transform-sheet-drawings')).length, 1)
+  assert.equal(after.commands.slice(before.commands.length).filter(command => command.id === (kind === 'image' ? 'sheet.command.set-sheet-image' : 'sheet.command.transform-drawing-group')).length, 1)
   if (kind === 'image') assert.deepEqual(after.model.sheets[0].images[0].resource, before.model.sheets[0].images[0].resource)
   else { assert.deepEqual(after.model.sheets[0].shapes[0].source, before.model.sheets[0].shapes[0].source); assert.deepEqual(after.model.sheets[0].shapes[0].text, before.model.sheets[0].shapes[0].text) }
   await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
@@ -499,7 +501,7 @@ for (const handle of ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se']) test('a retai
   samePoint(oppositeChartAnchor(next, handle), oppositeChartAnchor(old, handle))
   assert.deepEqual(after.scene.state.groups[0].members, before.scene.state.groups[0].members)
   assert.deepEqual(after.model.charts[0].size, before.model.charts[0].size); assert.deepEqual(after.model.charts[0].source, before.model.charts[0].source)
-  assert.equal(after.commands.slice(before.commands.length).filter(command => command.id === 'sheet.command.transform-sheet-drawings').length, 1)
+  assert.equal(after.commands.slice(before.commands.length).filter(command => command.id === 'sheet.command.transform-drawing-group').length, 1)
   await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.sheetDrawingFixture.redo()); assert.deepEqual((await state()).model, after.model)
 })
@@ -559,6 +561,7 @@ test('image and ordinary shape rotation use the visible bottom control and prese
 })
 
 for (const reason of ['Escape', 'blur', 'sheet', 'permission']) test('image resize retires a preview after ' + reason + ' and ignores late release', async () => {
+  if (reason === 'permission') await page.evaluate(() => window.sheetDrawingFixture.mount({ allowIdentityChange: true }))
   await drawingSelection('image', 'a'); const before = await state(), control = await drawingControl('se'); await resizePreview(control, 30, 15)
   let expectedHistory = before.history
   if (reason === 'Escape') await page.keyboard.press('Escape')

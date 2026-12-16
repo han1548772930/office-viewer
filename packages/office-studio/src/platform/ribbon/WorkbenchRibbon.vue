@@ -18,7 +18,7 @@ import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
   featureSearchScope?: HTMLElement | null; contextPosition?: string; contextAliases?: readonly string[]; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
-  shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
+  shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean; delegateMenu?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
 const emit = defineEmits<{
   'update:modelValue': [id: string]; execute: [commandId: string, params?: unknown]; contextCommand: [key: string, commandId: string, params?: unknown]; shortcutPanel: [open: boolean]
 }>()
@@ -142,7 +142,9 @@ function openWorkbenchUi(id: WorkbenchUiOperation): boolean {
 
 function execute(commandId: string, params?: unknown) {
   const extensions = props.uiHost?.extensions
-  if (commandId === INVOKE_WORKBENCH_MENU && extensions) {
+  // Editors that present a command result must receive the invocation exactly
+  // once, including when reached through overflow or feature search.
+  if (commandId === INVOKE_WORKBENCH_MENU && extensions && !props.delegateMenu) {
     void extensions.execute(params, props.uiHost?.menuUnitId).catch(error => extensions.reportError(error))
     return
   }

@@ -924,6 +924,9 @@ test('switching from an inline draft to another PDF tool commits once and respec
 
 test('continuous PDF format painter applies to two objects, keeps native history and exits on Escape', async ({ page }) => {
   const workbench = await openPdf(page)
+  const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
+  await expect(paper.locator('canvas[data-render-backend]').first()).toBeVisible()
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
   const ids = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
     const ids = [0, 1, 2].map(index => target.addContentObject({ kind: 'text', text: String(index),
@@ -932,7 +935,7 @@ test('continuous PDF format painter applies to two objects, keeps native history
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return ids
   })
-  const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
+  await expect(paper).toHaveAttribute('data-pdf-object-tool', 'select-object')
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   let size = (await paper.boundingBox())!
   await paper.click({ position: { x: size.width * .3, y: size.height * .2 } })
@@ -946,6 +949,7 @@ test('continuous PDF format painter applies to two objects, keeps native history
     return ['pdf.ui.format-painter', 'pdf.ui.format-painter-continuous', 'pdf.ui.clear-formatting'].map(id => studio.executeCommandSync(id, params))
   })).toEqual([false, false, false])
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects()[0]!.fontSize)).toBe(22)
+  await workbench.getByRole('tab', { name: '开始', exact: true }).click()
   await painter.dblclick()
   await expect(painter).toHaveAttribute('aria-pressed', 'true')
   for (const index of [1, 2]) {
@@ -1021,6 +1025,7 @@ test('PDF ribbon sequence reports a cancelled step without replaying the accepte
   const initial = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPages()[0]!
     let count = 0
+    Object.assign(window, { pdfSequenceAttempts: () => count })
     studio.events.addEvent('BeforeCommandExecute', event => {
       if (event.unitId === pdf.getId() && event.id === 'pdf.command.change-pages' && ++count === 2) event.cancel = true
     })
@@ -1033,12 +1038,14 @@ test('PDF ribbon sequence reports a cancelled step without replaying the accepte
     await workbench.getByRole('button', { name: '更多功能', exact: true }).click()
   }
   await page.getByRole('button', { name: '连续旋转', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as Window & { pdfSequenceAttempts(): number }).pdfSequenceAttempts())).toBe(2)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages()[0]!.rotation)).toBe((initial + 90) % 360)
   await expect(workbench.getByText('PDF 命令序列在第 2 步停止')).toBeVisible()
   expect(await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, rotation = pdf.getPages()[0]!.rotation
-    pdf.undo()
-    return [rotation, pdf.getPages()[0]!.rotation]
-  })).toEqual([(initial + 90) % 360, initial])
+    const undone = pdf.undo()
+    return { rotation, undone, after: pdf.getPages()[0]!.rotation, canUndoAgain: pdf.canUndo() }
+  })).toEqual({ rotation: (initial + 90) % 360, undone: true, after: initial, canUndoAgain: false })
 })
 
 

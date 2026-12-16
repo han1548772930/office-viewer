@@ -1357,12 +1357,14 @@ impl SourceWriter<'_, '_> {
         let identities = operation_ids(stream, content.operations.len())?;
         let mut operations = Vec::new();
         let mut output_ids = Vec::<Object>::new();
+        let mut suppressed_start = None;
         for (mut operation, identity) in content.operations.into_iter().zip(identities) {
             let current = identity.map(|identity| path.child(identity));
             if let Some(replacement) = current
                 .as_ref()
                 .and_then(|path| self.replacements.get(path))
             {
+                suppressed_start.get_or_insert(operations.len());
                 for (index, item) in replacement.iter().enumerate() {
                     operations.push(item.clone());
                     output_ids.push(if index + 1 == replacement.len() {
@@ -1372,6 +1374,19 @@ impl SourceWriter<'_, '_> {
                     });
                 }
                 continue;
+            }
+            // ET discards the text matrix. Numeric-only TJ advances immediately
+            // before it can be mistaken for spaces by extractors. Keep operation
+            // identities and quote prefixes, and never touch source kerning or
+            // shifts that can position a later show (even in another stream).
+            if let Some(start) = suppressed_start.take()
+                && operation.operator == "ET"
+            {
+                for item in &mut operations[start..] {
+                    if item.operator == "TJ" {
+                        item.operands = vec![Object::Array(Vec::new())];
+                    }
+                }
             }
             if operation.operator == "Do"
                 && let Some(current) = current

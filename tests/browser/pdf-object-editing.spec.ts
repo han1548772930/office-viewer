@@ -448,18 +448,25 @@ test('changing screen density repaints the selected text grips without resizing 
   const grips = canvas.locator('canvas.pdf-transform-controls')
   const metrics = () => grips.evaluate((el: HTMLCanvasElement) => [el.width, el.getBoundingClientRect().width])
   const [, cssWidth] = await metrics()
-  const dpr = await page.evaluate(() => {
-    const old = window.devicePixelRatio, next = old === 2 ? 1.25 : 2
-    return next
-  })
+  const initial = await page.evaluate(() => window.devicePixelRatio)
+  const expected = (ratio: number) => [Math.ceil(cssWidth! * ratio), cssWidth]
+  await expect.poll(metrics).toEqual(expected(initial))
   const session = await page.context().newCDPSession(page)
   const size = page.viewportSize()!
   try {
-    await session.send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: dpr, mobile: false })
-    await expect.poll(() => page.evaluate(ratio => ({
-      dpr: window.devicePixelRatio, matches: window.matchMedia(`(resolution: ${ratio}dppx)`).matches,
-    }), dpr)).toEqual({ dpr, matches: true })
-    await expect.poll(metrics).toEqual([Math.ceil(cssWidth! * dpr), cssWidth])
+    // Edge's CDP override alone changes devicePixelRatio silently. A one-pixel
+    // viewport change emits a real resize while leaving the fitted page intact.
+    const ratios = initial === 2 ? [1.25, 2] : [2, 1.25]
+    for (const [index, dpr] of ratios.entries()) {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        ...size, width: size.width + 1 - index, deviceScaleFactor: dpr, mobile: false,
+      })
+      await expect.poll(() => page.evaluate(ratio => ({
+        dpr: window.devicePixelRatio, matches: window.matchMedia(`(resolution: ${ratio}dppx)`).matches,
+      }), dpr)).toEqual({ dpr, matches: true })
+      await expect.poll(metrics).toEqual(expected(dpr))
+      expect((await canvas.boundingBox())!.width).toBe(paper.width)
+    }
   } finally {
     await session.send('Emulation.clearDeviceMetricsOverride')
     await session.detach()

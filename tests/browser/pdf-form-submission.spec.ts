@@ -200,16 +200,24 @@ for (const variant of ['mapped', 'reset', 'resetChain'] as const) {
       expect(Math.abs(Number(query.get('Apply.x')) - 12)).toBeLessThanOrEqual(1)
       expect(Math.abs(Number(query.get('Apply.y')) - 8)).toBeLessThanOrEqual(1)
     } else {
-      const local = viewport.getByRole('textbox', { name: 'Private', exact: true })
+      // Only the active field mounts an editor. Read the other widget through
+      // the model without changing focus or committing another input.
+      const local = () => evaluateWorkbench(page, ({ officeAPI }) =>
+        officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Private')?.value)
       await viewport.getByRole('button', { name: 'Restore name' }).click()
       await expect(input).toHaveValue('Initial')
-      await expect(local).toHaveValue(variant === 'resetChain' ? 'Private default' : 'keep local')
+      const expected = { kind: 'text', text: variant === 'resetChain' ? 'Private default' : 'keep local' }
+      await expect.poll(local).toEqual(expected)
       expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())).toBe(true)
       await expect(input).toHaveValue('A & B')
-      await expect(local).toHaveValue('keep local')
+      await expect.poll(local).toEqual({ kind: 'text', text: 'keep local' })
       expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())).toBe(true)
       await expect(input).toHaveValue('Initial')
-      await expect(local).toHaveValue(variant === 'resetChain' ? 'Private default' : 'keep local')
+      await expect.poll(local).toEqual(expected)
+      await input.press('Tab')
+      const privateField = viewport.getByRole('textbox', { name: 'Private', exact: true })
+      await expect(privateField).toBeFocused()
+      await expect(privateField).toHaveValue(expected.text)
     }
     const downloading = page.waitForEvent('download')
     await viewport.press('ControlOrMeta+s')

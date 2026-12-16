@@ -15,7 +15,7 @@ test.beforeEach(async ({ page: testPage }) => {
   await page.goto(url); await page.waitForFunction(() => window.sheetDrawingFixture)
   await page.evaluate(async () => {
     const { json, sheetShapeWorkbook } = await import('./sheet-shape-model-fixture.js')
-    window.sheetDrawingFixture.mount({ model: json(sheetShapeWorkbook()), currentUserId: 'editor' })
+    await window.sheetDrawingFixture.mount({ model: json(sheetShapeWorkbook()), currentUserId: 'editor' })
   })
 })
 test.afterEach(async () => { await page.evaluate(() => window.sheetDrawingFixture?.dispose()); assert.deepEqual(failures, []) })

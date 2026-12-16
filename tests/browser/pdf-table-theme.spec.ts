@@ -5,6 +5,7 @@ async function setup(page: Page, layout: 'classic' | 'grid', direction: 'ltr' | 
   await page.setViewportSize({ width: 1800, height: 1000 })
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  await expect(page.locator('[data-pdf-current-page=true] .pdf-page-canvas [data-render-backend]').first()).toBeVisible()
   const original = await evaluateWorkbench(page, ({ officeAPI, studio }, settings) => {
     officeAPI.setRibbonType(settings.layout)
     studio.regionalSettings.setDirection(settings.direction)
@@ -22,8 +23,10 @@ async function setup(page: Page, layout: 'classic' | 'grid', direction: 'ltr' | 
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
   await expect(paper).toHaveAttribute('aria-busy', 'false')
+  await expect(paper).toHaveAttribute('data-pdf-object-tool', 'select-object')
   const box = (await paper.boundingBox())!
   await paper.click({ position: { x: original.point.x * box.width, y: original.point.y * box.height } })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', original.objectId)
   await workbench.getByRole('tab', { name: '表格', exact: true }).click()
   const body = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getTables()[0]!.getData().body)
   const revision = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
@@ -57,6 +60,9 @@ for (const layout of ['classic', 'grid'] as const) {
       await viewport.press('ControlOrMeta+y')
       await viewport.press('ControlOrMeta+y')
       await expect.poll(body).toEqual(saved)
+      // Both edits and all four undo/redo operations advance the revision.
+      const afterHistory = await revision()
+      expect(afterHistory).toBe(original.revision + 6)
       const native = await evaluateWorkbench(page, async ({ officeAPI }) => {
         const current = officeAPI.getActivePdf()!, first = current.getPageByIndex(0)!, table = first.getTables()[0]!
         const layout = await current.getContentLayout(first.getId(), table.getId())
@@ -77,7 +83,7 @@ for (const layout of ['classic', 'grid'] as const) {
         studio.workbenchTheme.toggleDarkMode(true)
       })
       expect(await body()).toEqual(saved)
-      expect(await revision()).toBe(original.revision + 2)
+      expect(await revision()).toBe(afterHistory)
     })
   }
 

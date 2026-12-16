@@ -20,7 +20,7 @@ async function openBatch(page: Page, names: boolean) {
 
 test('batch save retains the last naming part, allows dragging and dismisses stale filenames', async ({ page }) => {
   const modal = await openBatch(page, true)
-  expect((await modal.boundingBox())!.width).toBeCloseTo(360, 0)
+  await expect.poll(async () => (await modal.boundingBox())?.width).toBeCloseTo(360, 0)
   const title = modal.locator('.image-save-title'), rect = (await title.boundingBox())!
   await page.mouse.move(rect.x + 14, rect.y + 8); await page.mouse.down(); await page.mouse.move(rect.x + 64, rect.y + 38); await page.mouse.up()
   expect((await title.boundingBox())!.x).toBeCloseTo(rect.x + 50, 0)

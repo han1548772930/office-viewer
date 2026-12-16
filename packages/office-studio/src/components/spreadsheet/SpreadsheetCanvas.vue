@@ -2050,6 +2050,11 @@ function resetDrawingHover(): void {
   resizeHover.value = undefined; freezeHover.value = undefined
   if (root.value) root.value.style.cursor = ''
 }
+function onDrawingWindowBlur(): void {
+  if (drawingCanvas.hasGesture() || imageCanvas.hasGesture() || shapeHandles.hasGesture()
+    || smartArtCanvas.hasGesture() || freehandCanvas.inProgress()) clearPointerGesture()
+  resetDrawingHover()
+}
 function onCanvasPointerLeave(): void {
   retireChartHover()
   hideHyperlinkPopupSoon()
@@ -3880,8 +3885,8 @@ onMounted(async () => {
   }
 })
 onActivated(() => { active = true; restartCaretBlink(); scheduleViewportRestore() })
-onMounted(() => window.addEventListener('blur', resetDrawingHover))
-onUnmounted(() => window.removeEventListener('blur', resetDrawingHover))
+onMounted(() => window.addEventListener('blur', onDrawingWindowBlur))
+onUnmounted(() => window.removeEventListener('blur', onDrawingWindowBlur))
 onUnmounted(resetDrawingHover)
 onDeactivated(() => {
   clearPivotFilter()

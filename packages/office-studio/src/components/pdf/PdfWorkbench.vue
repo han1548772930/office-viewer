@@ -667,6 +667,7 @@ const clipboard = usePdfClipboard({
   removed: () => { content.select('', false) }, select: id => { text.clear(); content.select(id, false) }, report,
 })
 type PdfHostInput = { kind: 'copy'; event: ClipboardEvent } | { kind: 'paste'; content: PdfBrowserClipboardContent } | { kind: 'follow-page-edit' | 'pan-thumbnail' }
+  | { kind: 'remove-inspected-object'; generation: number; revision: number; objectId: string }
 const hostInputs = new WeakMap<Readonly<PdfWorkbenchActionParams>, PdfHostInput>()
 watch([canCopy, canView, recording], ([copy, view, active]) => {
   if (!view || active) resetSourceReplay()
@@ -1537,7 +1538,15 @@ function onViewportWheel(event: WheelEvent): void {
 
 function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoom: Math.max(PDF_MIN_VIEW_PERCENT, pageSize.value.percentage + step) }) }
 
-function prepareCurrentInput(): boolean {
+function removeInspectedObject(): void {
+  const object = selectedObject.value
+  if (!object || !contentProperties.value || groupSelected.value) return
+  execute(actions.removeObject, { pageId: currentId.value }, {
+    kind: 'remove-inspected-object', generation: contentPropertyGeneration.value, revision: revision.value, objectId: object.id,
+  })
+}
+
+function prepareCurrentInput(removal?: Extract<PdfHostInput, { kind: 'remove-inspected-object' }>): boolean {
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
   const pageId = currentId.value, host = root.value
   const organizer = organizerOpen.value, otherModal = otherModalOpen.value
@@ -1545,7 +1554,9 @@ function prepareCurrentInput(): boolean {
     && currentId.value === pageId && root.value === host && !!host?.isConnected && canView.value
     && organizerOpen.value === organizer && otherModalOpen.value === otherModal
   return current() && inlineText.commit() && current() && (!fillMode.value || form.commit()) && current()
-    && (contentProperties.value?.commitDraft() ?? true) && current()
+    && (removal ? !!contentProperties.value && removal.generation === contentPropertyGeneration.value
+      && removal.revision === revision.value && removal.objectId === selectedObject.value?.id && !groupSelected.value
+      : contentProperties.value?.commitDraft() ?? true) && current()
 }
 
 function cancelFormSubmission(): void {
@@ -2479,6 +2490,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
   }
   if (command === actions.nudgeObject && (!params.direction || objectMode.value !== 'select-object' || formatPainter.value)) return false
   if (command === actions.removeObject && groupSelected.value) {
+    if (hostInputs.get(params)?.kind === 'remove-inspected-object') return false
     const selection = content.selectionKey.value, owner = canvasInteractionOwner.value, page = currentId.value
     const allowed = () => owner === canvasInteractionOwner.value && page === currentId.value && !modalOpen.value && canEditContent.value
       && selection === content.selectionKey.value && (params.pageId === undefined || params.pageId === page)
@@ -2491,7 +2503,11 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     const current = () => !!id && owner === canvasInteractionOwner.value && !modalOpen.value
       && selectedObject.value?.id === id && currentId.value === page
       && (params.pageId === undefined || params.pageId === page) && canEditContent.value && !actionLocked(command)
-    if (!current() || !prepareCurrentInput() || !current()) return false
+    // Only the inspector's own synchronous delete may discard its pending
+    // draft. All other actions must commit through the normal input guard.
+    const origin = command === actions.removeObject ? hostInputs.get(params) : undefined
+    const removal = origin?.kind === 'remove-inspected-object' ? origin : undefined
+    if (!current() || !prepareCurrentInput(removal) || !current()) return false
     switch (command) {
       case actions.nudgeObject: {
         if (objectMode.value !== 'select-object' || formatPainter.value) return false
@@ -3789,7 +3805,7 @@ defineExpose({ save, saveCopy, focus })
       <WorkbenchUIPart part="header-menu" :unit-id="unitId" />
       <WorkbenchUIPart part="toolbar" :unit-id="unitId" />
       <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="ribbonTabs" :variant="ribbonVariant" :direction="direction" :data-ribbon-editor-owner="ribbonEditorOwner"
-        :feature-search-scope="root" :feature-search-context="pdfSearchContext" :context-position="canvasContextPosition" :context-aliases="canvasContextAliases" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
+        :feature-search-scope="root" :feature-search-context="pdfSearchContext" :context-position="canvasContextPosition" :context-aliases="canvasContextAliases" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区" delegate-menu
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
         :index="findIndex" :count="findOutcome?.matches.length ?? 0" :truncated="findOutcome?.truncated" :searched="!!findOutcome"
@@ -3936,7 +3952,7 @@ defineExpose({ save, saveCopy, focus })
           @insert-text="execute(actions.insertTextBox, { value: 'horizontal-tb' })" @page-geometry="execute(actions.pageSize)"
           @layer="direction => execute(({ front: actions.objectFront, forward: actions.objectForward, backward: actions.objectBackward, back: actions.objectBack })[direction])"
           :crop-available="cropAvailable" @crop-image="execute(actions.cropImage)"
-          @remove="execute(actions.removeObject)" @replace-image="execute(actions.replaceImage)" @close="execute(actions.objectProperties)" />
+          @remove="removeInspectedObject" @replace-image="execute(actions.replaceImage)" @close="execute(actions.objectProperties)" />
         <WorkbenchUIPart part="custom-right" :unit-id="unitId" />
       </main>
       <WorkbenchUIPart part="floating" :unit-id="unitId" />

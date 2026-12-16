@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-async function dragRegion(page: Page, paper: Locator, from: [number, number], to: [number, number]): Promise<void> {
+async function insertAndInspect(page: Page, paper: Locator, from: [number, number], to: [number, number]): Promise<void> {
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const bounds = await paper.boundingBox()
   if (!bounds) throw new Error('Expected the active PDF page')
@@ -10,6 +10,23 @@ async function dragRegion(page: Page, paper: Locator, from: [number, number], to
   await page.mouse.down()
   await page.mouse.move(bounds.x + bounds.width * to[0], bounds.y + bounds.height * to[1], { steps: 6 })
   await page.mouse.up()
+  const editor = paper.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(editor).toBeFocused()
+  await editor.press('Escape')
+  await expect(editor).toBeHidden()
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', /.+/)
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '属性', exact: true }).click()
+  await expect(workbench.getByRole('complementary', { name: 'PDF 对象属性' })).toBeVisible()
+}
+
+async function chooseBulletedList(page: Page) {
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '列表', exact: true }).click()
+  await page.getByRole('menuitem', { name: '项目符号', exact: true }).click()
+  await expect(workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('data-pdf-object-tool', 'list')
 }
 
 test('PDF fixed-version insertion defaults survive history and native reopening', async ({ page }) => {
@@ -82,7 +99,8 @@ test('PDF fixed-frame shrink keeps the final glyph and authored size through his
     } finally { officeAPI.closePdf(pdf.getId()) }
   })
   expect(result.undone).toBe('resizeShape')
-  expect(result.item).toMatchObject({ autoFit: 'shrinkText', fontSize: result.before.fontSize, body: result.before.body })
+  expect(result.item).toMatchObject({ autoFit: 'shrinkText', fontSize: result.before.fontSize })
+  expect(result.item.body).toEqual(result.before.body)
   expect(result.end).toBe(result.length)
   expect(result.savedEnd).toBe(result.length)
   expect(result.size).toBeLessThan(result.before.fontSize)
@@ -123,7 +141,8 @@ for (const direction of ['ltr', 'vertical'] as const) test(`PDF ${direction} par
   expect(committed.object.bounds.slice(0, 3)).toEqual(original.object.bounds.slice(0, 3))
   expect(committed.object.bounds[3]).toBeGreaterThan(original.object.bounds[3])
   expect(committed.object.body).toMatchObject({ blocks: [{ id: original.object.body.blocks[0]!.id, text: value }] })
-  expect(committed.object).toMatchObject({ autoFit: 'resizeShape', autoFitMinHeight: 54 })
+  expect(committed.object.autoFit).toBe('resizeShape')
+  expect(committed.object.autoFitMinHeight).toBeCloseTo(54, 8)
   const result = await evaluateWorkbench(page, async ({ officeAPI }, id) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
     if (!pdf.undo()) throw new Error('Expected one paragraph edit undo')
@@ -142,7 +161,9 @@ for (const direction of ['ltr', 'vertical'] as const) test(`PDF ${direction} par
   expect(result.redone.bounds).toEqual(committed.object.bounds)
   expect(result.redone.body).toEqual(committed.object.body)
   expect(result.revision).toBe(original.revision + 3)
-  expect(result.reopened).toMatchObject({ direction, autoFit: 'resizeShape', autoFitMinHeight: 54, body: committed.object.body })
+  expect(result.reopened).toMatchObject({ direction, autoFit: 'resizeShape' })
+  expect(result.reopened.autoFitMinHeight).toBeCloseTo(54, 8)
+  expect(result.reopened.body).toEqual(committed.object.body)
   for (let index = 0; index < 4; index++) expect(result.reopened.bounds[index]).toBeCloseTo(committed.object.bounds[index]!, 5)
   expect(result.layout.appliedHeight).toBeCloseTo(committed.layout.appliedHeight, 4)
 })
@@ -153,18 +174,21 @@ test('PDF spacing properties publish one history edit and the Worker retains run
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  const initial = await evaluateWorkbench(page, ({ officeAPI }) => {
+  await expect(paper.locator('[data-render-backend]').first()).toBeVisible()
+  const initial = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
     const id = first.addContentObject({ kind: 'paragraph', bounds: [.12, .08, .7, .28], horizontalScale: 110, charSpacing: 0,
       body: { kind: 'paragraph', blocks: [{ id: 'spacing-p', text: 'AB', textRuns: [
         { start: 0, end: 1 }, { start: 1, end: 2, textStyle: { horizontalScale: 80, charSpacing: -1 } },
       ] }] } })
     if (!id) throw new Error('Expected paragraph insertion')
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return { id, revision: pdf.getRevision() }
   })
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const bounds = (await paper.boundingBox())!
   await paper.click({ position: { x: bounds.width * .2, y: bounds.height * .13 } })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', initial.id)
   await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '属性', exact: true }).click()
   await expect(panel.getByRole('textbox', { name: '段落文字', exact: true })).toHaveValue('AB')
@@ -200,7 +224,8 @@ test('PDF spacing properties publish one history edit and the Worker retains run
       return { object: first.getContentObjects().find(object => object.id === id), layout: await pdf.getContentLayout(first.getId(), id) }
     } finally { officeAPI.closePdf(pdf.getId()) }
   }, initial.id)
-  expect(reopened.object).toMatchObject({ horizontalScale: 150, charSpacing: 1.25, body: saved.object!.body })
+  expect(reopened.object).toMatchObject({ horizontalScale: 150, charSpacing: 1.25 })
+  expect(reopened.object?.body).toEqual(saved.object!.body)
   expect(reopened.layout).toEqual(saved.layout)
 })
 
@@ -214,20 +239,21 @@ test('PDF Ribbon structures edit through the Canvas and preserve cell identities
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '段落', exact: true }).click()
   await expect(paper).toHaveAttribute('data-pdf-object-tool', 'paragraph')
-  await dragRegion(page, paper, [.15, .08], [.65, .23])
+  await insertAndInspect(page, paper, [.15, .08], [.65, .23])
   const paragraphText = panel.getByRole('textbox', { name: '段落文字' })
-  await expect(paragraphText).toBeFocused()
+  await expect(paragraphText).toHaveValue('')
   await paragraphText.fill('Page paragraph')
   await panel.getByRole('button', { name: '添加段落' }).click()
   await paragraphText.fill('Second paragraph')
   await panel.getByRole('button', { name: '应用属性' }).click()
 
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '表格', exact: true }).click()
   await page.getByRole('button', { name: '2 列，2 行', exact: true }).click()
   await expect(paper).toHaveAttribute('data-pdf-object-tool', 'table')
-  await dragRegion(page, paper, [.15, .3], [.75, .53])
+  await insertAndInspect(page, paper, [.15, .3], [.75, .53])
   const cellText = panel.getByRole('textbox', { name: '单元格文字' })
-  await expect(cellText).toBeFocused()
+  await expect(cellText).toHaveValue('')
   await cellText.fill('Table heading')
   await cellText.press('Tab')
   await expect(panel.getByRole('spinbutton', { name: '表格列', exact: true })).toHaveValue('2')
@@ -258,9 +284,8 @@ test('PDF Ribbon structures edit through the Canvas and preserve cell identities
   await expect(cellText).toHaveValue('Table heading')
   await expect(panel.getByRole('spinbutton', { name: '表格列', exact: true })).toHaveValue('1')
 
-  await workbench.getByRole('button', { name: '列表', exact: true }).click()
-  await expect(paper).toHaveAttribute('data-pdf-object-tool', 'list')
-  await dragRegion(page, paper, [.68, .08], [.93, .23])
+  await chooseBulletedList(page)
+  await insertAndInspect(page, paper, [.68, .08], [.93, .23])
   await panel.getByRole('textbox', { name: '列表项文字' }).fill('List item')
   await panel.getByRole('button', { name: '应用属性' }).click()
 
@@ -298,7 +323,7 @@ test('PDF paragraph Enter and table Tab retain drafts until one accepted history
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '段落', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.65, .25])
+  await insertAndInspect(page, paper, [.12, .08], [.65, .25])
   const paragraphText = panel.getByRole('textbox', { name: '段落文字' })
   await paragraphText.fill('BeforeAfter')
   await paragraphText.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(6, 6))
@@ -320,9 +345,10 @@ test('PDF paragraph Enter and table Tab retain drafts until one accepted history
   await viewport.press('ControlOrMeta+y')
   await expect.poll(async () => (await paragraphs()).length).toBe(2)
 
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '表格', exact: true }).click()
   await page.getByRole('button', { name: '2 列，1 行', exact: true }).click()
-  await dragRegion(page, paper, [.12, .35], [.65, .55])
+  await insertAndInspect(page, paper, [.12, .35], [.65, .55])
   const cellText = panel.getByRole('textbox', { name: '单元格文字' })
   await cellText.fill('First')
   await cellText.press('Tab')
@@ -371,7 +397,7 @@ for (const axis of ['行', '列'] as const) {
     await workbench.getByRole('tab', { name: '插入', exact: true }).click()
     await workbench.getByRole('button', { name: '表格', exact: true }).click()
     await page.getByRole('button', { name: '1 列，1 行', exact: true }).click()
-    await dragRegion(page, paper, [.15, .2], [.65, .45])
+    await insertAndInspect(page, paper, [.15, .2], [.65, .45])
     const cellText = panel.getByRole('textbox', { name: '单元格文字' })
     await cellText.fill('Saved content')
     await panel.getByRole('button', { name: '应用属性', exact: true }).click()
@@ -380,9 +406,23 @@ for (const axis of ['行', '列'] as const) {
     await cellText.dispatchEvent('compositionstart')
     await expect(panel.getByRole('button', { name: `删除${axis}`, exact: true })).toBeDisabled()
     await cellText.dispatchEvent('compositionend')
+    const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+      const pdf = officeAPI.getActivePdf()!
+      const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+        if (event.unitId === pdf.getId() && event.id === 'pdf.ui.remove-object') {
+          event.cancel = true
+          cancel.dispose()
+        }
+      })
+      return pdf.getRevision()
+    })
+    await panel.getByRole('button', { name: `删除${axis}`, exact: true }).click()
+    await expect(cellText).toHaveValue('Unsubmitted draft')
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
     await panel.getByRole('button', { name: `删除${axis}`, exact: true }).click()
     const tables = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getTables().map(table => table.getData().body))
     await expect.poll(tables).toEqual([])
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before + 1)
     await viewport.press('ControlOrMeta+z')
     await expect.poll(tables).toMatchObject([{ rowCount: 1, columnCount: 1, cells: [{ text: 'Saved content' }] }])
     await viewport.press('ControlOrMeta+y')
@@ -398,7 +438,7 @@ test('PDF properties refresh a clean draft after composition and refuse to overw
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '段落', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.65, .25])
+  await insertAndInspect(page, paper, [.12, .08], [.65, .25])
   const input = panel.getByRole('textbox', { name: '段落文字' })
   const apply = panel.getByRole('button', { name: '应用属性', exact: true })
   await input.fill('Initial')
@@ -427,8 +467,8 @@ test('PDF properties refresh a clean draft after composition and refuse to overw
   })
   const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
   await expect(input).toHaveValue('Keep local draft')
-  await apply.click()
-  await expect(panel.getByText('当前对象已更改或无法编辑。', { exact: true })).toBeVisible()
+  await expect(apply).toBeDisabled()
+  await expect(panel.getByRole('alert')).toContainText('当前输入已保留')
   await expect(input).toHaveValue('Keep local draft')
   expect((await blocks())[0]!.text).toBe('Keep external update')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
@@ -440,9 +480,8 @@ test('PDF list property keyboard adjusts nesting at the start and lowers empty n
   const workbench = page.locator('.pdf-workbench')
   const paper = workbench.locator('.pdf-viewport [data-pdf-current-page="true"] .pdf-page-canvas')
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '列表', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.65, .35])
+  await chooseBulletedList(page)
+  await insertAndInspect(page, paper, [.12, .08], [.65, .35])
   const input = panel.getByRole('textbox', { name: '列表项文字' })
   const level = panel.getByRole('spinbutton', { name: '列表层级', exact: true })
   await input.fill('Parent')
@@ -502,9 +541,8 @@ test('PDF empty root list Enter becomes an ordinary paragraph, edits in one hist
   const viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '列表', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.75, .48])
+  await chooseBulletedList(page)
+  await insertAndInspect(page, paper, [.12, .08], [.75, .48])
   const original = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
     return { revision: pdf.getRevision(), items: pdf.getPageByIndex(0)!.getLists()[0]!.getItems() }
@@ -613,7 +651,7 @@ test('PDF paragraph boundary Backspace and Delete keep the UTF-16 join and publi
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '段落', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.75, .4])
+  await insertAndInspect(page, paper, [.12, .08], [.75, .4])
   const original = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
     return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getParagraphs()[0]!.getData().body }
@@ -663,9 +701,8 @@ test('PDF list boundary Backspace lowers and exits nonempty items before joining
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '列表', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.75, .48])
+  await chooseBulletedList(page)
+  await insertAndInspect(page, paper, [.12, .08], [.75, .48])
   const original = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
     return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getLists()[0]!.getData().body }
@@ -724,7 +761,7 @@ test('PDF property boundary deletion preserves mixed local runs through editing,
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '段落', exact: true }).click()
-  await dragRegion(page, paper, [.12, .08], [.75, .4])
+  await insertAndInspect(page, paper, [.12, .08], [.75, .4])
   const original = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, paragraph = pdf.getPageByIndex(0)!.getParagraphs()[0]!
     const id = paragraph.getBlocks()[0]!.id
@@ -748,7 +785,7 @@ test('PDF property boundary deletion preserves mixed local runs through editing,
     input.setSelectionRange(4, 15)
     input.dispatchEvent(new Event('select', { bubbles: true }))
   })
-  await panel.getByRole('checkbox', { name: '下划线', exact: true }).check()
+  await panel.locator('.pdf-structured-record-actions').getByRole('checkbox', { name: '下划线', exact: true }).check()
   expect(await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
     return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getParagraphs()[0]!.getData().body }
@@ -794,7 +831,7 @@ test('PDF cell font properties apply in one history entry, inherit explicit fals
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '表格', exact: true }).click()
   await page.getByRole('button', { name: '2 列，1 行', exact: true }).click()
-  await dragRegion(page, paper, [.12, .12], [.85, .45])
+  await insertAndInspect(page, paper, [.12, .12], [.85, .45])
   const original = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!, table = first.getTables()[0]!
     first.updateContentObject(table.getId(), { bold: true, italic: true })
@@ -806,7 +843,7 @@ test('PDF cell font properties apply in one history entry, inherit explicit fals
   await panel.getByRole('button', { name: '单元格格式', exact: true }).click()
   await expect(panel.getByRole('checkbox', { name: '单元格粗体', exact: true })).toBeChecked()
   await expect(panel.getByRole('checkbox', { name: '单元格斜体', exact: true })).toBeChecked()
-  await panel.getByRole('textbox', { name: '单元格字体', exact: true }).fill('Courier')
+  await panel.getByRole('combobox', { name: '单元格字体', exact: true }).fill('Courier')
   await panel.getByRole('spinbutton', { name: '单元格字号', exact: true }).fill('24')
   await panel.getByRole('checkbox', { name: '单元格粗体', exact: true }).uncheck()
   await panel.getByRole('checkbox', { name: '单元格斜体', exact: true }).uncheck()
@@ -859,7 +896,7 @@ for (const direction of ['ltr', 'vertical'] as const) {
     await workbench.getByRole('tab', { name: '插入', exact: true }).click()
     await workbench.getByRole('button', { name: '表格', exact: true }).click()
     await page.getByRole('button', { name: '2 列，2 行', exact: true }).click()
-    await dragRegion(page, paper, [.12, .12], [.85, .55])
+    await insertAndInspect(page, paper, [.12, .12], [.85, .55])
     const original = await evaluateWorkbench(page, async ({ officeAPI }, direction) => {
       const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!, table = first.getTables()[0]!
       table.getCell(0, 0).setText('Heading')
@@ -940,7 +977,8 @@ test('empty merged cell inherits table style and can suppress fill across histor
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
     const table = first.insertTable({ rowCount: 2, columnCount: 2, width: 250, height: 120,
-      defaultCellStyle: { fill: [0, 0, 1], borders: { bottom: { width: 2, color: [1, 0, 0] } } } })
+      defaultCellStyle: { fill: [0, 0, 1], padding: { top: 1, right: 2, bottom: 3, left: 4 },
+        borders: { bottom: { width: 2, color: [1, 0, 0] } } } })
     table.merge({ top: 0, left: 0, bottom: 0, right: 1 })
     const cell = table.getCell(0, 1)
     cell.setStyle({ noFill: true })
@@ -961,6 +999,7 @@ test('empty merged cell inherits table style and can suppress fill across histor
   expect(result.hidden).toMatchObject({ noFill: true, borders: { bottom: { width: 2, color: [1, 0, 0] } } })
   expect(result.reopened).toEqual(result.hidden)
   expect(result.inherited.fill).toEqual([0, 0, 1])
+  expect(result.inherited.padding).toEqual({ top: 1, right: 2, bottom: 3, left: 4 })
   expect(result.painted.fill).toEqual([0, 1, 0])
   expect(result.restored).toEqual(result.inherited)
 })

@@ -149,10 +149,19 @@ fn validate(
 ) -> Result<(), PdfError> {
     // Only the ordinary Print flag is compatible with this first geometry contract.
     // In particular, NoZoom/NoRotate can make Rect differ from the visible footprint.
-    if !matches!(annotation.get(b"Subtype")?.as_name()?,
-        b"Text" | b"Square" | b"Circle" | b"Highlight" | b"Underline" | b"StrikeOut"
-            | b"Squiggly" | b"Ink" | b"Popup")
-        || annotation.has(b"Type") && annotation.get(b"Type")?.as_name()? != b"Annot"
+    let subtype = annotation.get(b"Subtype")?.as_name()?;
+    if !matches!(
+        subtype,
+        b"Text"
+            | b"Square"
+            | b"Circle"
+            | b"Highlight"
+            | b"Underline"
+            | b"StrikeOut"
+            | b"Squiggly"
+            | b"Ink"
+            | b"Popup"
+    ) || annotation.has(b"Type") && annotation.get(b"Type")?.as_name()? != b"Annot"
         || annotation.has(b"F") && !matches!(annotation.get(b"F")?.as_i64()?, 0 | 4)
         || annotation.has(b"Open") && annotation.get(b"Open")?.as_bool()?
     {
@@ -161,6 +170,12 @@ fn validate(
     for (key, value) in annotation.iter() {
         match key.as_slice() {
             b"P" if value.as_reference()? == page => {}
+            // The native note writer marks its generated appearance with this literal.
+            b"OfficeViewerNoteIcon"
+                if subtype == b"Text" && matches!(value, Object::Boolean(true)) =>
+            {
+                inline(value, budget, 0)?;
+            }
             b"IRT" => {}
             b"RT" if annotation.has(b"IRT") => {}
             b"Parent" if annotation.get(b"Subtype")?.as_name()? == b"Popup" => {}

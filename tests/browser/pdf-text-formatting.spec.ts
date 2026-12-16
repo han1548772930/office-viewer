@@ -144,9 +144,12 @@ test('PDF format actions reject cancelled, locked, IME and reentrant selections 
       input.dispatchEvent(new Event('select', { bubbles: true }))
     })
     try { return studio.executeCommandSync('pdf.ui.text-bold', { unitId: officeAPI.getActivePdf()!.getId() }) }
-    finally { listener.dispose() }
+    catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return error.name
+      throw error
+    } finally { listener.dispose() }
   })
-  expect(reentrant).toBe(false)
+  expect(reentrant).toBe('AbortError')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(identity.revision)
   await expect(input).toHaveValue('Alpha Beta')
 })
@@ -158,8 +161,10 @@ test('PDF inline keyboard formatting and clear formatting affect only the retain
   await expect(workbench.getByRole('button', { name: '粗体', exact: true })).toHaveAttribute('aria-pressed', 'false')
   await input.press('ControlOrMeta+i')
   await expect(workbench.getByRole('button', { name: '斜体', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await workbench.getByRole('tab', { name: '开始', exact: true }).click()
   await workbench.getByRole('button', { name: '清除格式', exact: true }).click()
   await expect(input).toBeVisible()
+  await workbench.getByRole('tab', { name: '文字', exact: true }).click()
   await expect(workbench.getByRole('combobox', { name: '字体名称', exact: true })).toHaveValue('Helvetica')
   await input.press('ControlOrMeta+Enter')
   const record = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getParagraphs()[0]!.getBlocks()[0])
@@ -197,6 +202,9 @@ for (const variant of ['classic', 'grid'] as const) {
     await page.setViewportSize({ width: 1800, height: 1000 })
     await page.goto('/')
     await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+    const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+    const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+    await expect(paper.locator('[data-render-backend]').first()).toBeVisible()
     const initial = await evaluateWorkbench(page, ({ officeAPI, studio }, variant) => {
       officeAPI.setRibbonType(variant)
       const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
@@ -209,8 +217,7 @@ for (const variant of ['classic', 'grid'] as const) {
       studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 'fit-page' })
       return { id: table.getId(), object: table.getData(), revision: pdf.getRevision() }
     }, variant)
-    const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
-    const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+    await expect(paper).toHaveAttribute('data-pdf-object-tool', 'select-object')
     const clickCell = async (row: number, column: number, edit = false) => {
       await expect(paper).toHaveAttribute('aria-busy', 'false')
       const bounds = initial.object.bounds, box = (await paper.boundingBox())!
@@ -222,6 +229,8 @@ for (const variant of ['classic', 'grid'] as const) {
     const body = () => evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getTables()
       .find(table => table.getId() === id)!.getData().body, initial.id)
     await clickCell(0, 0)
+    await expect(paper).toHaveAttribute('data-pdf-selected-object', initial.id)
+    await workbench.getByRole('tab', { name: '开始', exact: true }).click()
     await workbench.getByRole('button', { name: '格式刷', exact: true }).click()
     await expect(viewport).toHaveAttribute('aria-busy', 'false')
     await expect(workbench.getByRole('button', { name: '格式刷', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -241,11 +250,12 @@ for (const variant of ['classic', 'grid'] as const) {
     await clickCell(0, 1, true)
     const input = paper.getByRole('textbox', { name: '编辑页内文字' })
     await input.fill('Edited target')
+    await workbench.getByRole('tab', { name: '开始', exact: true }).click()
     await workbench.getByRole('button', { name: '清除格式', exact: true }).click()
     await expect(input).toBeVisible()
     expect(await body()).toEqual(painted)
     await input.press('ControlOrMeta+Enter')
-    await expect.poll(async () => (await body()).cells[1]).toEqual({ id: painted.cells[1]!.id, text: 'Edited target', style: undefined })
+    await expect.poll(async () => (await body()).cells[1]).toEqual({ ...painted.cells[1], text: 'Edited target', style: undefined })
     const cleared = await body()
     const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
       const bytes = await officeAPI.getActivePdf()!.exportPdf(), pdf = await officeAPI.openPdf(bytes, { makeCurrent: false })
@@ -275,6 +285,7 @@ test('PDF format painter copies the selected run into a structured target and pr
   }
   await clickObject(identity.id, true)
   await selectRange(input, 0, 5)
+  await workbench.getByRole('tab', { name: '开始', exact: true }).click()
   await workbench.getByRole('button', { name: '格式刷', exact: true }).click()
   await expect(input).toBeHidden()
   await clickObject(target, false)

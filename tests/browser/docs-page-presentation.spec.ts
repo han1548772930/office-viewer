@@ -9,7 +9,7 @@ type Presentation = { pageLayoutType?: 'vertical' | 'horizontal'; pageMarginLeft
 type State = { ready: boolean; owner?: number; generation?: number; fontVersion?: number; layoutType?: string;
   pages: Array<{ index: number; x: number; y: number; width: number; height: number }>; zoom: number;
   viewZoom: number; pageAlign?: 'center' | 'start'; pagePaddingX?: number; horizontalScrollbar: boolean; verticalScrollbar: boolean;
-  scrollLeft: number; scrollTop: number; width: number; height: number; activeOutlineId?: string;
+  scrollLeft: number; scrollTop: number; width: number; height: number; scrollWidth: number; activeOutlineId?: string;
   content: { model: unknown; revision: number; selection: unknown; undo: number; redo: number; dirty: boolean } }
 declare global { interface Window { documentPagePresentationFixture: {
   state(): State; configure(options?: Presentation, variant?: 'classic' | 'grid'): Promise<State>;
@@ -46,11 +46,18 @@ for (const backend of ['canvas2d', 'default'] as const) for (const variant of ['
     expect(before.pages.map(({ x, y }) => ({ x, y }))).toEqual([{ x: 20, y: 20 }, { x: 560, y: 20 }, { x: 1100, y: 20 }])
     await footer(page).getByRole('button', { name: '下一页', exact: true }).click()
     await expect(footer(page).locator('.page-status')).toHaveText('第 2 页，共 3 页')
-    expect((await state(page)).scrollLeft).toBeGreaterThan(0)
+    // The Footer publishes page 2 while smooth scrolling is still in progress.
+    await expect.poll(async () => {
+      const current = await state(page)
+      const destination = Math.min(current.scrollWidth - current.width, current.pages[1]!.x * current.zoom / 100 - 16)
+      return current.scrollLeft > 0 ? Math.abs(current.scrollLeft - destination) : Infinity
+    }).toBeLessThan(2)
     expect((await state(page)).content).toEqual(before.content)
     const center = (await state(page)), physicalCenterX = (center.scrollLeft + center.width / 2) / (center.zoom / 100)
+    await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).focus()
     await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).fill('150%')
     await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).press('Enter')
+    await expect.poll(async () => (await state(page)).zoom).toBe(150)
     await expect(footer(page).locator('.page-status')).toHaveText('第 2 页，共 3 页')
     await expect.poll(async () => { const current = await state(page); return Math.abs((current.scrollLeft + current.width / 2) / (current.zoom / 100) - physicalCenterX) }).toBeLessThan(2)
     expect((await state(page)).content).toEqual(before.content)
@@ -122,6 +129,7 @@ for (const dark of [false, true]) test(`${dark ? 'dark' : 'light'} RTL Footer al
   await trigger.click()
   const popup = page.locator('.document-statistics-popover:visible'), dialog = popup.getByRole('dialog', { name: 'Document statistics', exact: true })
   await expect(dialog).toHaveAttribute('dir', 'rtl')
+  await expect.poll(async () => (await popup.boundingBox())?.width).toBeCloseTo(320, 0)
   const bounds = await popup.boundingBox(), anchor = await trigger.boundingBox()
   expect(bounds?.width).toBeCloseTo(320, 0)
   expect(Math.abs(bounds!.x + bounds!.width - anchor!.x - anchor!.width)).toBeLessThan(3)
@@ -156,6 +164,7 @@ for (const kind of ['selector', 'id', 'element'] as const) test(`fit start resol
   expect(current.pageAlign).toBe('start'); expect(current.pagePaddingX).toBe(42)
   expect(current.horizontalScrollbar).toBe(false); expect(current.verticalScrollbar).toBe(true)
   expect(current.zoom).toBe(100); expect(current.content).toEqual(before.content)
+  await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).focus()
   await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).fill('150%')
   await footer(page).getByRole('textbox', { name: '文档缩放', exact: true }).press('Enter')
   await expect.poll(async () => (await state(page)).zoom).toBe(150)

@@ -27,7 +27,7 @@ test('PDF comment threads navigate distant pages in hand mode and obey commands,
   await expect(thread.getByText('Last page reply', { exact: true })).toBeVisible()
   await root.getByRole('button', { name: '解决批注', exact: true }).click()
   await expect(root.getByRole('button', { name: '重新打开批注', exact: true })).toBeVisible()
-  const status = panel.getByRole('combobox', { name: '状态', exact: true })
+  const status = panel.getByRole('combobox', { name: /^状态\s*[:：]?$/ })
   await status.click()
   await page.getByRole('option', { name: '未解决', exact: true }).click()
   await expect(thread).toHaveCount(0)

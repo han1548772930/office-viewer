@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useId } from 'vue'
 import { Checkbox, ColorPicker, Collapse, FormItem, InputNumber, Select } from 'antdv-next'
 import type { PdfAnnotationColor } from '../../features/pdf/pdf-annotation-model.ts'
 import { PDF_WORD_ART_PRESETS, normalizePdfWordArt, type PdfWordArtPreset, type PdfWordArtStyle } from '../../features/pdf/pdf-word-art.ts'
 import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
 
+const presetId = useId()
 const props = defineProps<{ appearance: PdfWordArtStyle }>()
 const emit = defineEmits<{ update: [style: PdfWordArtStyle] }>()
 const labels: Record<PdfWordArtPreset, string> = {
@@ -37,8 +39,8 @@ function setColor(value: unknown, apply: (color: PdfAnnotationColor) => void): v
 </script>
 
 <template>
-  <FormItem label="艺术字变形">
-    <Select :value="appearance.preset" :options="presets" :virtual="false" size="small" aria-label="艺术字变形" @update:value="setPreset" />
+  <FormItem label="艺术字变形" :html-for="presetId">
+    <Select :id="presetId" :value="appearance.preset" :options="presets" :virtual="false" size="small" aria-label="艺术字变形" @update:value="setPreset" />
   </FormItem>
   <div class="word-art-grid">
     <FormItem label="变形强度">

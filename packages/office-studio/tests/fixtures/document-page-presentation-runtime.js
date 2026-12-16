@@ -5,6 +5,7 @@ import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '../../src/api/office-studio.ts'
 import { FOffice, FDocument } from '../../src/api/facade.ts'
 import { createBlankDocument } from '../../src/domain/model.ts'
+import { createOfficeI18n } from '../../src/i18n/office-i18n.ts'
 import { createParagraph } from '../../src/features/document/model/document-model.ts'
 import { sceneOffset } from '../../src/features/document/rendering/document-scene.ts'
 import { documentLayoutShapes } from '../../src/features/document/layout/document-shape-layout.ts'
@@ -52,6 +53,7 @@ function content() {
 function state() {
   const { state, canvas, publication, root } = live(), layout = canvas?.getLayout(), view = canvas?.$?.setupState.viewport,
     bars = canvas?.$?.setupState.documentScrollbars?.geometry()
+  if (!state?.canViewDocument) return { ready: false }
   return { ready: !!state && publication?.complete === true && publication.source === state.model && state.layoutSource === state.model,
     owner: ownerId(canvas?.getLayoutOwner()), generation: publication?.layoutGeneration, fontVersion: publication?.fontVersion,
     layoutType: layout?.pageLayoutType, pages: layout?.pages.map(({ index, x, y, width, height }) => ({ index, x, y, width, height })) ?? [],
@@ -67,7 +69,7 @@ const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: da
     showHeader: true, showOutline: true, ribbonVariant: variant.value, ...presentation.value,
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.undo(), onRedo: () => api.redo(), onNotify: value => notices.push(value),
   }),
-}) }).use(studio.pinia)
+}) }).use(studio.pinia).use(createOfficeI18n())
 app.mount('#app')
 window.documentPagePresentationFixture = {
   state,
@@ -148,9 +150,9 @@ window.documentPagePresentationFixture = {
     live().canvas?.$?.setupState.relayout(); await settled(); return state()
   },
   async remountCanvas() {
-    const { component, state, canvas, publication } = live()
+    const { component, state: current, canvas, publication } = live()
     if (!component || !canvas || !publication) throw new Error('Expected a live Workbench Canvas')
-    retired = { source: state.model, layout: canvas.getLayout(), owner: canvas.getLayoutOwner(), emit: canvas.$.emit,
+    retired = { source: current.model, layout: canvas.getLayout(), owner: canvas.getLayoutOwner(), emit: canvas.$.emit,
       generation: publication.layoutGeneration, fontVersion: publication.fontVersion }
     // Retire only the child vnode in this dev fixture. The Workbench, its model
     // and Facade stay alive; the next actual render mounts a fresh Canvas.

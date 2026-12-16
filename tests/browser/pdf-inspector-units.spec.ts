@@ -5,9 +5,12 @@ for (const rotation of [0, 90]) test(`PDF inspector px editing retains point API
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF', exact: true }).click()
   const workbench = page.locator('.pdf-workbench')
+  const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
+  await expect(paper.locator('canvas[data-render-backend]').first()).toBeVisible()
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
   const source = await evaluateWorkbench(page, ({ officeAPI, studio }, rotation) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
-    if (rotation) target.rotate(90)
+    if (rotation && !target.rotate(90)) throw new Error('Expected a landscape PDF page')
     const id = target.addContentObject({ kind: 'rectangle', bounds: [.15, .15, .5, .5], fill: null,
       stroke: [0, 0, 0], lineWidth: 1, text: '' })!
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
@@ -16,13 +19,14 @@ for (const rotation of [0, 90]) test(`PDF inspector px editing retains point API
       width: geometry.rotation % 180 === 0 ? geometry.width : geometry.height,
       height: geometry.rotation % 180 === 0 ? geometry.height : geometry.width }
   }, rotation)
-  const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
+  await expect(paper).toHaveAttribute('data-pdf-object-tool', 'select-object')
+  await expect.poll(() => paper.evaluate(el => el.clientWidth > el.clientHeight)).toBe(rotation === 90)
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const bounds = (await paper.boundingBox())!
   await paper.click({ position: { x: bounds.width * .3, y: bounds.height * .3 } })
-  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
-    studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() })
-  })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', source.id)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) =>
+    studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId(), value: 'open' }))).toBe(true)
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   const horizontal = panel.getByRole('spinbutton', { name: '水平位置', exact: true })
   const stroke = panel.getByRole('spinbutton', { name: '对象描边宽度', exact: true })

@@ -145,14 +145,17 @@ for (const preferredBackend of ['canvas2d', 'webgpu']) {
           const pixel = capture(), highlight = (x, y) => pixel(x, y) === '205,49,121'
           const rect = geometry.cellRect(2, 1, viewport)
           const midX = Math.round((rect.x + rect.width / 2) * sx), midY = Math.round((rect.y + rect.height / 2) * sy)
-          const left = Math.round((rect.x + .5) * sx - 1), right = Math.round((rect.x + rect.width + .5) * sx - 1)
-          const top = Math.round((rect.y + .5) * sy - 1), bottom = Math.round((rect.y + rect.height + .5) * sy - 1)
+          // Selection width is 2 CSS pixels. Placement uses the rounded backing dimensions.
+          const stroke = Math.round(2 * dpr)
+          const outerStart = (edge, scale) => Math.round((edge + .5) * scale - stroke / 2)
+          const left = outerStart(rect.x, sx), right = outerStart(rect.x + rect.width, sx) + stroke - 1
+          const top = outerStart(rect.y, sy), bottom = outerStart(rect.y + rect.height, sy) + stroke - 1
           const band = (center, isHighlight) => {
             let count = 0
             for (let pixel = Math.round(center) - 3; pixel <= Math.round(center) + 3; pixel++) if (isHighlight(pixel)) count++
             return count
           }
-          samples.push({ zoom, corners: [highlight(left, top), highlight(right + 1, top), highlight(left, bottom + 1), highlight(right + 1, bottom + 1)], thickness: [
+          samples.push({ zoom, corners: [highlight(left, top), highlight(right, top), highlight(left, bottom), highlight(right, bottom)], thickness: [
             band(rect.y * sy, y => highlight(midX, y)), band((rect.y + rect.height) * sy, y => highlight(midX, y)),
             band(rect.x * sx, x => highlight(x, midY)), band((rect.x + rect.width) * sx, x => highlight(x, midY)),
           ] })
@@ -168,12 +171,13 @@ for (const preferredBackend of ['canvas2d', 'webgpu']) {
         const pixel = capture(), cross = Math.round(y * sy - 1), seam = Math.round(split * sx), sampleX = Math.round(37 * sx)
         const seamInk = [-2, -1, 0, 1, 2].map(offset => pixel(seam + offset, cross))
         const invisibleInk = [70, 90].flatMap(y => [-1, 0, 1].map(offset => pixel(sampleX, Math.round(y * sy) + offset)))
-        return { backend: surface.backend, reason: surface.canvas.dataset.renderBackendReason, samples, seamInk, invisibleInk }
+        return { dpr, backend: surface.backend, reason: surface.canvas.dataset.renderBackendReason, samples, seamInk, invisibleInk }
       } finally { surface.dispose(); host.remove() }
     }, preferredBackend)
     assert.equal(result.backend, preferredBackend, result.reason)
+    assert.equal(result.dpr, 1.5)
     for (const sample of result.samples) {
-      assert.deepEqual(sample.thickness, [2, 2, 2, 2], `sheet zoom ${sample.zoom}`)
+      assert.deepEqual(sample.thickness, [3, 3, 3, 3], `sheet zoom ${sample.zoom}`)
       assert.deepEqual(sample.corners, [true, true, true, true], `sheet zoom ${sample.zoom}`)
     }
     assert.notEqual(result.seamInk[0], '255,255,255')

@@ -53,7 +53,7 @@ function enter(event: KeyboardEvent) {
 <template>
   <div class="sheet-image-transparency">
     <div @keydown.capture="keydown" @pointercancel="cancelDrag">
-      <Slider :value="percentage" :disabled="disabled" :min="0" :max="100" :step="1" aria-label="图片透明度"
+      <Slider :value="percentage" :disabled="disabled" :min="0" :max="100" :step="1" aria-label-for-handle="图片透明度"
         @change="change($event, true)" @change-complete="change($event)" />
     </div>
     <Input :value="input ?? `${percentage}%`" :disabled="disabled" aria-label="图片透明度百分比"

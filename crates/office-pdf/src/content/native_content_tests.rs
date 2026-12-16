@@ -383,6 +383,81 @@ fn editing_one_native_text_suppresses_it_and_survives_native_save_reopen() {
 }
 
 #[test]
+fn replacing_terminal_shows_preserves_only_real_leading_spaces_on_reopen() {
+    for (show, replacement) in [
+        ("(Alpha alpha) Tj", "Alpha_alpha"),
+        ("[(Alpha ) 20 (alpha)] TJ", " Omega"),
+        ("(Alpha ) Tj (alpha) Tj", "Omega alpha"),
+    ] {
+        let (mut document, pages) = fixture();
+        let stream = document.add_object(Stream::new(
+            Dictionary::new(),
+            format!("BT /F1 18 Tf 36 240 Td {show} ET").into_bytes(),
+        ));
+        document
+            .get_dictionary_mut(pages[0])
+            .expect("page")
+            .set("Contents", stream);
+        let mut plans = plans(&document, &pages);
+        let objects = plans[0].content_objects.as_mut().expect("native objects");
+        assert_eq!(objects.len(), 1, "{show}");
+        assert_eq!(objects[0].text, "Alpha alpha");
+        let id = objects[0].id.clone();
+        objects[0].text = replacement.into();
+        write_objects(&mut document, &pages, &plans);
+        let bytes = page_tree::serialize(&mut document, MEMORY).expect("serialize");
+        let reopened = document_info::inspect_pdf_document(&bytes, MEMORY).expect("native reopen");
+        let saved = reopened
+            .content_objects
+            .iter()
+            .find(|entry| entry.object.id == id)
+            .expect("original identity");
+        assert_eq!(saved.object.text, replacement);
+        let spans = crate::read_pdf_text(bytes, crate::PdfSearchPage::new(0, 0), MEMORY, MEMORY)
+            .expect("extract displayed text");
+        let text = spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>();
+        assert_eq!(text, replacement, "{show}");
+    }
+}
+
+#[test]
+fn suppressing_the_last_show_in_one_stream_keeps_the_next_stream_positioned() {
+    let (mut document, pages) = fixture();
+    let streams = [
+        "BT /F1 18 Tf 36 240 Td [(Alpha) -25 (Beta)] TJ",
+        "[-1000] TJ (Following) Tj ET",
+    ]
+    .map(|source| {
+        Object::Reference(
+            document.add_object(Stream::new(Dictionary::new(), source.as_bytes().to_vec())),
+        )
+    });
+    document
+        .get_dictionary_mut(pages[0])
+        .expect("page")
+        .set("Contents", streams.to_vec());
+    let before = targets(&document, pages[0]);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].object.text, "AlphaBeta");
+    assert_eq!(before[1].object.text, "Following");
+    content_objects::exclude_native_text_sources(
+        &mut document,
+        pages[0],
+        std::slice::from_ref(&before[0].object.id),
+        MEMORY,
+    )
+    .expect("suppress only the first show");
+    let bytes = page_tree::serialize(&mut document, MEMORY).expect("serialize");
+    let reopened = page_tree::load_pdf(&bytes, MEMORY).expect("native reopen");
+    let after = targets(&reopened, pages[0]);
+    assert_eq!(after.len(), 1);
+    assert!(super::same_object(&before[1].object, &after[0].object));
+}
+
+#[test]
 fn edits_share_one_marked_copy_of_a_native_image() {
     let (mut document, pages) = fixture();
     let mut plans = plans(&document, &pages);

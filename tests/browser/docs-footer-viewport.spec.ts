@@ -14,7 +14,7 @@ async function seed(page: Page, variant: 'classic' | 'grid', flavor = 1) {
     officeAPI.setRibbonType(variant)
     const source = officeAPI.getActiveDocument()!.saveModel(), first = source.blocks[0]!
     const paragraph = (index: number) => ({ ...first, id: `footer-paragraph-${index}`, type: 'paragraph' as const,
-      runs: [{ ...first.runs[0]!, text: `Page ${index} public words` }], metadata: {} })
+      runs: [{ ...first.runs[0]!, id: `footer-run-${index}`, text: `Page ${index} public words` }], metadata: {} })
     const pageBreak = (index: number) => ({ ...first, id: `footer-break-${index}`, type: 'pageBreak' as const, runs: [], metadata: {} })
     const document = officeAPI.createDocument({ ...source, id: `footer-${variant}-${flavor}`,
       blocks: [paragraph(1), pageBreak(1), paragraph(2), pageBreak(2), paragraph(3)],
@@ -81,6 +81,7 @@ function contentState(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 })
+  page.on('pageerror', error => console.error(error.stack ?? error.message))
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
@@ -89,7 +90,7 @@ test.beforeEach(async ({ page }) => {
 for (const variant of ['classic', 'grid'] as const) {
   test(`${variant} real Canvas thumb dragging shows the physical page and settles Footer only after release`, async ({ page }) => {
     await seed(page, variant)
-    const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+    const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
     await title.focus()
     const before = await contentState(page)
     await beginPageDrag(page, 1)
@@ -131,7 +132,7 @@ for (const variant of ['classic', 'grid'] as const) {
     if (!before) throw new Error('Expected the current document geometry')
     const center = (before.scrollTop + before.height / 2) / (before.zoom / 100)
     const zoom = footer(page).getByRole('textbox', { name: '文档缩放', exact: true })
-    await zoom.fill('150%'); await zoom.press('Enter')
+    await zoom.focus(); await zoom.fill('150%'); await zoom.press('Enter')
     await expect(zoom).toHaveValue('150%')
     await expect(footer(page).locator('.page-status')).toHaveText('第 2 页，共 3 页')
     await expect.poll(async () => {
@@ -170,7 +171,7 @@ test('a replacement document cancels a captured Canvas thumb and its page hint',
     const source = officeAPI.getActiveDocument()!.saveModel()
     officeAPI.createDocument({ ...source, id: 'footer-replaced-during-drag', blocks: source.blocks.slice(0, 1) })
   })
-  const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+  const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
   await title.focus(); await page.mouse.up()
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 1 页')
   await expect(page.getByRole('tooltip').filter({ hasText: /^第 2 页$/u })).toBeHidden()
@@ -184,7 +185,7 @@ test('independent note inspection suppresses physical page controls and returnin
     const source = officeAPI.getActiveDocument()!.saveModel(), paragraph = source.blocks[0]!
     officeAPI.createDocument({ ...source, id: 'footer-inspection', footnotes: {
       orphan: { id: 'orphan', text: 'Independent note', referenceBlockId: '', referenceRunId: '',
-        content: { blocks: [{ ...paragraph, id: 'footer-orphan-paragraph', runs: [{ ...paragraph.runs[0]!, text: 'Independent note' }] }] } },
+        content: { blocks: [{ ...paragraph, id: 'footer-orphan-paragraph', runs: [{ ...paragraph.runs[0]!, id: 'footer-orphan-run', text: 'Independent note' }] }] } },
     } })
   })
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 3 页')
@@ -228,7 +229,7 @@ test('a document replacement cancels the prior scroll page publication and prese
     const source = officeAPI.getActiveDocument()!.saveModel()
     officeAPI.createDocument({ ...source, id: 'footer-new-owner', blocks: source.blocks.slice(0, 1) })
   }, before)
-  const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+  const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
   await title.focus()
   await expect(footer(page).locator('.page-status')).toHaveText('第 1 页，共 1 页')
   await expect.poll(async () => (await geometry(page))?.id).toBe('footer-new-owner')

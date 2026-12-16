@@ -61,8 +61,8 @@ onUnmounted(() => { alive = false; if (focusTimer !== undefined) clearTimeout(fo
       :style="{ width: `${Math.max(72, Math.min(260, (draft.length + 2) * 12))}px` }" @keydown="keydown" @blur="commit()"
       @compositionstart="composing = true" @compositionend="compositionEnd" @paste="paste" /></FormItem>
   </Form>
-  <Modal :open="Boolean(error)" title="工作表名称错误" ok-text="确定" cancel-text="取消" :width="360" :focus-trigger-after-close="false"
-    @ok="error = ''" @cancel="error = ''" @after-close="focusEditor()"><span role="alert">{{ error }}</span></Modal>
+  <Modal :open="Boolean(error)" title="工作表名称错误" ok-text="确定" cancel-text="取消" :width="360" :focusable="{ focusTriggerAfterClose: false }"
+    @ok="error = ''" @cancel="error = ''" :closable="{ afterClose: () => focusEditor() }"><span role="alert">{{ error }}</span></Modal>
 </template>
 
 <style scoped>

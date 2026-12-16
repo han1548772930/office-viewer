@@ -2027,7 +2027,6 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false, fieldTarget?: DocumentSelection) {
   if (fieldTarget && (editingHost.value?.kind !== 'story' || legacyStoryActive.value
     || command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.insert-page-field')) return false
-  const editSelection = fieldTarget ?? selection.value
   if (noteObjectFocus.value) {
     if (!isDocumentImageCommand(command) || !('imageId' in command) || !sameDocumentBlockHost(command.host, noteObjectFocus.value.host)) return false
     const { host: _host, ...image } = command
@@ -2075,6 +2074,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     }
     activateStoryBlockEditing()
   }
+  // The legacy story transition above replaces the body selection with a host-local range.
+  const editSelection = fieldTarget ?? selection.value
   if (editingHost.value && documentCommandSupportsBlockHost(command)) {
     if (command.host && !sameDocumentBlockHost(command.host, editingHost.value)) return false
     command = { ...command, host: { ...editingHost.value } }

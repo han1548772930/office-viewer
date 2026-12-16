@@ -291,7 +291,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
               <Button class="document-comments__more-trigger" type="text" size="small" :aria-label="t('doc.comments.more', 'More')" :disabled="controlsBusy" @click.stop><template #icon><MoreHorizontal :size="16" aria-hidden="true" /></template></Button>
             </Dropdown>
           </div>
-          <Form v-if="editingMessage?.commentId === comment.id && editingMessage.messageId === message.id" class="document-comments__edit" layout="vertical" @click.stop @finish="submitEdit(comment, message)">
+          <Form v-if="editingMessage?.commentId === comment.id && editingMessage.messageId === message.id" :model="{ editDraft }" class="document-comments__edit" layout="vertical" @click.stop @finish="submitEdit(comment, message)">
             <FormItem class="document-comments__field">
               <TextArea :id="`document-comment-edit-${message.id}`" v-model:value="editDraft" :aria-label="t('doc.comments.edit', 'Edit comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown="submitShortcut($event, () => submitEdit(comment, message))" />
             </FormItem>
@@ -303,7 +303,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
           <p v-else class="document-comments__text"><span v-if="commentMention(message)" class="document-comments__mention">{{ commentMention(message)?.label }}</span>{{ commentBody(message) }}</p>
         </div>
 
-        <Form v-if="canComment && !comment.resolved && !editingMessage && selectedCommentId === comment.id" class="document-comments__reply" layout="vertical" @click.stop @finish="submitReply(comment.id)">
+        <Form v-if="canComment && !comment.resolved && !editingMessage && selectedCommentId === comment.id" :model="replyDrafts" class="document-comments__reply" layout="vertical" @click.stop @finish="submitReply(comment.id)">
           <FormItem class="document-comments__field">
             <TextArea :id="`document-comment-reply-${comment.id}`" v-model:value="replyDrafts[comment.id]" :placeholder="t('doc.comments.reply-placeholder', 'Reply')" :aria-label="t('doc.comments.reply-placeholder', 'Reply')" :auto-size="{ minRows: 1, maxRows: 4 }" :disabled="controlsBusy" @focus="replyingTo = comment.id" @keydown="submitShortcut($event, () => submitReply(comment.id))" />
           </FormItem>
@@ -321,7 +321,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
       <Button v-if="filter === 'all' && canStartCreate" size="small" @click="emit('add')"><template #icon><Plus :size="16" aria-hidden="true" /></template>{{ t('doc.comments.panel-add', 'Add Comment') }}</Button>
     </div>
 
-    <Form v-if="canComment && canCreate" class="document-comments__composer" layout="vertical" @finish="submitCreate">
+    <Form v-if="canComment && canCreate" :model="{ newComment }" class="document-comments__composer" layout="vertical" @finish="submitCreate">
       <FormItem class="document-comments__field">
       <TextArea v-model:value="newComment" :placeholder="t('doc.comments.new-placeholder', 'Add a comment')" :aria-label="t('doc.comments.new-placeholder', 'Add a comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown="submitShortcut($event, submitCreate)" />
       </FormItem>

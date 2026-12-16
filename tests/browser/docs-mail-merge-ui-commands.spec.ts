@@ -13,7 +13,7 @@ async function seed(page: Page, variant: 'classic' | 'grid' = 'grid') {
     officeAPI.setRibbonType(variant)
     const document = officeAPI.createDocument({}), first = document.getModel().blocks[0]!
     const start = { blockId: first.id, offset: 0 }
-    document.executeCommand({ id: 'doc.command.replace-text', text: 'Dear ' }, { anchor: start, focus: start })
+    document.executeCommand({ id: 'doc.command.insert-text', text: 'Dear ' }, { anchor: start, focus: start })
     document.setMailMergeData({ version: 1, fields: ['Name', 'City'], records: [['Alice', 'North'], ['Bob', 'South']] })
     const point = { blockId: first.id, offset: 5 }
     document.setInputSelection({ anchor: point, focus: point })
@@ -189,7 +189,7 @@ test('a stale mail merge template keeps its draft disabled and reopening after c
 for (const timing of ['before', 'during'] as const) {
   test(`mail merge closing preserves a title focused ${timing} the closing animation`, async ({ page }) => {
     await seed(page); await open(page)
-    const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+    const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
     if (timing === 'before') await title.focus()
     expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!
       .executeWorkbenchUiCommand('doc.operation.open-mail-merge', { value: false }))).toBe(true)
@@ -205,7 +205,7 @@ test('late mail merge closing cannot focus a replacement document', async ({ pag
     if (!current.executeWorkbenchUiCommand('doc.operation.open-mail-merge', { value: false })) throw new Error('Expected close operation')
     return officeAPI.createDocument({ name: 'Replacement template' }).id
   })
-  const title = page.getByRole('textbox', { name: '文档名称', exact: true })
+  const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
   await title.focus(); await expect(panel(page)).toBeHidden(); await expect(title).toBeFocused()
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.id)).toBe(replacement)
 })

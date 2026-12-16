@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 interface ModalFixture {
   ready(): boolean
-  select(blockId: string, offset?: number): void
+  select(blockId: string, offset?: number, endId?: string, endOffset?: number): void
   dark(value: boolean): void
   operation(id: string, params?: unknown): void
   snapshot(): unknown
@@ -17,8 +17,8 @@ const entries = [
   { name: '书签', operation: 'doc.operation.open-bookmarks' },
   { name: '链接', operation: 'doc.operation.open-link' },
   { name: '图片', operation: 'doc.operation.open-image' },
-  { name: '代码块', operation: 'doc.operation.insert-code-block' },
-  { name: '标注块', operation: 'doc.operation.insert-callout' },
+  { name: '代码块', prepare: 'doc.operation.insert-code-block', operation: 'doc.operation.edit-structured-block' },
+  { name: '标注块', prepare: 'doc.operation.insert-callout', operation: 'doc.operation.edit-structured-block' },
   { name: '公式', operation: 'doc.operation.open-latex' },
   { name: '字体资源', operation: 'doc.operation.open-font-assets' },
   { name: '邮件合并', operation: 'doc.operation.open-mail-merge' },
@@ -36,10 +36,17 @@ for (const [index, entry] of entries.entries()) test(`${entry.name}: closing the
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('/packages/office-studio/tests/fixtures/document-structured-workbench.html?blank' + (entry.name === '邮件合并' ? '&modal-owner' : ''), { waitUntil: 'commit' })
   await page.waitForFunction(() => window.documentStructuredFixture?.ready(), undefined, { timeout: 60_000 })
-  await page.evaluate(dark => {
-    window.documentStructuredFixture.dark(dark)
-    window.documentStructuredFixture.select('tail', 1)
-  }, index % 2 === 1)
+  const link = entry.name === '链接'
+  await page.evaluate(({ dark, link, prepare }) => {
+    const fixture = window.documentStructuredFixture
+    fixture.dark(dark)
+    fixture.select('tail', 1, 'tail', link ? 2 : 1)
+    if (prepare) fixture.operation(prepare)
+  }, { dark: index % 2 === 1, link, prepare: 'prepare' in entry ? entry.prepare : undefined })
+  if ('prepare' in entry) {
+    await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.history().undo)).toBe(1)
+    await page.evaluate(() => window.documentStructuredFixture.select('tail', 1))
+  }
   const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
   await input.focus()
   const before = await page.evaluate(() => ({ model: window.documentStructuredFixture.snapshot(),
@@ -57,7 +64,7 @@ for (const [index, entry] of entries.entries()) test(`${entry.name}: closing the
     history: window.documentStructuredFixture.history(), selection: window.documentStructuredFixture.selection() }))
   expect(after).toEqual(before)
   await page.keyboard.insertText('Ω')
-  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('tail').runs.map(run => run.text).join(''))).toBe('OΩutside')
+  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('tail').runs.map(run => run.text).join(''))).toBe(link ? 'OΩtside' : 'OΩutside')
   expect(await page.evaluate(() => window.documentStructuredFixture.history())).toEqual({ undo: before.history.undo + 1, redo: 0 })
   // This fixture exposes the public document history; unlike the application
   // shell it does not wire DocumentWorkbench's undo event to its owner.

@@ -1995,9 +1995,13 @@ impl LayerChanges {
 
     pub(super) fn add_stream(&mut self, stream: Stream) -> Result<ObjectId, PdfError> {
         charge(&mut self.output_budget, stream.content.len())?;
+        self.add_object(Object::Stream(stream))
+    }
+
+    fn add_object(&mut self, object: Object) -> Result<ObjectId, PdfError> {
         self.next_id = self.next_id.checked_add(1).ok_or(PdfError::Limit)?;
         let id = (self.next_id, 0);
-        self.objects.insert(id, Object::Stream(stream));
+        self.objects.insert(id, object);
         Ok(id)
     }
 
@@ -2202,6 +2206,13 @@ fn build_layer(
         {
             for (_, font) in fonts.as_dict_mut()?.iter_mut() {
                 externalize_font(font, 0, &mut |stream| changes.add_stream(stream))?;
+                // Each Form may reuse /OF0 for a different subset. Give direct
+                // fonts their own identity for readers caching by name and ref.
+                if matches!(font, Object::Dictionary(_)) {
+                    charge(&mut changes.output_budget, std::mem::size_of::<Object>())?;
+                    let dictionary = std::mem::replace(font, Object::Null);
+                    *font = Object::Reference(changes.add_object(dictionary)?);
+                }
             }
         }
         let id = changes.add_stream(form)?;
@@ -3669,6 +3680,40 @@ mod tests {
     }
 
     #[test]
+    fn independent_form_font_subsets_keep_their_own_unicode_mapping() {
+        let mut page = PdfPageSpec::new(None, 400.0, 600.0, 0);
+        let mut objects = Vec::new();
+        for (id, top, text) in [
+            ("first", 0.1, "Page paragraph"),
+            ("second", 0.4, "Table heading"),
+        ] {
+            let mut object = spec(id, PdfContentObjectKind::Text);
+            object.text = text.into();
+            object.bounds = [0.1, top, 0.9, top + 0.2];
+            object.font_name = "Arial".into();
+            object.bold = false;
+            objects.push(object);
+        }
+        page.content_objects = Some(objects);
+        let bytes = page_tree::write_pdf(None, &[page], WORKING_BYTES, OUTPUT_BYTES)
+            .expect("write two forms with independently encoded fonts");
+        let spans = crate::read_pdf_text(
+            bytes,
+            crate::PdfSearchPage::new(0, 0),
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("extract both subsets from the native file");
+        let text = spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Page paragraph"), "{text}");
+        assert!(text.contains("Table heading"), "{text}");
+    }
+
+    #[test]
     fn mixed_script_text_box_reopens_with_embedded_glyphs_and_unicode() {
         // A blank source has no fonts to borrow. Do not rely on fonts
         // installed on the test machine or on private authoring metadata.
@@ -3698,7 +3743,7 @@ mod tests {
         let fonts = child_dict(&saved, resources, b"Font").unwrap();
         assert_eq!(fonts.len(), 2);
         for (_, font) in fonts.iter() {
-            let font = font.as_dict().unwrap();
+            let font = saved.dereference(font).unwrap().1.as_dict().unwrap();
             let child = &font.get(b"DescendantFonts").unwrap().as_array().unwrap()[0];
             let descriptor =
                 child_dict(&saved, child.as_dict().unwrap(), b"FontDescriptor").unwrap();

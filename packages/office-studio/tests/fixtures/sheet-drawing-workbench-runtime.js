@@ -64,7 +64,7 @@ function seed({ readonly = false, withSlicers = false, withShape = false, affine
       matrix: { ...matrix, e: control.id === 's' ? 60 : 420, f: control.id === 's' ? 260 : 360 } } }, value)
   }
   for (const item of value.sheets) item.drawingState = undefined
-  value.sheets.push({ ...json(source), id: 'other', name: 'Other', images: [], cells: {}, drawingState: undefined })
+  value.sheets.push({ ...json(source), id: 'other', name: 'Other', images: [], shapes: [], cells: {}, drawingState: undefined })
   if (readonly) source.worksheetProtection = { id: 'readonly', permissionId: 'readonly', unitType: 'worksheet', ownerUserId: 'peer',
     allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
   return value
@@ -89,7 +89,9 @@ async function release() { await releasePeer(); resizeGate?.dispose(); resizeGat
 async function mount(options = {}) {
   await release(); commands.length = notices.length = 0; renderers.clear(); dark.value = false; variant.value = 'classic'; display.value = { chrome: 'full', zoom: 100 }
   chartRenderCalls.clear(); canvasPaints = 0
-  slot.value = new OfficeStudio({ workbook: options.model ?? seed(options), currentUserId: options.currentUserId }); view.value = toExcelWorkbookView(model())
+  slot.value = new OfficeStudio({ workbook: options.model ?? seed(options), currentUserId: options.currentUserId,
+    bindServerIdentityOnFirstLogin: options.allowIdentityChange === true })
+  view.value = toExcelWorkbookView(model())
   stopView = watch(() => slot.value?.editor.workbook.model, value => { if (value) view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
   studio().events.addEvent('CommandExecuted', event => commands.push({ id: event.id, params: json(event.params ?? {}) }))
   app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
@@ -239,10 +241,17 @@ const drawingFixture = { mount, state, history: historyState, point, authorPoint
       if (kind === 'reentry') studio().commitWorkbook(book().getId(), 'concurrent fixture edit', value => { value.sheets[0].name = 'Concurrent' })
     })
   },
-  async revokeChartEdit() { studio().commitWorkbook(book().getId(), 'fixture permission', value => {
-    value.sheets[0].worksheetProtection = { id: 'revoked', permissionId: 'revoked', unitType: 'worksheet', ownerUserId: 'peer',
-      allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
-  }); await settled(); return state() },
+  async revokeChartEdit() {
+    // The worksheet owner protects it before the first server principal is bound.
+    const ownerUserId = studio().currentUserId
+    studio().commitWorkbook(book().getId(), 'fixture permission', value => {
+      value.sheets[0].worksheetProtection = { id: 'revoked', permissionId: 'revoked', unitType: 'worksheet', ownerUserId,
+        allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
+    })
+    if (!studio().bindAuthenticatedServerIdentity('viewer')) throw new Error('Unable to switch to the read-only fixture principal')
+    await settled()
+    return state()
+  },
   async overlapChartResizeHandle(handle) {
     studio().commitWorkbook(book().getId(), 'fixture overlap resize', value => {
       const source = value.sheets.find(sheet => sheet.id === value.activeSheetId), chart = value.charts.find(chart => chart.sheetId === source.id),

@@ -893,7 +893,7 @@ function setParagraphType(value: unknown) {
         <DocumentTableColorControl title="背景色" field="background" :icon="PaintBucket" default-color="#ffffff" :selected-color="background" :table-id="target.tableId" :range="target.range" :disabled="!state({ id: 'doc.command.table-set-background', ...target, color: background ?? '#ffffff' }).available" :open="popup === 'background'" @update:open="value => setPopup('background', value)" @insert="params => commit({ id: 'doc.command.table-set-background', ...params })" />
         <Popover :open="floatingPanel === 'border'" trigger="click" placement="bottomLeft" :arrow="false" destroy-on-hidden @open-change="value => setFloatingPanel('border', value)">
           <template #content>
-            <DocumentTableFloatingBorderPanel v-if="floatingPanel === 'border'" :id="panelId('border')" :table-id="target.tableId" :range="target.range"
+            <DocumentTableFloatingBorderPanel :id="panelId('border')" :table-id="target.tableId" :range="target.range"
               :border="border" :command-state="state" @command="commit" />
           </template>
           <Button :id="`${panelId('border')}-trigger`" type="text" size="small" aria-label="表格边框" :aria-expanded="floatingPanel === 'border'"
@@ -909,7 +909,7 @@ function setParagraphType(value: unknown) {
       <div class="table-floating-group">
         <Popover :open="floatingPanel === 'text-format'" trigger="click" placement="bottomLeft" :arrow="false" destroy-on-hidden @open-change="value => setFloatingPanel('text-format', value)">
           <template #content>
-            <DocumentTableFloatingTextPanel v-if="floatingPanel === 'text-format'" :id="panelId('text-format')" :table-id="target.tableId" :range="target.range"
+            <DocumentTableFloatingTextPanel :id="panelId('text-format')" :table-id="target.tableId" :range="target.range"
               :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :text-available="textState.available" :clear-available="resetState.available" :part="noteView ? 'vertical' : undefined"
               :command-state="state" @command="commit" />
           </template>

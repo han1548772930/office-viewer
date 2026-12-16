@@ -51,7 +51,7 @@ function save(): void {
   <Modal :open="open" title="自动更正选项" destroy-on-hidden :ok-button-props="{ disabled: readOnly || !draft }"
     @ok="save" @cancel="emit('update:open', false)">
     <Alert v-if="error" type="error" :message="error" show-icon />
-    <Form v-if="draft" layout="vertical" :disabled="readOnly" @finish="save">
+    <Form v-if="draft" :model="draft" layout="vertical" :disabled="readOnly" @finish="save">
       <FormItem label="校对语言">
         <Input :value="draft.locale" placeholder="en-US" aria-label="校对语言" :maxlength="48" @update:value="update('locale', $event)" />
       </FormItem>

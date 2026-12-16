@@ -31,6 +31,7 @@ async function snapshot(page: import('@playwright/test').Page): Promise<Workbenc
 }
 
 test.beforeEach(async ({ page }) => {
+  page.on('pageerror', error => console.error(error.stack ?? error.message))
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
   await expect(page.locator('.document-workbench')).toBeVisible()
@@ -73,6 +74,7 @@ test('a chart data sheet is cancelled or adopted before one document transaction
   })
   expect(draftHistory).toBe(before.undo)
   await chart.getByRole('button', { name: /^插\s*入$/ }).click()
+  await expect(chart.getByRole('alert')).toHaveCount(0)
   await expect(chart).toBeHidden()
 
   const result = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
@@ -689,7 +691,7 @@ test('document context menus group paragraph and table actions and preserve tabl
   }).toBeDefined()
   if (!paragraphPoint) throw new Error('Document paragraph is not present in the current layout')
   await page.mouse.click(paragraphPoint.x, paragraphPoint.y, { button: 'right' })
-  const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: '段落设置', exact: true }) })
+  const menu = page.locator('.document-context-menu:visible')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('menuitem')).toContainText(['复制', '剪切', '粘贴', '选择性粘贴', '删除', '段落设置', '分节设置'])
   await expect(menu.getByRole('separator')).toHaveCount(2)
@@ -739,7 +741,7 @@ test('document context menus group paragraph and table actions and preserve tabl
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('menuitem')).toContainText(['复制', '清除文本内容', '插入', '删除'])
   await expect(menu.getByRole('menuitem', { name: '段落设置', exact: true })).toHaveCount(0)
-  await menu.getByRole('menuitem', { name: '插入', exact: true }).hover()
+  await menu.getByRole('menuitem').filter({ hasText: /^插入$/ }).hover()
   await expect(menu.getByRole('menuitem', { name: '在上方插入行', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()

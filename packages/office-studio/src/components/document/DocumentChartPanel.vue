@@ -233,7 +233,10 @@ function replaceGridData(chart: DocumentDrawingChartDTO, recalculate = false): v
   if (!draft.value) return
   dataEdited = recalculate
   calculated.value = undefined
-  draft.value = { ...draft.value, data: chart.data, metadata: chart.metadata }
+  const next = { ...draft.value, data: chart.data }
+  if (chart.metadata === undefined) delete next.metadata
+  else next.metadata = chart.metadata
+  draft.value = next
   settings.value = documentChartSettingsDraft(chart)
   row.value = Math.min(row.value, Math.max(0, chart.data.records.length - 1))
   field.value = Math.min(field.value, chart.data.fields.length - 1)
@@ -291,7 +294,7 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
               </Space>
             </FormItem>
             <FormItem label="字段"><Select v-model:value="field" :options="fieldOptions" /></FormItem>
-            <FormItem label="字段名称"><Input :value="draft.data.fields[field]" @change="event=>renameField(event.target.value ?? '')" /></FormItem>
+            <FormItem label="字段名称"><Input aria-label="字段名称" :value="draft.data.fields[field]" @change="event=>renameField(event.target.value ?? '')" /></FormItem>
             <FormItem label="数据行"><InputNumber :value="recordCount?row+1:0" :min="recordCount?1:0" :max="recordCount" :disabled="!recordCount||controlsDisabled" @update:value="value=>{if(typeof value==='number')row=Math.max(0,value-1)}" /></FormItem>
             <FormItem label="值类型"><Select v-model:value="scalarType" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'boolean',label:'布尔值'},{value:'empty',label:'空值'}]" /></FormItem>
             <FormItem v-if="scalarType==='text'" label="文本"><TextArea v-model:value="textValue" :rows="3" /></FormItem>

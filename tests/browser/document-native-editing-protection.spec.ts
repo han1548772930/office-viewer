@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 
 // Native OOXML + password Worker + Canvas/Workbench drafts; run in unified validation.
 for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} survives native DOCX reopen and enforces the active editing channel`, async ({ page }) => {
+  page.on('pageerror', error => console.error(error.stack ?? error.message))
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
   const bridge = page.getByLabel('文档文字输入', { exact: true })

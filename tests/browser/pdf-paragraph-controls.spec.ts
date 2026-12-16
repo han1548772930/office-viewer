@@ -4,6 +4,7 @@ import { evaluateWorkbench } from './helpers/workbench-runtime'
 test('PDF paragraph px controls and multiple line height publish once, respect locks and survive native reopening', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  await expect(page.locator('[data-pdf-current-page=true] .pdf-page-canvas [data-render-backend]').first()).toBeVisible()
   const workbench = page.locator('.pdf-workbench')
   const source = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
@@ -13,15 +14,17 @@ test('PDF paragraph px controls and multiple line height publish once, respect l
   })
   const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
   await expect(paper).toHaveAttribute('aria-busy', 'false')
+  await expect(paper).toHaveAttribute('data-pdf-object-tool', 'select-object')
   const rect = (await paper.boundingBox())!, bounds = source.object.bounds
   await paper.click({ position: { x: (bounds[0] + bounds[2]) / 2 * rect.width, y: (bounds[1] + bounds[3]) / 2 * rect.height } })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', source.id)
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     if (!studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() })) throw new Error('Expected object properties')
   })
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   await panel.getByText('段落格式', { exact: true }).click()
   const line = panel.getByRole('spinbutton', { name: '行距', exact: true })
-  await expect(line).toHaveValue('1.2')
+  await expect(line).toHaveValue('1.20')
   await line.fill('1.5')
   await line.press('Tab')
   const first = panel.getByRole('spinbutton', { name: '首行缩进', exact: true })
@@ -31,6 +34,7 @@ test('PDF paragraph px controls and multiple line height publish once, respect l
   await before.fill('8')
   await before.press('Tab')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(source.revision)
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', source.id)
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const lock = studio.acquireCommandLock(['pdf.command.update-content-object'], { id: 'pdf-paragraph-lock', message: 'Locked' },
       { unitId: officeAPI.getActivePdf()!.getId() })
@@ -40,8 +44,8 @@ test('PDF paragraph px controls and multiple line height publish once, respect l
   await expect(first).toBeDisabled()
   await expect(panel.getByRole('button', { name: '应用属性', exact: true })).toBeDisabled()
   await page.evaluate(() => (window as Window & { releasePdfParagraphLock(): void }).releasePdfParagraphLock())
-  await expect(line).toHaveValue('1.5')
-  await expect(first).toHaveValue('-12')
+  await expect(line).toHaveValue('1.50')
+  await expect(first).toHaveValue('-12.00')
   await panel.getByRole('button', { name: '应用属性', exact: true }).click()
   const current = () => evaluateWorkbench(page, ({ officeAPI }, id) =>
     officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects().find(object => object.id === id)!, source.id)

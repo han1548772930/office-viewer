@@ -19,7 +19,7 @@ import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { appendPdfInkPreview, appendPdfMarkerPreview, createPdfPreviewLayer, type PdfPreviewPath } from './pdf-annotation-preview.ts'
 import { hitPdfAnnotation, type PdfMarkerKind, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { objectFrameCommands, hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { objectFrameCommands, hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellAtPoint, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -380,7 +380,10 @@ function onPointerDown(event: PointerEvent, element: HTMLElement): void {
   if (props.paintingFormat && props.objectTool === 'select-object') {
     const target = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
     event.preventDefault()
-    if (target) emit('selectObject', target.id, false)
+    if (target) {
+      const cell = tableCellAtPoint(target, point, props.width, props.height, props.page.rotation)
+      if (target.body?.kind !== 'table' || cell) emit('selectObject', target.id, false, cell)
+    }
     return
   }
   if (props.placementSpec && event.pointerType === 'touch') return
@@ -595,13 +598,21 @@ watch([host, () => !!props.thumbnail], ([element, thumbnail], _, cleanup) => {
   // the window moves to another monitor. Re-arm for the new resolution.
   let query: MediaQueryList | undefined
   const update = () => {
+    const ratio = win.devicePixelRatio || 1
+    if (query && displayDpr.value === ratio) return
     query?.removeEventListener('change', update)
-    displayDpr.value = win.devicePixelRatio || 1
+    displayDpr.value = ratio
     query = win.matchMedia?.(`(resolution: ${displayDpr.value}dppx)`)
     query?.addEventListener('change', update)
   }
   update()
-  cleanup(() => query?.removeEventListener('change', update))
+  // A viewport resize may arrive before the media query change, or be
+  // the only notification when display metrics are overridden.
+  win.addEventListener('resize', update)
+  cleanup(() => {
+    query?.removeEventListener('change', update)
+    win.removeEventListener('resize', update)
+  })
 })
 const nativeGeometry = computed(() => {
   const targetDpr = props.thumbnail ? 1 : Math.min(2, displayDpr.value)

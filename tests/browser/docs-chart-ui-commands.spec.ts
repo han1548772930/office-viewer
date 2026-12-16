@@ -17,7 +17,7 @@ async function seed(page: Page, variant: 'classic' | 'grid') {
     const document = officeAPI.getActiveDocument()!, first = document.getModel().blocks.find(block => block.type === 'paragraph')!
     if (!first) throw new Error('Expected a real document paragraph')
     const start = { blockId: first.id, offset: 0 }, end = { ...start, offset: first.runs.map(run => run.text).join('').length }
-    document.executeCommand({ id: 'doc.command.replace-text', text: 'Chart source text' }, { anchor: start, focus: end })
+    document.executeCommand({ id: 'doc.command.insert-text', text: 'Chart source text' }, { anchor: start, focus: end })
     const point = { blockId: first.id, offset: 6 }
     document.setInputSelection({ anchor: point, focus: point })
   }, variant)
@@ -91,7 +91,7 @@ async function seedContext(page: Page, variant: 'classic' | 'grid', mount: Chart
     let paragraph = document.getModel().blocks.find(block => block.type === 'paragraph')!
     if (mount === 'quick-current' || mount === 'context-current') {
       const start = { blockId: paragraph.id, offset: 0 }, end = { ...start, offset: paragraph.runs.map(run => run.text).join('').length }
-      document.executeCommand({ id: 'doc.command.replace-text', text: '' }, { anchor: start, focus: end })
+      document.executeCommand({ id: 'doc.command.insert-text', text: '' }, { anchor: start, focus: end })
     } else {
       document.appendParagraph('Terminal chart source')
       paragraph = document.getModel().blocks.at(-1)!
@@ -129,12 +129,12 @@ async function rightClickParagraph(page: Page, paragraphId: string) {
 async function openContextChart(page: Page, mount: ChartContextMount, paragraphId: string) {
   if (mount === 'quick-current' || mount === 'quick-below') {
     await page.getByRole('button', { name: mount === 'quick-current' ? '空段落插入' : '段落操作', exact: true }).click()
-    await page.getByRole('menuitem', { name: mount === 'quick-current' ? '插入' : '在段落下方插入', exact: true }).hover()
+    await page.getByRole('menuitem').filter({ hasText: mount === 'quick-current' ? /^插入$/ : /^在段落下方插入$/ }).hover()
   } else if (mount === 'content-below') {
     await page.getByRole('button', { name: '在下方插入内容', exact: true }).click()
   } else {
     await rightClickParagraph(page, paragraphId)
-    await page.getByRole('menuitem', { name: mount === 'context-current' ? '插入内容' : '在下方插入', exact: true }).hover()
+    await page.getByRole('menuitem').filter({ hasText: mount === 'context-current' ? /^插入内容$/ : /^在下方插入$/ }).hover()
   }
   const chart = page.getByRole('menuitem', { name: '图表', exact: true })
   await expect(chart).toBeEnabled(); await chart.click()
@@ -142,6 +142,7 @@ async function openContextChart(page: Page, mount: ChartContextMount, paragraphI
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 })
+  page.on('pageerror', error => console.error(error.stack ?? error.message))
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
@@ -155,9 +156,10 @@ for (const variant of ['classic', 'grid'] as const) {
     await seed(page, variant)
     const before = await snapshot(page)
     await openFromRibbon(page)
-    const box = await inserting(page).boundingBox()
-    expect(box).not.toBeNull(); expect(box!.width).toBeLessThanOrEqual(1201)
-    expect(Math.abs(box!.x + box!.width / 2 - 900)).toBeLessThan(3)
+    await expect.poll(async () => {
+      const box = await inserting(page).boundingBox()
+      return box && box.width <= 1201 ? Math.abs(box.x + box.width / 2 - 900) : Infinity
+    }).toBeLessThan(3)
     expect(await snapshot(page)).toEqual(before)
     await page.keyboard.press('Escape')
     await expect(inserting(page)).toBeHidden(); await expect(input(page)).toBeFocused()
@@ -351,9 +353,9 @@ test('content changes retain the open chart draft and reject replacement request
 
 test('deactivating or replacing the owning document releases the chart dialog', async ({ page }) => {
   await seed(page, 'grid'); await openFromRibbon(page)
-  await page.locator('#workbook-tab').click()
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.setActiveKind('workbook'))
   await expect(inserting(page)).toBeHidden()
-  await page.locator('#document-tab').click()
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.setActiveKind('document'))
   await openFromRibbon(page)
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const document = officeAPI.getActiveDocument()!, saved = document.save()

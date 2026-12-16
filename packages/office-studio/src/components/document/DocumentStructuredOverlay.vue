@@ -19,7 +19,7 @@ import { GripVertical } from 'lucide-vue-next'
 import { documentBlockDropAt, documentBlockDropBands, type DocumentBlockDropBand } from '../../features/document/controllers/document-block-drop'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
-import { documentTableBlockMenuPosition, documentTableBlockMenuFragment, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
+import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableBlockMenuPosition, documentTableBlockMenuFragment, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
 import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary, documentColumnResizeLabels, documentColumnResizeBands,
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
@@ -101,6 +101,15 @@ const mobileLatex = computed(() => {
   return { items: documentLatexContextItems(formula, latexState.value, t).filter(item => item.id !== 'doc-context-latex-text'),
     style: { left: '8px', bottom: '8px', maxWidth: 'calc(100% - 16px)' } }
 })
+function paragraphGutter(x: number, page: number) {
+  const left = offset.value.x + x * scale.value
+  if (!props.selection.focus.cellBlockId) return left
+  const table = props.layout.tableFragments?.find(fragment => fragment.page === page
+    && fragment.tableId === props.selection.focus.blockId && sameDocumentBlockHost(fragment.host, props.host))
+  // Keep the paragraph tools outside the row selector and insertion controls.
+  return table ? Math.min(left, offset.value.x + documentTableVisibleRect(table).x * scale.value
+    - DOCUMENT_TABLE_CORNER_OFFSET - DOCUMENT_TABLE_CORNER_SIZE / 2) : left
+}
 const paragraphStyle = computed(() => {
   const line = paragraphLine.value
   if (!line || !visible(line)) return { display: 'none' }
@@ -108,7 +117,7 @@ const paragraphStyle = computed(() => {
   // Headings already use the inner gutter for their collapse button.
   const block = findDocumentBlock(props.model, focusId.value)
   const markerGutter = (block?.type === 'heading' ? 28 : block?.type === 'checklist' ? 24 : 0) * scale.value
-  return { left: `${Math.max(4, offset.value.x + gutter * scale.value - 30 - markerGutter)}px`, top: `${offset.value.y + line.y * scale.value}px` }
+  return { left: `${Math.max(4, paragraphGutter(gutter, line.page) - 30 - markerGutter)}px`, top: `${offset.value.y + line.y * scale.value}px` }
 })
 function capture(): DocumentStructuredCanvasTarget {
   return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source), context.value.userId)
@@ -199,7 +208,7 @@ const contentInsert = computed(() => {
   const anchor = candidates.find(value => value.page === props.selection.focus.pageAffinity) ?? candidates[0]
   if (!anchor) return undefined
   return { key: `content:${paragraphContext.value.afterBlockId}`, context: paragraphContext.value, style: {
-    left: `${Math.max(4, offset.value.x + anchor.x * scale.value - 28)}px`, top: `${offset.value.y + (anchor.y + anchor.height) * scale.value + 2}px` } }
+    left: `${Math.max(4, paragraphGutter(anchor.x, anchor.page) - 28)}px`, top: `${offset.value.y + (anchor.y + anchor.height) * scale.value + 2}px` } }
 })
 const tableControls = computed(() => {
   if (props.inactive) return []
