@@ -70,7 +70,8 @@ test('properties resolve the whole explicit table when there is no table caret a
   const outside = { anchor: { blockId: 'outside', offset: 0 }, focus: { blockId: 'outside', offset: 0 } }
   assert.deepEqual(resolveDocumentTableUiProperties(model, outside, { tableId: 'table' }).range, range(0, 0, 2, 2))
   assert.equal(resolveDocumentTableUiProperties(model, outside, {}), undefined)
-  state.document.executeCommand({ id: 'doc.command.table-merge-cells', tableId: 'table', range: range(0, 0, 0, 1) })
+  state.document.executeCommand({ id: 'doc.command.table-merge-cells', tableId: 'table', range: range(0, 0, 0, 1) },
+    state.document.getInputState().location.selection)
   assert.deepEqual(resolveDocumentTableUiProperties(state.current(), undefined, { tableId: 'table', range: range() }).range, range(0, 0, 0, 1))
 })
 
@@ -134,7 +135,10 @@ for (const change of ['selection', 'parameters', 'accessor', 'owner', 'history',
     assert.throws(() => state.invoke(UI.properties, { tableId: 'table', range: range() }))
     assert.equal(reads, 0); assert.equal(bound.requests.length, 0)
     assert.equal(state.history(), change === 'model' ? 1 : 0)
-    if (change !== 'model' && change !== 'reopen') assert.deepEqual(state.current(), before)
+    if (change === 'history' || change === 'reopen') {
+      assert.equal(state.document.isDisposed, true)
+      assert.deepEqual(state.office.getActiveDocument().getModel(), before)
+    } else if (change !== 'model') assert.deepEqual(state.current(), before)
     if (change === 'selection') assert.equal(state.document.getInputState().location.selection.focus.row, 2)
     if (change === 'model') assert.equal(state.document.getText().includes('Observer content'), true)
   })
@@ -157,6 +161,8 @@ test('readonly documents can inspect and toggle the view preference while hidden
   const hidden = fixture({ skipSelection: true, rules: [{ id: 'hidden', scope: 'paragraph', targetId: 'cell-0-0', action: 'view', effect: 'deny', userIds: ['member'] }] }), refused = owner(hidden)
   assert.throws(() => hidden.invoke(UI.properties, { tableId: 'table' }))
   assert.equal(refused.requests.length, 0); assert.equal(hidden.history(), 0)
+  assert.equal(hidden.invoke(UI.properties, { tableId: 'table', range: range(1, 1) }), true)
+  assert.deepEqual(refused.requests[0].range, range(1, 1))
 })
 
 test('captured requests expire after owner disposal, selection replacement and same-ID reopening', () => {

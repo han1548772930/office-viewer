@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
+import { numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
 import {
   buildDocumentTocBlocks,
   buildDocumentTocInstruction,
@@ -61,15 +62,21 @@ test('collects eligible heading paragraphs without including body text or blank 
 
 test('collects numbered heading labels and honors configured outline depth', () => {
   const numbered = block('numbered', 'Overview')
-  numbered.metadata.listLabel = '2.4.'
+  numbered.metadata = { listLabel: 'stale', numberingListId: 'chapters', numberingLevel: 0,
+    numberingDefinition: numberingDefinitionFromParts({ abstractNumId: 7, levels: [
+      { ilvl: 0, start: 4, format: 'decimal', text: '2.%1.', suffix: 'space', runStyle: { bold: true } },
+    ] }, { numId: 9, abstractNumId: 7 }) }
   const document = model([
     numbered,
     block('deep', 'Appendix', 'heading', 4),
   ])
 
-  assert.deepEqual(collectDocumentTocHeadings(document, 3), [
+  const headings = collectDocumentTocHeadings(document, 3)
+  assert.deepEqual(headings.map(({ id, text, level }) => ({ id, text, level })), [
     { id: 'numbered', text: '2.4. Overview', level: 1 },
   ])
+  assert.equal(headings[0].numberingPrefix, '2.4. ')
+  assert.equal(headings[0].numberingStyle.bold, true)
   assert.deepEqual(collectDocumentTocHeadings(document, 4).map(({ id }) => id), ['numbered', 'deep'])
 })
 

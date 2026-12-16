@@ -20,9 +20,13 @@ const rule = (type, baseFieldId = '', baseItem = '', baseItemType) => ({ type, b
 const set = (workbook, value, fieldId = 'amount-value') => applyPivotChartEdit(workbook, chart(workbook), { type: 'setShowDataAs', fieldId, showDataAs: value })
 const edit = (workbook, value) => applyPivotChartEdit(workbook, chart(workbook), value)
 const valueAt = (workbook, labels = ['North', 'A'], column = [2024, 'Q1'], valueName = 'Amount') => {
-  const output = matrix(workbook), row = output.slice(3).find(row => labels.every((label, index) => Object.is(row[index], label)))
-  const index = output[0].findIndex((label, index) => index >= 2 && Object.is(label, column[0]) && Object.is(output[1][index], column[1]) && output[2][index] === valueName)
-  assert.ok(row && index >= 0, 'real report coordinate exists'); return row[index]
+  const { values, headerRows, columnAxis } = calculation(workbook)
+  const row = values.slice(headerRows).find(row => labels.every((label, index) => Object.is(row[index], label)))
+  const measure = report(workbook).fields.find(field => field.area === 'value' && (field.displayName ?? field.name) === valueName)
+  const axis = columnAxis.find(entry => entry.valueFieldId === measure?.id && (entry.kind === 'detail'
+    ? column.length === entry.labels.length && column.every((label, index) => Object.is(entry.labels[index], label))
+    : column.every((label, index) => Object.is(values[1 + index][entry.index], label))))
+  assert.ok(row && axis && measure, 'real report coordinate exists'); return row[axis.index]
 }
 const close = (actual, expected) => typeof expected === 'number' ? assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} ~= ${expected}`) : assert.equal(actual, expected)
 const invalid = error => error instanceof PivotChartEditError && error.code === 'invalid-edit'
@@ -204,7 +208,10 @@ test('moving values to rows preserves show rules and original drill-down source 
   assert.deepEqual(detail.rows, [['North', 'A', 2024, 'Q1', 10]])
   edit(workbook, { type: 'updateValuePosition', position: 'row' })
   const output = matrix(workbook)
-  assert.equal(output[2][3], 0.05); assert.equal(output[2][0], 'North'); assert.equal(output[2][1], 'A'); assert.equal(output[2][2], 'Amount')
+  assert.equal(report(workbook).options.valuePosition, 'row')
+  assert.equal(output[0][0], 'Amount')
+  assert.deepEqual(output[3].slice(0, 3), ['North', 'A', 0.05])
+  assert.deepEqual(pivotDrillDown(workbook, report(workbook), 3, 2).rows, detail.rows)
   assert.equal(getPivotShowDataAs(report(workbook), 'amount-value').type, 'percentOfGrandTotal')
 })
 

@@ -353,8 +353,8 @@ test('creates and renders a pivot with row, column, value fields and grand total
   assert.deepEqual(pivot.getFieldIdsByArea('column'), ['1'])
   assert.deepEqual(pivot.getFieldIdsByArea('value'), ['2'])
   assert.deepEqual(pivot.getData(), [
-    [null, 'Q1', 'Q2', 'Grand total'],
-    ['Region', 'Sales', 'Sales', 'Sales'],
+    ['Sales', 'Quarter', null, null],
+    ['Region', 'Q1', 'Q2', 'Grand total'],
     ['East', 100, 150, 250],
     ['West', 80, 120, 200],
     ['Grand total', 180, 270, 450],
@@ -477,7 +477,7 @@ test('linked pivot charts follow pivot fields and filtering, and become availabl
   await pivot.refresh()
   assert.deepEqual(chart.getData().series.map((series) => series.values), [[80], [130]])
   await pivot.updateValuePosition('row')
-  assert.equal(pivot.getData()[1][0], 'West')
+  assert.deepEqual(pivot.getData()[2], ['West', 80, 130, 210])
   assert.deepEqual(chart.getData().categories, ['West'])
   assert.deepEqual(chart.getData().series.map((series) => series.values), [[80], [130]])
   await pivot.updateValuePosition('column')

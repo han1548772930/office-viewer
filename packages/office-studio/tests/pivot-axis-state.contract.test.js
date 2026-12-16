@@ -47,7 +47,7 @@ test.each(['owned', 'linked'])('%s whole-field collapse replaces descendants wit
   close(at(workbook, ['North']), 100); close(at(workbook, ['South']), 100)
   assert.deepEqual(workbook.sheets[0].cells, before)
   if (ownership === 'owned') assert.equal(report(workbook).axisOutput, undefined)
-  else assert.deepEqual(report(workbook).axisOutput, { rowAxis: output.rowAxis, columnAxis: output.columnAxis })
+  else assert.deepEqual(report(workbook).axisOutput, { rowAxis: output.rowAxis, columnAxis: output.columnAxis, headerRows: output.headerRows })
 })
 
 test('one member collapses only its real branch while other parents keep their children', () => {

@@ -24,9 +24,9 @@ function runtime(t, options = {}) {
   return { studio, office, book, unitId, input }
 }
 function state(studio, unitId) {
-  const history = studio.editor.history.units[unitId]
+  const savepoint = studio.editor.history.captureSavepoint(unitId), history = studio.editor.history.units[unitId]
   return { model: copy(studio.getWorkbookModel(unitId)), revision: studio.getWorkbookRevision(unitId),
-    savepoint: studio.editor.history.captureSavepoint(unitId), dirty: studio.editor.history.isDirty(unitId),
+    savepoint, dirty: studio.editor.history.isDirty(unitId),
     undo: history.undo.length, redo: history.redo.length, savedRevision: history.savedRevision }
 }
 function content(studio, unitId) {
@@ -229,6 +229,16 @@ test('the existing setActiveSheet Facade uses the cancellable operation and keep
   assert.deepEqual(events, [SHEET_ACTIVATION_OPERATION]); assert.deepEqual(state(studio, unitId), before)
   hook.dispose()
   assert.equal(book.setActiveSheet(book.getSheetBySheetId('two')).getSheetId(), 'two')
+})
+
+test('first activation of a background workbook captures the lazily allocated history', t => {
+  const { studio, unitId } = runtime(t)
+  const id = 'background-lazy'
+  studio.createWorkbook(workbook(id), false)
+  assert.equal(studio.executeCommandSync(SET_WORKSHEET_ACTIVE_OPERATION, { unitId: id, subUnitId: 'two' }), true)
+  assert.equal(studio.getWorkbookModel(id).activeSheetId, 'two')
+  assert.equal(studio.activeWorkbookId, unitId)
+  assert.equal(studio.editor.history.units[id].undo.length, 0)
 })
 
 test('invalid, missing and hidden activation targets do not change an accepted view', t => {

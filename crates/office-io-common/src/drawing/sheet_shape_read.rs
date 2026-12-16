@@ -2,6 +2,8 @@
 //! attached to a baseline and can be replayed only while that baseline matches.
 use super::*;
 #[path="sheet_shape_native_merge.rs"]mod native_merge;
+#[path = "sheet_shape_effect_read.rs"]
+mod native_effects;
 pub fn drawing(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),DRAWING_NS|"http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing")}
 pub fn drawing_identity(node: &Element) -> bool {
     drawing(node, "cNvPr") || main(node, "cNvPr")
@@ -337,7 +339,9 @@ pub fn read(anchor:&Element,sheet_id:&str,resources:Vec<Resource>,ids:&BTreeMap<
         if let Some(nv)=child(nv,"cNvCxnSpPr"){for(key,tag)in[("start","stCxn"),("end","endCxn")]{if let Some(connection)=child(nv,tag){if let Some(target)=connection.attribute_ns("","id").and_then(|id|ids.get(id)){connector[key]["shapeId"]=json!(target);connector[key]["connectionIndex"]=json!(numeric(connection,"idx",0.0)? as u32);}else{unresolved.push("SHEET_SHAPE_NATIVE_CONNECTOR_TARGET".into());}}}}
         data["connector"]=connector;
     }
-    if props.children.iter().any(|n|main(n,"effectLst")||main(n,"effectDag")||main(n,"scene3d")||main(n,"sp3d")){unresolved.push("SHEET_SHAPE_NATIVE_EFFECT_SOURCE".into());}
+    if let Some(effects) = native_effects::read(props, &mut unresolved) {
+        data["effects"] = effects;
+    }
     if child(object,"style").is_some(){unresolved.push("SHEET_SHAPE_NATIVE_THEME_STYLE".into());}
     let placement=if drawing(anchor,"twoCellAnchor") {Some(json!({"kind":"both","from":marker(child(anchor,"from").ok_or_else(||invalid("missing from marker"))?)?,"to":marker(child(anchor,"to").ok_or_else(||invalid("missing to marker"))?)?}))}
         else if drawing(anchor,"oneCellAnchor"){Some(json!({"kind":"position","from":marker(child(anchor,"from").ok_or_else(||invalid("missing from marker"))?)?,"width":w,"height":h}))}

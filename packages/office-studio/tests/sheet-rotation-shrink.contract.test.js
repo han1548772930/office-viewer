@@ -153,7 +153,7 @@ test('parser normalizes OOXML vertical sentinel and model/view mapping preserves
 test('Canvas2D applies the same text rotation and max-width constraint', () => {
   const calls = []
   const context = {
-    setTransform() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
+    setTransform() {}, clearRect() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {},
     translate(...args) { calls.push(['translate', ...args]) },
     rotate(...args) { calls.push(['rotate', ...args]) },
     fillText(...args) { calls.push(['fillText', ...args]) },

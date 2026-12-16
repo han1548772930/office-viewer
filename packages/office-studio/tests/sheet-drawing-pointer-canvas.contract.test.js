@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { effectScope, ref, shallowRef } from 'vue'
 import { drawingAffineFrame, drawingAffineFromFrame } from '../src/domain/drawing-affine.ts'
-import { normalizeDrawingState } from '../src/features/drawing-groups/index.ts'
+import { normalizeDrawingState, SHEET_DRAWING_GROUP_COMMAND_IDS } from '../src/features/drawing-groups/index.ts'
 import { transformDrawingGeometry } from '../src/features/drawing-groups/drawing-group-geometry.ts'
 import { sheetDrawingControlPanes } from '../src/features/sheet-drawings/sheet-drawing-controls.ts'
 import { useSheetDrawingCanvas } from '../src/components/spreadsheet/use-sheet-drawing-canvas.ts'
@@ -49,7 +49,7 @@ test('ordinary shape pointer preview shares Canvas geometry and commits one guar
     near(drawingAffineFrame(preview).width, 192); near(drawingAffineFrame(preview).height, 120)
     assert.ok(f.ui.commands.value.every(command => command.drawingOverlay === true))
     f.ui.end(end, pointer('pointerup')); assert.equal(f.commands.length, 1); assert.equal(f.ui.hasGesture(), false)
-    const command = f.commands[0]; assert.equal(command.id, 'sheet.command.transform-sheet-drawings')
+    const command = f.commands[0]; assert.equal(command.id, SHEET_DRAWING_GROUP_COMMAND_IDS.transform)
     assert.deepEqual(command.input.expectedSelection, [{ kind: 'shape', id: 'shape' }]); assert.equal(command.input.expectedRevision, 4)
     near(drawingAffineFrame(transformDrawingGeometry(f.geometry, command.input.delta)).width, 192)
     assert.deepEqual(f.captures, [7]); assert.deepEqual(f.releases, [7])

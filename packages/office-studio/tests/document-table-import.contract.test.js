@@ -207,17 +207,23 @@ test('native text cleared externally cannot be resurrected by an old authored co
   assert.equal(table.rows[0].cells[0].style.nativeContinuationContent, undefined)
 })
 
+test('a zero native grid width preserves a sparse column for layout', () => {
+  const raw = rawTable()
+  raw.details.style.columnWidthsTwips = [900, 0]
+  assert.deepEqual(read(raw).table.style.nativeGridTwips, [900, 0])
+})
+
 test('illegal overlaps holes spans budgets and malformed native source mappings fail normalization', () => {
   const cases = [
     raw => { raw.children[1].details.columnIndex = 0 },
     raw => { raw.children = [cell('hole', 0, 1, 'Hole'), cell('hole-2', 1, 1, 'Hole')] },
     raw => { raw.children[0].details.rowSpan = 3 },
     raw => { raw.details.rowCount = 10_001 },
-    raw => { raw.details.style.columnWidthsTwips = [900, 0] },
+    raw => { raw.details.style.columnWidthsTwips = [900, -1] },
     raw => { raw.details.nativeTableProperties.rows[0].cells.push({ columnIndex: 0, nativeProperties: property('tcPr') }) },
     raw => { delete raw.details.nativeTableProperties.nativeProperties.namespaces },
     raw => { raw.details.officeTable = authoredSource(true, false) },
     raw => { raw.details.officeTable = authoredSource(); raw.details.officeTable.data.rows[0].cells[0].colSpan = 2 },
   ]
-  for (const mutate of cases) { const raw = rawTable(); mutate(raw); assert.throws(() => read(raw)) }
+  for (const mutate of cases) { const raw = rawTable(); mutate(raw); assert.throws(() => read(raw), String(mutate)) }
 })

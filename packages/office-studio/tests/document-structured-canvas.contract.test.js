@@ -165,16 +165,18 @@ test('code keys isolate body/header/footer hosts while fragments of one block sh
   close(projected.lines[0].x, body.lines[0].x - 100)
 })
 
-test('column boundary resizing preserves adjacent weights, untouched weights and minimum widths', () => {
+test('column boundary resizing preserves adjacent total and untouched width after resolving weights, and honors minimum widths', () => {
   const group = columns('columns').columns, container = columnContainer(group), before = copy(group)
+  const available = container.width - 2 * group.gap
   const resized = canvas.resizeDocumentColumnBoundary(group, container, 0, 20)
   assert.ok(resized); close(resized.widths[0], container.columnGroup.widths[0] + 20)
-  close(resized.widthRatios[0] + resized.widthRatios[1], 3, 1e-8); assert.equal(resized.widthRatios[2], 3)
+  close(resized.widthRatios[0] + resized.widthRatios[1], available / 2, 1e-8)
+  close(resized.widthRatios[2], available / 2); close(resized.widths[2], container.columnGroup.widths[2])
   close(resized.guideX, container.x + resized.widths[0] + container.columnGroup.gap / 2); assert.deepEqual(group, before)
   group.columns[0].minWidth = 100; group.columns[1].minWidth = 50
   const constrained = canvas.resizeDocumentColumnBoundary(group, columnContainer(group), 0, 10_000)
   assert.ok(constrained); assert.ok(constrained.widths[0] >= 100); assert.ok(constrained.widths[1] >= 50)
-  assert.equal(constrained.widthRatios[2], 3); close(constrained.widthRatios[0] + constrained.widthRatios[1], 3, 1e-8)
+  assert.deepEqual(constrained.widthRatios, [available / 2 - 50, 50, available / 2])
   assert.equal(canvas.resizeDocumentColumnBoundary(group, { ...container, columnGroup: { ...container.columnGroup, stacked: true } }, 0, 20), undefined)
   assert.equal(canvas.resizeDocumentColumnBoundary(group, { ...container, columnGroup: { ...container.columnGroup, columnIds: ['foreign'] } }, 0, 20), undefined)
   for (const delta of [NaN, Infinity]) assert.equal(canvas.resizeDocumentColumnBoundary(group, container, 0, delta), undefined)
@@ -219,8 +221,8 @@ test('paragraph and floating menus parse actual insert, language and column acti
   assert.deepEqual(ribbon.documentStructureCommandFromMenu(language.commandId, language.params), { id: 'doc.command.update-code-settings', blockId: 'code', patch: { language: 'typescript' } })
   const group = columns('columns').columns, items = ribbon.documentStructureContextItems({ blockId: 'columns', type: 'columns', disabled: false, columns: group, columnId: group.columns[1].id })
   const equal = itemById(items, 'doc-context-column-equal'), remove = itemById(items, 'doc-context-column-delete')
-  assert.deepEqual(ribbon.documentStructureCommandFromMenu(equal.commandId, equal.params), { id: 'doc.command.update-column-group', blockId: 'columns', widthRatios: [1, 1, 1] })
-  assert.equal(ribbon.documentStructureCommandFromMenu(remove.commandId, remove.params).keepContents, false)
+  assert.deepEqual(ribbon.documentStructureCommandFromMenu(equal.commandId, equal.params), { id: 'doc.command.resize-column-group', columnGroupId: 'columns', widthRatios: [1, 1, 1] })
+  assert.deepEqual(ribbon.documentStructureCommandFromMenu(remove.commandId, remove.params), { id: 'doc.command.delete-column', columnGroupId: 'columns', columnId: group.columns[1].id })
   const two = { ...group, columns: group.columns.slice(0, 2) }
   assert.equal(itemById(ribbon.documentStructureContextItems({ blockId: 'columns', type: 'columns', disabled: false, columns: two, columnId: two.columns[0].id }), 'doc-context-column-delete').disabled, true)
   for (const params of [{ columnCount: 1 }, { columnCount: 6 }, { columnCount: '2' }]) assert.equal(ribbon.documentStructureCommandFromMenu('doc.command.wrap-column-group', params), undefined)

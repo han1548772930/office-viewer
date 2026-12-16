@@ -124,8 +124,15 @@ export function sheetDrawingGestureFrame(frame: SheetDrawingAffineGeometry, star
     if (!north && !south || (east || west) && Math.abs(width / frame.width - 1) >= Math.abs(height / frame.height - 1)) height = width / ratio
     else width = height * ratio
     if (modifiers.minimumSize) {
-      const minimumScale = Math.max(1, minimumWidth / width, minimumHeight / height)
-      width *= minimumScale; height *= minimumScale
+      // Clamp the limiting axis directly. Rescaling by minimum / size can
+      // round back below the minimum and invalidate the submitted frame.
+      if (width < minimumWidth) {
+        width = minimumWidth
+        height = Math.max(minimumHeight, width / ratio)
+      } else if (height < minimumHeight) {
+        height = minimumHeight
+        width = Math.max(minimumWidth, height * ratio)
+      }
     }
   }
   const x = modifiers.altKey ? (frame.width - width) / 2 : west ? frame.width - width : 0,

@@ -282,7 +282,9 @@ test('Before content edits, input navigation and a same-ID reopen reject the old
       else { studio.disposeUnit(document.id); studio.createDocument({ ...fixture(), name: 'New owner' }) }
     })
     assert.throws(() => document.replaceMatches('alpha', 'X', { scope: 'all' }))
-    assert.equal(document.findMatches('X', { scope: 'all' }).length, 0); listener.dispose()
+    assert.equal(document.isDisposed, action === 'reopen')
+    const current = action === 'reopen' ? new FDocument(studio, document.id) : document
+    assert.equal(current.findMatches('X', { scope: 'all' }).length, 0); listener.dispose()
   }
 })
 

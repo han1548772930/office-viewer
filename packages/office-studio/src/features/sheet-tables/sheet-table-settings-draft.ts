@@ -6,7 +6,8 @@ import { sheetRangesIntersect } from '../sheet-workbench/sheet-range-command.ts'
 export function sheetTableResizeDraft(workbook: Pick<WorkbookModel, 'sheets' | 'tables' | 'pivotTables'>,
   table: Pick<SheetTableModel, 'sheetId' | 'id' | 'range'>, text: string) {
   const parsed = parseSheetAddress(text.trim(), { rowCount: 1_048_576, columnCount: 16_384 })
-  if (!parsed || parsed.range.rangeType) return { error: '请输入一个有效的表格矩形范围。' }
+  // Whole rows and columns expand to cell bounds but retain their axis-only address.
+  if (!parsed || !/^[A-Z]+\d+(?::[A-Z]+\d+)?$/.test(parsed.address)) return { error: '请输入一个有效的表格矩形范围。' }
   const { startRow, endRow, startColumn, endColumn } = parsed.range
   const range = { startRow, endRow, startCol: startColumn, endCol: endColumn }
   const sheet = workbook.sheets.find(item => item.id === table.sheetId)

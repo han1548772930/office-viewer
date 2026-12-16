@@ -3,6 +3,7 @@ import type { ChartConfig } from '../../charts/chart-engine.ts'
 import { chartColumnName, chartConfigFromDraft, chartRangeNotation, createChartSettingsDraft, parseChartSourceRange, type ChartSettingsDraft } from '../../charts/chart-settings-draft.ts'
 import { chartCellPosition, chartPositionCell, type ChartPlacementGeometry } from '../../charts/chart-placement'
 import { cloneModel } from '../../../domain/serialization.ts'
+import { randomId } from '../../../api/model-utils.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../sheet-protection/range-protection.ts'
 import { sheetDrawingRefAffectedRanges } from '../../sheet-drawings/sheet-drawing-host.ts'
 import { createDetachedPivotReport, getPivotSourceFields, type PivotSourceFieldInfo, type PivotTableSourceInput } from './pivot-engine.ts'
@@ -292,6 +293,10 @@ export function pivotChartConfigureInput(draft: PivotChartDraft, geometry?: Char
 export function pivotChartPreviewConfig(config: ChartConfig, fieldsConfig: PivotChartFieldsConfig, source: PivotChartPanelSource, hostSheetId: string,
   pairedTable?: PivotChartInsertOptions['pivotTable']): ChartConfig {
   const report = cloneModel(source.report)
+  // The detached preview must not claim a registered worksheet report's ID
+  // or reuse its calculated values after editing the field draft.
+  report.id = randomId('pivot-chart-preview')
+  delete report.calculatedReport
   report.anchor = pairedTable ? { ...pairedTable.anchor } : { ...report.anchor, subUnitId: hostSheetId, row: 0, col: 0 }
   report.fields = cloneModel(fieldsConfig.fields)
   report.options = { ...report.options, ...fieldsConfig.options }

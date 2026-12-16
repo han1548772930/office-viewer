@@ -603,7 +603,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await expect(dialog.locator('.ant-select').filter({ hasText: '锁定控件' })).toBeVisible()
   await dialog.getByRole('button', { name: /^保\s*存$/ }).click(); await expect(dialog).toBeHidden()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previous)
-  assert.deepEqual(await page.evaluate(() => window.contentControlFixture.commands()), commands)
+  assert.deepEqual(await page.evaluate(() => window.contentControlFixture.commands()), [...commands, 'doc.command.open-selected-sdt-properties'])
   const saved = await page.evaluate(() => window.contentControlFixture.saveReopen())
   await page.evaluate(() => window.contentControlFixture.select('text')); await page.getByRole('tab', { name: '内容控件', exact: true }).click()
   await expect(lock).toContainText('禁止删除控件')

@@ -148,8 +148,9 @@ test('a formatted field that wraps across physical lines retains one source resu
 })
 
 test('story pointer gaps use the nearest line center, half-open vertical edges and stable ties without changing layout order', () => {
-  const first = { ...linesFor(output(documentWith(paragraph('1234', 'REF Name', 'REF', '', ''))))[0], y: 0, height: 20 }
-  const second = { ...linesFor(output(documentWith(paragraph('67', 'REF Name', 'REF', '', ''))))[0], y: 40, height: 20 }
+  const storyLine = (text, y) => ({ ...linesFor(output(documentWith(paragraph(text, 'REF Name', 'REF', '', ''))))[0],
+    clip: undefined, y, height: 20 })
+  const first = storyLine('1234', 0), second = storyLine('67', 40)
   const lines = Object.freeze([first, second]), before = structuredClone(lines), right = 1000
   assert.equal(hitTestDocumentStory(lines, right, 0), 4)
   assert.equal(hitTestDocumentStory(lines, right, 29), 4)

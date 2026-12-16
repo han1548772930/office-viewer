@@ -17,7 +17,7 @@ function model(id = 'sheet-tab-ui-book', options = {}) {
   source.activeSheetId = 'one'; source.sheets[0].cells['0:0'] = createCell(0, 0, 'Preserved')
   if (options.protected) source.sheets[0].worksheetProtection = createWorksheetProtectionRule({ editState: 'onlyMe',
     viewState: options.viewState ?? 'othersCanView', allowedUserIds: [] }, options.owner ?? 'owner')
-  if (options.structure) source.nativeProtection = { flags: { structure: true } }
+  if (options.structure) source.nativeProtection = { version: 1, flags: { structure: true } }
   return source
 }
 function fixture(t, options = {}) {
@@ -187,7 +187,8 @@ test('protected worksheets separate viewing from editing and require the protect
 
 test('a worksheet hidden from the user cannot expose any of its seven UI entries', t => {
   const runtime = fixture(t, { protected: true, owner: 'peer', viewState: 'noOneElseCanView' }), host = bind(t, runtime)
-  for (const id of Object.values(UI)) assert.equal(runtime.book.executeTabUiCommand(id), false)
+  assert.equal(runtime.studio.getWorkbookModel(runtime.unitId).activeSheetId, 'two')
+  for (const id of Object.values(UI)) assert.equal(runtime.book.executeTabUiCommand(id, { subUnitId: 'one' }), false, id)
   assert.equal(host.requests.length, 0)
 })
 

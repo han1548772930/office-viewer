@@ -203,7 +203,8 @@ test('invalid insert gaps fall back to the default; invalid gap updates and malf
   for (const gap of [-1, '12', NaN, Infinity, null]) {
     const { document } = openDocument()
     const group = document.insertColumnGroup(2, { columnGroupId: 'columns', gap })
-    assert.equal(group.describe().gap, 12)
+    assert.equal(document.getModel().blocks.find(block => block.id === 'columns').columns.gap, 12)
+    assert.equal(group.describe().gap, 9) // 12 CSS pixels exposed as points
     const before = copy(document.getModel())
     assert.throws(() => group.setGap(gap), RangeError); assert.deepEqual(document.getModel(), before)
   }

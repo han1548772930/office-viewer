@@ -85,8 +85,9 @@ export function captureSheetActivationTarget(studio: OfficeStudio, commandId: st
   const unitId = input?.unitId, model = unitId ? studio.getWorkbookModel(unitId) : undefined
   const target = model?.sheets.find(sheet => sheet.id === input?.subUnitId)
   const userId = studio.currentUserId, revision = model && unitId ? studio.getWorkbookRevision(unitId) : undefined
-  const history = unitId ? studio.editor.history.units[unitId] : undefined
+  // A background workbook may create its history lazily on its first savepoint.
   const historyGeneration = model && unitId ? studio.editor.history.captureSavepoint(unitId).generation : undefined
+  const history = unitId ? studio.editor.history.units[unitId] : undefined
   const navigationGeneration = studio.workbenchNavigationGeneration
   const identity = () => {
     const next = fields(raw)

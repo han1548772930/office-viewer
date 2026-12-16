@@ -13,7 +13,9 @@ import { documentChartTypeFromPublicValue } from './document-chart-public-config
 import { chartEditPanelCapabilities, normalizeChartEditPanelRoute, type ChartEditPanelRoute } from '../features/charts/chart-edit-panel-route.ts'
 import { documentChartSettingsDraft } from '../features/document/charts/document-chart-settings.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
-import { sameTarget } from '../features/document/model/document-model.ts'
+import { runsForTarget, sameTarget } from '../features/document/model/document-model.ts'
+import { documentChartAtom } from '../features/document/charts/document-chart-atom.ts'
+import { documentShapeAtom } from '../features/document/shapes/document-shape-anchors.ts'
 import type { DocumentSelection } from '../features/document/model/document-model.ts'
 import { flattenDocumentBody } from '../features/document/services/document-facade.ts'
 import { sameDocumentBlockHost } from '../features/document/model/document-block-host.ts'
@@ -98,6 +100,15 @@ export function resolveDocumentChartUiTarget(source: DocumentModel, kind: 'inser
     if (!selection || selection.tableSelection || !sameTarget(selection.anchor, selection.focus)
       || selection.anchor.offset !== selection.focus.offset) return undefined
     if (!legacy && (host || selection.focus.row !== undefined || selection.focus.cellBlockId)) return undefined
+    // The body index precedes snapshot projection of chart and shape atoms into customBlocks.
+    if (!legacy && index.data.body.dataStream[range.startOffset] === '\uFFFC') {
+      let offset = 0
+      for (const run of runsForTarget(source, selection.focus)) {
+        if (offset === selection.focus.offset && (documentChartAtom(run) || documentShapeAtom(run))) return undefined
+        offset += run.text.length
+        if (offset > selection.focus.offset) break
+      }
+    }
     return { kind, host, selection }
   }
   if (session?.valid) {

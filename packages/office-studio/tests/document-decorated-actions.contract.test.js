@@ -35,7 +35,7 @@ test('reset restores inherited colors on all paragraphs and keeps customized geo
   const block = model.blocks[0]
   assert.deepEqual(block.callout, { ...config, icon: '!', paddingRight: 22, borderRadius: 13 })
   assert.equal(block.children[0].runs[0].bold, true)
-  for (const child of block.children) assert.equal(child.runs[0].color, undefined)
+  for (const child of block.children) assert.equal(child.runs[0].color, 'auto')
   const drawing = scene({ kind: 'callout', callout: block.callout, first: true })
   assert.equal(drawing[0].fill, '#FFF8F1')
   assert.equal(drawing[1].color, 'rgba(252,217,189,1)')

@@ -1,6 +1,6 @@
 // Deferred drafts: execute in the final unified validation stage.
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { effectScope, nextTick, shallowRef } from 'vue'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FOffice } from '../src/api/facade.ts'
@@ -34,7 +34,10 @@ function fixture(t, options = {}) {
   return { studio, book, ui, scope, slot, active, displayed, owner, panels, focused: () => focused, refreshed: () => refreshed, previewsClosed: () => previewsClosed,
     execute(mode = 'withPivotTable') { return ui.execute(UI.insert, { mode }) } }
 }
-async function session(f) { await nextTick(); assert.equal(f.ui.open.value, true); assert.ok(f.ui.dialog.value); return f.ui.dialog.value }
+async function session(f) {
+  await vi.waitFor(() => { assert.equal(f.ui.open.value, true); assert.ok(f.ui.dialog.value) })
+  return f.ui.dialog.value
+}
 const copy = value => JSON.parse(JSON.stringify(value))
 
 test('successful paired publication preserves the mounted host across both model replacements and opens one side panel', async t => {

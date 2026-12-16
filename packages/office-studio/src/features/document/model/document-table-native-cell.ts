@@ -117,7 +117,10 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
     // In the remaining rows, only change the owner reference for properties
     // that were actually restored. Pending edits still need to reach the writer.
     const rebased = restoredSides(current, previous, physical, true)
-    for (const entry of Object.values(style.nativeContinuations)) {
+    // Row-deletion preflight shares continuation records with the live model.
+    // Replace each rebased record so a preview cannot overwrite its source.
+    const continuations = { ...style.nativeContinuations }
+    for (const [offset, entry] of Object.entries(continuations)) {
       if (!record(entry) || !record(entry.baseline)) continue
       const baseline: Record<string, unknown> = { ...entry.baseline }
       if ('tcMar' in physical && 'tcMar' in previous) baseline.tcMar = rebased.tcMar?.slice() ?? null
@@ -125,7 +128,8 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
       for (const key of ['textDirection', 'hideMark', 'tcFitText', 'noWrap', 'shd', 'vAlign', 'preferredWidth']) {
         if (unchanged(key)) baseline[key] = physical[key]
       }
-      entry.baseline = baseline
+      continuations[offset] = { ...entry, baseline }
     }
+    style.nativeContinuations = continuations
   }
 }

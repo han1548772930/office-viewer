@@ -29,7 +29,8 @@ test('picker insertion keeps one shared command/history entry and a valid first 
   const document = FOffice.newAPI(studio).getActiveDocument()
   const item = items({}).find(item => item.id === 'doc-table')
   const command = documentCommandFromRibbon(item.popupCommandId, { rowCount: 4, colCount: 7 })
-  const result = document.executeCommand(command)
+  const point = { blockId: document.getModel().blocks[0].id, offset: 0 }
+  const result = document.executeCommand(command, { anchor: point, focus: point })
   assert.equal(result.changed, true)
   assert.equal(studio.editor.history.units[document.id].undo.length, 1)
   const table = () => document.getModel().blocks.map(tableForBlock).find(Boolean)

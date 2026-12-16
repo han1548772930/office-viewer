@@ -137,7 +137,7 @@ test('disposing the active workbook or document cannot resurrect it while creati
   assert.equal(officeApi.disposeUnit(oldDocumentId), true)
   assert.notEqual(studio.activeDocumentId, oldDocumentId)
   assert.equal(officeApi.getDocument(oldDocumentId), null)
-  assert.throws(() => document.getName(), /not found/)
+  assert.throws(() => document.getName(), /Document facade has been disposed/)
 })
 
 test('closing the runtime notifies every open workbook and document exactly once', (t) => {

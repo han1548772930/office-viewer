@@ -369,7 +369,10 @@ test('document disposal during a committed input leaves its result accepted and 
   const { studio, document } = openDocument(), caret = selection(point('body', 1))
   document.onInputStateChanged(event => { if (event.state?.valid && event.state.modelRevision === 1) studio.dispose() })
   const result = document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, caret)
-  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false); assert.equal(document.getInputState(), undefined)
+  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false)
+  assert.equal(document.isDisposed, true)
+  assert.throws(() => document.getInputState(), /disposed/)
+  assert.equal(studio.getDocumentInputState(document.id), undefined)
 })
 
 test('a BeforeCommandExecute content edit rejects the facade input based on the earlier revision', () => {

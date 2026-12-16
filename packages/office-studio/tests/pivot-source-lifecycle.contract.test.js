@@ -25,7 +25,7 @@ const sum = (workbook, report) => {
 function currentOutput(workbook, report) {
   const calculated = calculatePivotReport(workbook, report)
   assert.deepEqual(pivotOutputValues(workbook, report), calculated.values)
-  assert.deepEqual(report.axisOutput, { rowAxis: calculated.rowAxis, columnAxis: calculated.columnAxis })
+  assert.deepEqual(report.axisOutput, { rowAxis: calculated.rowAxis, columnAxis: calculated.columnAxis, headerRows: calculated.headerRows })
   for (const key of report.generatedCellKeys) assert.equal(workbook.sheets.find(sheet => sheet.id === report.anchor.subUnitId).cells[key].metadata.pivotTableId, report.id)
 }
 function paste(workbook, { sourceSheetId = 'data', sourceRange = lifecycleRange, targetSheetId = 'paste', row = 10, col = 8, copyType = 'copy' } = {}) {

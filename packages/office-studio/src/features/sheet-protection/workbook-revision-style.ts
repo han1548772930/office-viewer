@@ -6,7 +6,7 @@ export interface RevisionStyleChange { property: string; before: string; after: 
 
 function comparableStyle(value: CellStyle) {
   const { metadata: _metadata, patternFill, protection, ...style } = value
-  return { ...style, patternFill: patternFill ?? null, protection: { locked: protection?.locked ?? true, hidden: protection?.hidden ?? false } }
+  return { ...style, wrapStrategy: style.wrapStrategy ?? (style.wrap ? 'wrap' : 'overflow'), patternFill: patternFill ?? null, protection: { locked: protection?.locked ?? true, hidden: protection?.hidden ?? false } }
 }
 export function revisionStyleMatches(actual: CellStyle, expected: SheetCellStylePatch) {
   return equivalentModelData(comparableStyle(actual), comparableStyle(composeSheetCellStyles(expected)))

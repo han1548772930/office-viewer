@@ -1411,7 +1411,9 @@ test('a cut inside a cell marker group resumes unplaced symbols at the new width
   const row = table.metadata.table.rows[0], marks = Array.from({ length: 12 }, (_, i) => ({
     markerId: 'm' + i, noteKind: 'endnote', noteId: 'n', label: 'XI', offset: 0, noteReferenceCount: 0,
   }))
-  const measure = (width, continuation) => measureDocumentBlockCollections([[cut]], { width, continuation, tableCellId: row.cells[0].id,
+  const after = createParagraph('after')
+  row.cells[0].blocks.push(after)
+  const measure = (width, continuation) => measureDocumentBlockCollections([[cut, after]], { width, continuation, tableCellId: row.cells[0].id,
     markers: new Map(), maximumObjectHeight: 44, measurer: { measure: () => 16 }, display: { positionedNoteLabels: new Map([[cut.id, marks]]) } })
   const initial = measure(32), boundary = initial.dividers[1].y + initial.dividers[1].height
   const cursor = documentTableSourceContinuation(table, { ...initial, tables: [{ tableId: table.id,

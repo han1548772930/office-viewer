@@ -9,6 +9,7 @@ import { preparePivotTableCellPresentation } from '../src/features/pivot/service
 import { FGenericPivotTable } from '../src/features/pivot/services/generic-pivot-table.ts'
 import { normalizePivotAxisOutput } from '../src/features/pivot/services/pivot-axis-output-normalization.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { readOwnedPivotChartSource, readPivotChartSource } from '../src/features/charts/chart-pivot-data.ts'
 
 const records = [
   ['Region', 'Item', 'Year', 'Quarter', 'Amount', 'Date', 'Filter B', 'Filter C', 'Filter D', 'Filter E'],
@@ -143,9 +144,30 @@ test('page cells, separators, corner, header and body use the fixed distinct pre
   assert.equal(presentation.style(result.rowAxis[0].index, result.columnAxis[0].index).fill, undefined)
 })
 
+test('wide page filters keep their own headings and padding out of linked and owned chart records', () => {
+  const { workbook, report } = fixture()
+  for (let column = 5; column < 10; column++) setPivotField(workbook, report, column, 'filter', undefined, 'deferred')
+  setPivotOptions(workbook, report, { pageWrap: 1, valuePosition: 'row' }, 'deferred')
+  const output = calculatePivotReport(workbook, report)
+  applyPivotCalculation(workbook, report, output)
+  assert.equal(output.values[0].length, 14)
+  const linked = readPivotChartSource(workbook, report.id, true, true)
+  const owned = readOwnedPivotChartSource(workbook, report, true)
+  assert.equal(linked.fields.length, 5)
+  assert.deepEqual(linked.valueFields, [2, 3, 4])
+  assert.deepEqual(linked.records.map(row => row.slice(0, 2)), [['North', 'A'], ['North', 'B'], ['South', 'C']])
+  assert.deepEqual(linked.records.map((row, index) => row[index + 2]), [10, 20, 30])
+  assert.deepEqual(linked.pivotAxis.recordRows, output.rowAxis)
+  assert.deepEqual(linked.pivotAxis.valueColumns, output.columnAxis)
+  assert.deepEqual(linked.worksheetCells[0][2], { row: report.anchor.row + output.headerRows, col: report.anchor.col + 2 })
+  assert.deepEqual(owned.records, linked.records)
+  assert.deepEqual(owned.formattedRecords, linked.formattedRecords)
+  assert.deepEqual(owned.fields, linked.fields)
+})
+
 test('generic cubes retain their pure table shape with many page filters', () => {
   const generic = new FGenericPivotTable(records)
-  generic.addRowFieldWithName('Region'); generic.addValueFieldWithName('Amount')
+  generic.addFieldWithName('Region', 'row'); generic.addValueFieldWithName('Amount')
   const before = generic.getResultByCalculate()
   for (const name of records[0].slice(5)) generic.addFilterFieldWithName(name, { type: 3, list: [], isAll: true })
   generic.setOptions({ pageWrap: 1 })

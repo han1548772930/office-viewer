@@ -136,7 +136,8 @@ describe('field cache adapter', () => {
         if (event.id === 'doc.command.refresh-header-footer-fields') studio.editor.history.clear(document.id)
       })
       assert.throws(() => adapter.refresh(input), /历史|打开代数/)
-      assert.equal(document.getText(), 'oldTail')
+      assert.equal(document.isDisposed, true)
+      assert.equal(new FDocument(studio, document.id).getText(), 'oldTail')
       assert.equal(studio.editor.history.units[document.id].undo.length, 0)
     } finally { studio.dispose() }
   })

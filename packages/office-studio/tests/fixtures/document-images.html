@@ -279,7 +279,11 @@ window.documentImageFixture = {
     ...(host ? { segmentId: documentSegmentIdForHost(root(), host) } : {}) }),
   cancelNext: (commandId = 'doc.command.update-image') => { const handle = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commandId) { event.cancel = true; handle.dispose() } }) },
   navigateOnUpdate: () => { const handle = studio.events.addEvent('CommandExecuted', event => { if (event.id === 'doc.command.update-image') { select('tail', 1); handle.dispose() } }) },
-  replaceSameSnapshot: () => { model.value = copy(model.value) },
+  replaceSameSnapshot: () => {
+    const replacement = copy(root())
+    if (studio) { studio.editor.document.replace(replacement); sync() }
+    else model.value = replacement
+  },
   setRules: rules => { api.value.setPermissionRules(rules);sync();return true },
   updateImage: (imageId, patch, host) => { const result = api.value.getImage(imageId, host ? documentSegmentIdForHost(root(), host) : '').update(patch); sync(); return result },
   transformImages: (ids, transform, host) => { const result = api.value.transformImages(ids, transform, host ? documentSegmentIdForHost(root(), host) : ''); sync(); return result },

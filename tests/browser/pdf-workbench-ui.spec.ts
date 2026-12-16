@@ -1310,7 +1310,12 @@ test('move-only PDF links keep native multiline geometry through undo, rotation 
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   const box = (await paper.boundingBox())!
   const move = (x: number, y: number) => page.mouse.move(box.x + box.width * x, box.y + box.height * y)
-  await move(.26, .25); await page.mouse.down(); await move(.36, .45)
+  // The first quad overlaps the editable "Alpha alpha" text. Use the second
+  // quad (PDF y = 218..224 on a 320 pt page) to hit the link itself.
+  const dragLink = async () => {
+    await move(.26, .31); await page.mouse.down(); await move(.36, .51)
+  }
+  await dragLink()
   await expect(paper).toHaveAttribute('data-pdf-selected-link', original[0]!.id)
   await expect(paper).toHaveAttribute('data-pdf-link-frame', /^\[/)
   await expect(paper).toHaveAttribute('data-pdf-link-preview', /"linkId"/)
@@ -1318,7 +1323,10 @@ test('move-only PDF links keep native multiline geometry through undo, rotation 
   await page.mouse.up()
   await expect(paper).not.toHaveAttribute('data-pdf-link-preview', /./)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLinks())).toEqual(original)
-  await move(.26, .25); await page.mouse.down(); await move(.36, .45)
+  // Escape also exits object selection mode.
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) =>
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: officeAPI.getActivePdf()!.getId() }))).toBe(true)
+  await dragLink()
   await expect(paper).toHaveAttribute('data-pdf-link-preview', /"linkId"/)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLinks())).toEqual(original)
   await page.mouse.up()
@@ -2014,11 +2022,23 @@ test('PDF stamp presets place on a rotated page, move with one history entry and
   const transformed = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, sheet = pdf.getPageByIndex(0)!
     const stamp = sheet.getAnnotationElements().find(item => item.getAnnotationType() === 'stamp')!
+    // On this rotated 320 × 240 pt page the dynamic stamp is 304 pt wide.
+    // A quarter turn only fits after a proportional resize around its center.
+    const before = stamp.getTransform(), revision = pdf.getRevision()
+    let rejected = false
+    try { stamp.setRotation(90) }
+    catch (error) {
+      if (!(error instanceof RangeError) || !error.message.includes('outside the page')) throw error
+      rejected = true
+    }
+    const unchanged = pdf.getRevision() === revision && JSON.stringify(stamp.getTransform()) === JSON.stringify(before)
+    stamp.setTransform({ ...before, left: before.left + before.width / 4, top: before.top + before.height / 4,
+      width: before.width / 2, height: before.height / 2 })
     const apply = (value: string) => studio.executeCommandSync('pdf.ui.annotation-transform', {
       unitId: pdf.getId(), pageId: sheet.getId(), objectId: stamp.getId(), value })
-    return [apply('rotate-right'), apply('flip-horizontal'), stamp.getTransform()]
+    return { rejected, unchanged, results: [apply('rotate-right'), apply('flip-horizontal'), stamp.getTransform()] }
   })
-  expect(transformed).toMatchObject([true, true, { rotation: 90, flipX: true }])
+  expect(transformed).toMatchObject({ rejected: true, unchanged: true, results: [true, true, { rotation: 90, flipX: true }] })
   await saveAndReopenPdf(page, viewport, testInfo.outputPath('pdf-stamp-reopen.pdf'))
   const reopened = await pdfStamps(page)
   expect(reopened.map(annotation => annotation.stampName)).toEqual(['D_Approved', 'SB_Draft'])
@@ -2309,37 +2329,65 @@ test('PDF content text boxes accept native content and properties, move and resi
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
   const paper = viewport.locator(activePaperSelector)
+  const existing = await pdfContentObjects(page)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '插入文本框' }).click()
+  await page.getByRole('menuitem', { name: '横排文本框', exact: true }).click()
   await dragPageRegion(page, paper, [.15, .42], [.6, .60])
+  const editor = paper.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(editor).toBeFocused()
+  await editor.fill('Editable box')
+  await editor.press('ControlOrMeta+Enter')
+  await expect(editor).toBeHidden()
+  const added = (await pdfContentObjects(page)).filter(item => !existing.some(previous => previous.id === item.id))
+  expect(added).toMatchObject([{ kind: 'text', text: 'Editable box' }])
+  const id = added[0]!.id
+  const box = async () => (await pdfContentObjects(page)).find(item => item.id === id)!
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', id)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) =>
+    studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId(), value: 'open' }))).toBe(true)
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   const text = panel.getByRole('textbox', { name: '对象文字' })
-  await expect(text).toBeFocused()
-  await text.fill('Editable box')
+  await expect(text).toHaveValue('Editable box')
   await panel.getByRole('spinbutton', { name: '对象字号' }).fill('16')
   await panel.getByRole('checkbox', { name: '粗体' }).check()
   await panel.getByRole('combobox', { name: '对齐', exact: true }).click()
   await page.getByRole('option', { name: '居中' }).click()
   await panel.getByRole('button', { name: '应用属性' }).click()
-  const initial = (await pdfContentObjects(page))[0]!
+  const initial = await box()
   expect(initial).toMatchObject({ text: 'Editable box', kind: 'text', fontSize: 16, bold: true, alignment: 'center' })
-  await dragPageRegion(page, paper, [.35, .50], [.42, .56])
-  const moved = (await pdfContentObjects(page))[0]!
-  expect(moved.bounds[0] - initial.bounds[0]).toBeCloseTo(.07, 2)
-  expect(moved.bounds[1] - initial.bounds[1]).toBeCloseTo(.06, 2)
-  await dragPageRegion(page, paper, [moved.bounds[2], moved.bounds[3]], [moved.bounds[2] + .08, moved.bounds[3] + .06])
-  const resized = (await pdfContentObjects(page))[0]!
+  const revision = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  const before = await revision()
+  const [left, top, right, bottom] = initial.bounds
+  const x = (left + right) / 2, y = (top + bottom) / 2
+  await dragPageRegion(page, paper, [x, y], [x + .07, y + .06])
+  const moved = await box()
+  expect(await revision()).toBe(before + 1)
+  expect(moved).toEqual({ ...initial, bounds: moved.bounds })
+  moved.bounds.forEach((v, i) => expect(v - initial.bounds[i]!).toBeCloseTo(i % 2 ? .06 : .07, 2))
+  expect((await pdfContentObjects(page)).filter(item => item.id !== id)).toEqual(existing)
+  await expect(paper).toHaveAttribute('data-pdf-object-controls', /bottom-right/)
+  const grip = await paper.evaluate(element => {
+    const controls = JSON.parse(element.getAttribute('data-pdf-object-controls')!)
+    const handle = controls.resize.find((item: { handle: string }) => item.handle === 'bottom-right')
+    return { x: handle.x / controls.width, y: handle.y / controls.height }
+  })
+  await dragPageRegion(page, paper, [grip.x, grip.y], [grip.x + .08, grip.y + .06])
+  const resized = await box()
   expect(resized.bounds[2]).toBeGreaterThan(moved.bounds[2])
+  expect(resized.bounds[3]).toBeGreaterThan(moved.bounds[3])
   await panel.getByRole('spinbutton', { name: '对象旋转' }).fill('12')
   await panel.getByRole('button', { name: '应用属性' }).click()
-  expect((await pdfContentObjects(page))[0]!.angle).toBe(12)
+  expect((await box()).angle).toBe(12)
   await viewport.press('ControlOrMeta+z')
-  expect((await pdfContentObjects(page))[0]!.angle).toBe(0)
+  expect((await box()).angle).toBe(0)
   await viewport.press('ControlOrMeta+y')
-  expect((await pdfContentObjects(page))[0]!.angle).toBe(12)
+  expect((await box()).angle).toBe(12)
   await saveAndReopenPdf(page, viewport)
-  await expect.poll(async () => (await pdfContentObjects(page))[0]?.text).toBe('Editable box')
-  expect((await pdfContentObjects(page))[0]!.angle).toBe(12)
+  await expect.poll(async () => (await box())?.text).toBe('Editable box')
+  const saved = await box()
+  expect(saved).toMatchObject({ angle: 12, fontSize: 16, bold: true, alignment: 'center' })
+  saved.bounds.forEach((v, i) => expect(v).toBeCloseTo(resized.bounds[i]!, 5))
   expect((await pdfPagesText(page))[0]).toContain('Editable box')
 })
 
@@ -4527,12 +4575,13 @@ test('the annotation style dialog edits an independent dashed outline without ch
 test('Canvas annotation controls resize once, preserve mirror on nudge and survive undo and reopening', async ({ page }) => {
   await openSource(page)
   const viewport = page.locator('.pdf-workbench .pdf-viewport'), paper = viewport.locator(activePaperSelector)
-  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    if (!studio.executeCommandSync('pdf.ui.select-text', { unitId: pdf.getId() })) return false
     const mark = first.insertAnnotation({ id: 'canvas-mark', annotationType: 'underline', left: 64, top: 90, width: 72, height: 30 })
     mark.setTransform({ ...mark.getTransform(), flipX: true })
-    studio.executeCommandSync('pdf.ui.select-annotation', { unitId: pdf.getId(), pageId: first.getId(), value: mark.getId(), openPanel: false })
-  })
+    return studio.executeCommandSync('pdf.ui.select-annotation', { unitId: pdf.getId(), pageId: first.getId(), value: mark.getId(), openPanel: false })
+  })).toBe(true)
   const transform = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!
     .getAnnotationElements().find(item => item.getId() === 'canvas-mark')!.getTransform())
   await expect(paper).toHaveAttribute('data-pdf-annotation-controls', /bottom-right/)

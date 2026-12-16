@@ -58,7 +58,10 @@ test('same-ID document reopen during before-command cannot consume a previous st
   const state = stateFixture(t)
   state.api.addEvent(state.api.Event.BeforeCommandExecute, event => { if (event.id === 'doc.command.insert-table') { state.api.disposeUnit(state.document.id); state.api.createDocument(model()) } })
   assert.throws(() => state.studio.executeCommandSync('doc.command.insert-table', { unitId: state.document.id, command: { id: 'doc.command.insert-table', rows: 1, cols: 1, segmentId: state.segmentId }, selection: pointSelection('header-p') }), /已改变/)
-  assert.equal(state.tables().length, 0)
+  assert.equal(state.document.isDisposed, true)
+  const reopened = state.api.getActiveDocument()
+  assert.equal(reopened.id, state.document.id)
+  assert.equal(documentModelForBlockHost(reopened.getModel(), host).blocks.filter(block => tableForBlock(block)).length, 0)
 })
 test('a segment accessor is refused before invoking user code', t => {
   const state = stateFixture(t); let reads = 0

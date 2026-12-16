@@ -4,7 +4,7 @@ import { Window } from 'happy-dom'
 import { createCell } from '../src/domain/model.ts'
 import { toExcelCellView, toExcelWorkbookView, applyExcelCellView } from '../src/services/excelViewAdapter.ts'
 import { sheetCellBodyFixture, sheetImageFixture, sheetImagePng } from './fixtures/sheet-image-fixture.js'
-import { sheetCellRichTextFromPublicBody, synchronizeSheetCellBodyTextStyles } from '../src/features/sheet-images/sheet-cell-body-style.ts'
+import { sheetBodyPictureLinks, sheetCellRichTextFromPublicBody, synchronizeSheetCellBodyTextStyles } from '../src/features/sheet-images/sheet-cell-body-style.ts'
 import { sheetCellImageToPublicBody, sheetCellImagesFromPublicBody, copySheetCellBodyImages, workbookWithPublicSheetImages } from '../src/features/sheet-images/sheet-image-public.ts'
 import { sheetCellBodyContent, authoredSheetCellImages } from '../src/features/sheet-images/sheet-cell-body-content.ts'
 import { prepareSheetClipboardHtmlImages } from '../src/features/sheet-images/sheet-image-html-preparation.ts'
@@ -42,8 +42,11 @@ test('public body style edits preserve unknown fields and replace known font and
     { text: 'CD', font: { italic: false } }])
   assert.equal(body.vendorBody, 9); assert.equal(body.body.textRuns[0].ts.ff, 'Changed'); assert.equal(body.body.textRuns[0].ts.bl, 0)
   assert.equal(body.body.textRuns[0].ts.customFont, 7); assert.equal(body.body.textRuns[0].vendorRun, 'first-run')
-  assert.equal(body.body.customRanges.find(item => item.rangeType === 0).properties.vendorLink, 3)
-  assert.equal(body.body.customRanges.find(item => item.rangeType === 0).endIndex, 2)
+  // A text-only URL replacement must leave the intervening picture's link intact.
+  assert.deepEqual(body.body.customRanges.filter(item => item.rangeType === 0)
+    .map(({ startIndex, endIndex, properties }) => [startIndex, endIndex, properties.url, properties.vendorLink]), [
+    [0, 0, 'https://example.test/changed', 3], [1, 1, 'https://example.test/link', 3], [2, 2, 'https://example.test/changed', 3],
+  ])
   assert.ok(body.body.customRanges.some(item => item.rangeId === 'opaque-range'))
   assert.equal(sheetCellRichTextFromPublicBody(body).map(run => run.text).join(''), 'ABCD')
 })
@@ -133,7 +136,9 @@ test('prepared HTML preserves two inline images, text styles and original source
   const preparedDocument = new DOMParser().parseFromString(prepared, 'text/html')
   assert.ok([...preparedDocument.querySelectorAll('img')].every(image => !image.hasAttribute('srcset')))
   const clipboard = parseSheetClipboardHtml(prepared), cell = clipboard.cells['0:0'], content = sheetCellBodyContent(cell)
-  assert.equal(content.text, 'ABCD'); assert.equal(content.images.length, 2); assert.equal(cell.richText[0].bold, true)
+  assert.equal(content.text, 'ABCD'); assert.equal(content.images.length, 2)
+  assert.equal(cell.richText[0].text, 'A'); assert.equal(cell.richText[0].font.bold, true)
+  assert.equal(sheetCellImageToPublicBody(cell).body.textRuns[0].ts.bl, 1)
   assert.deepEqual(content.atoms.filter(atom => atom.kind === 'image').map(atom => [atom.width, atom.height]), [[24, 16], [30, 18]])
   assert.ok(cell.metadata.clipboardHtmlOriginal.includes('srcset'))
   assert.ok(content.images.every(image => image.metadata.clipboardHtmlImage.originalSource === sheetImagePng))
@@ -200,7 +205,10 @@ test('current plain native text clears the retained body font fields', () => {
   const author = sheetCellBodyFixture(), native = createCell(0, 0, 'ABCD')
   applyImportedWorkbookCellImages(native, { metadata: { ...author.metadata, officeCellBodySource: { version: 1, nativeIds: [1, 2] } }, image: author.image })
   const body = sheetCellImageToPublicBody(native)
-  assert.ok(body.body.textRuns.every(run => run.ts.ff === undefined && run.ts.bl === undefined && run.ts.it === undefined))
+  assert.deepEqual(body.body.textRuns.map(({ st, ed, ts }) => [st, ed, ts.ff, ts.bl, ts.it]), [
+    [0, 1, undefined, undefined, undefined], [1, 2, 'Body Font', 1, undefined],
+    [2, 4, undefined, undefined, undefined], [4, 5, undefined, undefined, 1], [5, 6, undefined, undefined, undefined],
+  ])
   assert.equal(native.richText, undefined); assert.equal(body.vendorBody, 9)
 })
 
@@ -209,12 +217,13 @@ test('out-of-order links agree across text and image slots and preserve native t
     { startIndex: 1, endIndex: 2, rangeId: 'inner', rangeType: 0, properties: { url: 'https://inner.test', _xlsxHyperlinkTooltip: 'tip' } },
     { startIndex: 0, endIndex: 3, rangeId: 'outer', rangeType: 0, properties: { url: 'https://outer.test' } },
   ] } }
-  const runs = sheetCellRichTextFromPublicBody(value)
+  const original = structuredClone(value.body.customRanges), runs = sheetCellRichTextFromPublicBody(value)
   assert.deepEqual(runs.map(run => [run.text, run.hyperlinkId]), [['a', 'outer'], ['b', 'inner'], ['c', 'outer']])
   synchronizeSheetCellBodyTextStyles(value, runs)
-  assert.deepEqual(value.body.customRanges.map(range => [range.startIndex, range.endIndex, range.rangeId]),
-    [[0, 0, 'outer'], [1, 2, 'inner'], [3, 3, 'outer']])
-  assert.deepEqual(value.body.customRanges[1].properties, { url: 'https://inner.test', _xlsxHyperlinkTooltip: 'tip' })
+  assert.deepEqual(value.body.customRanges, original)
+  assert.deepEqual(sheetBodyPictureLinks(value.body).get(1), original[0])
+  assert.deepEqual(sheetCellRichTextFromPublicBody(value).map(run => [run.text, run.hyperlinkId, run.hyperlinkTooltip]),
+    [['a', 'outer', undefined], ['b', 'inner', 'tip'], ['c', 'outer', undefined]])
 })
 
 test('font edits keep differing extension fields on adjacent same-ID text and drawing ranges', () => {
@@ -222,10 +231,15 @@ test('font edits keep differing extension fields on adjacent same-ID text and dr
     startIndex: at, endIndex: at, rangeId: 'shared', rangeType: 0, vendor: at > 1 ? 'second' : 'first',
     properties: { url: 'https://example.test', vendor: { id: at === 0 ? 1 : 2 } },
   })) } }
-  const runs = sheetCellRichTextFromPublicBody(value)
+  const original = structuredClone(value.body.customRanges), runs = sheetCellRichTextFromPublicBody(value)
   synchronizeSheetCellBodyTextStyles(value, runs.map(run => ({ ...run, font: { italic: true } })))
+  assert.deepEqual(value.body.customRanges, original)
+  assert.ok(sheetCellRichTextFromPublicBody(value).every(run => run.font.italic))
+  // Rebuild only after a target change, joining adjacent runs with identical extension fields.
+  synchronizeSheetCellBodyTextStyles(value, runs.map(run => ({ ...run, hyperlink: 'https://changed.test' })))
   assert.deepEqual(value.body.customRanges.map(r => [r.startIndex, r.endIndex, r.vendor, r.properties.vendor.id]),
     [[0, 0, 'first', 1], [1, 1, 'first', 2], [2, 3, 'second', 2]])
+  assert.deepEqual(value.body.customRanges.map(r => r.properties.url), ['https://changed.test', 'https://example.test', 'https://changed.test'])
 })
 
 

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { installCanvasFrameProbe } from './canvas-frame-probe'
 
 const route = '/__sheet-default-style__', fixture = readFileSync(new URL('./fixtures/sheet-default-style.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
@@ -142,37 +143,55 @@ test('imported edit commit, undo, redo and reopening retain authored styles in b
   assert.deepEqual((await snapshot()).sheets[0].cells['0:0'].style, original.style)
 })
 
-async function screenshotColors(bytes) {
-  return page.evaluate(async base64 => {
-    const image = new Image(); image.src = 'data:image/png;base64,' + base64; await image.decode()
-    const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height
-    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
+async function canvasColors(locator) {
+  return locator.evaluate(async element => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const canvas = element.__officeFrameProbe
+    if (!canvas || canvas.width !== element.width || canvas.height !== element.height) throw new Error('Missing imported sheet frame')
+    const context = canvas.getContext('2d')
     const data = context.getImageData(0, 0, canvas.width, canvas.height).data
     let ink = 0, fill = 0, border = 0
     for (let at = 0; at < data.length; at += 4) {
       if (data[at] === 176 && data[at + 1] === 32 && data[at + 2] === 64) ink++
       if (data[at] === 255 && data[at + 1] === 242 && data[at + 2] === 204) fill++
-      // Screenshot resampling blends one-device-pixel strokes with their background.
+      // Thin, antialiased green strokes can blend with the background.
       if (data[at + 1] >= 80 && data[at + 1] > data[at] + 35 && data[at + 1] > data[at + 2] + 35) border++
     }
     return { ink, fill, border }
-  }, bytes.toString('base64'))
+  })
 }
 
-test('actual Canvas and native edit pixels retain imported text, fill and borders across themes and cancel', async () => {
+test('Canvas colors and the native editor retain imported styles across themes and cancel', async () => {
+  await page.evaluate(installCanvasFrameProbe, '.canvas-surface canvas')
   await page.evaluate(() => window.styleFixture.loadImported())
   const canvas = page.locator('.canvas-surface canvas'), before = await snapshot()
   await expect(canvas).toHaveAttribute('data-render-backend', 'canvas2d')
   for (const dark of [false, true]) {
     await page.evaluate(value => window.styleFixture.appearance(value), dark)
     await page.evaluate(() => document.fonts.ready.then(() => undefined))
-    const resting = await screenshotColors(await canvas.screenshot())
+    const resting = await canvasColors(canvas)
     assert.ok(resting.ink > 50 && resting.fill > 1000 && resting.border > 50, JSON.stringify(resting))
     await edit('A1')
-    const editing = await screenshotColors(await page.locator('.canvas-cell-input').screenshot())
-    assert.ok(editing.ink > 50 && editing.fill > 1000, JSON.stringify(editing))
+    await expect(editor()).toBeVisible()
+    await expect(editor()).toHaveValue('Styled text')
+    await expect(editor()).toHaveCSS('color', 'rgb(176, 32, 64)')
+    await expect(editor()).toHaveCSS('-webkit-text-fill-color', 'rgb(176, 32, 64)')
+    await expect(page.locator('.canvas-cell-input')).toHaveCSS('background-color', 'rgb(255, 242, 204)')
+    const editing = await editor().evaluate(input => {
+      const root = input.closest('.canvas-cell-input'), box = input.getBoundingClientRect()
+      const css = getComputedStyle(input)
+      const context = document.createElement('canvas').getContext('2d')
+      context.font = css.font
+      const text = context.measureText(input.value)
+      return { hit: root.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+        visible: input.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+        fits: text.width > 0 && text.width <= box.width && text.actualBoundingBoxAscent + text.actualBoundingBoxDescent <= box.height,
+        fillArea: root.clientWidth * root.clientHeight }
+    })
+    assert.ok(editing.hit && editing.visible && editing.fits && editing.fillArea > 1000, JSON.stringify(editing))
     await editor().press('Escape')
-    const restored = await screenshotColors(await canvas.screenshot())
+    await expect(editor()).toBeHidden()
+    const restored = await canvasColors(canvas)
     assert.deepEqual(restored, resting)
   }
   assert.deepEqual(await snapshot(), before)
@@ -182,6 +201,7 @@ test('high-DPI Canvas and the available backend keep imported author colors duri
   await page.close()
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 })
   page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(installCanvasFrameProbe, '.canvas-surface canvas')
   await page.goto(baseURL); await expect(grid()).toBeVisible()
   await page.evaluate(() => window.styleFixture.loadImported())
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
@@ -189,7 +209,7 @@ test('high-DPI Canvas and the available backend keep imported author colors duri
   await expect(canvas).toHaveAttribute('data-render-backend', /^(canvas2d|webgpu)$/)
   const geometry = await canvas.evaluate(element => ({ width: element.width, cssWidth: element.clientWidth, dpr: devicePixelRatio }))
   assert.ok(Math.abs(geometry.dpr - 2) < 1e-6); assert.ok(geometry.width >= geometry.cssWidth * 2 - 1)
-  const ink = await screenshotColors(await canvas.screenshot())
+  const ink = await canvasColors(canvas)
   assert.ok(ink.ink > 50 && ink.fill > 1000 && ink.border > 50, JSON.stringify(ink))
   await edit('A1'); await expect(editor()).toHaveCSS('font-size', '32px')
   await expect(editor()).toHaveCSS('text-decoration-line', 'underline line-through')

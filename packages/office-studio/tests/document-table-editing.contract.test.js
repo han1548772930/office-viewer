@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { assertDocumentRichClipboardBlocks } from '../src/features/document/services/document-clipboard-payload.ts'
 import { normalizeDocumentTable } from '../src/parser/documentTables.ts'
 import assert from 'node:assert/strict'
@@ -34,7 +35,8 @@ test('editor table edges retain author-defined fractional thickness when zoomed'
     rectangle, page, 1.25, undefined, true)
   const author = commands.find(command => command.kind === 'line' && command.color === '#123456')
   assert.equal(author.width, .625 * 1.25)
-  assert.equal(author.pixelSnap, undefined)
+  assert.equal(author.pixelSnap, true)
+  assert.deepEqual([author.x1, author.y1, author.x2, author.y2], [10, 20, 70, 20])
   const defaults = commands.filter(command => command.kind === 'line' && command !== author)
   assert.equal(defaults.length, 3)
   assert.ok(defaults.every(command => command.pixelSnap))
@@ -219,7 +221,7 @@ test('unmerge restores independent continuation content into the physical row wi
 
 test('insert and delete rekey continuation offsets by stable row identity and preserve the borrowed snapshot', () => {
   const document = continuationFixture(), before = copy(document), continuedRow = sourceOf(document).rows[1].id
-  execute(document, view(document, rect(0, 0)), { id: 'doc.command.table-insert-row', row: 0, position: 'after' })
+  execute(document, view(document, rect(0, 0)), { id: 'doc.command.table-insert-row', row: 0, position: 'after', count: 1 })
   let owner = ownerAt(document, 0, 0).cell
   assert.equal(owner.rowSpan, 3)
   assert.deepEqual(continuation.documentTableContinuationEntries(owner).map(entry => [entry.offset, entry.content.rowId]), [[2, continuedRow]])
@@ -386,7 +388,7 @@ test('continuation caret relocation keeps a guarded refresh source without autom
   const location = { kind: 'body', selection: model.collapsedSelection({ ...target, offset: 2, pageAffinity: 1 }) }
   store.format(document.id, location, { bold: true }, 10)
   const source = store.get(document.id)
-  execute(document, view(document, rect(0, 0)), { id: 'doc.command.table-insert-row', row: 0, position: 'before' })
+  execute(document, view(document, rect(0, 0)), { id: 'doc.command.table-insert-row', row: 0, position: 'before', count: 1 })
   store.invalidate(document.id); store.revalidateModel(document.id, document, previous)
   const next = store.get(document.id).location
   assert.equal(next.selection.focus.cellBlockId, 'continued')
@@ -457,7 +459,7 @@ test('native vertical split restores independent tcPr including absent propertie
   const second = ownerAt(document, 1, 0).cell.style, last = ownerAt(document, 2, 0).cell.style
   assert.deepEqual([second.textDirection, second.tcHideMark, second.noWrap, second.tcFitText], ['tbRlV', false, undefined, true])
   assert.deepEqual(second.marginSides, ['bottom', 'left'])
-  assert.deepEqual(style.documentTableCellMargin(sourceOf(document), ownerAt(document, 1, 0).cell), { top: 8, right: 8, bottom: 3, left: 0 })
+  assert.deepEqual(style.documentTableCellMargin(sourceOf(document), ownerAt(document, 1, 0).cell), { top: 0, right: 7.2, bottom: 3, left: 0 })
   assert.deepEqual(second.borders.right, { style: 'dot', color: '#123456', width: 2 })
   assert.deepEqual([second.verticalAlign, second.fill], ['bottom', '#445566'])
   assert.deepEqual(second.preferredWidth, { type: 'pct', value: 37.5 })
@@ -470,7 +472,12 @@ test('native vertical split restores independent tcPr including absent propertie
 test('promoting a native row rebinds the remaining writer baseline without dropping a pending merged edit', () => {
   const document = nativeContinuationDocument()
   ownerAt(document, 0, 0).cell.style.fill = '#abcdef'
-  execute(document, view(document, rect(0, 0), 'row'), { id: 'doc.command.table-delete-rows', range: rect(0, 0) })
+  const before = copy(document), selection = view(document, rect(0, 0), 'row')
+  const command = { id: 'doc.command.table-delete-rows', range: rect(0, 0) }
+  mutations.assertDocumentTableMutation(document, selection, command, { blockId: 'table', range: command.range },
+    { documentId: document.id, userId: 'editor' })
+  assert.deepEqual(document, before)
+  execute(document, selection, command)
   const promoted = ownerAt(document, 0, 0).cell
   assert.equal(promoted.style.textDirection, 'tbRlV')
   assert.equal(promoted.style.nativeContinuations[1].baseline.textDirection, 'tbRlV')
@@ -571,7 +578,9 @@ test('rich table copy keeps the manual boundary within the selected source cell 
   assert.deepEqual(result.map(block => block.type), ['paragraph', 'pageBreak', 'paragraph'])
   assert.deepEqual(result.map(block => model.runText(block.runs)), ['Before', '', 'After'])
   assert.notEqual(result[1].id, 'source-break')
-  assert.deepEqual(ownerAt(document, 0, 0).cell, source)
+  const shared = ownerAt(document, 0, 1).cell.style.borders.left
+  assert.deepEqual(shared, { width: 1, style: 'solid', color: '#aab3bf' })
+  assert.deepEqual(ownerAt(document, 0, 0).cell, { ...source, style: { borders: { right: shared } } })
 })
 
 

@@ -7,7 +7,8 @@ declare global {
   interface Window {
     pdfTransformHandoff?: {
       beginRelease(): void; release(): void; restore(): void
-      read(): { waiting: boolean; previewDraws: number; releasedDraws: string[]; nativeWrites: number; retainedSameCanvas: boolean; previewSize: number[] }
+      read(): { waiting: boolean; previewDraws: number; releasedDraws: string[]; nativeWrites: number; retainedSameCanvas: boolean; previewSize: number[]
+        tilePositions: number[][]; mergedPosition?: number[]; backdropCount: number }
     }
   }
 }
@@ -22,6 +23,15 @@ async function open(page: Page) {
 }
 
 const objects = (page: Page) => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects())
+
+async function chooseHorizontalText(page: Page) {
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  const button = workbench.getByRole('button', { name: '插入文本框', exact: true })
+  await button.click()
+  await page.getByRole('menuitem', { name: '横排文本框', exact: true }).click()
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+}
 
 test('object property drafts survive unrelated edits and thumbnail keyboard navigation commits once before focusing the target', async ({ page }) => {
   const { workbench, canvas, viewport } = await open(page)
@@ -202,9 +212,8 @@ test(`ribbon text drag cancelled by ${reason} preserves the current model and ca
 })
 
 test('Enter places the pending horizontal text box at the last hovered page point', async ({ page }) => {
-  const { workbench, canvas, viewport } = await open(page)
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '插入文本框', exact: true }).click()
+  const { canvas, viewport } = await open(page)
+  await chooseHorizontalText(page)
   await viewport.focus()
   const frame = (await canvas.boundingBox())!
   await page.mouse.move(frame.x + frame.width * .15, frame.y + frame.height * .3)
@@ -231,15 +240,15 @@ test('switching an armed text tool to vertical places one vertical box and begin
 })
 
 test('single click places one editable text box and immediately gives it keyboard focus', async ({ page }) => {
-  const { workbench, canvas } = await open(page)
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '插入文本框', exact: true }).click()
+  const { canvas } = await open(page)
+  await chooseHorizontalText(page)
   const size = (await canvas.boundingBox())!
   await canvas.click({ position: { x: .2 * size.width, y: .25 * size.height } })
   const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
   await expect(editor).toBeFocused()
   await expect(editor).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await editor.fill('页内输入 ABC')
+  await expect(editor).toHaveCSS('overflow-y', 'hidden')
   await editor.press('ControlOrMeta+Enter')
   await expect.poll(async () => (await objects(page)).map(o => o.text)).toEqual(['页内输入 ABC'])
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
@@ -254,9 +263,8 @@ test('single click places one editable text box and immediately gives it keyboar
 })
 
 test('pointer insertion opens the Canvas text input and its edit uses the native history', async ({ page }) => {
-  const { workbench, canvas, viewport } = await open(page)
-  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '插入文本框', exact: true }).click()
+  const { canvas, viewport } = await open(page)
+  await chooseHorizontalText(page)
   const { x, y, width, height } = (await canvas.boundingBox())!
   await page.mouse.move(x + .2 * width, y + .2 * height)
   await page.mouse.down()
@@ -495,7 +503,7 @@ test('eight-way grips and native rotation preview commit once and survive undo, 
   const delta = 26.5 * Math.PI / 180
   const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
   await page.mouse.move(paper.x + rotation.center.x, paper.y + rotation.center.y)
-  await expect(canvas).toHaveCSS('cursor', 'move')
+  await expect(canvas).toHaveCSS('cursor', 'grab')
   await page.mouse.down()
   await page.mouse.move(paper.x + cx + vx * Math.cos(delta) - vy * Math.sin(delta),
     paper.y + cy + vx * Math.sin(delta) + vy * Math.cos(delta), { steps: 10 })
@@ -552,36 +560,59 @@ test('public native render previews preserve content, history and saved geometry
   expect(result.saved.text).toBe('Keep source')
 })
 
-test('pointerup transfers the visible native preview Canvas until the committed page frame arrives', async ({ page }) => {
+for (const kind of ['rectangle', 'ellipse', 'line', 'text'] as const)
+test(`pointerup transfers the visible native preview Canvas until the committed page frame arrives (${kind})`, async ({ page }) => {
   await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }) })
   const { canvas, viewport } = await open(page)
   await expect(canvas.locator('[data-render-backend]').first()).toHaveAttribute('data-render-backend', 'canvas2d')
-  const before = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+  if (kind === 'text') {
+    await chooseHorizontalText(page)
+    const paper = (await canvas.boundingBox())!
+    await canvas.click({ position: { x: paper.width * .25, y: paper.height * .2 } })
+    const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
+    await expect(editor).toBeFocused()
+    await editor.fill('新文字 ABC')
+    await editor.press('ControlOrMeta+Enter')
+    await expect(editor).toBeHidden()
+    await expect.poll(async () => (await objects(page)).map(o => o.text)).toEqual(['新文字 ABC'])
+  } else {
+    await evaluateWorkbench(page, ({ officeAPI, studio }, kind) => {
+      const pdf = officeAPI.getActivePdf()!
+      pdf.getPageByIndex(0)!.addContentObject({ kind, bounds: [.25, .2, .65, .4],
+        ...(kind === 'line' ? { stroke: [.1, .6, .3] as const } : { fill: [.1, .6, .3] as const }) })
+      studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    }, kind)
+  }
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
-    const id = target.addContentObject({ kind: 'rectangle', bounds: [.25, .2, .65, .4], fill: [.1, .6, .3] })!
-    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
-    return { id, revision: pdf.getRevision(), object: target.getContentObjects()[0]! }
+    return { revision: pdf.getRevision(), object: target.getContentObjects()[0]! }
   })
+  expect(before.object.kind).toBe(kind)
   await expect(canvas).toHaveAttribute('aria-busy', 'false')
   const paper = (await canvas.boundingBox())!
-  await canvas.click({ position: { x: paper.width * .45, y: paper.height * .3 } })
-  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.id)
-  await evaluateWorkbench(page, ({ officeAPI }, objectId) => {
+  const [left, top, right, bottom] = before.object.bounds
+  const x = paper.x + paper.width * (left + right) / 2, y = paper.y + paper.height * (top + bottom) / 2
+  if (kind !== 'text') await page.mouse.click(x, y)
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.object.id)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!, pageId = target.getId()
     const unitId = pdf.getId(), revision = pdf.getRevision(), geometry = target.getGeometry()
-    const visible = document.querySelector<HTMLCanvasElement>('[data-pdf-current-page=true] .pdf-page-canvas canvas[data-render-backend]')!
+    const visible = document.querySelector<HTMLCanvasElement>('[data-pdf-current-page=true] .pdf-raster canvas[data-render-backend]')!
     const dpi = Math.max(1, Math.min(216, Math.floor(visible.width * 72 / (geometry.rotation % 180 ? geometry.height : geometry.width))))
     const prototype = Object.getPrototypeOf(pdf) as FPdf, renderPage = prototype.renderPage
     const putImageData = CanvasRenderingContext2D.prototype.putImageData, drawImage = CanvasRenderingContext2D.prototype.drawImage
     const buffers = new WeakMap<ArrayBufferLike, 'preview' | 'committed'>(), canvases = new WeakMap<HTMLCanvasElement, string>()
     let previewCanvas: HTMLCanvasElement | undefined, waiting = false, released = false, holding = true
     let previewDraws = 0, nativeWrites = 0, retainedSameCanvas = false
+    let tile: HTMLCanvasElement | undefined, mergedPosition: number[] | undefined, backdropCount = 0
+    const tilePositions: number[][] = []
     const releasedDraws: string[] = []
     let resolve: () => void = () => {}
     const gate = new Promise<void>(done => { resolve = done })
     prototype.renderPage = async function (this: FPdf, id: string, options: PdfRenderOptions = {}) {
       if (this.getId() !== unitId || id !== pageId || options.dpi !== dpi) return renderPage.call(this, id, options)
       const preview = options.contentObjectPreview !== undefined, committed = !preview && this.getRevision() > revision
+      if (preview && options.dragBackdrop) backdropCount++
       if (committed && holding) { waiting = true; await gate; options.signal?.throwIfAborted() }
       const raster = await renderPage.call(this, id, options)
       if (preview || committed) buffers.set(raster.pixels.buffer, preview ? 'preview' : 'committed')
@@ -597,10 +628,21 @@ test('pointerup transfers the visible native preview Canvas until the committed 
       Reflect.apply(putImageData, this, [image, ...args])
     }
     CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, source, ...args: number[]) {
-      if (this.canvas.closest('.pdf-page-canvas')?.getAttribute('data-pdf-selected-object') === objectId && source instanceof HTMLCanvasElement) {
+      if (source instanceof HTMLCanvasElement && (this.canvas === visible || this.canvas === previewCanvas)) {
         const kind = canvases.get(source) ?? 'base'
-        if (kind === 'preview') previewDraws++
-        if (released) releasedDraws.push(kind)
+        // Only the page-sized backing can replace the visible page. During a
+        // move the same smaller tile is first projected and then merged into it.
+        if (this.canvas === visible && (released || !previewCanvas || source.width >= previewCanvas.width || source.height >= previewCanvas.height)) {
+          if (kind === 'preview') previewDraws++
+          if (released) releasedDraws.push(kind)
+        } else if (previewCanvas && source.width < previewCanvas.width && source.height < previewCanvas.height) {
+          const matrix = this.getTransform()
+          const position = [matrix.e / matrix.a, matrix.f / matrix.d]
+          if (this.canvas === visible) {
+            tile ??= source
+            if (source === tile) tilePositions.push(position)
+          } else if (source === tile) mergedPosition = position
+        }
       }
       Reflect.apply(drawImage, this, [source, ...args])
     }
@@ -608,19 +650,21 @@ test('pointerup transfers the visible native preview Canvas until the committed 
       beginRelease: () => { released = true },
       release: () => { holding = false; resolve() },
       read: () => ({ waiting, previewDraws, releasedDraws: [...releasedDraws], nativeWrites, retainedSameCanvas,
-        previewSize: previewCanvas ? [previewCanvas.width, previewCanvas.height] : [] }),
+        previewSize: previewCanvas ? [previewCanvas.width, previewCanvas.height] : [], tilePositions, mergedPosition, backdropCount }),
       restore: () => {
         holding = false; resolve(); prototype.renderPage = renderPage
         CanvasRenderingContext2D.prototype.putImageData = putImageData; CanvasRenderingContext2D.prototype.drawImage = drawImage
         delete window.pdfTransformHandoff
       },
     }
-  }, before.id)
+  })
   try {
-    await page.mouse.move(paper.x + paper.width * .45, paper.y + paper.height * .3)
+    await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(paper.x + paper.width * .55, paper.y + paper.height * .35, { steps: 8 })
-    await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-pdf-object-preview')) ?? 'null')?.bounds[0]).toBeCloseTo(.35)
+    await page.mouse.move(x + paper.width * .05, y + paper.height * .025)
+    await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().tilePositions.length)).toBeGreaterThan(0)
+    await page.mouse.move(x + paper.width * .1, y + paper.height * .05, { steps: 8 })
+    await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-pdf-object-preview')) ?? 'null')?.bounds[0]).toBeCloseTo(left + .1)
     await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().previewDraws)).toBeGreaterThan(0)
     expect((await objects(page))[0]).toEqual(before.object)
     await page.evaluate(() => window.pdfTransformHandoff!.beginRelease())
@@ -630,6 +674,13 @@ test('pointerup transfers the visible native preview Canvas until the committed 
     await expect(canvas).not.toHaveAttribute('data-pdf-object-preview', /./)
     await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().releasedDraws.length)).toBeGreaterThan(0)
     const held = await page.evaluate(() => window.pdfTransformHandoff!.read())
+    expect(held.backdropCount).toBe(1)
+    const first = held.tilePositions[0]!, last = held.tilePositions.at(-1)!
+    // The tile offset is rounded once per position in native page units.
+    expect(Math.abs(last[0]! - first[0]! - .05 * held.previewSize[0]!)).toBeLessThanOrEqual(1)
+    expect(Math.abs(last[1]! - first[1]! - .025 * held.previewSize[1]!)).toBeLessThanOrEqual(1)
+    expect(held.mergedPosition?.[0]).toBeCloseTo(last[0]!, 3)
+    expect(held.mergedPosition?.[1]).toBeCloseTo(last[1]!, 3)
     expect(held.releasedDraws.every(kind => kind === 'preview')).toBe(true)
     expect(held.previewSize.every(side => side > 1)).toBe(true)
     expect(held.nativeWrites).toBe(0)
@@ -638,9 +689,13 @@ test('pointerup transfers the visible native preview Canvas until the committed 
     await expect(canvas).toHaveAttribute('aria-busy', 'false')
     await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().nativeWrites)).toBe(1)
     expect(await page.evaluate(() => window.pdfTransformHandoff!.read().retainedSameCanvas)).toBe(true)
-    expect((await objects(page))[0]!.bounds[0]).toBeCloseTo(.35)
+    const moved = (await objects(page))[0]!
+    expect(moved).toEqual({ ...before.object, bounds: moved.bounds })
+    moved.bounds.forEach((value, i) => expect(value).toBeCloseTo(before.object.bounds[i]! + (i % 2 ? .05 : .1), 2))
     await viewport.press('ControlOrMeta+z')
     await expect.poll(async () => (await objects(page))[0]).toEqual(before.object)
+    await viewport.press('ControlOrMeta+y')
+    await expect.poll(async () => (await objects(page))[0]).toEqual(moved)
   } finally { await page.evaluate(() => window.pdfTransformHandoff?.restore()) }
 })
 

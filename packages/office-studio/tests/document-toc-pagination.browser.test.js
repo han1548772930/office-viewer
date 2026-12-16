@@ -147,7 +147,7 @@ test.each(['classic', 'grid'])('ordinary %s Canvas tabs preserve an empty native
     assert.equal(row.source.details.style.tabStops[0].alignment, 'right')
   }
   assert.equal(before.row.text, '😀Alpha\t9'); assert.equal(before.row.tabs[0].offset, 7); assertGrid(before.row)
-  assert.equal(await page.evaluate(() => window.tocFixture.editBody()), true)
+  assert.equal(await page.evaluate(() => window.tocFixture.editBody().changed), true)
   await expect.poll(() => page.evaluate(() => window.tocFixture.ready())).toBe(true)
   const edited = await page.evaluate(() => ({ row: window.tocFixture.bodyTabGeometry(), history: window.tocFixture.history() }))
   assert.equal(edited.row.text, '!😀Alpha\t9'); assert.equal(edited.row.tabs[0].offset, 8); assertGrid(edited.row)

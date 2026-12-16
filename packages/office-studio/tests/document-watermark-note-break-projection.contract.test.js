@@ -105,10 +105,16 @@ for (const columns of [2, 3]) for (const height of [200, 400]) for (const breaks
       const page = layout.pages.find(page => page.index === projection.beforePageIndex)
       const section = page.sections.find(section => section.fragment === cursor.sectionFragment)
       const column = content.columns.find(column => column.index === cursor.column)
-      assert.equal(section.columns.length, 1)
-      assert.equal(section.columns[0].width, page.content.width)
-      assert.equal(column.width, page.content.width)
-      assert.equal(column.x, page.content.x)
+      // Each projection belongs to one physical fragment of the destination section.
+      assert.equal(section.columns.length, columns)
+      assert.equal(content.columns.length, 1)
+      const destination = section.columns.find(item => item.index === cursor.column)
+      assert.equal(column.width, destination.width)
+      assert.equal(column.x, destination.x)
+      assert.equal(projection.columnWidth, destination.width)
+      assert.ok(projection.columnWidth > 0 && projection.columnWidth < page.content.width)
+      assert.equal(projection.availableHeight, destination.y + destination.height - cursor.y)
+      assert.equal(projection.afterPageIndex, projection.beforePageIndex + 1)
       return { projection, column, noteColumns: section.columns }
     })
     columnMeasurements.push({ kind: 'endnote', columns, height, breaks, pages: layout.pages.length,

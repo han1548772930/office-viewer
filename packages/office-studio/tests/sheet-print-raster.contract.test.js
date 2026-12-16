@@ -12,7 +12,7 @@ function platform() {
     bezierCurveTo(...args) { this.operations.push(['bezierCurveTo', ...args]) }
   })
   vi.stubGlobal('document', { createElement: tag => {
-    assert.equal(tag, 'canvas'); const context = { setTransform() {}, transform() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, scale() {}, translate() {}, rotate() {},
+    assert.equal(tag, 'canvas'); const context = { setTransform() {}, clearRect() {}, transform() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, scale() {}, translate() {}, rotate() {},
       fill: path => calls.push(['pathFill', path]), stroke: path => calls.push(['pathStroke', path]), fillRect() {}, strokeRect() {}, moveTo() {}, lineTo() {}, setLineDash() {},
       fillText: text => calls.push(['text', text]), drawImage: source => calls.push(['image', source]), measureText: text => ({ width: text.length * 7 }) },
       canvas = { width: 0, height: 0, getContext: () => context, toDataURL: () => { encoded.push({ width: canvas.width, height: canvas.height }); return 'data:image/png;base64,UE5H' } }

@@ -10,6 +10,7 @@ import { sheetPivotTableCanvasControls } from '../src/features/pivot/services/sh
 import { createSpreadsheetCellPaint } from '../src/rendering/spreadsheet/scene.ts'
 import { cellAddress, SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { prepareSheetViewFormulaModels } from '../src/features/sheet-workbench/sheet-view-formulas.ts'
 import { capturePivotTablePanelOwner } from '../src/features/pivot/services/pivot-table-panel-host.ts'
 import { preparePivotTablePanelDependencies } from '../src/features/pivot/services/pivot-table-panel-dependencies.ts'
 
@@ -134,7 +135,7 @@ test('collapse controls represent ancestors and omit repeated blank labels while
   assert.equal(controls.filter(control => control.label === 'Region').length, 2)
   const year = controls.find(control => control.label === 'Year')
   setPivotCellCollapse(f.workbook, f.report, year.row, year.col, true)
-  assert.equal(f.controls().find(control => control.label === 'Year' && control.col === year.col).collapsed, true)
+  assert.equal(f.controls().find(control => control.kind === 'collapse' && control.label === 'Year' && control.col === year.col).collapsed, true)
 })
 
 for (const side of ['left', 'right']) test(`${side} editor inset constrains actual text and hit clips without altering detached output`, () => {
@@ -156,7 +157,8 @@ for (const side of ['left', 'right']) test(`${side} editor inset constrains actu
 
 test('the standalone Canvas collapse command publishes one parent history and supports undo and redo', async t => {
   const f = fixture(), undo = [], redo = []
-  let view = toExcelWorkbookView(f.workbook), revision = 0
+  // Start with the standalone adapter's canonical data types and cached values.
+  let view = toExcelWorkbookView(prepareSheetViewFormulaModels(toExcelWorkbookView(f.workbook), undefined, 'en-US').workbook), revision = 0
   const initial = structuredClone(view), compute = { memoryBudgetBytes: 128 * 1024 * 1024,
     submit() { throw new Error('This small report uses the bounded canonical planner') } }
   const standalone = {

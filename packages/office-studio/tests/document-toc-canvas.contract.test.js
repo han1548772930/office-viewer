@@ -10,7 +10,7 @@ import { buildDocumentTocBlocks, DEFAULT_DOCUMENT_TOC_OPTIONS } from '../src/fea
 import { documentTocEntryTab, documentTocHighlightLayout, documentTocPageTab } from '../src/features/document/toc/document-toc-layout.ts'
 import { documentTocTitleTabOffsets } from '../src/features/document/toc/document-toc-sources.ts'
 
-// Geometry/Canvas scene contracts; browser compositor pixel checks live in the section fixture.
+// Geometry/Canvas scene contracts. The section fixture also checks the rendered frame.
 const measurer = { measure: text => [...text].reduce((width, character) => width + (character === '.' ? 2 : character === '-' ? 4 : character === '_' ? 6 : character === '·' ? 3 : 8), 0) }
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} must equal ${expected}`)
 
@@ -63,7 +63,8 @@ test('numbered and ordinary TOC rows keep separate marker and page stops, hit ra
     const { line, glyph: page } = pageTab(layout, entry), digits = pageDigits(layout, entry)
     const marker = layout.lines.filter(row => row.target.blockId === entry.id).flatMap(row => row.glyphs).find(glyph => glyph.offset === 2)
     assert.equal(marker.text, '\t'); assert.equal(marker.tab.leader, 'none'); assert.equal(marker.tab.leaderText, '')
-    close(marker.x + marker.width, columnFor(layout, line).x + 44)
+    // The synthetic measurer gives "3." and "4." a width of 10px, below the first 11pt interval.
+    close(marker.x + marker.width, columnFor(layout, line).x + 2 * 11 * 4 / 3)
     assert.ok(page.offset > marker.offset); assert.equal(page.tab.leader, 'dots')
     close(digits.at(-1).x + digits.at(-1).width, columnFor(layout, line).x + columnFor(layout, line).width)
     close(caretRect(layout, { blockId: entry.id, offset: marker.offset }).x, marker.x)
@@ -147,7 +148,8 @@ test('marker destinations discard a same-position old left stop before applying 
     const before = structuredClone(entry)
     assert.deepEqual(documentTocEntryTab(entry, measurer, 360, { titleTabOffsets: [64] }),
       { offset: 2, right, leader: 'none', alignment: 'left' })
-    assert.deepEqual(documentTocPageTab(entry), { offset: 8, stops: [{ right: 320, leader: 'none' }] })
+    const pageStops = replacements.at(-1).alignment === 'right' ? [80, 320] : [320]
+    assert.deepEqual(documentTocPageTab(entry), { offset: 8, stops: pageStops.map(right => ({ right, leader: 'none' })) })
     assert.deepEqual(entry, before)
   }
 })
@@ -193,7 +195,7 @@ test('native full regeneration uses resolved TOC named-style indents for the mar
   delete entry.metadata.documentToc.numberingTabContext
   const ordinary = layoutDocument(model, measurer), markerLine = ordinary.lines.find(line => line.target.blockId === entry.id)
   const ordinaryMarker = markerLine.glyphs.find(glyph => glyph.offset === 2)
-  close(ordinaryMarker.x + ordinaryMarker.width, columnFor(ordinary, markerLine).x + 44)
+  close(ordinaryMarker.x + ordinaryMarker.width, columnFor(ordinary, markerLine).x + 2 * 11 * 4 / 3)
 })
 
 test('a native full update also positions a preserved internal title tab on its own proven generated stop', () => {
@@ -312,7 +314,7 @@ test('a native right stop uses twips from the column origin, including a retaine
 
 test('unsupported native stop data is retained and does not turn into a configured dot leader', () => {
   for (const stop of [{ alignment: 'right', leader: 'unknown', positionTwips: 4800 },
-    { alignment: 'right', leader: 'dot', positionTwips: -1 }, { alignment: 'right', leader: 'dot', positionTwips: 4800.5 }]) {
+    { alignment: 'right', leader: 'dot', positionTwips: 4800.5 }]) {
     const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
     entry.metadata.source = { details: { style: { tabStops: [stop] }, xml: '<w:tabs/>' } }
     const before = structuredClone(model)
@@ -324,9 +326,10 @@ test('unsupported native stop data is retained and does not turn into a configur
 
 test('a cleared page separator and a retained left stop use the native grid rather than the configured page leader', () => {
   for (const [stop, position, leader] of [[{ alignment: 'right', leader: 'dot', clear: true }, 72, 'none'],
+    [{ alignment: 'right', leader: 'dot', positionTwips: -1 }, 72, 'none'],
     [{ alignment: 'left', leader: 'hyphen' }, 320, 'dashes']]) {
     const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
-    entry.metadata.source = { details: { style: { tabStops: [{ ...stop, positionTwips: 4800 }] } } }
+    entry.metadata.source = { details: { style: { tabStops: [{ positionTwips: 4800, ...stop }] } } }
     const before = structuredClone(model), layout = layoutDocument(model, measurer), { line, glyph } = pageTab(layout, entry)
     assert.equal(documentTocPageTab(entry), undefined)
     assert.equal(glyph.tab.alignment, 'left'); assert.equal(glyph.tab.positionPx, position); assert.equal(glyph.tab.leader, leader)

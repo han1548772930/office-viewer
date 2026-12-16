@@ -74,7 +74,8 @@ test.each([['exact', 28], ['atLeast', 60]])('remeasured rows retain their author
   const block = tableBlock(), table = tableForBlock(block)
   table.rows[2].heightRule = heightRule; table.rows[2].height = height
   const model = fixture(block), before = structuredClone(model), result = run(model), cell = result.cells.find(cell => cell.cellId === 'table-cell-2')
-  assert.equal(cell.column, 1); assert.equal(cell.width, 200); assert.equal(cell.height, height)
+  const metric = result.tableFragments.flatMap(fragment => fragment.rows).find(row => row.row === 2)
+  assert.equal(cell.column, 1); assert.equal(cell.width, 200); assert.equal(cell.height, height + (metric.resizeInset ?? 0))
   assertSource(result, block); assert.deepEqual(model, before)
 })
 
@@ -133,7 +134,8 @@ test.each([{ row: 2, rowId: 'stale' }, { row: -1, rowId: 'table-row-0' }, { row:
 })
 
 test('a table begun on earlier physical pages can balance its final complete-row source suffix', () => {
-  const block = tableBlock(), model = fixture(block, [80, 200], true), before = run(model, false), result = run(model), lastPage = before.tableFragments.filter(table => table.tableId === block.id).at(-1).page
+  // Five rows fill the first pair of columns. Two more fit in the narrow column and can be split between both columns.
+  const block = tableBlock(7), model = fixture(block, [80, 200], true), before = run(model, false), result = run(model), lastPage = before.tableFragments.filter(table => table.tableId === block.id).at(-1).page
   assert.ok(lastPage > 0); assert.ok(result.pages[lastPage].sections[0].usedHeight < before.pages[lastPage].sections[0].usedHeight)
   assert.deepEqual(result.lines.filter(line => line.page < lastPage), before.lines.filter(line => line.page < lastPage))
   assert.deepEqual(result.cells.filter(cell => cell.page < lastPage), before.cells.filter(cell => cell.page < lastPage))

@@ -21,8 +21,13 @@ function setup(t, kind = 'pivot', condition = false) {
   return { studio, facade, book, unitId, control: book.getSlicerById(id), shared: book.getSlicerById(`${id}-copy`),
     history: () => studio.editor.history.units[unitId]?.undo.length ?? 0, model: () => studio.getWorkbookModel(unitId) }
 }
-const sum = (workbook, report) => api.calculatePivotReport(workbook, report).values.reduce((total, row) =>
-  total + (typeof row.at(-1) === 'number' ? row.at(-1) : 0), 0)
+const sum = (workbook, report) => {
+  const { values, headerRows, columnAxis } = api.calculatePivotReport(workbook, report)
+  const measure = report.fields.find(field => field.area === 'value' && field.sourceFieldId === 'amount-source')
+  const column = columnAxis.find(entry => entry.valueFieldId === measure?.id)
+  assert.ok(measure && column, 'each connected report exposes its own amount column')
+  return values.slice(headerRows).reduce((sum, row) => sum + (row[column.index] ?? 0), 0)
+}
 
 for (const kind of ['pivot', 'table']) test(`${kind} typed selection and partial toggle each commit once and survive undo/redo/reopen`, async t => {
   const f = setup(t, kind), before = authored(f.book), baseline = f.history()

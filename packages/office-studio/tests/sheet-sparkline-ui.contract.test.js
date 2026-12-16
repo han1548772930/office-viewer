@@ -47,8 +47,11 @@ test('sparkline panel captures the selected cell, group, workbook and host acros
     assert.equal(before(event => { event.cancel = true }, () => book.openSparklinePanel(input)), false)
     assert.equal(calls.length, 2)
     assert.deepEqual(calls.map(([host, command]) => [host, command]), [['first', id], ['second', apiModule.SHEET_SPARKLINE_OPEN_SELECTOR]])
-    first.dispose(); second.dispose()
-    assert.equal(studio.executeCommandSync(id, { unitId }), false)
+    first.dispose()
+    assert.equal(book.openSparklineSelector({ hostId: 'first' }), false)
+    assert.equal(book.openSparklineSelector({ hostId: 'second' }), true)
+    second.dispose()
+    assert.throws(() => studio.executeCommandSync(id, { unitId }), /Unknown command/)
   } finally { first.dispose(); second.dispose(); studio.dispose() }
 })
 

@@ -51,8 +51,8 @@ function replaceFixtureModel(next, clearHistory = false) {
   if (studio) {
     if (!studio.getDocumentModel(next.id)) studio.createDocument(next)
     else { studio.activateDocument(next.id); studio.editor.document.replace(next) }
-    documentApi.value = new FDocument(studio, next.id)
     if (clearHistory) studio.editor.history.clear(next.id)
+    documentApi.value = new FDocument(studio, next.id)
     model.value = documentApi.value.getModel()
   } else {
     model.value = next
@@ -69,9 +69,11 @@ window.documentHomeFixture = {
   apiCommands: () => copy(apiCommands.filter(event => !event.id.startsWith('doc.operation.'))),
   cancelClear: value => { cancelClear = value },
   painterDocument: () => {
+    const previous = documentApi.value
     const next = copy(initial)
     next.blocks = [createParagraph('source', { bold: true }), createParagraph('first'), createParagraph('second', { italic: true })]
     replaceFixtureModel(next, true)
+    return { previousDisposed: previous.isDisposed, currentDisposed: documentApi.value.isDisposed }
   },
   rearmDuringPaint: () => {
     const listener = studio.events.addEvent('CommandExecuted', event => {
@@ -109,6 +111,7 @@ window.documentHomeFixture = {
     replaceFixtureModel(next, true)
     documentApi.value.executeCommand({ id: 'doc.command.wrap-structured-block', blockType: 'code' }, { anchor: point, focus: { ...point } })
     studio.editor.history.clear(documentApi.value.id)
+    documentApi.value = new FDocument(studio, next.id)
     documentApi.value.saveModel()
     apiCommands.length = 0
   },
@@ -1273,7 +1276,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} clear formatting use
 
 test('completing one paint does not replay a nested selection commit or consume a newly armed brush', async () => {
   await page.goto(baseURL + '?api=1')
-  await page.evaluate(() => window.documentHomeFixture.painterDocument())
+  assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.painterDocument()), { previousDisposed: true, currentDisposed: false })
   await clickParagraph(0)
   const painter = (await homeItem('doc-format-painter')).getByRole('button')
   await painter.click()

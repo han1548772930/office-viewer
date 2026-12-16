@@ -1,6 +1,7 @@
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page, type Locator } from '@playwright/test'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
+import { installCanvasFrameProbe, readCanvasFrame } from '../../packages/office-studio/tests/canvas-frame-probe'
 type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 
 const ribbon = (page: Page): Locator => page.getByTestId('workbench-ribbon')
@@ -753,34 +754,41 @@ test('validation picks a sheet range into the draft before applying it to the ex
 })
 
 test('text rotation, vertical text and shrink-to-fit redraw and participate in undo/redo', async ({ page }) => {
+  await page.evaluate(installCanvasFrameProbe, '.canvas-surface canvas')
   await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValues([['A long heading that should be compressed to fit this worksheet column']])
   })
   await address(page, 'A1')
   const canvas = page.locator('.canvas-surface canvas')
   await expect(canvas).toBeVisible()
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-  const initialPixels = await canvas.screenshot()
+  const frame = async () => {
+    const result = await readCanvasFrame(canvas)
+    expect(result.distinctColors).toBeGreaterThan(5)
+    return result.digest
+  }
+  const initialPixels = await frame()
 
   await menu(page, '文字方向', '向左旋转 45°')
   await expect.poll(async () => (await cell(page))?.style.rotation).toBe(-45)
-  const rotatedPixels = await canvas.screenshot()
-  expect(rotatedPixels.equals(initialPixels)).toBe(false)
+  const rotatedPixels = await frame()
+  expect(rotatedPixels).not.toBe(initialPixels)
   await click(page, '撤销')
   await expect.poll(async () => (await cell(page))?.style.rotation ?? 0).toBe(0)
-  expect((await canvas.screenshot()).equals(initialPixels)).toBe(true)
+  expect(await frame()).toBe(initialPixels)
   await click(page, '重做')
   await expect.poll(async () => (await cell(page))?.style.rotation).toBe(-45)
-  expect((await canvas.screenshot()).equals(rotatedPixels)).toBe(true)
+  expect(await frame()).toBe(rotatedPixels)
 
   await menu(page, '文字方向', '竖排文字')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical).toBe(true)
-  const verticalPixels = await canvas.screenshot()
-  expect(verticalPixels.equals(rotatedPixels)).toBe(false)
+  const verticalPixels = await frame()
+  expect(verticalPixels).not.toBe(rotatedPixels)
   await click(page, '撤销')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical ?? false).toBe(false)
+  expect(await frame()).toBe(rotatedPixels)
   await click(page, '重做')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical).toBe(true)
+  expect(await frame()).toBe(verticalPixels)
 
   await menu(page, '自动换行', '自动换行')
   await expect.poll(async () => (await cell(page))?.style.wrap).toBe(true)
@@ -794,15 +802,17 @@ test('text rotation, vertical text and shrink-to-fit redraw and participate in u
   await expect.poll(async () => (await cell(page))?.style.wrap).toBe(false)
   await menu(page, '文字方向', '卧式')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical ?? false).toBe(false)
-  const horizontalPixels = await canvas.screenshot()
+  const horizontalPixels = await frame()
   await click(page, '缩小字体填充')
   await expect.poll(async () => (await cell(page))?.style.shrinkToFit).toBe(true)
-  const fittedPixels = await canvas.screenshot()
-  expect(fittedPixels.equals(horizontalPixels)).toBe(false)
+  const fittedPixels = await frame()
+  expect(fittedPixels).not.toBe(horizontalPixels)
   await click(page, '撤销')
   await expect.poll(async () => (await cell(page))?.style.shrinkToFit ?? false).toBe(false)
+  expect(await frame()).toBe(horizontalPixels)
   await click(page, '重做')
   await expect.poll(async () => (await cell(page))?.style.shrinkToFit).toBe(true)
+  expect(await frame()).toBe(fittedPixels)
 })
 
 test('cell links use the keyboard context menu, Canvas preview and a single undoable removal', async ({ page }) => {

@@ -2201,7 +2201,7 @@ function evaluateFunction(
     const value = isRangeValue(input) ? formulaReferenceCellValue(input.sheet, input.reference.start.row, input.reference.start.column, resolve) : input
     if (name === 'ISBLANK' && isRangeValue(input)) {
       const cell = input.sheet.cells[cellKey(input.reference.start.row, input.reference.start.column)]
-      return value === null && (!cell || (cell.value === null || cell.value === '')
+      return (value === null || value === '') && (!cell || (cell.value === null || cell.value === '')
         && !cell.formula && cell.richText === undefined && !cell.image)
     }
     if (name === 'ISBLANK') return value === null

@@ -12,7 +12,7 @@ function line(id, x, y, extra = {}) {
 }
 function cell(id, depth, area, extra = {}) {
   return { ...area, cellId: id, tableId: id + '-table', target: { blockId: id + '-table', row: 0, col: 0 },
-    depth, fill: 'transparent', page: 0, ...extra }
+    depth, fill: 'transparent', page: 0, sectionFragment: 0, column: 0, ...extra }
 }
 function geometry(lines, cells = [], columns = []) {
   const area = rect(0, 0, 300, 300)
@@ -31,6 +31,10 @@ test('a deeper nested cell takes priority over a smaller containing outer cell a
   const layout = geometry(lines, [outer, nested]), before = structuredClone(layout)
   assert.equal(hitTestDocument(layout, 45, 45).blockId, 'nested-text')
   assert.deepEqual(layout, before)
+  for (const wrongFrame of [{ column: 1 }, { sectionFragment: 1 }]) {
+    const foreign = line('foreign', 40, 40, { tableCellId: 'nested', ...wrongFrame })
+    assert.equal(hitTestDocument(geometry([foreign, ...lines], [outer, nested]), 45, 45).blockId, 'nested-text')
+  }
 })
 
 test('same-depth overlapping cells use smaller authored area and then stable layout order', () => {

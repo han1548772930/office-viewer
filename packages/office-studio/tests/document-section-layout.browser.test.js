@@ -4,10 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { installCanvasFrameProbe } from './canvas-frame-probe'
 
 // Real Canvas/antdv-next/public facade contracts; current run evidence lives in the Docs validation record.
 // This fixture covers the OfficeStudio field-cache adapter; production app wiring and real Windows IME remain unverified.
 const fixturePath = '/__document-section-layout-test__'
+const documentCanvas = '.document-surface canvas[data-render-surface]'
 
 
 let server, browser, page, baseURL, errors
@@ -72,15 +74,18 @@ const observableStoryFields = fields => fields.map(field => ({ story: field.stor
   cache: field.metadata?.officeStoryFieldCache?.runs.map(run => Object.fromEntries(['text', 'fontFamily', 'eastAsiaFontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'highlight', 'href'].map(key => [key, run[key]]))) }))
 async function sampleCanvasContext(blockId) {
   const probe = await page.evaluate(id => window.documentSectionFixture.sampleCanvasContext(id), blockId)
-  // Read the compositor output; the WebGPU drawing buffer may be discarded
-  // after presentation and cannot then be copied with Canvas2D drawImage.
-  const screenshot = await page.screenshot({ clip: { x: Math.floor(probe.point.x), y: Math.floor(probe.point.y), width: 1, height: 1 }, scale: 'css' })
-  const rgba = await page.evaluate(async bytes => {
-    const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
-    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
-    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0, 1, 1); image.close()
-    return [...context.getImageData(0, 0, 1, 1).data]
-  }, [...screenshot])
+  const surface = page.locator(documentCanvas)
+  await expect(surface).toBeVisible()
+  const rgba = await surface.evaluate((canvas, point) => {
+    // Read the frame copied during office-canvas-rendered, before WebGPU discards it.
+    const frame = canvas.__officeFrameProbe
+    if (!frame || frame.width !== canvas.width || frame.height !== canvas.height) throw new Error('Missing current Docs frame')
+    const bounds = canvas.getBoundingClientRect()
+    const x = Math.floor((point.x - bounds.left) * frame.width / bounds.width)
+    const y = Math.floor((point.y - bounds.top) * frame.height / bounds.height)
+    if (!document.elementFromPoint(point.x, point.y)?.closest('.document-scroll')) throw new Error('TOC sample is obscured')
+    return [...frame.getContext('2d').getImageData(x, y, 1, 1).data]
+  }, probe.point)
   return { ...probe, rgba }
 }
 async function renderedNativeToc() {
@@ -571,6 +576,7 @@ test('mounted TOC Canvas tab halves preserve one UTF-16 offset and numeric typin
 })
 
 test('real Canvas context pixels follow antdv-next primary/theme changes and clear for story or body selection outside the TOC', async () => {
+  await page.evaluate(installCanvasFrameProbe, documentCanvas)
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(false))
   await waitForFixtureLayout()
   await renderedNativeToc()

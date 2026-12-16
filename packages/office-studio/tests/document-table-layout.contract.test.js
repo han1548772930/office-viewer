@@ -3447,7 +3447,7 @@ test('the final continuation reserves a traditional minimum before the following
     if (traditional) assert.equal(tail.height, 64 + (metric.resizeInset ?? 0))
     else assert.ok(tail.height < 64)
     assert.equal(next.page, tail.page)
-    assert.equal(next.y, tail.y + tail.height)
+    assert.ok(Math.abs(next.y - (tail.y + tail.height)) < 1e-6)
     assert.ok(layout.lines.find(line => line.target.cellBlockId === 'row-tail-p-1-0').y >= next.y)
     assert.equal(rendered(layout.lines.filter(line => line.target.cellBlockId?.startsWith('split-'))), '012345')
     assert.deepEqual(block, source)

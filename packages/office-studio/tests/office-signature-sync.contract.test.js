@@ -71,7 +71,7 @@ test('authenticated restoration publishes a whole signed version and retires its
   assert.deepEqual(studio.getWorkbookModel(model.id).nativeSignature, unsigned.nativeSignature)
 })
 
-test('a restored signed snapshot cannot carry an unconfirmed author edit through publication', () => {
+test('a restored signed snapshot cannot carry an unconfirmed author edit through publication', async () => {
   const confirmed = canonicalSyncContent(createBlankWorkbook()); confirmed.nativeSignature = signature
   let publications = 0
   const session = new SyncUnitSession({ client: {}, journal: {}, unitId: confirmed.id, userId: 'owner',
@@ -83,7 +83,7 @@ test('a restored signed snapshot cannot carry an unconfirmed author edit through
   session.displayed = confirmed
   session.pending = [{ transactionId: 'pending', mutations: [{ kind: 'set',
     path: [{ kind: 'key', value: 'sheets' }, { kind: 'id', value: confirmed.sheets[0].id }, { kind: 'key', value: 'name' }], value: 'unconfirmed edit' }] }]
-  assert.throws(() => session.publish(), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+  await assert.rejects(session.publish(), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
   assert.equal(publications, 0); session.dispose()
 })
 

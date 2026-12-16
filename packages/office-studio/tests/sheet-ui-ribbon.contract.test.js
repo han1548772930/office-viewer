@@ -126,7 +126,9 @@ test('Home content clear keeps its extension position and uses value-edit capabi
       'sheet.operation.open-native-editable-ranges', 'office.operation.open-signatures',
       'sheet.operation.open-range-protection', 'base-ui.operation.toggle-shortcut-panel',
       'ui.operation.open-feature-search', 'sheet.menu.print', 'sheet.command.clear-content', 'sheet.operation.open-range-theme',
+      OFFICE_HISTORY_COMMANDS.sheets,
     ])
+    assert.equal(tools.items.at(-1).hidden, true)
     const clear = tools.items.find(item => item.id === 'sheet.command.clear-content')
     assert.equal(clear.disabled, context.disabled)
     assert.deepEqual(clear.gridLayout, { row: 1, column: 5, rowSpan: 2, showLabel: true })
@@ -483,7 +485,10 @@ test('history, single-cell merges and unavailable chart contexts cannot dispatch
   assert.equal(ribbonInvocation(mergeAll), undefined)
   assert.equal(merge.disabled, true)
   assert.equal(ribbonInvocation(chart), undefined)
+  assert.equal(chart.disabled, true)
   assert.match(chart.disabledReason, /工作簿/)
+  assert.ok(chart.children.length > 0)
+  assert.ok(chart.children.every(item => item.disabled && ribbonInvocation(item) === undefined))
   assert.deepEqual(ribbonInvocation(items.find(item => item.title === '重做')), { commandId: 'sheet.command.redo', params: undefined })
 })
 
@@ -546,7 +551,8 @@ test('formula categories expose populated dropdowns and dispatch the selected fu
     'ERROR.TYPE', 'ISBETWEEN', 'ISBLANK', 'ISDATE', 'ISEMAIL', 'ISERR', 'ISERROR', 'ISEVEN', 'ISFORMULA', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISREF', 'ISTEXT', 'ISURL', 'N', 'NA', 'SHEET', 'SHEETS', 'TYPE', 'CELL',
   ])
   assert.equal(categories[0].children.at(-1), picker)
-  assert.deepEqual(categories[0].children.slice(0, -1).map(item => item.title), [
+  assert.equal(categories[0].children.at(-2), allFunctions)
+  assert.deepEqual(categories[0].children.slice(0, -2).map(item => item.title), [
     'SUMIF', 'SUM', 'AVERAGE', 'IF', 'COUNT', 'SIN', 'MAX',
   ])
   assert.ok(categories.find(item => item.title === '数学').children.some(item => item.title === 'SUM'))
@@ -563,7 +569,7 @@ test('formula categories expose populated dropdowns and dispatch the selected fu
   for (const category of categories) {
     const functions = category === categories[0] ? SHEET_COMMON_FUNCTION_CATALOG
       : SHEET_FUNCTION_CATALOG.filter(entry => entry.category === category.title)
-    const entries = category === categories[0] ? category.children.slice(0, -1) : category.children
+    const entries = category === categories[0] ? category.children.slice(0, -2) : category.children
     assert.deepEqual(entries.map(item => item.title), functions.map(entry => entry.name))
     assert.deepEqual(entries.map(item => ribbonInvocation(item)), functions.map(entry =>
       ({ commandId: 'formula-ui.operation.insert-function', params: { value: entry.name } })))
@@ -717,7 +723,7 @@ test('data tools follow the source group order and row or column structure stays
   const data = tabs.find(tab => tab.id === 'data')
   assert.deepEqual(data.groups.map(group => group.id), ['organization', 'rules', 'pivot', 'data-tools'])
   assert.deepEqual(data.groups.map(group => group.title), ['数据整理', '规则', '分析', '工具'])
-  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '创建表格', '文本分列', '删除重复项', '单变量求解', '规划求解', '从文本/CSV 导入', '从 XML 导入', '工作簿链接', '组合', '分组显示', '大纲设置'])
+  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '创建表格', '分组', '文本分列', '删除重复项', '单变量求解', '规划求解', '从文本/CSV 导入', '从 XML 导入', '工作簿链接', '分组显示', '大纲设置'])
   assert.ok(data.groups.find(group => group.id === 'rules').items.some(item => item.id === 'sheet.operation.open-conditional-formatting'))
   assert.ok(!tabs.some(tab => tab.groups.some(group => group.items.some(item => /^sheet\.command\.(insert|delete)-(row|column)$/.test(item.commandId)))))
   assert.ok(insert.groups.some(group => group.items.some(item => item.commandId === 'sheet.operation.insert-chart')))
@@ -829,8 +835,8 @@ test('slicer and timeline roots use their current source capabilities independen
     assert.equal(items.find(item => item.id === 'sheet.operation.open-slicer').disabled, !slicerAvailable)
     const timeline = items.find(item => item.id === 'sheet.operation.open-timeline')
     const slicer = items.find(item => item.id === 'sheet.operation.open-slicer')
-    assert.deepEqual(ribbonInvocation(slicer), { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'slicer' } })
-    assert.deepEqual(ribbonInvocation(timeline), { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'timeline' } })
+    assert.deepEqual(ribbonInvocation(slicer), slicerAvailable ? { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'slicer' } } : undefined)
+    assert.deepEqual(ribbonInvocation(timeline), timelineAvailable ? { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'timeline' } } : undefined)
     assert.equal(timeline.disabled, !timelineAvailable)
     assert.equal(timeline.icon, CalendarDays)
   }

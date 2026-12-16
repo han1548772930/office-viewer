@@ -12,7 +12,7 @@ function platform({ encode = true, decode = () => Promise.resolve() } = {}) {
   const element = tag => ({ tag, children: [], style: { setProperty(key, value) { this[key] = value } }, setAttribute() {}, appendChild(value) { this.children.push(value) }, remove() { this.removed = true } })
   const createElement = tag => {
     if (tag === 'canvas') {
-      const canvas = { width: 0, height: 0, getContext: () => ({ setTransform() {}, save() {}, restore() {}, fillRect: (...args) => calls.push(['fill', ...args]) }),
+      const canvas = { width: 0, height: 0, getContext: () => ({ setTransform() {}, clearRect() {}, save() {}, restore() {}, fillRect: (...args) => calls.push(['fill', ...args]) }),
         toBlob: done => queueMicrotask(() => done(encode ? new Blob(['actual raster'], { type: 'image/png' }) : null)) }; canvases.push(canvas); return canvas
     }
     if (tag === 'iframe') {

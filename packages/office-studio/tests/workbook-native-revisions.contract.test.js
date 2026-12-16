@@ -277,6 +277,8 @@ test('rejecting inserted rows and moved cells preserves later sparse content and
 test('native style comparisons ignore object property order and never print native metadata', () => {
   const base = { ...defaultCellStyle(), border: { left: { color: 'red', style: 'thin' } } }
   assert.equal(revisionStyleMatches(base, { ...base, border: { left: { style: 'thin', color: 'red' } } }), true)
+  assert.equal(revisionStyleMatches(base, { ...base, wrapStrategy: 'overflow' }), true)
+  assert.equal(revisionStyleMatches(base, { ...base, wrapStrategy: 'clip' }), false)
   assert.equal(revisionStyleMatches(base, { ...base, protection: { locked: false } }), false)
   const changes = revisionStyleChanges({ ...base, metadata: { opaque: 'private' }, numberFormat: '0.00' },
     { ...base, metadata: { opaque: 'different' }, numberFormat: '0.0%' })
@@ -327,6 +329,7 @@ test('a revision with a lost sheet binding only reveals cached values, including
 
 test('same-sheet revision return moves a complete array out of the overlap but cannot split one or overwrite sparse output', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  workbook.id = 'revision-overlap'
   const range = (startCol, endCol) => ({ startCol, endCol, startRow: 0, endRow: 0 })
   const cellMove = { locationsCurrent: true, sourceNativeSheetId: 1, sourceAddress: 'B1:D1', source: range(1, 3), destination: range(2, 4) }
   workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
@@ -349,7 +352,8 @@ test('same-sheet revision return moves a complete array out of the overlap but c
 
 test('lost and shifted axis intervals never restore deleted cells at their former coordinates', () => {
   const book = createBlankWorkbook(), sheet = book.sheets[0]
-  const rowColumn = { action: 'deleteRow', start: 3, end: 4, currentInterval: null }
+  const rowColumn = { action: 'deleteRow', start: 3, end: 4, currentInterval: null,
+    removedCells: [{ row: 3, column: 0, cell: { value: 'original row', dataType: 'string' } }] }
   book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
     { logId: 'a', revisionId: 2, kind: 'rrc', nativeSheetId: 1, canReject: true, rowColumn },
   ] } }

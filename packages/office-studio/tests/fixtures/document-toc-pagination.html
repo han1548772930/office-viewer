@@ -53,7 +53,14 @@ if (new URLSearchParams(window.location.search).has('nativeFont') || nativeClear
   hydrateDocumentTocsFromNativeFields(initial)
 }
 const studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = new FDocument(studio, initial.id), model = shallowRef(api.getModel()), workbench = ref(), dark = ref(false), variant = ref('classic'), visible = ref(true)
+let api = new FDocument(studio, initial.id)
+const model = shallowRef(api.getModel()), workbench = ref(), dark = ref(false), variant = ref('classic'), visible = ref(true)
+function reopenSnapshot() {
+  const snapshot = api.save(), id = api.id
+  studio.disposeUnit(id); studio.createDocument(snapshot); studio.activateDocument(id)
+  api = new FDocument(studio, id)
+  model.value = api.getModel()
+}
 const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
 api.setInputSelection({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } })
 const state = () => workbench.value?.$.setupState
@@ -83,7 +90,7 @@ window.tocFixture = {
           destination: glyph.x + glyph.width - line.x - line.paragraphOriginXOffset }))) ?? [] } },
   editBody: () => { const selection = { anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } };
     api.setInputSelection(selection); return api.executeCommand({ id: 'doc.command.insert-text', text: '!' }, selection) },
-  reopenBody: () => { const snapshot = api.save(); studio.disposeUnit(api.id); studio.createDocument(snapshot); studio.activateDocument(api.id);
+  reopenBody: () => { reopenSnapshot()
     api.setInputSelection({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } });
     return runText(api.getModel().blocks.find(block => block.id === 'body').runs) },
   tabGeometry: () => { const layout = state()?.tocLayoutPublication?.layout;
@@ -92,7 +99,7 @@ window.tocFixture = {
         offset: glyph.offset, end: glyph.end, x: glyph.x, width: glyph.width, leader: glyph.tab?.leader,
         alignment: glyph.tab?.alignment, position: glyph.tab?.positionPx,
         destination: glyph.x + glyph.width - line.x - line.paragraphOriginXOffset }))) ?? [] })) },
-  reopen: () => { const snapshot = api.save(); studio.disposeUnit(api.id); studio.createDocument(snapshot); studio.activateDocument(api.id);
+  reopen: () => { reopenSnapshot()
     const entry = api.getModel().blocks.find(block => block.metadata.documentToc?.role === 'entry');
     api.setInputSelection({ anchor: { blockId: entry.id, offset: 0 }, focus: { blockId: entry.id, offset: 0 } });
     return api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => runText(block.runs)) },

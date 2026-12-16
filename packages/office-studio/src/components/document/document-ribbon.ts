@@ -460,9 +460,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           action('doc-insert-table-of-contents-custom', tocLabel('document.toc.custom', 'Custom table of contents'), FileCog, 'doc.operation.insert-table-of-contents', { mode: 'custom' }, { disabled: tocInsertDisabled }),
         ],
       },
-      { ...action('doc-controls', '内容控件', SquareCheckBig, undefined, undefined, { order: 7.1, showLabel: true,
+      { id: 'doc-controls', title: '内容控件', icon: SquareCheckBig, order: 7.1, showLabel: true,
         disabled: contentControlItems.every(item => item.disabled), disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined,
-        gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'menu', children: contentControlItems },
+        gridLayout: { row: 2, column: 1, showLabel: true }, type: 'menu', children: contentControlItems },
       ] },
       { id: 'doc-insert-structured-blocks', title: '高级块', order: 2, items: [
         { ...action('doc-insert-column-group', '多栏组', Columns3, 'doc.operation.insert-column-group', undefined, { order: 2, disabled: columnsDisabled,

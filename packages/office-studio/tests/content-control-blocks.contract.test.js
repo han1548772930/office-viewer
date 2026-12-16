@@ -58,7 +58,11 @@ test('a whole-table selection repeats the complete native table as a separate bl
   try {
     const selected = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', all, 'table')
     const forged = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', { ...all, endRow: 0 }, 'table')
-    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /完整表格/)
+    assert.equal(forged.tableSelection.kind, 'range')
+    assert.deepEqual(insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged).tableRowRange,
+      { tableId: 'table', rowIds: ['table-r0'] })
+    forged.tableSelection.range.endColumn = 0
+    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /真实结构选区/)
     const input = insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', selected, 'table-section')
     assert.deepEqual(input.blockRange, { blockIds: ['table'] })
     assert.equal(input.tableRowRange, undefined)
@@ -92,7 +96,11 @@ test('a single cell can own a repeating block without affecting its table row or
   try {
     const selected = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', oneCell, 'cell')
     const forged = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', { ...oneCell, startColumn: 0 }, 'cell')
-    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /完整单元格/)
+    assert.equal(forged.tableSelection.kind, 'range')
+    assert.deepEqual(insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged).tableRowRange,
+      { tableId: 'table', rowIds: ['table-r0'] })
+    forged.tableSelection.range.startColumn = 1
+    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /真实结构选区/)
     const input = insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', selected, 'cell-section')
     assert.deepEqual(input.blockRange, { blockIds: ['table-p0-1'] })
     assert.equal(document.executeContentControlCommand('doc.command.add-content-control', { control: input, host: undefined }), true)
@@ -127,7 +135,9 @@ test('complete-block insertion follows the live container and rejects partial te
   assert.deepEqual(insertion.documentContentControlTextInsertionState(value, partial), { inline: false, block: false })
   const caret = { ...full.anchor, offset: 1 }
   assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: caret, focus: caret }), { inline: true, block: true })
-  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: full.anchor, focus: caret }), { inline: true, block: false })
+  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: full.anchor, focus: caret }), { inline: true, block: true })
+  const before = target(value, 'before')
+  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: { ...before, offset: 0 }, focus: { ...before, offset: 1 } }), { inline: true, block: false })
   assert.throws(() => insertion.documentContentControlInputForSelection(value, 'richText', partial), /完整内容/)
   const first = target(value, 'table-p0-0'), last = target(value, 'table-p0-1')
   assert.throws(() => insertion.documentContentControlInputForSelection(value, 'group', {

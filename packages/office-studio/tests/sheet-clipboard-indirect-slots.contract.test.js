@@ -103,7 +103,9 @@ test('numeric slot pieces include zeros and parenthesized constants without chan
     const seen = []
     const mapped = mapExternalFormulaSlots(formula, slot => { seen.push(slot); return 2 })
     assert.deepEqual(seen, [10])
-    assert.match(mapped, /\[2\]Source!A1/)
+    assert.match(mapped, /'\[2\]Source'!A1/)
+    const target = book('numeric-slots', 33, 77)
+    assert.equal(evaluateFormula(mapped, target, target.sheets[0].id), 77)
     assert.match(mapExternalFormulaSlots(formula, () => null), /#REF!/)
     assert.equal(mapExternalFormulaSlots(formula, () => undefined), formula)
   }

@@ -361,14 +361,17 @@ test('structure wrapping rejects a section boundary while existing group setting
   assert.equal(wrap.available, false)
   const insert = createDocumentRibbon({ state: documentToolbarState(model, range), chartInsertionDisabled: true,
     structureInsertion: { wrap, canOpenColumns: true, canOpenCallout: false } }).find(tab => tab.id === 'insert')
-  const [quote, callout, columns] = insert.groups.find(group => group.id === 'doc-insert-structured-blocks').items
+  const items = insert.groups.flatMap(group => group.items)
+  const quote = items.find(item => item.id === 'doc-insert-quote')
+  const callout = items.find(item => item.id === 'doc-insert-callout')
+  const [columns] = insert.groups.find(group => group.id === 'doc-insert-structured-blocks').items
   assert.equal(quote.disabled, true)
   assert.equal(callout.disabled, true)
   assert.equal(columns.disabled, false)
   assert.deepEqual(columns.children.map(child => child.disabled), [true, true, true, true, false])
   const extras = insert.groups.find(group => group.id === 'doc-insert-extensions').items
   assert.deepEqual(extras.map(item => item.order), [0, 0.1, 1, 2, 3])
-  assert.equal(extras.find(item => item.id === 'doc-insert-chart').disabled, true)
+  assert.equal(items.find(item => item.id === 'doc-insert-chart').disabled, true)
   const occupied = new Set()
   for (const { gridLayout: { row, column, rowSpan = 1 } } of extras) {
     for (let r = row; r < row + rowSpan; r++) {
@@ -442,7 +445,9 @@ test('flow breaks reject cross-section ranges in both directions without disabli
     const items = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
     const table = items.find(item => item.id === 'doc-table')
     assert.equal(table.disabled, true)
-    assert.equal(table.children[0].disabled, true)
+    assert.equal(table.type, 'menu')
+    assert.ok(table.popupComponent)
+    assert.equal(table.popupCommandId, 'doc.command.create-table')
     const menu = items.find(item => item.id === 'doc-breaks')
     assert.equal(menu.disabled, false)
     assert.deepEqual(menu.children.map(child => child.disabled), [true, true, false])
@@ -559,7 +564,7 @@ test.each([
   const items = createDocumentRibbon(context).find(tab => tab.id === 'view').groups.flatMap(group => group.items)
   const page = items.find(item => item.id === 'doc-page-settings')
   assert.equal(page.disabled, disabled)
-  assert.equal(page.commandId, 'doc.operation.open-page-settings')
+  assert.equal(page.commandId, 'docs.operation.open-page-setting')
   assert.deepEqual(page.gridLayout, { row: 1, column: 1, rowSpan: 2, showLabel: true })
   assert.equal(Boolean(items.find(item => item.id === 'doc-zoom').disabled), false)
   assert.equal(Boolean(items.find(item => item.id === 'doc-fullscreen').disabled), false)

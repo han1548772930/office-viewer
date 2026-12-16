@@ -202,14 +202,16 @@ test('invalid, canceled and stale page requests leave the target page and its co
   const { id, ...params } = request
   assert.throws(() => studio.executeCommandSync(id, { ...params, unitId: document.id, selection: body,
     expectedRevision: revision, expectedHistoryGeneration: generation }))
-  assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id).undo, 0)
+  assert.equal(document.isDisposed, true)
+  const current = new FDocument(studio, document.id)
+  assert.deepEqual(current.getModel(), before); assert.equal(history(studio, document.id).undo, 0)
   const observer = studio.events.addEvent('BeforeCommandExecute', event => {
-    if (event.id === id) document.mutate('Observer edit', 'page-setup-observer-edit', model => { model.name = 'Changed before page setup' })
+    if (event.id === id) current.mutate('Observer edit', 'page-setup-observer-edit', model => { model.name = 'Changed before page setup' })
   })
-  assert.throws(() => document.executeCommand(request, body))
+  assert.throws(() => current.executeCommand(request, body))
   observer.dispose()
-  assert.deepEqual(document.getModel().page, before.page)
-  assert.equal(document.getModel().name, 'Changed before page setup'); assert.equal(history(studio, document.id).undo, 1)
+  assert.deepEqual(current.getModel().page, before.page)
+  assert.equal(current.getModel().name, 'Changed before page setup'); assert.equal(history(studio, document.id).undo, 1)
 })
 
 test('page setup after auxiliary and checked story input preserves the active input location and typing marks in one additional history entry', () => {

@@ -169,7 +169,8 @@ test('same-ID reopen and changed outer parameters invalidate captured selected-c
     })
     onTestFinished(() => listener.dispose())
     assert.throws(() => state.invoke(UI.appearance, { controlId: 'text', value: 'tags' }))
-    assert.deepEqual(state.current(), before); assert.equal(state.history(), 0)
+    assert.equal(state.document.isDisposed, change === 'reopen')
+    assert.deepEqual(state.office.getActiveDocument().getModel(), before); assert.equal(state.history(), 0)
   }
 })
 
@@ -228,6 +229,7 @@ test('parent selection rejects an inner observer that changes the original input
     const before = cloneModel(state.current())
     const listener = state.studio.events.addEvent('BeforeCommandExecute', event => {
       if (event.id !== SET_DOCUMENT_INPUT_SELECTION_OPERATION) return
+      listener.dispose()
       if (change === 'input') state.select('outside')
       else event.params.selection.focus.offset = 4
     })

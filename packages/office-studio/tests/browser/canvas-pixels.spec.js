@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
 import { afterAll, beforeAll, test } from 'vitest'
+import { installCanvasFrameProbe, readCanvasFrame } from '../canvas-frame-probe'
 
 let server, browser, baseURL
 const artifactDirectory = resolve('test-results/canvas-contracts')
@@ -37,6 +38,7 @@ test('Sheets startup canvas exposes its actual backend and renders visible grid 
   onTestFinished(() => page.close())
   const pageErrors = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
+  await page.addInitScript(installCanvasFrameProbe, '.canvas-surface canvas')
 
   await page.goto(baseURL, { waitUntil: 'networkidle' })
   const grid = page.locator('[role="grid"][aria-label="工作表画布"]')
@@ -65,48 +67,32 @@ test('Sheets startup canvas exposes its actual backend and renders visible grid 
   assert.ok(surface.height >= surface.cssHeight)
   assert.ok(['webgpu', 'canvas2d'].includes(surface.backend))
 
-  const screenshot = await canvas.screenshot()
-  const pixels = await page.evaluate(async (base64) => {
-    const image = new Image()
-    image.src = `data:image/png;base64,${base64}`
-    await image.decode()
-    const reader = document.createElement('canvas')
-    reader.width = image.width
-    reader.height = image.height
-    const context = reader.getContext('2d')
-    if (!context) throw new Error('Canvas2D is unavailable for screenshot pixel inspection')
-    context.drawImage(image, 0, 0)
-    const data = context.getImageData(0, 0, reader.width, reader.height).data
-    let nonWhitePixels = 0
-    const colors = new Set()
-    for (let offset = 0; offset < data.length; offset += 4) {
-      const color = `${data[offset]},${data[offset + 1]},${data[offset + 2]}`
-      if (color !== '255,255,255') nonWhitePixels += 1
-      if (colors.size < 512) colors.add(color)
-    }
-    return { width: reader.width, height: reader.height, nonWhitePixels, distinctColors: colors.size }
-  }, screenshot.toString('base64'))
+  const pixels = await readCanvasFrame(canvas)
 
   assert.ok(pixels.nonWhitePixels > 1_000, `expected visible grid pixels, got ${pixels.nonWhitePixels}`)
   assert.ok(pixels.distinctColors > 5, `expected grid lines and selection colors, got ${pixels.distinctColors}`)
 
+  const nameBox = page.getByRole('textbox', { name: '名称框', exact: true })
+  const address = await nameBox.inputValue()
   await grid.focus()
   await page.keyboard.press('9')
-  const editor = page.locator('.canvas-cell-input')
+  const editor = page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
   await editor.waitFor({ state: 'visible' })
   assert.equal(await editor.inputValue(), '9')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => document.querySelector('.formula-input')?.value === '9')
-  await page.waitForTimeout(50)
-  const editedScreenshot = await canvas.screenshot()
-  assert.notDeepEqual(editedScreenshot, screenshot, 'editing a cell should change the Canvas pixels')
+  await editor.waitFor({ state: 'hidden' })
+  // Enter can move the selection. Compare the same cell before and after editing.
+  await nameBox.fill(address)
+  await nameBox.press('Enter')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('9')
+  const editedPixels = await readCanvasFrame(canvas)
+  assert.ok(editedPixels.nonWhitePixels > 1_000 && editedPixels.distinctColors > 5)
+  assert.notEqual(editedPixels.digest, pixels.digest, 'editing a cell should change the Canvas pixels')
 
   await mkdir(artifactDirectory, { recursive: true })
-  await Promise.all([
-    writeFile(resolve(artifactDirectory, 'sheets-canvas-render-report.json'), JSON.stringify({ backend: surface.backend, fallbackReason: surface.fallbackReason, gpu, surface, pixels, pageErrors }, null, 2)),
-    writeFile(resolve(artifactDirectory, 'sheets-canvas.png'), screenshot),
-    writeFile(resolve(artifactDirectory, 'sheets-canvas-after-edit.png'), editedScreenshot),
-  ])
+  await writeFile(resolve(artifactDirectory, 'sheets-canvas-render-report.json'), JSON.stringify({
+    backend: surface.backend, fallbackReason: surface.fallbackReason, gpu, surface, pixels, editedPixels, pageErrors,
+  }, null, 2))
   assert.deepEqual(pageErrors, [])
 })
 

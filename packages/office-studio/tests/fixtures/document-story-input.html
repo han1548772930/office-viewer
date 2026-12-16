@@ -81,9 +81,9 @@ function replace(next, clearHistory = false) {
   next = normalizeDocument(next)
   if (!studio.getDocumentModel(next.id)) studio.createDocument(next)
   studio.activateDocument(next.id); studio.editor.document.replace(next)
-  if (documentApi.value.id !== next.id) documentApi.value = new FDocument(studio, next.id)
-  model.value = documentApi.value.getModel()
   if (clearHistory) studio.editor.history.clear(next.id)
+  if (documentApi.value.id !== next.id || documentApi.value.isDisposed) documentApi.value = new FDocument(studio, next.id)
+  model.value = documentApi.value.getModel()
 }
 function geometry(area, offset = 0) {
   const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect(), layout = workbench.value.$refs.canvasRef.getLayout()

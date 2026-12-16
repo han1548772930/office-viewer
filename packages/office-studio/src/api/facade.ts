@@ -1277,8 +1277,10 @@ export class FWorkbook {
   }
   setActiveSheet(sheet: FWorksheet | string): FWorksheet {
     const id = typeof sheet === 'string' ? sheet : sheet.getSheetId()
-    if (!this.model().sheets.some((item) => item.id === id)) throw new Error(`Worksheet not found: ${id}`)
+    const target = this.model().sheets.find(item => item.id === id)
+    if (!target) throw new Error(`Worksheet not found: ${id}`)
     this.api.assertCanViewWorksheet(this.id, id)
+    if (target.visible === false) throw new Error('工作表已隐藏，请先取消隐藏再激活。')
     if (!this.api.executeCommandSync('sheet.operation.set-active-sheet', { unitId: this.id, subUnitId: id, activateUnit: true })) {
       throw new Error(`Worksheet activation was canceled: ${id}`)
     }

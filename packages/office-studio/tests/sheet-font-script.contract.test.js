@@ -13,7 +13,6 @@ import { clearSheetCellRichTextFonts, setSheetCellRichTextFont, sheetCellFontVal
 import { formatSheetCellRichTextRange, readSheetCellInlineFormats, replaySheetCellInlineFormats } from '../src/features/sheet-workbench/sheet-cell-inline-format.ts'
 import { sheetCellBodyFixture } from './fixtures/sheet-image-fixture.js'
 import { sheetCellImageToPublicBody } from '../src/features/sheet-images/sheet-image-public.ts'
-import { synchronizeSheetCellBodyTextStyles } from '../src/features/sheet-images/sheet-cell-body-style.ts'
 
 // Implementation drafts. Runtime acceptance is performed only in the unified validation phase.
 const range = (first, last = first, column = 0) => ({ startRow: first, endRow: last, startCol: column, endCol: column })
@@ -177,9 +176,12 @@ test('fixed editor-only command aliases remain distinguishable from local whole-
 test('ordered cell-body style writes script va without losing image positions or source extensions', () => {
   const cell = sheetCellBodyFixture(), previous = sheetCellImageToPublicBody(cell)
   cell.richText = setSheetCellRichTextFont(cell.richText, 'script', 'subscript').runs
-  synchronizeSheetCellBodyTextStyles(cell)
   const body = sheetCellImageToPublicBody(cell)
-  assert.ok(body.body.textRuns.length > 0); assert.ok(body.body.textRuns.every(run => run.ts.va === 2))
+  assert.deepEqual(body.body.textRuns.map(({ st, ed, ts }) => [st, ed, ts.va]), [
+    [0, 1, 2], [1, 2, undefined], [2, 3, 2], [3, 4, 2], [4, 5, undefined], [5, 6, 2],
+  ])
+  const imageSlots = runs => runs.filter(run => body.body.dataStream[run.st] === '\u0008')
+  assert.deepEqual(imageSlots(body.body.textRuns), imageSlots(previous.body.textRuns))
   assert.equal(body.body.dataStream, previous.body.dataStream)
   assert.deepEqual(body.body.customBlocks, previous.body.customBlocks); assert.deepEqual(body.drawingsOrder, previous.drawingsOrder)
   assert.equal(body.body.textRuns[0].ts.customFont, 7)

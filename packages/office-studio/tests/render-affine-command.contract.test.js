@@ -63,12 +63,13 @@ test('image rotation/flip precede one matrix application and its transformed cli
 })
 
 test('Canvas2D establishes scene clip, affine matrix and local clip in that order and does not repeat the image matrix', () => {
-  const calls = [], methods = ['setTransform', 'fillRect', 'save', 'restore', 'beginPath', 'rect', 'clip', 'transform', 'translate', 'rotate', 'scale', 'drawImage']
+  const calls = [], methods = ['setTransform', 'clearRect', 'fillRect', 'save', 'restore', 'beginPath', 'rect', 'clip', 'transform', 'translate', 'rotate', 'scale', 'drawImage']
   const context = Object.fromEntries(methods.map(name => [name, (...args) => calls.push([name, ...args])]))
   const canvas = { width: 100, height: 50, getContext: kind => kind === '2d' ? context : null }, driver = createCanvas2DDriver(canvas)
   const command = { kind: 'image', x: 0, y: 0, width: 100, height: 50, source: { width: 100, height: 50 },
     matrix: { a: -1, b: 0, c: 0.2, d: 1, e: 200, f: 30 }, clip: { x: 20, y: 10, width: 300, height: 150 }, localClip: { x: 10, y: 5, width: 80, height: 40 } }
   driver.render({ width: 400, height: 200, commands: [command] })
+  assert.deepEqual(calls[1], ['clearRect', 0, 0, canvas.width, canvas.height])
   const relevant = calls.filter(([method]) => ['rect', 'transform', 'drawImage'].includes(method))
   assert.deepEqual(relevant.slice(0, 3), [['rect', 20, 10, 300, 150], ['transform', -1, 0, 0.2, 1, 200, 30], ['rect', 10, 5, 80, 40]])
   assert.equal(calls.filter(([method]) => method === 'transform').length, 1); assert.equal(calls.filter(([method]) => method === 'drawImage').length, 1)

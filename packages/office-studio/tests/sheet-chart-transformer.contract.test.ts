@@ -166,6 +166,10 @@ test('minimumSize is measured before the retained matrix and still fixes the opp
   const proportional = sheetDrawingGestureFrame(frame, start, end, 'nw', { shiftKey: true, minimumSize: { width: 90, height: 70 } })
   near(proportional.width / proportional.height, frame.width / frame.height)
   assert.ok(proportional.width >= 90 && proportional.height >= 70); pointNear(opposite(proportional, 'nw'), opposite(frame, 'nw'))
+  assert.equal(proportional.width, 90); near(proportional.height, 72)
+  const tall = sheetDrawingGestureFrame(frame, start, end, 'nw', { shiftKey: true, altKey: true, minimumSize: { width: 80, height: 90 } })
+  assert.equal(tall.height, 90); near(tall.width, 112.5)
+  pointNear(drawingAffinePoint(tall.matrix, tall.width / 2, tall.height / 2), drawingAffinePoint(frame.matrix, 100, 80))
   assert.throws(() => sheetDrawingGestureFrame(frame, start, end, 'nw', { minimumSize: { width: NaN, height: 1 } }), RangeError)
 })
 

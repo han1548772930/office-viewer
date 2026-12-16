@@ -134,6 +134,7 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
     startCol: report!.source.range.startCol, endCol: report!.source.range.endCol }
   const sourceRangeInfo = menuSource?.sourceRangeInfo ?? { unitId, subUnitId: report!.source.subUnitId,
     sheetName: report!.source.sheetName, range: { startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol } }
+  const activeWorkbookId = api.activeWorkbookId, activeKind = api.editor.state.activeKind
   const revision = api.getWorkbookRevision(unitId), historyGeneration = api.editor.history.captureSavepoint(unitId).generation,
     history = api.editor.history.units[unitId], userId = api.currentUserId, owner = resolveHost(api, unitId, input),
     navigationGeneration = api.workbenchNavigationGeneration, signature = workbookCommandParamsSignature(raw),
@@ -143,7 +144,9 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
     || input.expectedUserId !== undefined && input.expectedUserId !== userId) throw new RangeError('透视图界面命令的用户或版本已更改。')
   const assertHostCurrent = (destinationSheetId = sheetId): void => {
     const latest = sheetPivotChartUiInput(raw)
-    if (api.isDisposed || api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook'
+    // Unchanged inactive targets are rejected by the handler. A focus change
+    // during BeforeCommandExecute must still invalidate the captured request.
+    if (api.isDisposed || api.activeWorkbookId !== activeWorkbookId || api.editor.state.activeKind !== activeKind
       || api.workbenchNavigationGeneration !== navigationGeneration + (destinationSheetId === sheetId ? 0 : 1) || api.currentUserId !== userId
       || api.editor.history.units[unitId] !== history || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration
       || api.getWorkbookModel(unitId)?.activeSheetId !== destinationSheetId

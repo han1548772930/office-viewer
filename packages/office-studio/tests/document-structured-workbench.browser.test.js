@@ -686,8 +686,10 @@ test('keyboard boundary edits keep the other column weight and use the same one-
   await handle.press('Shift+ArrowRight')
   await expect.poll(group).not.toEqual(before)
   const next = await group()
-  assert.equal(next.columns[2].widthRatio, before.columns[2].widthRatio)
-  assert.ok(Math.abs(next.columns[0].widthRatio + next.columns[1].widthRatio - 2) < 1e-8)
+  const share = (group, index) => group.columns[index].widthRatio / group.columns.reduce((sum, column) => sum + column.widthRatio, 0)
+  assert.ok(Math.abs(share(next, 2) - share(before, 2)) < 1e-8)
+  assert.ok(share(next, 0) > share(before, 0))
+  assert.ok(share(next, 1) < share(before, 1))
   assert.equal((await history()).undo, previous.undo + 1)
 })
 

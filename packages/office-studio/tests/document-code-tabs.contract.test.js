@@ -68,9 +68,11 @@ test('current native unknown alignments remain in provenance and do not masquera
   assert.deepEqual(documentCodeTabGrid(p, 4, 32), { stepPx: 32 })
 })
 
-test('ordinary paragraphs retain their pre-existing tab behavior', () => {
+test('ordinary paragraphs use their authored stops independently of the code tab size', () => {
   const p = native(paragraph()), plain = measureDocumentParagraphLines(p, undefined, 500, measurer).lines[0]
-  assert.equal(plain.glyphs.find(glyph => glyph.text === '\t').width, 32)
+  const tabs = plain.glyphs.filter(glyph => glyph.text === '\t')
+  assert.deepEqual(tabs.map(glyph => glyph.tab.positionPx), [300 / 15, 825 / 15])
+  assert.deepEqual(tabs.map(glyph => glyph.width), [12, 27])
 })
 
 test('export metrics await fonts, quantize the actual sample, bind text and leave live metadata untouched', async () => {

@@ -40,7 +40,7 @@ function fixture(kind = 'shape') {
 
 for (const kind of ['drawing', 'image', 'shape', 'property']) for (const navigation of ['sheet', 'user', 'away-back'])
   test(kind + ' refuses a finishEdit consumer that changes ' + navigation, async () => {
-    const h = fixture(kind), before = json(h.view.value)
+    const h = fixture(kind), before = structuredClone(h.view.value)
     try {
       h.finish(() => {
         if (navigation === 'sheet') h.sheetId.value = 'other'
@@ -63,7 +63,7 @@ for (const kind of ['drawing', 'image', 'shape']) test(kind + ' standalone comma
 
 for (const kind of ['drawing', 'image']) for (const change of ['away-back', 'dispose', 'history'])
   test(kind + ' discards an asynchronously prepared candidate after ' + change, async () => {
-    const h = fixture(kind), before = json(h.view.value); let release
+    const h = fixture(kind), before = structuredClone(h.view.value); let release
     try {
       h.prepare(next => new Promise(resolve => { release = () => resolve(next) }))
       const pending = h.run(); assert.equal(typeof release, 'function')

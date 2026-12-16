@@ -12,9 +12,9 @@ import { documentTableSelection } from '../features/document/commands/table-comm
 import { assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
   type DocumentTableCellRange } from '../features/document/model/document-table-grid.ts'
 import { createDocumentTableViewSelection } from '../features/document/model/document-table-selection.ts'
-import { assertDocumentPermission, permissionTargetsForBlock } from '../features/document/permissions/document-permissions.ts'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForTableView } from '../features/document/permissions/document-permissions.ts'
 import { assertDocumentTableRequestData } from './document-table-command-host.ts'
-import { workbookCommandParamsSignature } from './workbook-command-guards.ts'
+import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 
 /** The floating-toolbar operation is Univer 1.6.3 docs-table-ui; the earlier local ID remains an alias. */
 export const DOCUMENT_TABLE_UI_COMMANDS = Object.freeze({
@@ -191,6 +191,8 @@ export function resolveDocumentTableUiProperties(scoped: DocumentModel, selectio
 }
 function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   if (!isDocumentTableUiCommand(id)) return undefined
+  const facadeGuard = workbookCommandGuard(raw)
+  facadeGuard?.()
   const input = documentTableUiInput(raw), unitId = input.unitId ?? api.activeDocumentId, source = unitId && api.getDocumentModel(unitId)
   if (!source) return undefined
   const positioning = id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns
@@ -217,6 +219,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
     throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
   }
   return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, viewport, change, assertCurrent() {
+    facadeGuard?.()
     documentTableUiInput(raw)
     const latest = api.getDocumentInputState(unitId)
     if (api.isDisposed || api.getDocumentModel(unitId) !== source || api.getDocumentRevision(unitId) !== revision
@@ -264,6 +267,7 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
     if (id === DOCUMENT_TABLE_UI_COMMANDS.properties) {
       if (session && !session.valid && session.noteTable) {
         const view = session.noteTable.tableSelection
+        assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForTableView(scoped, view))
         target.assertCurrent()
         return target.owner({ ...request, tableId: view.tableId, range: cloneModel(view.range),
           propertiesKind: input.kind ?? 'table', columnType: input.type })
@@ -271,7 +275,8 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
       const properties = resolveDocumentTableUiProperties(scoped, selection, input)
       if (!properties) return false
       Object.assign(request, properties)
-      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(scoped, properties.tableId))
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForTableView(scoped,
+        { tableId: properties.tableId, range: properties.range, kind: 'range' }))
     } else {
       const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar
       if (api.getCommandDisabledReasons(alias, unitId).length) return false

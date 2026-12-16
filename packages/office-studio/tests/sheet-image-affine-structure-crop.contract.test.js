@@ -144,11 +144,17 @@ test('an image property draft composes resize and successive crop ratios through
   resizeSheetImageEditorDraft(draft, 'width', draft.width + 12)
   applySheetImageEditorCropRatio(draft, 16 / 9)
   const intermediate = patchSheetFloatingImage(image, sheetImagePatchFromDraft(draft), axes),
-    source = sheetImageUncroppedDrawingGeometry(intermediate, axes)
+    source = sheetImageUncroppedDrawingGeometry(intermediate, axes), full = sheetImageUncroppedFrame(intermediate, axes)
   applySheetImageEditorCropRatio(draft, 1)
   const after = patchSheetFloatingImage(image, sheetImagePatchFromDraft(draft), axes),
     finalSource = sheetImageUncroppedDrawingGeometry(after, axes), frame = sheetImageFrame(after, axes)
-  near(frame.width / frame.height, 1); near(frame.width, draft.width); near(frame.height, draft.height)
+  // The preset rounds each inset to tenths before deriving the visible frame.
+  const square = Math.min(full.width, full.height), tenth = value => Math.round(value * 10) / 10
+  const x = (full.width - square) / 2, y = (full.height - square) / 2
+  const expected = { left: tenth(x), top: tenth(y), right: tenth(full.width - (x + square)), bottom: tenth(full.height - (y + square)) }
+  assert.deepEqual(after.crop, expected)
+  near(frame.width, full.width - expected.left - expected.right); near(frame.height, full.height - expected.top - expected.bottom)
+  near(frame.width, draft.width); near(frame.height, draft.height)
   for (const key of ['a', 'b', 'c', 'd', 'e', 'f']) near(finalSource.matrix[key], source.matrix[key])
   near(finalSource.width, source.width); near(finalSource.height, source.height)
   assert.equal(after.flipX, image.flipX); assert.equal(after.flipY, image.flipY); assert.deepEqual(image, original)

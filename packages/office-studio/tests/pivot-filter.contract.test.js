@@ -16,8 +16,12 @@ const clone = value => structuredClone(value)
 const ordinary = workbook => workbook.pivotTables[0]
 const owned = workbook => workbook.charts.find(chart => chart.ownedPivot).ownedPivot
 const field = (report, id) => report.fields.find(field => field.id === id)
-const total = (workbook, report) => calculatePivotReport(workbook, report).values.reduce((sum, row) =>
-  sum + (typeof row.at(-1) === 'number' ? row.at(-1) : 0), 0)
+const total = (workbook, report) => {
+  const { values, headerRows, columnAxis } = calculatePivotReport(workbook, report)
+  const column = columnAxis.find(entry => entry.valueFieldId === 'amount-local')
+  assert.ok(column, 'the amount measure has a data column even when page fields extend past the report')
+  return values.slice(headerRows).reduce((sum, row) => sum + (row[column.index] ?? 0), 0)
+}
 const mode = ownership => ownership === 'owned' ? 'data-only' : 'worksheet'
 const dateRules = [
   ['dateBetween', first => [first, first + 1], 100], ['dateEqual', first => first, 30],

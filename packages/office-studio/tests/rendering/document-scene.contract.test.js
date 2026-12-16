@@ -106,7 +106,7 @@ test('Canvas2D blinking reuses document text drawing and invalidates it when the
     fonts: { addEventListener(_type, listener) { listeners.add(listener) }, removeEventListener(_type, listener) { listeners.delete(listener) } },
     createElement() {
       const canvas = { width: 1, height: 1, ownerDocument: host, getContext() { return context } }
-      const context = { setTransform() {}, fillRect() {}, strokeRect() {}, save() {}, restore() {}, beginPath() {},
+      const context = { setTransform() {}, clearRect() {}, fillRect() {}, strokeRect() {}, save() {}, restore() {}, beginPath() {},
         rect() {}, clip() {}, moveTo() {}, lineTo() {}, stroke() {}, translate() {}, rotate() {}, scale() {},
         fillText(value) { text.push([canvas, value]) }, drawImage(source) { copies.push([canvas, source]) } }
       created.push(canvas)
@@ -233,25 +233,27 @@ test('fractional scrolling keeps editor geometry while axis-aligned strokes opt 
   const frame = { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 }
   for (const angle of [0, 30]) {
     const imageScene = sceneFromDocument(documentModel, layout, viewport, { ...options, imageSelection: { ...frame, angle } })
-    const color = 'rgb(201, 145, 231)'
-    const outline = imageScene.commands.filter(command => command.kind === 'line' && command.color === color)
+    const color = interactionTheme.primary
+    const firstHandle = imageScene.commands.findIndex(command => command.kind === 'polygon' && command.fill === interactionTheme.handle)
+    const outline = imageScene.commands.slice(0, firstHandle).filter(command => command.kind === 'line' && command.color === color)
     const joined = imageScene.commands.filter(command => command.kind === 'rect' && command.stroke === color && command.fill === 'transparent')
     assert.equal(joined.length, angle === 0 ? 1 : 0)
     assert.ok(joined.every(command => command.pixelSnap))
-    assert.equal(outline.length, angle === 0 ? 1 : 5) // The stem plus vector edges when rotated.
+    // The unobstructed rotation handle needs no displaced connector.
+    assert.equal(outline.length, angle === 0 ? 0 : 4)
     for (const line of outline) {
       assert.equal(line.x1 === line.x2 || line.y1 === line.y2, angle === 0)
       assert.equal(line.pixelSnap, angle === 0 ? true : undefined)
     }
-    const handles = imageScene.commands.filter(command => command.kind === 'rect' && command.fill === interactionTheme.handle)
-    assert.equal(handles.length, 5)
-    assert.ok(handles.every(command => command.stroke && command.pixelSnap === true))
+    const handles = imageScene.commands.filter(command => command.kind === 'polygon' && command.fill === interactionTheme.handle)
+    assert.equal(handles.length, 9)
+    assert.ok(handles.every(command => command.points.length >= 4))
   }
 })
 
 // Univer v1.6.0: engine-render/src/components/docs/__tests__/document.spec.ts exercises
 // whole-device-pixel table ink only in the traditional, unrotated viewport.
-test('only fallback table guides snap; authored borders keep fractional geometry', () => {
+test('traditional screen borders and fallback guides snap without altering modern or print geometry', () => {
   const table = createTable(1, 1)
   table.style = { layout: 'fixed' }
   table.columnWidths = [123.5]
@@ -261,7 +263,7 @@ test('only fallback table guides snap; authored borders keep fractional geometry
   const layout = layoutDocument(doc, { measure: text => text.length * 8 })
   const viewport = { width: 900, height: 700, scrollLeft: 0.35, scrollTop: 0.7, zoom: 125 }
   const point = { blockId: 'table', row: 0, col: 0, cellBlockId: cell.blocks[0].id, offset: 0 }
-  const selection = { anchor: point, focus: point, tableSelection: { tableId: 'table',
+  const selection = { anchor: point, focus: point, tableSelection: { tableId: 'table', kind: 'cell',
     range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } } }
   const options = { selection, focused: true, caretVisible: false, composing: false, images: new Map(), interactionTheme }
   const originalGeometry = structuredClone(layout.cells)
@@ -274,7 +276,7 @@ test('only fallback table guides snap; authored borders keep fractional geometry
   assert.equal(strokes.find(command => command.color === '#113355')?.width, 2 / 3 * 1.25)
   assert.ok(strokes.filter(command => command.color === '#335577').length > 1)
   // The layout has resolved all four authored edges, including the default-color edges.
-  assert.ok(strokes.every(command => command.pixelSnap === undefined))
+  assert.ok(strokes.every(command => command.pixelSnap === true))
   const guides = []
   appendDocumentTableCell(guides, { fill: '#ffffff' }, { x: 0.3, y: 1.7, width: 80.2, height: 24.5 },
     { x: 0, y: 0, width: 900, height: 700 }, 1.25, undefined, true)
@@ -282,7 +284,7 @@ test('only fallback table guides snap; authored borders keep fractional geometry
   const geometry = strokes.map(({ pixelSnap, ...command }) => command)
   assert.deepEqual(edges(modern), geometry)
   assert.deepEqual(edges(printed), geometry)
-  const outline = scene => scene.commands.find(command => command.kind === 'rect' && command.stroke === 'rgba(201, 145, 231, 0.65)')
+  const outline = scene => scene.commands.find(command => command.kind === 'rect' && command.stroke === interactionTheme.primary && command.fill === 'rgba(201, 145, 231, 0.07)')
   assert.equal(outline(traditional)?.pixelSnap, true)
   assert.equal(outline(modern)?.pixelSnap, true)
   assert.equal(outline(printed), undefined)

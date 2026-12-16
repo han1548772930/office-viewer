@@ -155,6 +155,7 @@ test('a command lock refuses the operation before cancellable events', async () 
   const lock = f.studio.acquireCommandLock([commandId], { id: 'instance-lock', message: 'Locked' }, { unitId: f.model().id })
   onTestFinished(() => lock.dispose())
   f.studio.events.addEvent('BeforeCommandExecute', event => events.push(event))
-  await assert.rejects(() => f.studio.executeCommand(commandId, f.params()), error => error.code === 'OFFICE_COMMAND_DISABLED')
+  await assert.rejects(() => f.studio.executeCommand(commandId, f.params()), error => error.code === 'COMMAND_DISABLED'
+    && error.commandId === commandId && error.reasons.some(reason => reason.id === 'instance-lock'))
   assert.deepEqual(f.state(), before); assert.deepEqual(events, [])
 })

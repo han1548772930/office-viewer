@@ -151,14 +151,17 @@ test('Canvas text uses the same ordinary tab position as layout, caret and hit t
   assert.deepEqual(model, before)
 })
 
-test('unsupported active stops and RTL remain unresolved instead of becoming guessed default destinations', () => {
+test('unsupported active stops remain unresolved and RTL maps the logical start to the right', () => {
   for (const stop of [{ alignment: 'num', positionTwips: 900 }, { alignment: 'left', positionTwips: 900, leader: 'unknown' },
     { alignment: 'left', positionTwips: -0x80000001 }, { alignment: 'left', positionTwips: 0.5 }]) {
     const { paragraph } = fixture('A\tB', [stop]), before = structuredClone(paragraph)
     assert.equal(documentParagraphTabs(paragraph), undefined); assert.deepEqual(paragraph, before)
   }
-  const { paragraph } = fixture('A\tB')
-  paragraph.style.direction = 'rtl'; assert.equal(documentParagraphTabs(paragraph), undefined)
+  const { paragraph } = fixture('A\tB', [{ alignment: 'start', positionTwips: 900 }])
+  paragraph.style.direction = 'rtl'
+  const { grid } = documentParagraphTabs(paragraph)
+  assert.equal(grid.direction, 'rtl')
+  assert.deepEqual(grid.nativeStops, [{ positionPx: 60, alignment: 'right', leader: 'none' }])
   assert.equal(documentParagraphTabs(createParagraph('no tab')), undefined)
   assert.throws(() => documentParagraphTabs(createParagraph('A\tB'), { defaultStepPx: 0 }), RangeError)
 })

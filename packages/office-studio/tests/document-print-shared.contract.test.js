@@ -51,7 +51,8 @@ test('an accessor or invalid partial print setting fails before reading getters 
   const state = fixture(t); let reads = 0
   const settings = Object.defineProperty({}, 'copies', { enumerable: true, get() { reads++; return 2 } })
   assert.throws(() => state.doc.print(settings)); assert.equal(reads, 0)
-  for (const invalid of [{ scope: 'selection' }, { scope: 'custom', pageRanges: '1,,3' }, { copies: 0 }, { startPage: 4, endPage: 2 }, { dpr: 8 }]) assert.throws(() => state.doc.print(invalid))
+  assert.equal(state.doc.print({ scope: 'selection' }), false)
+  for (const invalid of [{ scope: 'unknown' }, { scope: 'custom', pageRanges: '1,,3' }, { copies: 0 }, { startPage: 4, endPage: 2 }, { dpr: 8 }]) assert.throws(() => state.doc.print(invalid))
 })
 test('before-command owner replacement does not redirect an old print request into the new editor', t => {
   const state = fixture(t); let opened = 0

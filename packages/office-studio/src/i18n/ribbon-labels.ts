@@ -1,5 +1,6 @@
 import type { OfficeLocale } from './regional-settings'
 import { completeSheetFunctionCategoryMessages } from './sheet-function-category-labels'
+import { sheetLayerLocales } from './sheets/locales/layers.ts'
 
 const aliases: Record<string, string> = {
   'items.sheet.menu.horizontal-align': 'groups.layout',
@@ -16,7 +17,13 @@ const aliases: Record<string, string> = {
   'items.sheet.menu.sort': 'groups.sort',
   'items.sheet.operation.open-table-selector': 'items.doc-table',
   'items.sheets-formula-ui.operation.calculation-options': 'groups.calculation-options',
-  'items.doc-format-painter': 'items.sheet.operation.format-painter',
+  'items.doc-format-painter': 'ui.formatPainter',
+  'items.doc-clear-format': 'ui.clearFormatting',
+  'items.docs-history-ui.operation.open': 'docs-history-ui.menu.history',
+  'items.sheet.pivot-chart.insert': 'sheet.pivot-chart.insert',
+  'items.sheet.operation.open-pivot-table-range-selector-panel': 'sheet.items.sheet.operation.open-pivot',
+  'items.sheet.operation.open-pivot': 'sheet.pivot-table.settings',
+  'items.sheet.operation.open-shape-object-list-panel': 'drawing-ui.objectListPanel.title',
   'items.doc-extra-styles': 'items.doc-block-style',
   'items.doc-insert-quote': 'options.doc.doc-block-style.quote',
   'items.sheet.command.reset-text-color': 'sheet.color.reset-text',
@@ -91,7 +98,6 @@ const english: Record<string, string> = {
   'items.sheet.command.menu-insert-shape': 'Shapes',
   'items.sheet.command.add-data-bar-conditional-rule': 'Data Bars',
   'items.sheet.command.add-icon-set-conditional-rule': 'Icon Sets',
-  'items.sheet.operation.open-shape-object-list-panel': 'Object List',
   'items.sheet.toolbar.dimension-outline.group': 'Group',
   'items.sheet.menu.outline-details': 'Group Details',
   'items.sheet.operation.open-outline-settings': 'Outline Settings',
@@ -115,7 +121,6 @@ const chinese: Record<string, string> = {
   'items.sheet.command.menu-insert-shape': '形状',
   'items.sheet.command.add-data-bar-conditional-rule': '数据条',
   'items.sheet.command.add-icon-set-conditional-rule': '图标集',
-  'items.sheet.operation.open-shape-object-list-panel': '对象列表',
   'items.sheet.toolbar.dimension-outline.group': '组合',
   'items.sheet.menu.outline-details': '分组显示',
   'items.sheet.operation.open-outline-settings': '大纲设置',
@@ -137,6 +142,11 @@ const chinese: Record<string, string> = {
 /** Entry aliases follow their existing translated feature, without falling
  * through to the Chinese literals used to construct the source Ribbon. */
 export function completeRibbonMessages(messages: Record<string, string>, locale: OfficeLocale): void {
+  // The insertion menu and context menu still use the namespaced Pivot Table
+  // caption. The open-pivot command itself now opens the settings panel.
+  messages['sheet.items.sheet.operation.open-pivot'] ??= messages['items.sheet.operation.open-pivot']!
+  messages['drawing-ui.objectListPanel.title'] = sheetLayerLocales[locale]!.title
+  if (locale === 'fr-FR') messages['items.sheet.operation.open-range-protection'] = 'Protéger la plage'
   messages['items.sheet.menu.change-chart-type'] = changeChartType[locale]
   messages['groups.media'] = media[locale]
   messages['items.sheet.menu.font-script'] = fontScript[locale][0]

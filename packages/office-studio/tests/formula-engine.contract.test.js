@@ -886,7 +886,7 @@ test('ISBLANK retains cell-reference identity for empty cells, formulas, rich te
   for (const [column, value, patch] of [
     [1, null, {}], [2, '', { dataType: 'string' }], [3, '', { formula: '=""' }],
     [4, null, { formula: '=IF(TRUE,A3)' }], [5, ' ', {}], [6, null, { richText: [{ text: '' }] }],
-    [7, '#N/A', { dataType: 'error' }], [8, '#N/A', { dataType: 'string' }],
+    [7, '#N/A', { dataType: 'error' }], [8, '#N/A', { dataType: 'string' }], [9, '', { dataType: 'force_string' }],
   ]) {
     sheet.cells[`2:${column}`] = { ...sheet.cells['0:0'], id: `2:${column}`, row: 2, col: column,
       value, formula: null, display: value === null ? '' : String(value), ...patch }
@@ -896,7 +896,7 @@ test('ISBLANK retains cell-reference identity for empty cells, formulas, rich te
     ['ISBLANK(A3)', true], ['ISBLANK(B3)', true], ['ISBLANK(C3)', true],
     ['ISBLANK(D3)', false], ['ISBLANK(E3)', false], ['ISBLANK(F3)', false],
     ['ISBLANK(G3)', false], ['ISBLANK(INDEX(A3:C3,1,3))', true],
-    ['ISBLANK(INDEX(D3:E3,1,2))', false], ['ISBLANK(Data!C3)', true],
+    ['ISBLANK(INDEX(D3:E3,1,2))', false], ['ISBLANK(Data!C3)', true], ['ISBLANK(J3)', true],
     ['ISERROR(H3)', true], ['ISNA(H3:H3)', true], ['ISTEXT(H3)', false],
     ['ISERROR(I3)', false], ['ISNA(I3)', true], ['ISTEXT(I3)', true],
   ]) {

@@ -16,8 +16,13 @@ import { filterReports, pivotFilterWorkbook, slicerRecordSelectionWorkbook } fro
 const clone = value => structuredClone(value)
 const view = workbook => workbook.slicers.find(control => control.id === 'typed-slicer')
 const mixedField = report => report.fields.find(field => field.sourceFieldId === 'mixed-source')
-const total = (workbook, report) => calculatePivotReport(workbook, report).values.reduce((sum, row) =>
-  sum + (typeof row.at(-1) === 'number' ? row.at(-1) : 0), 0)
+const total = (workbook, report) => {
+  const { values, headerRows, columnAxis } = calculatePivotReport(workbook, report)
+  const measure = report.fields.find(field => field.area === 'value' && field.sourceFieldId === 'amount-source')
+  const column = columnAxis.find(entry => entry.valueFieldId === measure?.id)
+  assert.ok(measure && column, 'each connected report exposes its own amount column')
+  return values.slice(headerRows).reduce((sum, row) => sum + (row[column.index] ?? 0), 0)
+}
 const choose = (workbook, selection) => {
   const before = clone(workbook), report = workbook.pivotTables[0]
   setPivotRecordSelection(workbook, report, mixedField(report).id, selection)

@@ -256,7 +256,7 @@ for (const text of ['', 'Trailing source']) test(`inserting a chart below the fi
   const state = fixture({ text }), before = cloneModel(state.current()), paragraph = state.current().blocks[0], input = chart('drawing-below', paragraph)
   const result = state.document.executeCommand({ id: 'doc.command.insert-chart', standalone: true, afterBlockId: paragraph.id, chart: {
     ...input, placement: { wrappingStyle: 'inline', anchor: { paragraphId: paragraph.id, position: 'paragraph-start' } },
-  } })
+  } }, state.document.getInputState().location.selection)
   assert.equal(result.changed, true); assert.equal(state.history(), 1)
   assert.deepEqual(state.current().blocks.map(block => runText(block.runs)), [text, '\uFFFC'])
   assert.equal(state.current().charts[0].placement.anchor.paragraphId, state.current().blocks[1].id)
@@ -284,7 +284,7 @@ test('standalone insertion reuses an empty paragraph without creating extra empt
   const state = fixture({ text: '' }), paragraph = state.current().blocks[0], input = chart('drawing-empty', paragraph)
   assert.equal(state.document.executeCommand({ id: 'doc.command.insert-chart', standalone: true, chart: {
     ...input, placement: { wrappingStyle: 'inline', anchor: { paragraphId: paragraph.id, position: 'offset', offset: 0 } },
-  } }).changed, true)
+  } }, state.document.getInputState().location.selection).changed, true)
   assert.equal(state.current().blocks.length, 1); assert.equal(runText(state.current().blocks[0].runs), '\uFFFC')
   assert.equal(state.history(), 1)
 })

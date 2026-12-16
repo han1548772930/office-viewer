@@ -17,7 +17,8 @@ test('table resize accepts partial column overlap on the same header row, and bl
   assert.match(resize('D3:E10').error, /透视/)
   assert.match(resize('C4:D6').error, /起始行/)
   assert.match(resize('K3:L6').error, /重叠/)
-  assert.match(resize('A:A').error, /矩形/)
+  for (const address of ['A:A', '$B:$D', '3:5', '$3:$5']) assert.match(resize(address).error, /矩形/)
+  assert.deepEqual(resize('$d$3:$e$8').range, range(2, 7, 3, 4))
 })
 
 test('filter settings keep absent native defaults and only send explicitly modified stable column IDs', () => {

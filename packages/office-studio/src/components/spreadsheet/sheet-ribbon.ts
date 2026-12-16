@@ -483,6 +483,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             gridLayout: { row: 2, column: 3, showLabel: true } }),
           sheetShapeInsertRibbonItem(state.hasSheet && (state.shapeControl?.editable ?? state.imageEditable !== false)),
           { ...button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, hidden: state.chartSheet,
+            disabledReason: !state.chartAvailable && !state.chartInsertAvailable ? '图表需要绑定到已打开的工作簿' : undefined,
             disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) }), type: 'menu', children: chartTypeSelectOptions().map(({ label, value }) =>
               button(`sheet.menu.insert-chart.${value}`, label, { commandId: 'sheet.operation.insert-chart', params: value, disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) })) },
           { id: 'sheet.menu.change-chart-type', commandId: 'sheet.command.update-chart', type: 'select', title: '更改图表类型',

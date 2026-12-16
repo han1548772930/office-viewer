@@ -719,7 +719,7 @@ export function blocksFromHtml(html: string): DocumentBlock[] {
     }
     let colIndex = 0
     for (const col of Array.from(element.querySelectorAll('col')).filter(col => col.closest('table') === element)) {
-      const span = col.span, width = htmlCssPixels(col.style.width || col.getAttribute('width'))
+      const span = col.span ?? 1, width = htmlCssPixels(col.style.width || col.getAttribute('width'))
       if (colIndex + span > 512) throw new RangeError('HTML 表格列声明超出预算')
       for (let offset = 0; offset < span; offset++) if (width && width > 0) measuredWidths[colIndex + offset] = width
       colIndex += span

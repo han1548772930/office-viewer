@@ -4,10 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { installCanvasFrameProbe } from './canvas-frame-probe'
 
 // Deferred DOC-12 browser drafts mount the real Workbench, facade and antdv-next.
 // They have not been run. Synthetic composition covers guards, not Windows IME acceptance.
 const fixturePath = '/__document-note-workbench-test__'
+const documentCanvas = '.document-surface canvas[data-render-surface]'
 
 
 let server, browser, page, baseURL, errors
@@ -71,15 +73,16 @@ async function setZoom(value) {
 async function scroll() { return page.locator('.document-scroll').evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop })) }
 async function settleFrames() { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) }
 async function picturePixels() {
-  const raster = await page.locator('.document-surface').screenshot()
-  return page.evaluate(async source => {
-    const image = new Image(); image.src = source; await image.decode()
-    const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height
-    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
-    const data = context.getImageData(0, 0, canvas.width, canvas.height).data; let count = 0
-    for (let index = 0; index < data.length; index += 4) if (data[index] > 230 && data[index + 1] < 30 && data[index + 2] > 230 && data[index + 3] > 230) count++
+  return page.locator(documentCanvas).evaluate(canvas => {
+    const frame = canvas.__officeFrameProbe
+    if (!frame || frame.width !== canvas.width || frame.height !== canvas.height) return 0
+    const data = frame.getContext('2d').getImageData(0, 0, frame.width, frame.height).data
+    let count = 0
+    for (let index = 0; index < data.length; index += 4) {
+      if (data[index] > 230 && data[index + 1] < 30 && data[index + 2] > 230 && data[index + 3] > 230) count++
+    }
     return count
-  }, 'data:image/png;base64,' + raster.toString('base64'))
+  })
 }
 
 for (const [kind, label, reverse, dark, variant] of [
@@ -133,12 +136,14 @@ test('opening an orphan picture story paints its real image without model/histor
   await page.locator('.document-scroll').evaluate(element => { element.scrollTop = 410; element.scrollLeft = 0 }); await settleFrames()
   const before = await snapshot(), stack = await history(), bodyInput = await input(), offset = await scroll()
   const notes = await openNotes(), trace = { before: offset, panel: await scroll() }
+  await page.evaluate(installCanvasFrameProbe, documentCanvas)
   await notes.locator('[data-document-note-edit="footnote:orphan"]').click()
   try { await overlaysClosed(); await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'footnote:orphan') }
   catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
   assert.deepEqual((await input()).location.host, { kind: 'note', noteKind: 'footnote', noteId: 'orphan' })
   assert.equal((await input()).location.selection.focus.blockId, 'orphan-anchor')
   trace.inspection = await page.evaluate(() => window.noteWorkbenchFixture.viewportState())
+  await expect(page.locator(documentCanvas)).toBeVisible()
   await expect.poll(picturePixels).toBeGreaterThan(40); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
   await expect(inputBridge()).toBeFocused(); await returnBody(); await settleFrames()
   assert.deepEqual((await input()).location, bodyInput.location)
@@ -157,8 +162,11 @@ test('separator-only and public dormant picture definitions open separate hosts 
   await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'noteDecoration:footnote:separator:active')
   await returnBody(); const dialog = await openSettings()
   await expect(decorationRow(dialog, 'dormant:0')).toContainText('公开 ID public-extra-separator')
+  await page.evaluate(installCanvasFrameProbe, documentCanvas)
   await decorationRow(dialog, 'dormant:0').getByRole('button', { name: '在画布中编辑', exact: true }).click()
   await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'noteDecoration:footnote:separator:0')
+  await overlaysClosed()
+  await expect(page.locator(documentCanvas)).toBeVisible()
   assert.equal((await input()).location.selection.focus.blockId, 'dormant-anchor'); await expect.poll(picturePixels).toBeGreaterThan(40)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
   const content = (await snapshot()).noteSettings.footnote.metadata.officeDormantNoteDecorations.contents[0]

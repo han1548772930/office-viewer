@@ -20,7 +20,7 @@ import '../platform/ribbon/office-menu-popup.css'
 import { officeEmbedClientPoint } from '../features/embedding/office-embed-client-point'
 import type { MenuItemType } from 'antdv-next'
 import { createPinia, getActivePinia } from 'pinia'
-import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import WorkbenchUIPart from '../platform/ribbon/WorkbenchUIPart.vue'
@@ -234,8 +234,8 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
 }
 
 const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartLinkReader?: import('../features/document/charts/document-chart-workbook-refresh').DocumentChartLinkReader; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
-// Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
-const liveDocumentApi = computed(() => {
+// Disposal can precede a prop update. Recheck the non-reactive release flag on every read.
+const liveDocumentApi = toRef(() => {
   const api = props.documentApi
   return api && !api.isDisposed ? api : undefined
 })
@@ -1697,7 +1697,7 @@ watch(() => liveDocumentApi.value, (next, previous, onCleanup) => {
     storyLocation.value = undefined; returnBodySelection.value = undefined; noteSettings.value = undefined; notesPanelOpen.value = false
   }
   if (previous && previous !== next) canvasRef.value?.cancelInput(false)
-  if (previous && previous.id !== next?.id && previous.getInputState()) previous.clearInputMarks()
+  if (previous && !previous.isDisposed && previous.id !== next?.id && previous.getInputState()) previous.clearInputMarks()
   standalonePendingMarks.value = {}
   if (!next) return
   const subscription = next.onInputStateChanged(event => applyInputState(next, event))

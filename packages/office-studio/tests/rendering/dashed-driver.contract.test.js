@@ -11,7 +11,7 @@ test('Canvas2D renders the copy overlay as round white dots and keeps CSS widths
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
   t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {} })
-  const circles = [], transforms = [], context = { save() {}, restore() {}, setTransform(...args) { transforms.push(args) },
+  const circles = [], transforms = [], context = { save() {}, restore() {}, setTransform(...args) { transforms.push(args) }, clearRect() {},
     beginPath() {}, rect() {}, clip() {}, fillRect() {}, fill() {}, arc(...args) { circles.push(args) } }
   const canvas = { width: 1, height: 1, getContext() { return context } }, driver = createCanvas2DDriver(canvas)
   t.onTestFinished(() => driver.dispose())
@@ -29,7 +29,7 @@ test('Canvas2D keeps neutral grid strokes at one backing pixel without narrowing
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
   t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {} })
-  const fills = [], widths = [], context = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {},
+  const fills = [], widths = [], context = { save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() {}, rect() {}, clip() {},
     moveTo() {}, lineTo() {}, stroke() { widths.push(this.lineWidth) }, fillRect(...args) { fills.push(args) } }
   const driver = createCanvas2DDriver({ width: 1, height: 1, getContext() { return context } })
   t.onTestFinished(() => driver.dispose())

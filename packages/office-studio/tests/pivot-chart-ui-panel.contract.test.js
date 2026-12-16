@@ -189,6 +189,21 @@ test('real preview calculation uses the detached configured report and does not 
   } finally { f.dispose() }
 })
 
+test('a linked draft previews a distinct report without claiming or editing the worksheet report', async () => {
+  const f = setup()
+  try {
+    const before = json(model(f)), { draft, source } = draftFor(f, ids.linked)
+    const config = panel.pivotChartPreviewConfig(draft.settings.config, draft.fieldsConfig, source, ids.host)
+    assert.notEqual(config.ownedPivot.id, ids.primary)
+    assert.equal(source.report.id, ids.primary)
+    assert.equal(config.ownedPivot.calculatedReport, undefined)
+    const data = await f.sheet.getChartSettingsData(config)
+    assert.deepEqual(data.categories, ['North', 'South'])
+    assert.deepEqual(data.series[0].values, [40, 60])
+    assert.deepEqual(json(model(f)), before)
+  } finally { f.dispose() }
+})
+
 test('range creation inserts a real owned chart with initial fields and one content history entry', async () => {
   const f = setup({ existing: false })
   try {
@@ -329,7 +344,10 @@ test('the existing Ribbon root is available without an existing PivotTable and k
   const tabs = ribbon.createSheetRibbon({ hasSheet: true, canUndo: false, canRedo: false, canMerge: false, canUnmerge: false,
     canDeleteRow: true, canDeleteColumn: true, chartAvailable: true, pivotChartAvailable: true, dataValidationAvailable: true, canSort: true,
     fontFamily: 'Arial', fontSize: 11, numberFormat: 'General', gridlines: true, frozen: false, zoom: 100, fullscreen: false })
-  const matches = tabs.flatMap(tab => tab.groups.flatMap(group => group.items)).filter(item => item.id === 'sheet.operation.open-pivot-chart')
-  assert.equal(matches.length, 1); assert.equal(matches[0].disabled, false)
-  assert.deepEqual(matches[0].gridLayout, { row: 2, column: 1, showLabel: true })
+  const items = tabs.flatMap(tab => tab.groups.flatMap(group => group.items))
+  for (const [id, column] of [['sheet.pivot-chart.insert', 1], ['sheet.operation.open-pivot-chart', 3]]) {
+    const matches = items.filter(item => item.id === id)
+    assert.equal(matches.length, 1); assert.equal(matches[0].disabled, false)
+    assert.deepEqual(matches[0].gridLayout, { row: 2, column, showLabel: true })
+  }
 })

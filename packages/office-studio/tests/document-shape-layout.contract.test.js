@@ -189,10 +189,14 @@ test('Canvas scene consumes the same adjusted preview controls and outline used 
     assert.deepEqual(polygons[index].points,documentShapeCanvasControlPolygon(control).map(point=>({x:offset.x+point.x*scale,y:offset.y+point.y*scale})))
     assert.equal(documentShapeCanvasControlAt(transformer.controls,control.x,control.y,viewport.zoom)?.kind,control.kind)
   })
-  transformer.outline.forEach((point,index)=>{
-    const next=transformer.outline[(index+1)%transformer.outline.length]
-    assert.deepEqual([lines[index].x1,lines[index].y1,lines[index].x2,lines[index].y2],[offset.x+point.x*scale,offset.y+point.y*scale,offset.x+next.x*scale,offset.y+next.y*scale])
-  })
+  const outline=scene.commands.find(command=>command.kind==='rect'&&command.stroke==='#123abc'&&command.strokeWidth===1)
+  assert.ok(outline?.pixelSnap)
+  const {x,y,width,height}=outline
+  assert.deepEqual([{x,y},{x:x+width,y},{x:x+width,y:y+height},{x,y:y+height}],
+    transformer.outline.map(point=>({x:offset.x+point.x*scale,y:offset.y+point.y*scale})))
+  const {stem}=transformer.controls.find(control=>control.kind==='rotate')
+  assert.deepEqual([lines[0].x1,lines[0].y1,lines[0].x2,lines[0].y2],
+    [offset.x+stem.x1*scale,offset.y+stem.y1*scale,offset.x+stem.x2*scale,offset.y+stem.y2*scale])
 })
 const wraps=['inline','wrapSquare','wrapTopAndBottom','behindText','inFrontOfText']
 

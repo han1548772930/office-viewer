@@ -338,7 +338,11 @@ window.documentStructuredFixture = {
   undo: () => { const result = api.value.undo(); sync(); return result }, redo: () => { const result = api.value.redo(); sync(); return result },
   longSource: () => findDocumentBlock(api.value?.getModel() ?? model.value, 'long-code').children.map(block => block.runs.map(run => run.text).join('')).join('\n'),
   changeSource: value => { api.value.getCode('code').setText(value); sync() },
-  replaceSameSnapshot: () => { model.value = copy(model.value) },
+  replaceSameSnapshot: () => {
+    const replacement = copy(api.value?.getModel() ?? model.value)
+    if (studio) { studio.editor.document.replace(replacement); sync() }
+    else model.value = replacement
+  },
   saveAndReopen: (paragraphId = 'code-p', host) => { const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); select(paragraphId, 0, paragraphId, 0, host); return copy(saved) },
   point: async (id, offset = 0, codeOffset = 0, host) => {
     while (!window.documentStructuredFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))

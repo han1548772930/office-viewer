@@ -11,6 +11,7 @@ import { coreEnUS } from './core/locales/en-US.ts'
 import { coreZhCN } from './core/locales/zh-CN.ts'
 import { coreTranslations } from './core/locales/generated.ts'
 import { reviewedCoreTranslations } from './core/locales/reviewed.ts'
+import { pdfWorkspaceLabels } from './core/locales/pdf-workspace.ts'
 import { featureSearchMessages } from './core/locales/feature-search.ts'
 import { docsEnUS } from './docs/locales/en-US.ts'
 import { documentTocLocales } from '../features/document/toc/locales.ts'
@@ -208,6 +209,7 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...noteLabels[locale],
       ...coreTranslations[locale],
       ...reviewedCoreTranslations[locale],
+      ...(locale === 'en-US' || locale === 'zh-CN' ? {} : pdfWorkspaceLabels[locale]),
       ...featureSearchMessages(locale),
       ...sheetsTranslations[locale],
       ...reviewedSheetsTranslations[locale],

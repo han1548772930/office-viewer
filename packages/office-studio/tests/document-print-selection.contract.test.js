@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
+import { setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
 import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
 import { documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
@@ -26,7 +27,8 @@ test('reversed range keeps physical glyph positions and cannot reveal adjacent t
   const block = createParagraph('beforeKEEPafter'), model = { ...createBlankDocument(), blocks: [block] }
   const selection = { anchor: point(block, 10), focus: point(block, 6) }, layout = layoutDocument(model, measure)
   const source = layout.lines[0].glyphs.find(glyph => glyph.offset === 6)
-  layout.auxiliaryContent = [{ page: 0, images: [{ page: 0, blockId: 'footer', src: 'unselected' }], lines: layout.lines }]
+  layout.auxiliaryContent = [{ page: 0, host: { kind: 'story', sectionId: 'first', story: 'footer' },
+    images: [{ page: 0, blockId: 'footer', src: 'unselected' }], lines: layout.lines }]
   const output = project(model, selection, layout), page = selectDocumentPrintPages(output, settings)[0]
   assert.equal(outputText(output), 'KEEP'); assert.equal(output.lines[0].glyphs[0].x, source.x)
   assert.equal(outputText(layout), 'beforeKEEPafter'); assert.deepEqual(output.pageHeaderFooters, [])
@@ -141,13 +143,19 @@ test('drawing selection limits page media and enforces permissions without emitt
 })
 
 test('only a whole visible group can be selected, including nested members', () => {
-  const { model, layout, refs, selected } = drawingFixture()
+  const { model, refs } = drawingFixture()
+  for (const photo of model.blocks.slice(1, 3)) {
+    const paragraph = createParagraph()
+    setDocumentImageAtom(paragraph.runs[0], photo.id, { ...photo.metadata.image, alt: photo.id, wrappingStyle: 'inline' })
+    model.blocks[model.blocks.indexOf(photo)] = paragraph
+  }
   const frame = { width: 20, height: 20, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
   const root = { kind: 'group', id: 'root' }, nested = { kind: 'group', id: 'nested' }
   model.drawingState = { version: 1, revision: 1, rootOrder: [root, refs[2]], groups: [
     { id: root.id, members: [nested, refs[1]], frame }, { id: nested.id, members: [refs[0]], frame },
   ] }
-  for (const image of layout.pageContent[0].images) if (image.blockId !== 'three') image.drawingGroupId = root.id
+  const selected = drawings => projectDocumentPrintSelection(layoutDocument(model, measure),
+    documentPrintSelectionPlan(model, undefined, undefined, 1, drawings))
   assert.deepEqual(selected([root]).images.map(image => image.blockId).sort(), ['one', 'two'])
   for (const ref of [nested, refs[0], refs[1]]) assert.throws(() => selected([ref]), { code: 'DOC_PRINT_INVALID_SELECTION' })
   model.drawingState.groups[1].visible = false
