@@ -24,9 +24,9 @@ PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。�
 pnpm run build:site
 ```
 
-此命令以两个模块并发构建五个 WASM 包，全部成功后构建工作台，产物位于 `examples/workbench/dist`。将这个目录直接上传到 Netlify 的手动部署入口；上传内容包括 `index.html`、前端资源、五个 WASM 包及 OCR 资源。协作服务仍通过工作台的服务连接配置使用。
+此命令以两个模块并发构建五个 WASM 包，全部成功后构建工作台，产物位于 `examples/workbench/dist`。提交后的 Netlify Git 部署直接发布这个目录，其中包含 `index.html`、前端资源、五个 WASM 包及 OCR 资源。更新源码后，先运行此命令，再将生成的工作台产物一并推送到远程仓库。协作服务仍通过工作台的服务连接配置使用。
 
-根 [netlify.toml](netlify.toml) 的发布目录指向 `examples/workbench/dist`，构建命令为空；已移除云端 Rust、Node 和 pnpm 构建环境配置及 `build:netlify`。`public/_redirects` 随本地构建进入产物，供直接上传时保留单页应用路由。`dist` 仍为忽略的本地产物，提交源码本身不会上传这些文件；原有站点应停止 Git 自动构建，改用手动上传产物。
+根 [netlify.toml](netlify.toml) 的发布目录指向仓库中已构建的 `examples/workbench/dist`，构建命令为空；Netlify 不需要云端 Rust 工具链。`public` 只保留在本地用于构建，它的工作台资源已经随 `dist` 一并跟踪。`public/_redirects` 随构建进入发布目录，用于保留单页应用路由。
 
 ## 代码位置
 

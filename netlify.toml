@@ -1,7 +1,7 @@
 [build]
   base = "."
   publish = "examples/workbench/dist"
-  # Run pnpm run build:site locally, then deploy the generated directory.
+  # Publish the prebuilt workbench artifact committed under examples/workbench/dist.
   command = ""
 
 [[redirects]]

@@ -30,3 +30,6 @@ dist-ssr
 /services/**/target
 /services/office-server/.data/
 /.codex-artifacts
+/public/
+!examples/workbench/dist/
+!examples/workbench/dist/**
