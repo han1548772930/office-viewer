@@ -2,8 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import type { DocumentFitToWidthOptions } from '../../packages/office-studio/src/features/document/layout/document-view-scale'
 
-// Deferred actual Canvas and public Workbench prop drafts. Reuse the final
-// Workbench service; this file does not create another Vite server.
+// Exercise actual Canvas interactions and public props on the shared Workbench server.
 const url = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/document-page-presentation.html', import.meta.url)).replaceAll('\\', '/')
 type Presentation = { pageLayoutType?: 'vertical' | 'horizontal'; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: string }
 type State = { ready: boolean; owner?: number; generation?: number; fontVersion?: number; layoutType?: string;
@@ -68,13 +67,11 @@ for (const backend of ['canvas2d', 'default'] as const) for (const variant of ['
     expect((await state(page)).content).toEqual(before.content)
     await scroller(page).evaluate(element => { element.scrollTop = 0 })
     const point = await page.evaluate(() => window.documentPagePresentationFixture.point(1))
-    const trace = async () => page.evaluate(({x,y}) => (window.documentPagePresentationFixture as any).trace(x,y), point)
     await page.mouse.move(point.x, point.y)
-    console.log('move', JSON.stringify(await trace()))
-    await page.mouse.down()
-    console.log('down', JSON.stringify(await trace()))
-    await page.mouse.up()
-    console.log('up', JSON.stringify(await trace()))
+    const hovered = await state(page)
+    expect(hovered.content).toEqual(before.content)
+    expect(Math.abs((hovered.scrollLeft + hovered.width / 2) / (hovered.zoom / 100) - physicalCenterX)).toBeLessThan(2)
+    await page.mouse.click(point.x, point.y)
     await expect.poll(async () => (await state(page)).content.selection).toMatchObject({ kind: 'body', selection: { focus: { blockId: 'presentation-body-1' } } })
     const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
     await expect(input).toBeFocused(); await input.press('End'); await input.pressSequentially('!')
@@ -270,6 +267,7 @@ test('a denied fit viewer cannot receive old resize scrolling, and permission re
 
 test('changing only fit padding invalidates a pressed heading control at the same user and view zoom', async ({ page }) => {
   await mount(page, 'canvas2d', 'modern')
+  await page.evaluate(() => window.documentPagePresentationFixture.select(0, 1))
   await page.evaluate(() => window.documentPagePresentationFixture.configureFit({ mode: 'fit-width', target: 'container', align: 'start', paddingX: 20, minScale: 1, maxScale: 1 }, 980))
   await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const button = page.locator('[data-heading-collapse="presentation-heading-0"]')
@@ -293,7 +291,7 @@ test('a five-percent fit view retains actual Canvas drawing controls and one res
   expect((await state(page)).zoom).toBe(10); expect((await state(page)).viewZoom).toBe(5)
   await scroller(page).evaluate(element => { element.scrollTop = 0 })
   const center = await page.evaluate(() => window.documentPagePresentationFixture.drawingPoint())
-  console.log('shape target', center, await page.evaluate(({ x, y }) => document.elementFromPoint(x,y)?.outerHTML.slice(0, 180), center))
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x,y)?.classList.contains('document-scroll'), center)).toBe(true)
   await page.mouse.click(center.x, center.y)
   await expect.poll(() => page.evaluate(() => window.documentPagePresentationFixture.drawingState().selected)).toBe(true)
   // The stock UI operation hides the real toolbar so the small drawing's

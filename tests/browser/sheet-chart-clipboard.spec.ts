@@ -15,7 +15,7 @@ async function state(page: Page) {
   })
 }
 async function paste(page: Page, text: string, html = '') {
-  await page.getByRole('grid', { name: '工作表画布', exact: true }).evaluate((element, content) => {
+  await page.locator('.spreadsheet-canvas[aria-label="工作表画布"]').evaluate((element, content) => {
     const clipboardData = new DataTransfer()
     clipboardData.setData('text/plain', content.text); clipboardData.setData('text/html', content.html)
     element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('chart-page text, HTML, native input and cut never edit the invisible worksheet cells', async ({ page }) => {
-  const before = await state(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  const before = await state(page), grid = page.getByRole('group', { name: '工作表画布', exact: true })
   await grid.focus(); await grid.press('x'); await grid.press('F2'); await grid.press('Delete')
   await grid.evaluate(element => {
     element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: '隐藏单元格' }))
@@ -57,8 +57,8 @@ test('chart-page text, HTML, native input and cut never edit the invisible works
 })
 
 test('primary-chart copy without a focused object pastes into Grid through the object clipboard without creating cell text', async ({ page }) => {
-  const before = await state(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
-  await grid.focus(); await grid.press('Control+c')
+  const before = await state(page), chartPage = page.getByRole('group', { name: '工作表画布', exact: true })
+  await chartPage.focus(); await chartPage.press('Control+c')
   const content = await page.evaluate(async ({ storePath, contentPath }) => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { studio } = await import(path) as Runtime
@@ -71,6 +71,8 @@ test('primary-chart copy without a focused object pastes into Grid through the o
   }, { storePath: storeURL, contentPath: contentURL })
   const ownerName = before.model.sheets.find(sheet => !sheet.metadata?.officeChartSheet)!.name
   await page.getByTestId('sheet-footer').getByRole('tab', { name: ownerName, exact: true }).click()
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await expect(grid).toBeVisible()
   const gridBefore = await state(page)
   await paste(page, content.plain, content.html)
   await expect.poll(async () => (await state(page)).model.charts?.length).toBe((before.model.charts?.length ?? 0) + 1)

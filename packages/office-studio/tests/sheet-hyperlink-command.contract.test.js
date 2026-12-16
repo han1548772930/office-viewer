@@ -245,6 +245,31 @@ test('one hyperlink UI command set resolves focus, honors cancellation and expir
   } finally { a.dispose(); b.dispose(); studio.dispose() }
 })
 
+test('secondary windows keep transient hyperlink handlers separate while inheriting plugin commands', async () => {
+  const { bindSheetHyperlinkUiHost } = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-hyperlink-ui-commands.ts')
+  const studio = new apiModule.OfficeStudio()
+  const unitId = apiModule.FOffice.newAPI(studio).createWorkbook({ sheets: [{ id: 'links', name: 'Links' }] }).getId()
+  const calls = [], link = 'sheet.operation.insert-hyperlink'
+  const bind = (api, id, key) => bindSheetHyperlinkUiHost(api, unitId, {
+    id, active: () => true, focused: () => true, selectionKey: () => key,
+    run(command, request) { calls.push([id, command, request.key]); return true },
+  })
+  const main = bind(studio, 'main', 'A1')
+  const plugin = studio.registerCommand('test.window.shared', () => 'shared')
+  const window = studio.createWorkbenchContext(unitId, { workbookWindow: { activeSheetId: 'links' } })
+  try {
+    const child = bind(window, 'child', 'C5')
+    assert.equal(window.executeCommandSync(link, { unitId }), true)
+    assert.equal(window.executeCommandSync('test.window.shared'), 'shared')
+    assert.throws(() => window.registerCommand('test.window.shared', () => false), /already registered/)
+    child.dispose()
+    assert.throws(() => window.executeCommandSync(link, { unitId }), /Unknown command/)
+    window.dispose()
+    assert.equal(studio.executeCommandSync(link, { unitId }), true)
+    assert.deepEqual(calls, [['child', link, 'C5'], ['main', link, 'A1']])
+  } finally { if (!window.isDisposed) window.dispose(); plugin.dispose(); main.dispose(); studio.dispose() }
+})
+
 test('rich preview removal changes one ID, with one undo and redo and a reopenable snapshot', async () => {
   const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
   try {

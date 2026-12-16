@@ -14,6 +14,9 @@ import { canViewWorksheetProtection } from '../features/sheet-protection/range-p
 import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock'
 import type { OfficeStudio } from './office-studio'
 import type { OfficeCommandHandler } from './office-studio'
+import { SHEET_HYPERLINK_OPERATIONS } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { SHEET_SLICER_INSERT_DIALOG } from './sheet-slicer-ui-commands.ts'
+import { SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR } from './sheet-sparkline-ui-commands.ts'
 
 /** A context supplies UI defaults to command handlers. Model publication,
  * history callbacks and every compute service remain owned by OfficeStudio. */
@@ -33,15 +36,19 @@ const authorityMethods = new Set([
   'disposeUnit', 'createWorkbenchContext',
   'provideService', 'getService', 'registerPlugin', 'unregisterPlugin', 'getInstalledPlugins',
 ])
+// These commands are installed and released with the view. Falling back to
+// another window would dispatch an operation against its selection.
+const viewCommands = new Set<string>([...Object.values(SHEET_HYPERLINK_OPERATIONS),
+  SHEET_SLICER_INSERT_DIALOG, SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR])
 class ContextCommands extends Map<string, OfficeCommandHandler<never, unknown>> {
   fallback?: ReadonlyMap<string, OfficeCommandHandler<never, unknown>>
-  override get(id: string) { return super.get(id) ?? this.fallback?.get(id) }
-  override has(id: string) { return super.has(id) || this.fallback?.has(id) === true }
+  override get(id: string) { return super.get(id) ?? (viewCommands.has(id) ? undefined : this.fallback?.get(id)) }
+  override has(id: string) { return super.has(id) || !viewCommands.has(id) && this.fallback?.has(id) === true }
   owns(id: string) { return super.has(id) }
 }
 class ContextAsyncCommands extends Set<string> {
   fallback?: ReadonlySet<string>
-  override has(id: string) { return super.has(id) || this.fallback?.has(id) === true }
+  override has(id: string) { return super.has(id) || !viewCommands.has(id) && this.fallback?.has(id) === true }
 }
 export interface OfficeStudioContextHooks {
   initialize(context: OfficeStudio): void

@@ -7,6 +7,17 @@ import { bindWorkbookCommandGuard } from '../src/api/workbook-command-guards.ts'
 import { SHEET_PIVOT_TABLE_UI_COMMANDS as UI } from '../src/api/sheet-pivot-table-ui-commands.ts'
 import { pivotTableFilterCells, pivotTableFilterCellAvailable } from '../src/features/pivot/services/pivot-table-report-layout.ts'
 import { pivotChartUIIds as ids, pivotChartUIWorkbook } from './fixtures/pivot-chart-ui-fixture.js'
+import { readSheetPivotTablePanelSelection } from '../src/features/pivot/services/sheet-pivot-table-ui.ts'
+
+test('an empty report is discoverable at its anchor only until it has output', () => {
+  const workbook = pivotChartUIWorkbook(), report = workbook.pivotTables.find(item => item.id === ids.primary)
+  report.fields = []
+  delete report.outputRange
+  const primary = { row: report.anchor.row, column: report.anchor.col }
+  assert.equal(readSheetPivotTablePanelSelection(workbook, ids.host, primary, 'owner'), report)
+  assert.equal(readSheetPivotTablePanelSelection(workbook, ids.host, { ...primary, column: primary.column + 1 }, 'owner'), undefined)
+  assert.equal(readSheetPivotTablePanelSelection(workbook, ids.source, primary, 'owner'), undefined)
+})
 
 function fixture(t, options = {}) {
   const root = new OfficeStudio({ workbook: pivotChartUIWorkbook(options), currentUserId: options.currentUserId ?? 'owner' })

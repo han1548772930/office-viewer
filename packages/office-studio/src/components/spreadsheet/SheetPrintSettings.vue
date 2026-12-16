@@ -149,7 +149,9 @@ function applyHeader(value: SheetPrintRenderConfig['headerFooterSetting']) {
         </FormItem>
       </template>
       <template v-else-if="tab === 'titles'">
-        <FormItem label="配置工作表"><Select v-model:value="sheetId" :disabled="disabled || composing" :options="sheetOptions" aria-label="配置工作表" /></FormItem>
+        <FormItem label="配置工作表" :html-for="`${formId}-range-sheet`">
+          <Select :id="`${formId}-range-sheet`" v-model:value="sheetId" :disabled="disabled || composing" :options="sheetOptions" aria-label="配置工作表" />
+        </FormItem>
         <FormItem label="打印区域（留空为有效区域）"><Input.TextArea :value="areaDraft.rangeText" aria-label="打印区域" @update:value="areaBindings.rangeText" :rows="2" placeholder="A1:D20; F1:H30" /></FormItem>
         <div class="field-pair"><FormItem label="重复行（优先于冻结行）"><Input :value="areaDraft.repeatRows" aria-label="重复行" @update:value="areaBindings.repeatRows" placeholder="1:3" /></FormItem><FormItem label="重复列（优先于冻结列）"><Input :value="areaDraft.repeatColumns" aria-label="重复列" @update:value="areaBindings.repeatColumns" placeholder="A:C" /></FormItem></div>
         <FormItem label="手动分页：下一页首行序号"><Input :value="areaDraft.rowBreaks" aria-label="手动分页首行" @update:value="areaBindings.rowBreaks" placeholder="21, 41" /></FormItem>

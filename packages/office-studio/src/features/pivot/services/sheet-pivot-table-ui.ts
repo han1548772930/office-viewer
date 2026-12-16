@@ -14,8 +14,10 @@ export function readSheetPivotTablePanelSelection(workbook: WorkbookModel, sheet
     || primary.row < 0 || primary.row >= (sheet.rowCount ?? 1_048_576) || primary.column < 0 || primary.column >= (sheet.columnCount ?? 16_384)) return
   const report = workbook.pivotTables?.find(item => {
     const range = item.outputRange
-    return !!range && item.anchor.unitId === workbook.id && item.anchor.subUnitId === sheetId
-      && primary.row >= range.startRow && primary.row <= range.endRow && primary.column >= range.startCol && primary.column <= range.endCol
+    if (item.anchor.unitId !== workbook.id || item.anchor.subUnitId !== sheetId) return false
+    // An empty report has no materialized range until the first field is added.
+    if (!range) return primary.row === item.anchor.row && primary.column === item.anchor.col
+    return primary.row >= range.startRow && primary.row <= range.endRow && primary.column >= range.startCol && primary.column <= range.endCol
   })
   if (!report) return
   try { assertPivotReportReadPermission(workbook, report, userId); return report }

@@ -2916,12 +2916,15 @@ function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined)
   const key = JSON.stringify(point)
   if (key === hyperlinkHoverKey) return
   clearHyperlinkHover(); hyperlinkHoverKey = key
-  const source = props.model, host = props.host, session = props.captureInputSession?.(source)
+  // Hover only observes the session. Renewing it here restores the old caret
+  // and scrolls the page under the pointer before the actual pointerdown.
+  const source = props.model, host = props.host, session = props.captureInputSession?.()
   hyperlinkHoverTimer = setTimeout(() => {
     hyperlinkHoverTimer = undefined
     const current = props.captureInputSession?.()
     if (key !== hyperlinkHoverKey || source !== props.model || !sameDocumentBlockHost(host, props.host)
-      || session && (!current?.valid || current.generation !== session.generation || current.modelRevision !== session.modelRevision)) return
+      || session?.generation !== current?.generation || session?.modelRevision !== current?.modelRevision
+      || session?.valid !== current?.valid) return
     emitHyperlinkInfo(point, true, source)
   }, 350)
 }

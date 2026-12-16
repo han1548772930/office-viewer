@@ -13,7 +13,7 @@ import { documentLayoutShapes } from '../../src/features/document/layout/documen
 import { DOCUMENT_SHAPE_UI_COMMANDS } from '../../src/api/document-shape-editors.ts'
 import DocumentWorkbench from '../../src/components/DocumentWorkbench.vue'
 
-// Deferred fixture: public Workbench presentation props, real Facade, Canvas,
+// Fixture: public Workbench presentation props, real Facade, Canvas,
 // permissions and per-document history. It uses the existing Workbench server.
 const initial = createBlankDocument()
 initial.id = 'page-presentation-document'; initial.name = 'Page presentation'
@@ -132,12 +132,6 @@ window.documentPagePresentationFixture = {
       throw new Error('Expected the public floating-toolbar operation to succeed')
     }
     await settled(); return state()
-  },
-  trace(clientX, clientY) {
-    const { canvas, root, state } = live(), core = canvas.$.setupState, evt = { clientX, clientY }
-    return { target: document.elementFromPoint(clientX,clientY)?.outerHTML.slice(0,130), view: core.viewport, scrollLeft: root.scrollLeft,
-      xy: core.coordinatesFromEvent(evt), point: core.pointFromEvent(evt), selected: state.selection, api: content().selection,
-      active: document.activeElement?.outerHTML.slice(0,80), pages: core.editingLayout.pageContent.map(p => p.lines.map(l=>l.target.blockId)) }
   },
   point(index = 0, offset = 1) {
     const { canvas, root } = live(), layout = canvas?.getLayout(), view = canvas?.$?.setupState.viewport,

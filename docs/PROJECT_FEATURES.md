@@ -4,26 +4,29 @@
 
 ## 2026-12-16 验证结果
 
-**单元回归已通过。** 首轮 975 个文件共 14,903 项，14,383 项通过。原有 520 项失败分批复测后清零，打印输出与签名同步的 2 个未处理错误均未再现。复测覆盖全部 86 个失败文件，含 5 项改名和 4 项新增用例。按每个文件的最近结果合并，975 个文件共 14,909 项通过（含 `docs-scale-unit`、`select-all-unit` 新增的视口和选区用例），见 `coverage-audit.json`。下表各轮有重叠，不累加计数。
+**单元回归已通过。** 首轮 975 个文件共 14,903 项，14,383 项通过。原有 520 项失败分批复测后清零，打印输出与签名同步的 2 个未处理错误均未再现。复测覆盖全部 86 个失败文件，含 5 项改名和 4 项新增用例。按每个文件的最近结果合并，975 个文件共 14,910 项通过（含 `docs-scale-unit`、`select-all-unit`、`docs-structured-unit` 新增的视口、选区和结构控件用例），见 `coverage-audit.json`。下表各轮有重叠，不累加计数。
 
 | 验证范围 | 结果 | 可复核的记录 |
 | --- | --- | --- |
 | 单元测试失败文件 | 已通过 | `unit-regress` 2,545/2,557，`unit-recheck` 174/175，`unit-doc-scene` 14/14。复测无跳过和待办 |
 | 源码静态检查、类型与生产构建 | 已通过 | `implementation-static`、`types`、`wasm-build`、`site-rebuild`、`library-rebuild`。首次前端构建触发内存保护，串行重试通过，工作台输出隔离 |
-| Rust 原生测试 | 已通过已执行项 | 7 个包合计 2,468 项通过，3 项忽略。PDF 按 `pdf-native-fixes` 的 326 项计，含字体子集、便签和文字位移回归。共享读取器、解析器和写出器取修复后结果，两个 VML 阴影往返用例均通过 |
+| Rust 原生测试 | 已通过已执行项 | 7 个包合计 2,469 项通过，3 项忽略。PDF 按 `pdf-native-fixes` 的 326 项计，含字体子集、便签和文字位移回归。共享读取器、解析器和写出器取修复后结果（`writer-slicer-native` 527/527），两个 VML 阴影往返用例均通过 |
 | WASM 浏览器与 Worker | 已通过 | `wasm-coverage.json` 逐项核对 16 组，浏览器 82/82、Dedicated Worker 40/40 |
 | PDF 拖动和缩略栏 | 已通过 | `pdf-drag-recheck` 18/18。延迟提交样本 23/23 帧匹配，松手未回到旧位置 |
 | Docs 编号和格式往返 | 已通过 | `numbering` 3/3，含真实 DOCX 下载与重导入 |
 | Office 生产文件往返 | 已通过 | `office-fresh-export` 14/14。Word、Excel 分别另存 2 个本轮导出文件，`office-fresh-import` 4/4。批次 20261216094827634，日志含输入和输出哈希 |
 | Sheets 画布 | 已通过 | `canvas-dpr` 3/3，含实际编辑、Canvas2D 和 WebGPU 在 DPR 1.5 下的选区边框、接缝和零宽线 |
-| Docs 单元专项 | 已通过 | 按文件最近一次回归结果去重，270 个文件共 4,256 项。各组举例及计数见 `docs-unit-coverage.json`，视口和缩放复测见 `docs-scale-unit` 26/26，跨组样例不累加 |
-| Docs 浏览器专项 | 部分通过 | `pw-docs-recovery` 4/4、`pw-docs-watermark` 15/15、`shared-check` 内容控件 2/2。弹窗经 `docs-modal-check` 累计 22/22，工作台经 `docs-workbench-check`、`docs-chart-reopen` 累计 41/41。命令组首轮 74/165，经 `docs-actions-check` 至 `docs-actions-r4` 分批通过 155/165，余 10 项 |
+| Docs 单元专项 | 已通过 | 按文件最近一次回归结果去重，270 个文件共 4,257 项。各组举例及计数见 `docs-unit-coverage.json`，视口和缩放复测见 `docs-scale-unit` 26/26，跨组样例不累加 |
+| Docs 浏览器专项 | 部分通过 | `pw-docs-recovery` 4/4、`pw-docs-watermark` 15/15、`shared-check` 内容控件 2/2。弹窗经 `docs-modal-check` 累计 22/22，工作台经 `docs-workbench-check`、`docs-chart-reopen` 累计 41/41。命令组首轮 74/165，经 `docs-actions-check` 至 `docs-actions-r6` 分批通过 160/165，余 5 项 |
 | 协作和同步 | 专项已通过 | `pw-collab` 3/3，含联合日志事务 |
 | PDF 浏览器三组 | 分批复测通过 | 对象 66/66、布局 212/212、内容 49/49。最后通过记录见 `density-check`、`pdf-signature-final`、`pdf-font-reopen` 和 `pdf-table-final`。合计 327 项，未在最终工作树单轮重跑 |
 | 共享工作台 | 分批复测通过 | 首轮 47/52，`shared-check` 4/5，`rename-check` 1/1。重复名称错误弹窗关闭后重新聚焦行内输入框 |
 | Sheets 绘图 | 分批复测通过 | 首轮 93/133，新增用例及复测后累计 136/136。最后两项图片与形状旋转避让浮动工具栏见 `draw-final` 2/2 |
 | Sheets 编辑 | 分批复测通过 | 首轮 232/250，`edit-check` 18/18。`edit-extra` 3/3 含 1 项新增的异步粘贴保留外部焦点用例，合计 251 项 |
-| Sheets 工具栏、输入 | 部分通过 | 工具栏经 `toolbar-r3` 累计 92/93，输入经 `input-check` 累计 322/329，范围与权限经 `ranges-check` 累计 45/46 |
+| Sheets 输入、范围与权限 | 分批复测通过 | 输入经 `input-retest` 累计 329/329，范围与权限经 `ranges-retest` 累计 46/46 |
+| Sheets 打印页眉、分级显示、表格主题及水印 | 专项已通过 | `pw-sheet-header` 6/6（含失效打印区域的合成样本，外部原件未取得），另三组 Office 往返依次 3/3、5/5、6/6 |
+| Sheets 切片器和透视图 | 部分通过 | 首轮 282/331，至 `slicer-retest` 累计 329/331。绘图全组复测 21/21，连接面板契约 35/35，重建写出器后已验证 XLSX 重开 |
+| Sheets 工具栏、打印设置和图表工作表 | 部分通过 | 工具栏经 `toolbar-r4` 累计 92/93，打印设置 13/15，图表工作表 7/9 |
 | 其余浏览器、组件及性能 | 验证中 | 按队列串行验证 |
 
 日志和参考资料保存在本机 `.codex-artifacts/validation-batch/`。本轮关闭页面截图、录像和追踪。画布检查使用提交帧数值，未验证系统合成的原生输入字形。Docs 尾注多栏为项目扩展，固定源码采用单栏。
