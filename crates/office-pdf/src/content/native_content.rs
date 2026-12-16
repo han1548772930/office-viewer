@@ -17,7 +17,7 @@ use crate::content::content_objects::{
     self, LayerChanges, PdfContentAlignment, PdfContentDirection,
 };
 use crate::content::content_objects::{PdfContentObjectKind, PdfContentObjectSpec};
-use crate::content::native_fonts::{self, NativeFonts};
+use crate::content::native_fonts::{self, NativeFonts, NativeTextMetrics};
 use crate::content::text_style::PdfTextBaseline;
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError};
@@ -484,6 +484,7 @@ impl TextMatrices {
 }
 
 struct DecodedText {
+    widths: BTreeMap<u32, f64>,
     mapped: bool,
     text: String,
     advance: f64,
@@ -501,6 +502,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
     }
     let mut text = String::new();
     let mut mapped = true;
+    let mut widths = BTreeMap::new();
     let mut advance = 0.0;
     for item in items {
         if let Some(value) = numeric(item) {
@@ -517,6 +519,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
             } else {
                 u16::from(chunk[0])
             };
+            let start = text.len();
             if mapped {
                 let decoded = if composite {
                     native_fonts::horizontal_cid_text(font, code)
@@ -554,7 +557,14 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
             } else {
                 font.get_glyph_width(code)
             };
-            advance += (f64::from(width) * f64::from(font.font_matrix_a) * state.font_size
+            let em = f64::from(width) * f64::from(font.font_matrix_a);
+            if mapped && let Some(value) = text.get(start..) {
+                let mut chars = value.chars();
+                if let Some(ch) = chars.next() && chars.next().is_none() {
+                    widths.insert(ch as u32, em);
+                }
+            }
+            advance += (em * state.font_size
                 + state.char_spacing
                 + if chunk.len() == 1 && chunk[0] == 32 {
                     state.word_spacing
@@ -570,6 +580,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
     }
     let lower = font.base_font.to_ascii_lowercase();
     Some(DecodedText {
+        widths,
         mapped,
         text,
         advance,
@@ -660,6 +671,7 @@ impl PageReader<'_, '_> {
             text: String::new(),
             font_name: "Helvetica".into(),
             font_size: 12.0,
+            native_metrics: None,
             auto_fit: None,
             auto_fit_min_height: None,
             horizontal_scale: None,
@@ -705,6 +717,12 @@ impl PageReader<'_, '_> {
                 && horizontal(a.angle)
                 && horizontal(b.angle)
                 && a.font_name == b.font_name
+                && a.native_metrics.as_ref().zip(b.native_metrics.as_ref()).is_some_and(|(a, b)| {
+                    a.ascent == b.ascent && a.descent == b.descent
+                        && b.widths.iter().all(|&(code, width)| {
+                            char::from_u32(code).and_then(|ch| a.width(ch)).is_none_or(|w| w == width)
+                        })
+                })
                 && a.font_size == b.font_size
                 && a.bold == b.bold
                 && a.italic == b.italic
@@ -735,6 +753,13 @@ impl PageReader<'_, '_> {
                         source.text_offset += previous.object.text.len();
                     }
                     previous.object.text.push_str(&b.text);
+                    if let (Some(metrics), Some(next)) = (&mut previous.object.native_metrics, &b.native_metrics) {
+                        for &(code, width) in &next.widths {
+                            if let Err(index) = metrics.widths.binary_search_by_key(&code, |entry| entry.0) {
+                                metrics.widths.insert(index, (code, width));
+                            }
+                        }
+                    }
                     let [left, bottom, right, top] = [
                         left.min(next_left),
                         bottom.min(next_bottom),
@@ -862,6 +887,14 @@ impl PageReader<'_, '_> {
                 object.text = decoded.text;
                 object.font_name = decoded.name;
                 object.font_size = font_size;
+                object.native_metrics = Some(NativeTextMetrics {
+                    font_name: object.font_name.clone(),
+                    bold: decoded.bold,
+                    italic: decoded.italic,
+                    ascent: decoded.ascent,
+                    descent: -decoded.descent,
+                    widths: decoded.widths.into_iter().collect(),
+                });
                 object.horizontal_scale = Some(state.scale * x_scale / y_scale);
                 object.char_spacing = Some(state.char_spacing * y_scale * self.unit);
                 object.bold = decoded.bold;

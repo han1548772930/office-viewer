@@ -525,6 +525,7 @@ function nativeContentObjects(value: unknown, pageCount: number): value is Nativ
     counts.set(object.sourceIndex, count)
     try {
       const normalized = normalizeContentObject(object as unknown as PdfContentObjectInput)
+      if (normalized.nativeMetrics) bytes += encoder.encode(normalized.nativeMetrics.fontName).length + normalized.nativeMetrics.widths.length * 16
       bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
       if (normalized.body) bytes += pdfStructuredBytes(normalized.body)
       if (normalized.wordArt) bytes += encoder.encode(JSON.stringify(normalized.wordArt)).length

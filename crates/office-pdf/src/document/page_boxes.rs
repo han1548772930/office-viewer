@@ -171,6 +171,7 @@ mod tests {
             text: String::new(),
             font_name: "Helvetica".into(),
             font_size: 12.0,
+            native_metrics: None,
             auto_fit: None,
             auto_fit_min_height: None,
             horizontal_scale: None,

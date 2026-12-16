@@ -1,4 +1,7 @@
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { pdfTextBoxContent } from '../../features/pdf/pdf-text-box-content.ts'
+import { canProjectNativeText, nativeTextTile } from './pdf-native-text-drag.ts'
+import type { ImageCommand } from '../../rendering/contracts.ts'
 import type { FPdf, PdfLinkTransformPreview, PdfAnnotation, PdfAnnotationTransformPreview, PdfContentObject, PdfContentObjectTransformPreview } from '../../api/pdf-facade.ts'
 import type { PdfRenderedPage } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -35,7 +38,7 @@ export function usePdfObjectPreview(options: PreviewContext & {
   return useNativePreview(options, () => options.selected()?.id, () => {
     const value = options.preview(), object = options.selected()
     if (object && value?.moving) return { objectId: object.id, bounds: value.bounds, angle: value.angle }
-  })
+  }, options.selected)
 }
 
 export function usePdfAnnotationPreview(options: PreviewContext & {
@@ -65,8 +68,20 @@ function transformId(transform: Transform): string {
   return 'objectId' in transform ? transform.objectId : transform.annotationId
 }
 
-function useNativePreview(options: PreviewContext, selected: () => string | undefined, transform: () => Transform | undefined) {
-  const frame = shallowRef<{ canvas: HTMLCanvasElement; version: number; transform: Transform }>()
+function useNativePreview(options: PreviewContext, selected: () => string | undefined, transform: () => Transform | undefined,
+  selectedObject?: () => PdfContentObject | undefined) {
+  type Tile = ReturnType<typeof nativeTextTile>
+  type Frame = { canvas: HTMLCanvasElement; version: number; transform: Transform; tile?: Tile; overlay?: ImageCommand }
+  const backing = shallowRef<Frame>()
+  const frame = computed<Frame | undefined>(() => {
+    const value = backing.value
+    if (!value?.tile) return value
+    const latest = transform()
+    if (!latest || !('objectId' in latest)) return
+    return { ...value, transform: latest, overlay: value.tile.project(latest) }
+  })
+  let projecting = false
+  let fallback = false
   const error = shallowRef('')
   let canvas: HTMLCanvasElement | undefined
   let version = 0
@@ -77,9 +92,29 @@ function useNativePreview(options: PreviewContext, selected: () => string | unde
     && request.document === options.ownerDocument()
     && request.includeAnnotations === options.includeAnnotations() && transformId(request.transform) === selected()
   const owns = (request: PreviewRequest) => current(request) && request.pdf.can('view') && request.pdf.can('annotationId' in request.transform ? 'annotate' : 'edit') && current(request)
-  const preview = createPdfTransformPreview<PreviewRequest, PdfRenderedPage>({
-    render: (request, signal) => request.queue.run(() => {
+  const preview = createPdfTransformPreview<PreviewRequest, PdfRenderedPage & { tile?: Tile }>({
+    minimumInterval: selectedObject ? 0 : undefined,
+    render: (request, signal) => request.queue.run(async () => {
       if (!owns(request)) throw new DOMException('PDF object preview is stale.', 'AbortError')
+      const object = selectedObject?.()
+      if (!fallback && object && canProjectNativeText(object)) {
+        try {
+          const records = await request.pdf.getContentLayout(request.page.id, object.id, { body: pdfTextBoxContent(object.text), signal })
+          if (!owns(request)) throw new DOMException('PDF text preview is stale.', 'AbortError')
+          const raster = await request.pdf.renderPage(request.page.id, { dpi: request.dpi, signal,
+            includeAnnotations: request.includeAnnotations, editingContentObjectId: object.id })
+          if (!owns(request)) throw new DOMException('PDF text preview is stale.', 'AbortError')
+          const tile = nativeTextTile(request.document, request.page, object, records, raster.width, raster.height)
+          if (tile) return { ...raster, tile }
+        } catch (reason) {
+          if (signal.aborted || !owns(request)) throw reason
+        }
+        // An incomplete layout falls back to the authoritative page renderer.
+        projecting = false
+        fallback = true
+        const latest = transform()
+        if (latest) request.transform = latest
+      }
       return request.pdf.renderPage(request.page.id, { dpi: request.dpi, signal,
         includeAnnotations: request.includeAnnotations,
         ...('annotationId' in request.transform ? { annotationPreview: request.transform }
@@ -95,9 +130,16 @@ function useNativePreview(options: PreviewContext, selected: () => string | unde
       const image = new ImageData(new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength), width, height)
       canvas.width = width; canvas.height = height
       context.putImageData(image, 0, 0)
-      frame.value = { canvas, version: ++version, transform: request.transform }
+      backing.value = { canvas, version: ++version, transform: request.transform, tile: raster.tile }
     },
-    clear: () => { frame.value = undefined; if (canvas) canvas.width = canvas.height = 1; canvas = undefined },
+    clear: () => {
+      projecting = false
+      fallback = false
+      backing.value?.tile?.dispose()
+      backing.value = undefined
+      if (canvas) canvas.width = canvas.height = 1
+      canvas = undefined
+    },
     failed: reason => { error.value = reason instanceof Error ? reason.message : '无法预览 PDF 对象变换。' },
   })
 
@@ -107,14 +149,39 @@ function useNativePreview(options: PreviewContext, selected: () => string | unde
   watch(transform, value => {
     const document = options.ownerDocument()
     if (!value || !document || !options.enabled() || !options.ready()) { preview.cancel(); error.value = ''; return }
+    if (projecting) return
+    const object = selectedObject?.()
+    projecting = !fallback && !!object && canProjectNativeText(object)
     preview.request({ pdf: options.pdf(), page: options.page(), owner: options.owner(), revision: options.revision(),
       dpi: options.dpi(), width: options.width(), height: options.height(), queue: options.queue(), document,
       includeAnnotations: options.includeAnnotations(), transform: value })
   }, { flush: 'post' })
   onScopeDispose(() => { preview.dispose(); canvas = undefined })
-  function takeFrame() {
-    const completed = frame.value
-    frame.value = undefined
+  function takeFrame(final?: PdfContentObjectTransformPreview) {
+    const completed = backing.value
+    if (completed?.tile && final && transformId(completed.transform) === final.objectId) {
+      // Merge once for the gap between pointer-up and the committed native paint.
+      const context = completed.canvas.getContext('2d')
+      const image = completed.tile.project(final)
+      if (!context || !image.sourceRect) { preview.cancel(); return }
+      context.save()
+      try {
+        context.translate(image.x + image.width / 2, image.y + image.height / 2)
+        context.rotate((image.rotation ?? 0) * Math.PI / 180)
+        context.beginPath()
+        context.rect(-image.width / 2, -image.height / 2, image.width, image.height)
+        context.clip()
+        context.drawImage(image.source, -image.width / 2, -image.height / 2,
+          image.width / image.sourceRect.width, image.height / image.sourceRect.height)
+      } catch { preview.cancel(); return }
+      finally { context.restore() }
+      completed.tile.dispose()
+      completed.tile = undefined
+      completed.version = ++version
+      completed.transform = final
+    }
+    if (completed?.tile) { preview.cancel(); return }
+    backing.value = undefined
     canvas = undefined
     preview.cancel()
     error.value = ''

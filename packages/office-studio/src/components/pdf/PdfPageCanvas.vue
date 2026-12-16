@@ -658,7 +658,7 @@ const annotationRaster = usePdfAnnotationPreview({
 })
 
 function transformObject(id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown): void {
-  const completed = objectRaster.takeFrame(), pdf = props.pdf, page = props.page
+  const completed = objectRaster.takeFrame({ objectId: id, bounds, angle }), pdf = props.pdf, page = props.page
   const width = props.width, height = props.height, dpi = geometry.value.dpi
   let retained = false
   try {
@@ -694,6 +694,10 @@ function paint(current: RenderSurface): void {
   const commands: DrawCommand[] = [{
     kind: 'image', source: previewRaster?.canvas ?? base.canvas, sourceVersion: previewRaster?.version ?? base.version, x: 0, y: 0, width, height,
   }]
+  if (previewRaster?.overlay) {
+    const { canvas, overlay } = previewRaster
+    commands.push({ ...overlay, matrix: { a: width / canvas.width, b: 0, c: 0, d: height / canvas.height, e: 0, f: 0 } })
+  }
   if (props.thumbnail && props.viewportRegion) {
     const { x, y, width: w, height: h } = props.viewportRegion
     // The inset keeps the outline visible even when the entire page is in view.

@@ -16,7 +16,7 @@ use crate::content::content_images::{
 };
 use crate::content::divider::PdfDividerStrokeStyle;
 use crate::content::native_content::{self, NativeTarget};
-use crate::content::native_fonts::NativeFonts;
+use crate::content::native_fonts::{NativeFonts, NativeTextMetrics};
 use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
 use crate::content::structured_layout;
 use crate::content::text_style::{PdfTextAutoFit, PdfTextBaseline, PdfTextSpacing};
@@ -162,6 +162,8 @@ pub struct PdfContentObjectSpec {
     pub font_name: String,
     pub font_size: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_metrics: Option<NativeTextMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<PdfTextAutoFit>,
     /// Minimum authored height in physical points, independent of UserUnit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +263,9 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
         || !spec.text_background_color.is_none_or(rgb)
         || !(0.0..=72.0).contains(&spec.line_width)
         || !(1.0..=288.0).contains(&spec.font_size)
+        || spec.native_metrics.as_ref().is_some_and(|m| {
+            spec.kind != PdfContentObjectKind::Text || m.font_name.len() > MAX_FONT_NAME_BYTES || !m.valid()
+        })
         || !spec.horizontal_scale.is_none_or(f64::is_finite)
         || !spec.char_spacing.is_none_or(f64::is_finite)
         || !spec
@@ -269,6 +274,9 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
         || !spec.basis_rotation.is_none_or(rotation_valid)
     {
         return Err(PdfError::Invalid("Invalid PDF content object"));
+    }
+    if let Some(metrics) = &spec.native_metrics {
+        charge(budget, metrics.font_name.len() + std::mem::size_of_val(metrics.widths.as_slice()))?;
     }
     if (spec.auto_fit.is_some() || spec.auto_fit_min_height.is_some())
         && (!matches!(
@@ -660,6 +668,15 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         text: embedded_string(document, owner, b"Text", MAX_TEXT_BYTES)?,
         font_name: embedded_string(document, owner, b"FontName", MAX_FONT_NAME_BYTES)?,
         font_size: number(b"FontSize")?,
+        native_metrics: if owner.has(b"NativeMetrics") {
+            let bytes = owner.get_deref(b"NativeMetrics", document)?.as_str()?;
+            if bytes.len() > MAX_BODY_BYTES {
+                return Err(PdfError::Limit);
+            }
+            Some(serde_json::from_slice(bytes).map_err(|_| invalid())?)
+        } else {
+            None
+        },
         auto_fit: if owner.has(b"AutoFit") {
             Some(PdfTextAutoFit::parse(name(b"AutoFit")?).ok_or_else(invalid)?)
         } else {
@@ -852,6 +869,14 @@ fn write_spec(
     }
     if let Some(spacing) = spec.char_spacing {
         metadata.set("CharSpacing", spacing);
+    }
+    if let Some(metrics) = &spec.native_metrics {
+        let bytes = serde_json::to_vec(metrics).map_err(|_| PdfError::Invalid("Invalid PDF font metrics"))?;
+        if bytes.len() > MAX_BODY_BYTES {
+            return Err(PdfError::Limit);
+        }
+        charge(budget, bytes.len())?;
+        metadata.set("NativeMetrics", Object::String(bytes, lopdf::StringFormat::Hexadecimal));
     }
     if let Some(fit) = spec.auto_fit {
         metadata.set("AutoFit", fit.name());
@@ -1466,6 +1491,17 @@ pub(super) fn choose_font(
     lines: &[String],
     budget: &mut usize,
 ) -> Result<FontPlan, PdfError> {
+    choose_font_with_metrics(document, page, spec, lines, budget, None)
+}
+
+pub(super) fn choose_font_with_metrics(
+    document: &Document,
+    page: ObjectId,
+    spec: FontStyle<'_>,
+    lines: &[String],
+    budget: &mut usize,
+    metrics: Option<&NativeTextMetrics>,
+) -> Result<FontPlan, PdfError> {
     let family = font_family(spec.name);
     if let Some(fonts) =
         resources(document, page)?.and_then(|owner| dictionary(document, owner, b"Font"))
@@ -1511,7 +1547,7 @@ pub(super) fn choose_font(
             }
         }
     }
-    crate::content::authored_fonts::plan(lines, spec.bold, spec.italic, budget)
+    crate::content::authored_fonts::plan_measured(lines, spec.bold, spec.italic, budget, None, metrics)
 }
 
 pub(super) struct TextLine {
@@ -1646,7 +1682,7 @@ pub(crate) fn stamp_label(
 ) -> Result<Dictionary, PdfError> {
     let visual = visual_line(text, PdfContentDirection::Ltr);
     let mut advance = 0.0;
-    let font = super::authored_fonts::plan_measured(&[visual], true, false, budget, Some(&mut advance))?;
+    let font = super::authored_fonts::plan_measured(&[visual], true, false, budget, Some(&mut advance), None)?;
     if advance <= 0.0 {
         return Err(PdfError::Invalid("PDF stamp needs visible text"));
     }
@@ -2685,6 +2721,7 @@ mod tests {
             },
             font_name: "Times New Roman".into(),
             font_size: 16.0,
+            native_metrics: None,
             auto_fit: None,
             auto_fit_min_height: None,
             horizontal_scale: None,

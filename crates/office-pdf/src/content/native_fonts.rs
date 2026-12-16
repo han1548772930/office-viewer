@@ -15,6 +15,34 @@ use crate::navigation::link_write;
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FONT_OBJECTS: usize = 4096;
 
+/// Source font measurements in em units. Only retain glyphs used by this
+/// target. Char spacing and horizontal scale stay in the PDF text state.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeTextMetrics {
+    pub font_name: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub ascent: f64,
+    pub descent: f64,
+    pub widths: Vec<(u32, f64)>,
+}
+
+impl NativeTextMetrics {
+    pub(super) fn width(&self, ch: char) -> Option<f64> {
+        let index = self.widths.binary_search_by_key(&(ch as u32), |entry| entry.0).ok()?;
+        Some(self.widths[index].1)
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.ascent.is_finite() && self.descent.is_finite() && (self.ascent + self.descent).is_finite()
+            && self.ascent + self.descent > 0.0
+            && self.widths.len() <= 65_536
+            && self.widths.windows(2).all(|w| w[0].0 < w[1].0)
+            && self.widths.iter().all(|&(code, width)| char::from_u32(code).is_some() && width.is_finite())
+    }
+}
+
 /// The source code is the CID for the Identity-H fonts admitted by load_font.
 /// Use an explicit Unicode entry first, then a collection identified by the
 /// descendant dictionary as specified in ISO 32000-1 section 9.10.2.
@@ -140,7 +168,7 @@ fn load_font(
     mini.max_id = document.max_id;
     let mut pending = Vec::new();
     let mut seen = BTreeSet::new();
-    let root = Object::Dictionary(font.clone());
+    let mut root = Object::Dictionary(font.clone());
     link_write::charge_inline(&root, &mut budget, 0)?;
     references(&root, &mut pending, 0)?;
     while let Some(id) = pending.pop() {
@@ -154,6 +182,12 @@ fn load_font(
         link_write::charge_inline(object, &mut budget, 0)?;
         references(object, &mut pending, 0)?;
         mini.objects.insert(id, object.clone());
+    }
+    // The pinned reader only follows indirect FontDescriptor references.
+    // Normalize a direct descriptor in the isolated font document as well.
+    if let Ok(Object::Dictionary(descriptor)) = font.get(b"FontDescriptor") {
+        let id = mini.try_add_object(descriptor.clone())?;
+        root.as_dict_mut()?.set("FontDescriptor", id);
     }
     let font_id = mini.try_add_object(root)?;
     let pages = mini.try_add_object(

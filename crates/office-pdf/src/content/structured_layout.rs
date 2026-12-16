@@ -11,6 +11,7 @@ use crate::content::content_objects::{
     PdfContentObjectKind, PdfContentObjectSpec, TextLine,
 };
 use crate::content::paragraph_spacing::ParagraphLineSpacing;
+use crate::content::native_fonts::NativeTextMetrics;
 use crate::content::structured_content::{
     PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
     PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
@@ -84,6 +85,7 @@ impl Rect {
 
 #[derive(Clone, Copy, PartialEq)]
 struct TextStyle<'spec> {
+    metrics: Option<&'spec NativeTextMetrics>,
     font: FontStyle<'spec>,
     size: f64,
     nominal_size: f64,
@@ -104,7 +106,13 @@ struct TextMeasure {
 
 impl TextStyle<'_> {
     fn ink_width(self, text: &str) -> f64 {
-        form::approximate_width(text) * self.size * self.spacing.scale()
+        let width = match self.metrics {
+            None => form::approximate_width(text),
+            Some(metrics) => text.chars().map(|ch| {
+                metrics.width(ch).unwrap_or_else(|| form::approximate_width(ch.encode_utf8(&mut [0; 4])))
+            }).sum(),
+        };
+        width * self.size * self.spacing.scale()
     }
 
     fn word_advance(self, text: &str, spacing: f64) -> f64 {
@@ -143,12 +151,22 @@ impl TextStyle<'_> {
         }
     }
 
+    fn ink_ascent(self) -> f64 {
+        self.size * self.metrics.map_or(0.85, |m| m.ascent)
+    }
+
+    fn ink_descent(self) -> f64 {
+        self.size * self.metrics.map_or(0.35, |m| m.descent)
+    }
+
     fn ascent(self) -> f64 {
-        (self.nominal_size * 0.85).max(self.size * 0.85 + self.rise)
+        let fraction = self.metrics.map_or(0.85, |m| m.ascent);
+        (self.nominal_size * fraction).max(self.size * fraction + self.rise)
     }
 
     fn descent(self) -> f64 {
-        (self.nominal_size * 0.35).max(self.size * 0.35 - self.rise)
+        let fraction = self.metrics.map_or(0.35, |m| m.descent);
+        (self.nominal_size * fraction).max(self.size * fraction - self.rise)
     }
 }
 
@@ -472,6 +490,12 @@ fn rich_lines(
     Ok(lines)
 }
 
+fn matching_metrics<'a>(spec: &'a PdfContentObjectSpec, font: FontStyle<'_>) -> Option<&'a NativeTextMetrics> {
+    spec.native_metrics.as_ref().filter(|m| {
+        m.font_name == font.name && m.bold == font.bold && m.italic == font.italic
+    })
+}
+
 struct Layout<'spec> {
     spec: &'spec PdfContentObjectSpec,
     // Fitting changes the input scale, while output geometry stays in page units.
@@ -517,6 +541,7 @@ impl<'spec> Layout<'spec> {
             .unwrap_or(self.spec.baseline);
         let (size, rise) = baseline.fallback_metrics(nominal_size);
         TextStyle {
+            metrics: matching_metrics(self.spec, font),
             font,
             size,
             nominal_size,
@@ -1318,9 +1343,9 @@ impl<'spec> Layout<'spec> {
                     if first.display.is_empty() {
                         let line = [
                             x,
-                            baseline + first.style.rise + first.style.size * 0.85,
+                            baseline + first.style.rise + first.style.ink_ascent(),
                             x,
-                            baseline + first.style.rise - first.style.size * 0.35,
+                            baseline + first.style.rise - first.style.ink_descent(),
                         ];
                         self.push_caret(&mut carets, first.start, line_index, line)?;
                         self.push_caret(&mut carets, first.end, line_index, line)?;
@@ -1364,8 +1389,8 @@ impl<'spec> Layout<'spec> {
                         let ink = glyph.style.ink_width(glyph.display);
                         let left_extent = 0.0_f64.min(ink).min(advance);
                         let right_extent = 0.0_f64.max(ink).max(advance);
-                        let top = baseline + glyph.style.rise + glyph.style.size * 0.85;
-                        let bottom = baseline + glyph.style.rise - glyph.style.size * 0.35;
+                        let top = baseline + glyph.style.rise + glyph.style.ink_ascent();
+                        let bottom = baseline + glyph.style.rise - glyph.style.ink_descent();
                         let left = [glyph_x, top, glyph_x, bottom];
                         let right = [glyph_x + advance, top, glyph_x + advance, bottom];
                         let (leading, trailing) = if levels[index].is_rtl() {
@@ -1381,7 +1406,7 @@ impl<'spec> Layout<'spec> {
                                 x: glyph_x + left_extent,
                                 y: bottom,
                                 width: right_extent - left_extent,
-                                height: glyph.style.size * 1.2,
+                                height: glyph.style.ink_ascent() + glyph.style.ink_descent(),
                             },
                             leading,
                             trailing,
@@ -1404,9 +1429,9 @@ impl<'spec> Layout<'spec> {
                         first.style,
                         Rect {
                             x: x + measured.left,
-                            y: baseline + first.style.rise - first.style.size * 0.35,
+                            y: baseline + first.style.rise - first.style.ink_descent(),
                             width: measured.width,
-                            height: first.style.size * 1.2,
+                            height: first.style.ink_ascent() + first.style.ink_descent(),
                         },
                         bounds,
                         glyph_layouts,
@@ -2829,7 +2854,12 @@ fn layout_body<'spec>(
     body: &'spec PdfStructuredContent,
     frame: Rect,
 ) -> Result<(), PdfError> {
-    let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
+    // Native bounds already span the source advances and ascent/descent.
+    let padding = if layout.spec.native_metrics.is_some() {
+        0.0
+    } else {
+        (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0)
+    };
     let content = frame.inset([padding; 4]);
     let (blocks, list) = match body {
         PdfStructuredContent::Paragraph { blocks } => (blocks, None),
@@ -2900,7 +2930,8 @@ pub(super) fn paint(
             style,
             (
                 format!("OF{index}"),
-                content_objects::choose_font(document, page, style, &texts, copy_budget)?,
+                content_objects::choose_font_with_metrics(document, page, style, &texts, copy_budget,
+                    matching_metrics(spec, style))?,
             ),
         );
     }
@@ -2918,9 +2949,9 @@ pub(super) fn paint(
                         output,
                         Rect {
                             x: x + line.left,
-                            y: y - line.style.size * 0.35,
+                            y: y - line.style.ink_descent(),
                             width: line.width,
-                            height: line.style.size * 1.2,
+                            height: line.style.ink_ascent() + line.style.ink_descent(),
                         },
                         background,
                     );

@@ -311,7 +311,8 @@ onBeforeUnmount(() => {
 .pdf-inline-text { position: absolute; z-index: 3; min-width: 1px; min-height: 1px; cursor: text; background: var(--pdf-inline-fill); }
 .pdf-inline-canvas-host { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .pdf-inline-text :deep(textarea) {
-  display: block; width: 100%; height: 100%; min-height: 0; padding: 2px; resize: none;
+  display: block; box-sizing: border-box; width: 100%; height: 100%; min-height: 0; padding: 2px; resize: none;
+  overflow: hidden; scrollbar-width: none;
   font-size: var(--pdf-inline-size); color: var(--pdf-inline-color); background: var(--pdf-inline-fill);
   border: 0; border-radius: 0; box-shadow: none; outline: none;
 }

@@ -8,6 +8,7 @@ use lopdf::{Dictionary, Object, Stream, dictionary};
 use pdf_oxide::fonts::{bundled, form_fallback, subset_font_bytes, truetype_parser::TrueTypeFont};
 
 use super::content_objects::FontPlan;
+use super::native_fonts::NativeTextMetrics;
 use crate::document::page_tree::PdfError;
 
 const PROGRAMS: usize = 4;
@@ -24,16 +25,7 @@ fn program(i: usize) -> &'static [u8] {
     }
 }
 
-type Alphabet = BTreeMap<char, (u16, u16, u16)>; // CID, original glyph, width
-
-pub(super) fn plan(
-    lines: &[String],
-    bold: bool,
-    italic: bool,
-    budget: &mut usize,
-) -> Result<FontPlan, PdfError> {
-    plan_measured(lines, bold, italic, budget, None)
-}
+type Alphabet = BTreeMap<char, (u16, u16, f64)>; // CID, original glyph, width
 
 pub(super) fn plan_measured(
     lines: &[String],
@@ -41,6 +33,7 @@ pub(super) fn plan_measured(
     italic: bool,
     budget: &mut usize,
     mut advance: Option<&mut f64>,
+    metrics: Option<&NativeTextMetrics>,
 ) -> Result<FontPlan, PdfError> {
     let unique: BTreeSet<_> = lines.iter().flat_map(|line| line.chars()).collect();
     let mut grouped = [
@@ -75,6 +68,10 @@ pub(super) fn plan_measured(
                     u16::try_from(if next >= 32 { next + 1 } else { next })
                         .map_err(|_| PdfError::Limit)?
                 };
+                // Keep the imported advances in the subset's /W table even
+                // when a bundled substitute supplies the glyph outlines.
+                let width = metrics.and_then(|m| m.width(ch))
+                    .map(|em| em * 1000.0).unwrap_or(f64::from(width));
                 grouped[i].insert(ch, (cid, gid, width));
                 entry = Some((i, cid));
                 break;
@@ -104,7 +101,7 @@ pub(super) fn plan_measured(
                 .flat_map(|ch| {
                     let (i, cid) = lookup[&ch];
                     if let Some(total) = advance.as_deref_mut() {
-                        *total += f64::from(grouped[i][&ch].2) / 1000.0;
+                        *total += grouped[i][&ch].2 / 1000.0;
                     }
                     let [a, b] = cid.to_be_bytes();
                     [slots[i], a, b]
@@ -161,7 +158,11 @@ fn embed(i: usize, alphabet: &Alphabet, budget: &mut usize) -> Result<Object, Pd
                     .ok_or(PdfError::Invalid("Missing subset glyph"))?
                     .to_be_bytes(),
             );
-            widths[index] = i64::from(width).into();
+            widths[index] = if (width - width.round()).abs() < 0.0001 {
+                (width.round() as i64).into()
+            } else {
+                width.into()
+            };
             write!(cmap, "<{cid:04X}> <").unwrap();
             for unit in ch.encode_utf16(&mut [0; 2]) {
                 write!(cmap, "{unit:04X}").unwrap();

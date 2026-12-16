@@ -133,10 +133,13 @@ for (const pageIndex of [0, 1]) for (const zoom of [.5, 1, 2]) {
     expect(initial.object.fontSize).toBe(18)
     const before = await input.evaluate(element => {
       const style = getComputedStyle(element)
-      return { size: Number.parseFloat(style.fontSize), lineHeight: Number.parseFloat(style.lineHeight) }
+      return { size: Number.parseFloat(style.fontSize), lineHeight: Number.parseFloat(style.lineHeight),
+        overflow: style.overflow, scrollbarWidth: style.scrollbarWidth }
     })
     expect(before.size).toBeCloseTo(18 * scale, 3)
     expect(before.lineHeight).toBeCloseTo(21.6 * scale, 3)
+    expect(before.overflow).toBe('hidden')
+    expect(before.scrollbarWidth).toBe('none')
     await input.dispatchEvent('compositionstart')
     await expect(editor).not.toHaveClass(/pdf-inline-canvas/)
     expect(await input.evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize))).toBeCloseTo(before.size, 3)

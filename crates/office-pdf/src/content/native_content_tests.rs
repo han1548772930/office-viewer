@@ -109,6 +109,43 @@ fn reused_images_preserve_per_invocation_opacity_and_state_restore() {
 }
 
 #[test]
+fn source_metrics_override_font_name_and_survive_resize() {
+    let (mut document, pages) = fixture();
+    let stream = document.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 20 Tf 1 0 0 1 42 458 Tm (AA) Tj ET".to_vec(),
+    ));
+    document.get_dictionary_mut(pages[0]).unwrap().set("Contents", stream);
+    for (width, ascent) in [(375, 660), (850, 800)] {
+        let font = document.get_dictionary_mut((5, 0)).unwrap();
+        font.set("FirstChar", 65);
+        font.set("LastChar", 65);
+        font.set("Widths", vec![Object::Integer(width)]);
+        font.set("FontDescriptor", dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "Helvetica", "Flags" => 32,
+            "Ascent" => ascent, "Descent" => -200
+        });
+        let mut object = targets(&document, pages[0]).remove(0).object;
+        let expected = width as f64 * 0.02;
+        assert!(((object.bounds[2] - object.bounds[0]) * 360. - expected * 2.).abs() < 1e-4);
+        object.body = Some(serde_json::from_value(serde_json::json!({
+            "kind":"paragraph", "blocks":[{"id":"text","text":"AA"}]
+        })).unwrap());
+        for extra in [0., 12.] {
+            let w = expected * 2. + extra;
+            let h = (ascent as f64 + 200.) * 0.02 + extra;
+            let records = crate::content::structured_layout::layout_content_records(&object, w, h).unwrap();
+            let glyphs = &records[0].text_runs.as_ref().unwrap()[0].glyphs;
+            assert_eq!(glyphs.len(), 2);
+            assert!(glyphs[0].origin[0].abs() < 1e-6);
+            assert!((glyphs[0].origin[1] * h - ascent as f64 * 0.02).abs() < 1e-4);
+            assert!((glyphs[1].origin[0] * w - expected).abs() < 1e-4);
+            assert!((glyphs[1].trailing[0] * w - 2. * expected).abs() < 1e-4);
+        }
+    }
+}
+
+#[test]
 fn ordinary_text_images_and_each_painted_form_have_independent_targets() {
     let (document, pages) = fixture();
     for (index, &page) in pages.iter().enumerate() {
@@ -315,6 +352,7 @@ fn editing_one_native_text_suppresses_it_and_survives_native_save_reopen() {
         .expect("editable native text");
     let id = selected.id.clone();
     selected.text = "Edited source".into();
+    let metrics = selected.native_metrics.clone();
     write_objects(&mut document, &pages, &plans);
     assert!(
         !targets(&document, pages[0])
@@ -324,6 +362,8 @@ fn editing_one_native_text_suppresses_it_and_survives_native_save_reopen() {
     );
     let bytes = page_tree::serialize(&mut document, MEMORY).expect("native PDF serialization");
     let reopened = document_info::inspect_pdf_document(&bytes, MEMORY).expect("native reopen");
+    let saved = reopened.content_objects.iter().find(|entry| entry.object.id == id).unwrap();
+    assert_eq!(saved.object.native_metrics, metrics);
     assert!(
         reopened
             .content_objects

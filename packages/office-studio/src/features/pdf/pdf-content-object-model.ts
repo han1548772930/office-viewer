@@ -49,7 +49,38 @@ export interface PdfContentImageAsset {
   readonly blob: Blob
 }
 
+/** Dimensionless source advances keyed by Unicode scalar, in ascending order. */
+interface PdfNativeTextMetrics {
+  readonly fontName: string
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly ascent: number
+  readonly descent: number
+  readonly widths: readonly (readonly [number, number])[]
+}
+
+function normalizeNativeMetrics(metrics: PdfNativeTextMetrics, kind: PdfContentObjectKind): PdfNativeTextMetrics {
+  const { fontName, bold, italic, ascent, descent, widths } = metrics
+  if (kind !== 'text' || typeof fontName !== 'string' || encoder.encode(fontName).length > 1024
+    || typeof bold !== 'boolean' || typeof italic !== 'boolean' || !Number.isFinite(ascent)
+    || !Number.isFinite(descent) || !(ascent + descent > 0) || !Array.isArray(widths) || widths.length > 65_536) {
+    throw new TypeError('Invalid PDF native font metrics.')
+  }
+  let previous = -1
+  const entries = widths.map(entry => {
+    const [code, width] = entry
+    if (!Array.isArray(entry) || entry.length !== 2 || !Number.isInteger(code) || code <= previous
+      || code > 0x10ffff || code >= 0xd800 && code <= 0xdfff || !Number.isFinite(width)) {
+      throw new TypeError('Invalid PDF native glyph width.')
+    }
+    previous = code
+    return Object.freeze([code, width] as const)
+  })
+  return Object.freeze({ fontName, bold, italic, ascent, descent, widths: Object.freeze(entries) })
+}
+
 export interface PdfContentObjectInput {
+  readonly nativeMetrics?: PdfNativeTextMetrics
   kind: PdfContentObjectKind
   bounds: PdfAnnotationBounds
   angle?: number
@@ -97,8 +128,8 @@ export interface PdfContentObjectTransformPreview {
   readonly angle: number
 }
 
-type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'visible' | 'locked' | 'horizontalScale' | 'charSpacing' | 'autoFit' | 'autoFitMinHeight'>>
-  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'visible' | 'locked' | 'horizontalScale' | 'charSpacing' | 'autoFit' | 'autoFitMinHeight'> & { readonly wordArt?: PdfWordArtStyle }
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'visible' | 'locked' | 'horizontalScale' | 'charSpacing' | 'nativeMetrics' | 'autoFit' | 'autoFitMinHeight'>>
+  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'visible' | 'locked' | 'horizontalScale' | 'charSpacing' | 'nativeMetrics' | 'autoFit' | 'autoFitMinHeight'> & { readonly wordArt?: PdfWordArtStyle }
 
 export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
@@ -233,6 +264,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     }
   } else if (image) throw new TypeError('PDF image data requires an image object.')
   return Object.freeze({ kind, ...geometry,
+    ...(input.nativeMetrics === undefined ? {} : { nativeMetrics: normalizeNativeMetrics(input.nativeMetrics, kind) }),
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, underline, strikeout, textColor, alignment, wrap, direction, flipX,
     ...(input.visible === undefined ? {} : { visible }), ...(input.locked === undefined ? {} : { locked }),
     ...(baseline === undefined ? {} : { baseline }), ...(textBackgroundColor === undefined ? {} : { textBackgroundColor }),
@@ -298,6 +330,7 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
       // story once here; actual serialized/Worker/WASM copies remain metered.
       bytes += encoder.encode(object.id).length + (object.kind === 'text' && object.body ? 0 : encoder.encode(object.text).length)
         + encoder.encode(object.fontName).length
+      if (object.nativeMetrics) bytes += encoder.encode(object.nativeMetrics.fontName).length + object.nativeMetrics.widths.length * 16
       if (object.body) bytes += pdfStructuredBytes(object.body)
       if (object.wordArt) bytes += encoder.encode(JSON.stringify(object.wordArt)).length
       if (object.chart) bytes += encoder.encode(JSON.stringify(object.chart)).length
