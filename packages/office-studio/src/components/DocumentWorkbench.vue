@@ -592,6 +592,7 @@ interface StructureDialogTarget {
   revision?: number
   historyGeneration?: number
   inputGeneration?: number
+  passiveHover?: true
   standaloneSnapshot?: string
   standaloneEpoch?: number
   standaloneParentSource?: DocumentModel | string
@@ -2204,12 +2205,13 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     if (clearing) applyingPainter = false
   }
 }
-function captureStructureTarget(requireEdit = true): StructureDialogTarget | undefined {
+function captureStructureTarget(requireEdit = true, passiveHover = false): StructureDialogTarget | undefined {
   if (!inputStateActive.value || documentInputComposing.value || requireEdit && !canEditContextSelection.value) return undefined
   if (legacyStoryActive.value) activateStoryBlockEditing()
-  const api = liveDocumentApi.value, source = model.value, input = api && captureInputSession(source)
-  if (api && (!input?.valid || input.location.kind !== 'body' || api.id !== source.id)) return undefined
-  return { unitId: source.id ?? '', source, api, userId: permissionContext.value.userId, ...(api ? { revision: api.getModelRevision(), historyGeneration: api.getHistoryGeneration(), inputGeneration: input!.generation }
+  const api = liveDocumentApi.value, source = model.value, input = api && captureInputSession(passiveHover ? undefined : source)
+  if (api && (api.id !== source.id || (input ? !input.valid || input.location.kind !== 'body' : !passiveHover))) return undefined
+  return { unitId: source.id ?? '', source, api, userId: permissionContext.value.userId, ...(api ? { revision: api.getModelRevision(), historyGeneration: api.getHistoryGeneration(), inputGeneration: input?.generation,
+    ...(passiveHover && !input ? { passiveHover: true as const } : {}) }
     : { standaloneSnapshot: JSON.stringify(source), standaloneEpoch: inputStateEpoch, standaloneParentSource: props.modelValue }), selection: cloneDocumentSelection(selection.value), ...(editingHost.value ? { host: { ...editingHost.value } } : {}) }
 }
 function structureTargetCurrent(target: StructureDialogTarget): boolean {
@@ -2218,8 +2220,9 @@ function structureTargetCurrent(target: StructureDialogTarget): boolean {
     || !sameDocumentBlockHost(target.host, editingHost.value) || JSON.stringify(target.selection) !== JSON.stringify(selection.value)) return false
   if (!target.api) return documentStandaloneStructureTargetCurrent(target, { model: model.value, epoch: inputStateEpoch, parentSource: props.modelValue })
   const state = captureInputSession()
-  return !!state?.valid && state.location.kind === 'body' && state.generation === target.inputGeneration
-    && target.api.getModelRevision() === target.revision && target.api.getHistoryGeneration() === target.historyGeneration
+  const current = target.passiveHover ? !state && target.source === model.value && !target.api.isDisposed
+    : !!state?.valid && state.location.kind === 'body' && state.generation === target.inputGeneration
+  return current && target.api.getModelRevision() === target.revision && target.api.getHistoryGeneration() === target.historyGeneration
 }
 function structuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget): boolean {
   if (target.userId !== undefined && target.userId !== permissionContext.value.userId) return false
@@ -4182,7 +4185,7 @@ function toggleHyperlinkInfo(params?: unknown): boolean {
   if (!sameDocumentBlockHost(resolved.host, editingHost.value) || legacyStoryActive.value) {
     if (input.fromHover === true || !activateSearchSelection(resolved.link.selection, resolved.host)) return false
   }
-  const target = captureStructureTarget(false)
+  const target = captureStructureTarget(false, input.fromHover === true)
   if (!target) return false
   keepHyperlinkInfo(); hyperlinkInfoError.value = ''; hyperlinkInfoCopying.value = false
   const { source: _source, fromHover: _fromHover, ...publicParams } = input

@@ -53,7 +53,7 @@ test('the outline line selects full details and a repeated level press unfolds n
   const control = await grid.getByRole('button', { name: '行大纲级别 1' }).boundingBox()
   const toggle = await grid.locator('.outline-toggle').first().boundingBox()
   await page.mouse.click(control!.x + 7, toggle!.y - 15)
-  await expect.poll(async () => (await read()).ranges).toMatchObject([{ startRow: 1, endRow: 8, startCol: 0, endCol: original.last }])
+  await expect.poll(async () => (await read()).ranges).toMatchObject([{ startRow: 1, endRow: 8, startColumn: 0, endColumn: original.last }])
   expect((await read()).revision).toBe(original.revision)
   await levels.nth(1).click(); await expect.poll(async () => (await read()).collapsed).toBe(1)
   await levels.nth(1).click(); await expect.poll(async () => (await read()).collapsed).toBe(0)

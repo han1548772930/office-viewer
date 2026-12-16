@@ -361,6 +361,26 @@ test('public header segment edit activates its real host from a body caret and p
   assert.equal((await page.evaluate(host => window.documentHyperlinkFixture.links(host), host))[0].id, request.linkId)
 })
 
+test('Canvas hyperlink hover after reopen preserves the untouched input session and history', async () => {
+  await page.evaluate(() => {
+    window.documentHyperlinkFixture.add('https://example.org/hover')
+    window.documentHyperlinkFixture.saveReopen()
+  })
+  await page.waitForFunction(() => window.documentHyperlinkFixture.ready())
+  const point = await page.evaluate(() => window.documentHyperlinkFixture.point())
+  const input = await page.evaluate(() => window.documentHyperlinkFixture.input()), count = await history()
+  const before = await snapshot()
+  await page.mouse.move(point.x, point.y)
+  const popup = page.locator('[data-document-hyperlink-info]')
+  await expect(popup).toBeVisible()
+  await expect(popup.locator('.hyperlink-target')).toHaveText('https://example.org/hover')
+  assert.deepEqual(await page.evaluate(() => window.documentHyperlinkFixture.input()), input)
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await history(), count)
+  await page.evaluate(() => window.documentHyperlinkFixture.select(1, 1, 'bookmark-target'))
+  await expect(popup).toBeHidden()
+})
+
 test('Canvas Ctrl click rejects a link whose actual source paragraph denies View', async () => {
   await page.evaluate(() => window.documentHyperlinkFixture.add('#bookmark-alias'))
   await page.waitForFunction(() => window.documentHyperlinkFixture.ready())
