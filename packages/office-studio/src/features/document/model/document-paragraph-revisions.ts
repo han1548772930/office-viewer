@@ -1,3 +1,4 @@
+import { DocBlockType, DocNoteKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { OFFICE_EMBEDDED_DOC_BLOCK } from '../../../domain/office-embedded-anchor'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -20,7 +21,7 @@ export interface DocumentParagraphRevisionRow { block: DocumentBlock; revision?:
  * synthetic block does not provide the paragraph mark owned by this model. */
 export function supportedRevisionParagraphSuccessor(block: DocumentBlock | undefined): boolean {
   if (!block) return false
-  return (block.type === 'paragraph' || block.type === 'heading') && !block.children?.length && !block.columns && !block.list
+  return (block.type === DocBlockType.Paragraph || block.type === DocBlockType.Heading) && !block.children?.length && !block.columns && !block.list
     && !block.checklist && !block.sectionBreak && !block.metadata.documentTextFields && !block.metadata.nativeFieldSource && !block.metadata.nativeComplexInlineBreak
     && !block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] && !block.metadata.codeBlock && !block.metadata.officeNoteBodyMarkers
 }
@@ -57,9 +58,9 @@ export function validateArchivedTextRanges(revision: DocumentDeletedParagraphRev
       || change.startOffset < end || change.startOffset > change.endOffset
       || [change.startNoteReferenceCount, change.endNoteReferenceCount, change.startBodyMarkerCount, change.endBodyMarkerCount]
         .some(count => count !== undefined && count !== 0)
-      || (change.kind === 'insertion' ? change.startOffset === change.endOffset || change.runs !== undefined
+      || (change.kind === DocRevisionKind.Insertion ? change.startOffset === change.endOffset || change.runs !== undefined
           || text.slice(change.startOffset, change.endOffset).includes('\uFFFC')
-        : change.kind !== 'deletion' || change.startOffset !== change.endOffset || !Array.isArray(change.runs)
+        : change.kind !== DocRevisionKind.Deletion || change.startOffset !== change.endOffset || !Array.isArray(change.runs)
           || !supportedParagraphRuns(change.runs) || !runText(change.runs))) {
       throw new TypeError('归档段落的独立文字修订无效。')
     }
@@ -79,7 +80,7 @@ export function documentSupportsParagraphRevisions(model: DocumentModel): boolea
   const unknownRanges = Array.isArray(retained.customRanges) && retained.customRanges.some(value => {
     const range = record(value), id = record(range.properties).noteId
     const kind = range.rangeType === 8 ? 'footnote' : range.rangeType === 9 ? 'endnote' : undefined
-    const note = kind && typeof id === 'string' ? model[kind === 'footnote' ? 'footnotes' : 'endnotes']?.[id] : undefined
+    const note = kind && typeof id === 'string' ? model[kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes']?.[id] : undefined
     return !note || typeof range.rangeId !== 'string' || !textTargets(model).some(target =>
       blockAtPoint(model, target)?.runs.some(run => record(run.metadata?.univerBodyNoteRangeSource).rangeId === range.rangeId
         && documentNoteReferenceRunMatches(run, note, kind)))
@@ -93,7 +94,7 @@ export function documentSupportsParagraphRevisions(model: DocumentModel): boolea
 }
 
 export function paragraphRevisionBlockId(change: DocumentParagraphRevision): string {
-  return change.kind === 'insertion' ? change.blockId : change.block.id
+  return change.kind === DocRevisionKind.Insertion ? change.blockId : change.block.id
 }
 
 export function documentParagraphRevisionGroups(model: DocumentModel, revisions: readonly DocumentParagraphRevision[]) {
@@ -108,7 +109,7 @@ export function documentParagraphRevisionGroups(model: DocumentModel, revisions:
     owners.set(block.id, group)
   }
   for (const revision of revisions) {
-    const owner = owners.get(revision.kind === 'insertion' ? revision.blockId : revision.beforeBlockId)
+    const owner = owners.get(revision.kind === DocRevisionKind.Insertion ? revision.blockId : revision.beforeBlockId)
     if (!owner) throw new Error('整段修订的实际内容区已失效。')
     owner.revisions.push(revision)
   }
@@ -126,7 +127,7 @@ export function documentParagraphRevisionLayout(blocks: readonly DocumentBlock[]
     const id = paragraphRevisionBlockId(revision)
     if (!revision.id || ids.has(revision.id) || !id || owners.has(id)) throw new Error('段落修订的标识重复或无效。')
     ids.add(revision.id); owners.add(id)
-    if (revision.kind === 'insertion') {
+    if (revision.kind === DocRevisionKind.Insertion) {
       const block = live.get(id)
       if (!block || !supportedRevisionParagraph(block)) throw new Error('插入修订的正文段落已失效。')
       inserted.set(id, revision)
@@ -152,9 +153,9 @@ export function projectDocumentParagraphRevisions(rows: readonly DocumentParagra
   for (let index = rows.length - 1; index >= 0; index--) {
     const { block, revision } = rows[index]!
     const decided = revision !== undefined && ids.has(revision.id)
-    const visible = !revision || (revision.kind === 'insertion' ? !decided || decision === 'accept' : decided && decision === 'reject')
+    const visible = !revision || (revision.kind === DocRevisionKind.Insertion ? !decided || decision === 'accept' : decided && decision === 'reject')
     if (revision && !decided) {
-      if (revision.kind === 'deletion') {
+      if (revision.kind === DocRevisionKind.Deletion) {
         if (!nextLive) throw new Error('删除修订缺少后继正文段落。')
         revisions.push({ ...revision, beforeBlockId: nextLive })
       } else revisions.push(revision)
@@ -179,7 +180,7 @@ export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel
     }
     const old = new Map(retained.map(block => [block.id, block]))
     for (const { block, revision } of documentParagraphRevisionLayout(group.blocks, group.revisions)) {
-      if (revision?.kind !== 'insertion') continue
+      if (revision?.kind !== DocRevisionKind.Insertion) continue
       const source = old.get(block.id)
       if (equivalentModelData(source, block)) continue
       const { html: _html, ...metadata } = source?.metadata ?? {}

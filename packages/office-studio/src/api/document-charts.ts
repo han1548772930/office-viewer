@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocInputKind, DocWrapStyle } from '../domain/document-kinds'
 import { ChartStyleBuilder, ChartStyleFacade, type ChartStyleDraft, type ChartStylePatch } from './chart-style'
 import type { FDocument } from './facade'
 import type { CellScalar, ChartType, ChartRelationLayout, WorkbookModel } from '../domain/model'
@@ -67,7 +68,7 @@ function wrapping(layout: DocumentChartLayoutSpec['layoutType']): DocumentShapeP
   throw new RangeError('图表不提供轮廓环绕数据。')
 }
 function layoutType(placement: DocumentShapePlacement): 0 | 1 | 3 | 6 {
-  return placement.wrappingStyle === 'inline' ? 0 : placement.wrappingStyle === 'wrapSquare' ? 3 : placement.wrappingStyle === 'wrapTopAndBottom' ? 6 : 1
+  return placement.wrappingStyle === DocWrapStyle.Inline ? 0 : placement.wrappingStyle === DocWrapStyle.WrapSquare ? 3 : placement.wrappingStyle === DocWrapStyle.WrapTopAndBottom ? 6 : 1
 }
 function presentation(chart: DocumentDrawingChartDTO): ChartStyleDraft {
   return cloneModel({ type: chart.type, title: chart.title, subtitle: chart.subtitle, theme: chart.theme, palette: chart.palette, options: chart.options, legend: chart.legend,
@@ -273,7 +274,7 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
 }
 
 function insertion(document: FDocument, anchor: DocumentChartInsertAnchor | undefined): { scope: DocumentTableApiScope; selection: DocumentSelection; at: DocumentShapeParagraphAnchorInput } {
-  const current = document.getInputState(), segmentId = anchor?.segmentId ?? (anchor?.kind === 'selection' || !anchor ? current?.location.kind === 'body' && current.location.host ? documentSegmentIdForHost(document.getModel(), current.location.host) : '' : ''),
+  const current = document.getInputState(), segmentId = anchor?.segmentId ?? (anchor?.kind === 'selection' || !anchor ? current?.location.kind === DocInputKind.Body && current.location.host ? documentSegmentIdForHost(document.getModel(), current.location.host) : '' : ''),
     scope = documentTableApiScope(document, segmentId)
   let selection = documentTableApiSelection(document, scope)
   if (anchor && anchor.kind !== 'selection') {
@@ -306,7 +307,7 @@ export async function insertDocumentChart(document: FDocument, info: DocumentCha
   return result.changed ? new FDocumentChart(document, id) : null
 }
 export function getDocumentCharts(document: FDocument): FDocumentChart[] {
-  const model = document.getModel(), state = model.drawingState && readDrawingState(model.drawingState), ids = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind === 'chart').map(ref => ref.id) : (model.charts ?? []).map(chart => chart.id)
+  const model = document.getModel(), state = model.drawingState && readDrawingState(model.drawingState), ids = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind === DocDrawingKind.Chart).map(ref => ref.id) : (model.charts ?? []).map(chart => chart.id)
   return ids.map(id => { read(document, id); return new FDocumentChart(document, id) })
 }
 export function getDocumentChart(document: FDocument, id: string): FDocumentChart | null {

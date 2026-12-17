@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { SpreadsheetGeometry, GridViewport } from './layout.ts'
 
 export const SHEET_DRAG_SCROLL_PADDING = { top: 0, bottom: 15, left: 0, right: 60 } as const
@@ -5,7 +6,7 @@ interface SheetDragScrollPane { frozenX: boolean; frozenY: boolean }
 export interface SheetDragScrollState { origin: SheetDragScrollPane; current: SheetDragScrollPane }
 export interface SheetDragScrollOptions {
   mode: 'selection' | 'header-selection' | 'header-move' | 'fill'
-  axis?: 'row' | 'column'
+  axis?: SheetAxis
 }
 function mainPane(geometry: SpreadsheetGeometry, viewport: GridViewport) {
   const left = Math.min(viewport.width, geometry.headerWidth + Math.max(0, geometry.frozenWidth * viewport.zoom)),
@@ -30,8 +31,8 @@ export function stepSheetDragScroll(geometry: SpreadsheetGeometry, viewport: Gri
   if (geometry.page || ![viewport.width, viewport.height, viewport.zoom, pointer.x, pointer.y].every(Number.isFinite)
     || viewport.zoom <= 0 || viewport.width <= geometry.headerWidth || viewport.height <= geometry.headerHeight) return idle
   const pane = mainPane(geometry, viewport), current = pointerPane(geometry, viewport, pointer),
-    xEnabled = options.axis !== 'row' && pane.width > 0 && (options.mode === 'header-move' || !(state.origin.frozenX && current.frozenX)),
-    yEnabled = options.axis !== 'column' && pane.height > 0 && (options.mode === 'header-move' || !(state.origin.frozenY && current.frozenY)),
+    xEnabled = options.axis !== SheetAxes.Row && pane.width > 0 && (options.mode === 'header-move' || !(state.origin.frozenX && current.frozenX)),
+    yEnabled = options.axis !== SheetAxes.Column && pane.height > 0 && (options.mode === 'header-move' || !(state.origin.frozenY && current.frozenY)),
     resetOnCrossing = options.mode === 'fill' || options.mode === 'header-selection'
   const delta = (value: number, start: number, size: number, leading: number, trailing: number) => value < start + leading ? value - start - leading
     : value > start + size - trailing ? value - start - size + trailing : 0

@@ -1,3 +1,5 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
+import { SheetAxes, SheetAxisEditKinds } from '../../domain/sheet-axis-structure.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -70,7 +72,7 @@ function conditionalRules(rules: readonly SheetConditionalFormatRule[], local: b
 }
 function validationFormula(formula: string | undefined, rule: SheetDataValidationRule, owner: string, target: string,
   edit: SheetCellShiftEdit, range?: CellRange): string | undefined {
-  if (!formula || rule.type === 'checkbox' || (rule.type === 'list' || rule.type === 'listMultiple') && !formula.trimStart().startsWith('=')) return formula
+  if (!formula || rule.type === SheetDataValidationTypes.Checkbox || isSheetListValidation(rule.type) && !formula.trimStart().startsWith('=')) return formula
   return range && sheetValidationUsesRelativeAnchor(rule)
     ? rebaseFormula(formula, sheetValidationFormulaAnchor(rule), range, owner, target, edit) : reference(formula, owner, target, edit)
 }
@@ -150,7 +152,7 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
     const table = workbook.tables!.find(table => table.id === structureTable.id)!, sheet = workbook.sheets.find(sheet => sheet.id === targetId)!
     rewriteWorkbookTableColumnReferences(workbook, original, structureTable, edit)
     if (columnTable) writeInsertedTableColumnHeaders(sheet, table, edit)
-    if (rowTable && edit.kind === 'insert') fillSheetTableCalculatedColumns(sheet, table, edit.start, edit.start + edit.count - 1)
+    if (rowTable && edit.kind === SheetAxisEditKinds.Insert) fillSheetTableCalculatedColumns(sheet, table, edit.start, edit.start + edit.count - 1)
     refreshSheetTableFilter(sheet, table, workbook)
   }
   if (original.charts) workbook.charts = original.charts.flatMap(chart => {
@@ -172,7 +174,7 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
     point: (row: number, col: number) => mapSheetCellShiftPosition(row, col, edit),
     preserveGeneratedCells: true,
     sourceDirty: (range: CellRange) => sheetRangesIntersect(range, affected),
-    ...(edit.axis === 'column' ? { column: (column: number, sourceRange: CellRange) => sheetCellShiftContainsBand(sourceRange, edit)
+    ...(edit.axis === SheetAxes.Column ? { column: (column: number, sourceRange: CellRange) => sheetCellShiftContainsBand(sourceRange, edit)
       ? mapSheetCellShiftPosition(sourceRange.startRow, column, edit)?.col : column } : {}),
   }
   transformWorkbookPivotSourceReports(original, workbook, pivotTransform)
@@ -184,11 +186,11 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
     if (slicer.hostSheetId === targetId && (!original.id || slicer.unitId === original.id) && slicer.drawing?.anchorType !== 'none') {
       const mapped = mapSheetCellShiftPosition(slicer.position.row, slicer.position.column, edit)
       if (mapped) next.position = { row: mapped.row, column: mapped.col }
-      else next.position = edit.axis === 'row' ? { ...next.position, row: edit.start } : { ...next.position, column: edit.start }
+      else next.position = edit.axis === SheetAxes.Row ? { ...next.position, row: edit.start } : { ...next.position, column: edit.start }
       if (next.drawing) for (const point of [next.drawing.from, ...(next.drawing.anchorType === 'both' ? [next.drawing.to] : [])]) {
         const mapped = mapSheetCellShiftPosition(point.row, point.column, edit)
         if (mapped) { point.row = mapped.row; point.column = mapped.col }
-        else if (edit.axis === 'row') point.row = edit.start; else point.column = edit.start
+        else if (edit.axis === SheetAxes.Row) point.row = edit.start; else point.column = edit.start
       }
       slicerAxes ??= sheetClipboardObjectAxes(workbook, workbook.sheets.find(sheet => sheet.id === targetId)!)
       if (next.drawing) {

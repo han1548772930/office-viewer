@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentWatermarkModel } from '../../../domain/document-watermark'
 import type { DocumentLayout, LayoutLine, LayoutImage, LayoutDivider, LayoutPage } from '../layout/document-layout-types'
@@ -93,7 +94,7 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
     group.pages.push(page); groups.set(key, group)
   }
   const anchorFor = (line: LayoutLine): DocumentWatermarkSourceAnchor | undefined => {
-    if (line.repeatedHeader || line.host?.kind === 'story' || line.host?.kind === 'noteDecoration') return undefined
+    if (line.repeatedHeader || line.host?.kind === DocHostKind.Story || line.host?.kind === DocHostKind.NoteDecoration) return undefined
     const scoped = line.host ? documentModelForBlockHost(model, line.host) : model, id = line.target.cellBlockId ?? line.target.blockId
     const block = findDocumentBlock(scoped, id)
     // The native structure planner retains authored child paragraph IDs in
@@ -104,21 +105,21 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
     if (!isDocumentTextBoundary(text, offset)) return undefined
     const page = layout.pages.find(page => page.index === line.page)
     if (!page || !Number.isFinite(line.y - page.y)) return undefined
-    return { blockId: id, offset, owner: line.host?.kind === 'note' ? line.host.noteKind === 'footnote' ? 'footnotes' as const : 'endnotes' as const : 'document' as const,
+    return { blockId: id, offset, owner: line.host?.kind === DocHostKind.Note ? line.host.noteKind === DocNoteKind.Footnote ? 'footnotes' as const : 'endnotes' as const : 'document' as const,
       lineTop: line.y - page.y,
       ...(tableContinuation ? { tableContinuation } : {}),
-      ...(conditionalOwner(scoped, id, line.host?.kind === 'note', tableContinuation?.tableId) ? { carrier: 'headerPageField' as const } : {}) }
+      ...(conditionalOwner(scoped, id, line.host?.kind === DocHostKind.Note, tableContinuation?.tableId) ? { carrier: 'headerPageField' as const } : {}) }
   }
   const anchorForObject = (object: LayoutImage | LayoutDivider, page: LayoutPage): DocumentWatermarkSourceAnchor | undefined => {
-    if (!object.blockId || 'repeatedHeader' in object && object.repeatedHeader || object.host && object.host.kind !== 'note') return undefined
+    if (!object.blockId || 'repeatedHeader' in object && object.repeatedHeader || object.host && object.host.kind !== DocHostKind.Note) return undefined
     const scoped = object.host ? documentModelForBlockHost(model, object.host) : model
     const block = findDocumentBlock(scoped, object.blockId)
-    if (block?.type !== 'image' && block?.type !== 'divider') return undefined
+    if (block?.type !== DocBlockType.Image && block?.type !== DocBlockType.Divider) return undefined
     const tableContinuation = documentWatermarkTableFlowForLine(scoped, layout, { target: { blockId: block.id }, page: object.page, host: object.host })
     return { blockId: block.id, offset: 0, blockKind: block.type, lineTop: object.y - page.y,
       ...(tableContinuation ? { tableContinuation } : {}),
-      ...(conditionalOwner(scoped, block.id, object.host?.kind === 'note', tableContinuation?.tableId) ? { carrier: 'headerPageField' as const } : {}),
-      owner: object.host?.kind === 'note' ? object.host.noteKind === 'footnote' ? 'footnotes' : 'endnotes' : 'document' }
+      ...(conditionalOwner(scoped, block.id, object.host?.kind === DocHostKind.Note, tableContinuation?.tableId) ? { carrier: 'headerPageField' as const } : {}),
+      owner: object.host?.kind === DocHostKind.Note ? object.host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes' : 'document' }
   }
   const sourceOnNotePage = (index: number, host: Extract<DocumentAuxiliaryBlockHost, { kind: 'note' }>): DocumentWatermarkSourceAnchor | undefined => {
     const page = layout.pages.find(page => page.index === index)
@@ -133,7 +134,7 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
       ?? lines.filter(line => line.start > 0).map(anchorFor).find(Boolean)
       ?? (table ? { blockId: table.tableContinuation.tableId, offset: 0, blockKind: 'table' as const, lineTop: table.lineTop,
         tableContinuation: table.tableContinuation, carrier: 'headerPageField' as const,
-        owner: host.noteKind === 'footnote' ? 'footnotes' as const : 'endnotes' as const } : undefined)
+        owner: host.noteKind === DocNoteKind.Footnote ? 'footnotes' as const : 'endnotes' as const } : undefined)
       ?? documentWatermarkBreakPageSource(model, layout, index, host) ?? documentWatermarkStructurePageSource(model, layout, index, host)
   }
   let objectsPlanned = 0
@@ -157,12 +158,12 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
     const headerStory = stories.get(page.index)?.headerStory
     if (rule.headerStories && (page.isParityBlank || headerStory !== 'header' && headerStory !== 'firstPageHeader' && headerStory !== 'evenPageHeader' || !rule.headerStories.includes(headerStory))) continue
     if (covered.has(page.index)) continue
-    const lines = [...(layout.pageContent[page.index]?.lines ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.page === page.index && content.host.kind === 'note').flatMap(content => content.lines)]
+    const lines = [...(layout.pageContent[page.index]?.lines ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.page === page.index && content.host.kind === DocHostKind.Note).flatMap(content => content.lines)]
       .sort((a, b) => a.y - b.y || a.x - b.x || a.start - b.start)
     const content = layout.pageContent[page.index]
-    const auxiliary = (layout.auxiliaryContent ?? []).filter(content => content.page === page.index && content.host.kind === 'note')
+    const auxiliary = (layout.auxiliaryContent ?? []).filter(content => content.page === page.index && content.host.kind === DocHostKind.Note)
     const objects = [...(content?.images ?? []), ...(content?.dividers ?? []), ...auxiliary.flatMap(content => [...content.images, ...content.dividers])]
-      .filter(object => !('repeatedHeader' in object && object.repeatedHeader) && (!object.host || object.host.kind === 'note'))
+      .filter(object => !('repeatedHeader' in object && object.repeatedHeader) && (!object.host || object.host.kind === DocHostKind.Note))
       .sort((a, b) => a.y - b.y || a.x - b.x)
     const objectAnchor = (): DocumentWatermarkSourceAnchor | undefined => {
       for (const object of objects) {
@@ -179,8 +180,8 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
           // Native IO must create its real fragment boundary before using a
           // conditional header bookmark; offset zero is never PAGEREF proof.
           candidates.push({ blockId: tableContinuation.tableId, offset: 0, blockKind: 'table', lineTop, tableContinuation,
-            owner: host?.kind === 'note' ? host.noteKind === 'footnote' ? 'footnotes' : 'endnotes' : 'document',
-            ...(conditionalOwner(scoped, tableContinuation.tableId, host?.kind === 'note', tableContinuation.tableId)
+            owner: host?.kind === DocHostKind.Note ? host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes' : 'document',
+            ...(conditionalOwner(scoped, tableContinuation.tableId, host?.kind === DocHostKind.Note, tableContinuation.tableId)
               ? { carrier: 'headerPageField' as const } : {}) })
         }
       }
@@ -188,7 +189,7 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
       const noteHosts = new Set<string>()
       for (const content of auxiliary) {
         const host = content.host
-        if (host.kind !== 'note') continue
+        if (host.kind !== DocHostKind.Note) continue
         const key = `${host.noteKind}/${host.noteId}`
         if (noteHosts.has(key)) continue
         noteHosts.add(key)
@@ -217,13 +218,13 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
       anchors.push({ ...prepared, ...(noteReferenceSource ? { noteReferenceSource } : {}) })
     }
     else unprojectedPages.push({ ruleId: rule.id, pageIndex: page.index, reason: page.isParityBlank ? 'parityBlank'
-      : lines.some(line => !line.repeatedHeader && line.start > 0 && (!line.host || line.host.kind === 'note')) ? 'continuationOnly' : 'noNativeTextAnchor' })
+      : lines.some(line => !line.repeatedHeader && line.start > 0 && (!line.host || line.host.kind === DocHostKind.Note)) ? 'continuationOnly' : 'noNativeTextAnchor' })
     }
   }
   for (const page of layout.pages) {
     if (!page.isParityBlank) continue
     const following = layout.pages[page.index + 1]
-    if (!following || following.isParityBlank || following.sectionId !== page.sectionId || !model.blocks.some(block => block.type === 'sectionBreak' && block.id === page.sectionId)) {
+    if (!following || following.isParityBlank || following.sectionId !== page.sectionId || !model.blocks.some(block => block.type === DocBlockType.SectionBreak && block.id === page.sectionId)) {
       throw new DocumentWatermarkPreparationError('COMPUTE_TASK_FAILED', '自动空白页缺少可复查的原生分节边界。')
     }
     for (const rule of documentWatermarkRulesForPage({ ...model, watermark: author }, page)) {

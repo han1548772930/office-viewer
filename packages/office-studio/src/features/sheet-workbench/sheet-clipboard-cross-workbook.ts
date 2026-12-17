@@ -1,3 +1,5 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
@@ -48,11 +50,11 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
     sourceRanges: {}, targetRanges: {}, result: { accepted: false, changed: false, ranges: [], issues: [], reason } })
   assertSheetClipboardSnapshot(incoming)
   const location = incoming.source, sheet = source.sheets.find(sheet => sheet.id === location?.sheetId)
-  if (!location || source.id === destination.id || location.unitId !== source.id || incoming.copyType !== 'cut'
+  if (!location || source.id === destination.id || location.unitId !== source.id || incoming.copyType !== SheetCopyTypes.Cut
     || incoming.portable || incoming.externalFormat || incoming.formulaOnly || !sheet
     || location.historyGeneration !== context.sourceHistoryGeneration
     || location.fingerprint !== sheetClipboardSourceFingerprint(sheet, location.range, source)) return failed('stale-source')
-  const snapshot = captureSheetClipboard(source, location, { id: incoming.id, copyType: 'cut', userId: context.userId,
+  const snapshot = captureSheetClipboard(source, location, { id: incoming.id, copyType: SheetCopyTypes.Cut, userId: context.userId,
     revision: location.revision, historyGeneration: location.historyGeneration })
   if (!sheetRangesEqual(snapshot.source!.range, location.range)) return failed('stale-source')
   assertFormulaSpillContentEdit(sheet, [location.range])
@@ -129,8 +131,8 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   const sourceDraft = sourceCandidate.sheets.find(item => item.id === sheet.id)!, targetDraft = targetCandidate.sheets.find(item => item.id === target.sheetId)!
   const priorRules = new Set([...(targetSheet.conditionalFormats ?? []), ...(targetSheet.dataValidations ?? [])].map(rule => rule.id))
   targetDraft.conditionalFormats = targetDraft.conditionalFormats?.map(rule => priorRules.has(rule.id) ? rule : mapConditionalFormatFormulas(rule, tableFormula))
-  for (const rule of targetDraft.dataValidations ?? []) if (!priorRules.has(rule.id) && rule.type !== 'checkbox') {
-    if (rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.startsWith('='))) rule.formula1 = tableFormula(rule.formula1)
+  for (const rule of targetDraft.dataValidations ?? []) if (!priorRules.has(rule.id) && rule.type !== SheetDataValidationTypes.Checkbox) {
+    if (rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.startsWith('='))) rule.formula1 = tableFormula(rule.formula1)
     if (rule.formula2) rule.formula2 = tableFormula(rule.formula2)
   }
   const priorShapes = new Set(targetSheet.shapes?.map(shape => shape.id))
@@ -174,8 +176,8 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
       if (++processed % 1024 === 0) yield processed
     }
     owner.conditionalFormats = owner.conditionalFormats?.map(rule => mapConditionalFormatFormulas(rule, formula => references.formula(formula, owner.name, false)))
-    for (const rule of owner.dataValidations ?? []) if (rule.type !== 'checkbox') {
-      if (rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.startsWith('='))) rule.formula1 = references.formula(rule.formula1, owner.name, false)
+    for (const rule of owner.dataValidations ?? []) if (rule.type !== SheetDataValidationTypes.Checkbox) {
+      if (rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.startsWith('='))) rule.formula1 = references.formula(rule.formula1, owner.name, false)
       if (rule.formula2) rule.formula2 = references.formula(rule.formula2, owner.name, false)
     }
     for (const shape of owner.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.shapeData, formula => references.formula(formula, owner.name, false))

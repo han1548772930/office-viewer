@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import { SHEET_RANGE_THEME_SECTIONS, type CellRange, type SheetCellStylePatch, type SheetRangeThemeRule,
   type SheetRangeThemeStyle, type SheetTableModel, type SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -45,7 +46,7 @@ export function sheetRangeThemeHiddenRowSpans(sheet: SheetRangeThemeSheet, conte
   return canonicalSheetAxisSpans([
     ...zero, ...canonicalSheetAxisSpans(sheet.rowHiddenSpans ?? []).filter(span => span.value),
     ...canonicalSheetAxisSpans(sheet.outlineHiddenRowSpans ?? []).filter(span => span.value),
-    ...(sheet.outline?.groups ?? []).filter(group => group.axis === 'row' && group.collapsed).map(group => ({ start: group.start, end: group.end, value: true })),
+    ...(sheet.outline?.groups ?? []).filter(group => group.axis === SheetAxes.Row && group.collapsed).map(group => ({ start: group.start, end: group.end, value: true })),
     ...[...points].filter(row => Number.isSafeInteger(row) && row >= 0 && row < 1_048_576).map(row => ({ start: row, end: row, value: true })),
   ])
 }

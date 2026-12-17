@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { AutoComplete, Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-vue-next'
@@ -31,7 +32,7 @@ const emit = defineEmits<{ update: [body: PdfParagraphContent | PdfListContent];
 const fieldsId = useId()
 const activeId = ref('')
 const editor = ref<{ nativeElement?: HTMLElement }>()
-const records = computed(() => props.body.kind === 'paragraph' ? props.body.blocks : props.body.items)
+const records = computed(() => props.body.kind === PdfObjectKind.PARAGRAPH ? props.body.blocks : props.body.items)
 const recordIndex = computed(() => Math.max(0, records.value.findIndex(record => record.id === activeId.value)))
 const selected = computed(() => records.value[recordIndex.value])
 const textSelection = ref<{ id: string; start: number; end: number }>()
@@ -49,14 +50,14 @@ const selectedTextRange = computed(() => {
 const activeTextStyle = computed(() => selected.value
   ? pdfTextRecordStyleAt(selected.value, selectedTextRange.value?.start ?? 0) : undefined)
 const fontOptions = computed(() => pdfFontFamilyOptions(activeTextStyle.value?.fontFamily ?? props.fontName, props.fontList))
-const plainParagraph = computed(() => props.body.kind === 'paragraph' || !!props.body.items[recordIndex.value]?.paragraph)
+const plainParagraph = computed(() => props.body.kind === PdfObjectKind.PARAGRAPH || !!props.body.items[recordIndex.value]?.paragraph)
 const recordName = computed(() => plainParagraph.value ? '段落' : '列表项')
 const recordOptions = computed(() => records.value.map((record, index) => ({
   value: record.id,
-  label: (props.body.kind === 'paragraph' || props.body.items[index]?.paragraph ? '段落' : '列表项')
+  label: (props.body.kind === PdfObjectKind.PARAGRAPH || props.body.items[index]?.paragraph ? '段落' : '列表项')
     + ' ' + (index + 1) + (record.text.trim() ? ' · ' + record.text.trim().slice(0, 18) : ''),
 })))
-const list = computed(() => props.body.kind === 'list' ? props.body : undefined)
+const list = computed(() => props.body.kind === PdfObjectKind.LIST ? props.body : undefined)
 const levelLimits = computed(() => list.value && selected.value ? pdfListItemLevelRange(list.value.items, recordIndex.value) : { min: 0, max: 0 })
 const alignments = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const presetPreview = ['●', '○', '▪', '◆', '✓', '➜', '1.', '1)', '1.1.', 'a.', '1. a.', '01.']
@@ -72,9 +73,9 @@ function select(value: unknown): void {
 function add(): void {
   if (props.composing || !props.editable || records.value.length >= MAX_PDF_PARAGRAPH_BLOCKS) return
   const body = props.body, index = recordIndex.value
-  const item = { id: nextPdfRecordId(body.kind === 'paragraph' ? 'paragraph' : 'item', records.value), text: '',
+  const item = { id: nextPdfRecordId(body.kind === PdfObjectKind.PARAGRAPH ? 'paragraph' : 'item', records.value), text: '',
     style: selected.value?.style, textStyle: selected.value?.textStyle }
-  if (body.kind === 'paragraph') emit('update', { ...body, blocks: insertPdfRecord(body.blocks, selected.value ? index + 1 : 0, item) })
+  if (body.kind === PdfObjectKind.PARAGRAPH) emit('update', { ...body, blocks: insertPdfRecord(body.blocks, selected.value ? index + 1 : 0, item) })
   else {
     const after = selected.value ? pdfListSubtreeEnd(body.items, index) : 0
     emit('update', { ...body, items: insertPdfRecord(body.items, after, { ...item, level: body.items[index]?.level ?? 0,
@@ -99,7 +100,7 @@ function recordKeydown(event: KeyboardEvent): void {
     event.stopPropagation()
     try {
       const direction = event.key === 'Backspace' ? 'backward' : 'forward'
-      if (body.kind === 'paragraph') {
+      if (body.kind === PdfObjectKind.PARAGRAPH) {
         const next = deletePdfTextRecordBoundary(body.blocks, selected.value.id, direction, target.selectionStart)
         if (!next) return
         emit('update', { ...body, blocks: next.records })
@@ -115,7 +116,7 @@ function recordKeydown(event: KeyboardEvent): void {
     }
     return
   }
-  if (event.key === 'Tab' && body.kind === 'list' && !plainParagraph.value && target.selectionStart === 0 && recordIndex.value > 0) {
+  if (event.key === 'Tab' && body.kind === PdfObjectKind.LIST && !plainParagraph.value && target.selectionStart === 0 && recordIndex.value > 0) {
     event.preventDefault()
     event.stopPropagation()
     const level = body.items[recordIndex.value]!.level + (event.shiftKey ? -1 : 1)
@@ -128,7 +129,7 @@ function recordKeydown(event: KeyboardEvent): void {
   try {
     const { selectionStart, selectionEnd } = target
     let nextId: string
-    if (body.kind === 'paragraph') {
+    if (body.kind === PdfObjectKind.PARAGRAPH) {
       const next = splitPdfTextRecord(body.blocks, selected.value.id, selectionStart, selectionEnd)
       emit('update', { ...body, blocks: next.records })
       nextId = next.id
@@ -157,10 +158,10 @@ function remove(): void {
   const record = selected.value
   if (!record || props.composing || !props.editable) return
   const body = props.body
-  const updated = body.kind === 'paragraph'
+  const updated = body.kind === PdfObjectKind.PARAGRAPH
     ? { ...body, blocks: updatePdfRecord(body.blocks, record.id, () => undefined) }
     : { ...body, items: removePdfListItem(body.items, record.id) }
-  const remaining = updated.kind === 'paragraph' ? updated.blocks : updated.items
+  const remaining = updated.kind === PdfObjectKind.PARAGRAPH ? updated.blocks : updated.items
   activeId.value = remaining[Math.min(recordIndex.value, remaining.length - 1)]?.id ?? ''
   emit('update', updated)
 }
@@ -176,14 +177,14 @@ function move(step: -1 | 1): void {
   const body = props.body, record = selected.value
   if (!record || !canMove(step)) return
   activeId.value = record.id
-  if (body.kind === 'paragraph') emit('update', { ...body, blocks: movePdfRecord(body.blocks, record.id, recordIndex.value + step) })
+  if (body.kind === PdfObjectKind.PARAGRAPH) emit('update', { ...body, blocks: movePdfRecord(body.blocks, record.id, recordIndex.value + step) })
   else emit('update', { ...body, items: movePdfListItem(body.items, record.id, step) })
 }
 
 function updateRecord(change: Partial<Omit<PdfParagraphBlock, 'id'>>): void {
   const body = props.body, record = selected.value
   if (!record || !props.editable || props.composing) return
-  if (body.kind === 'paragraph') emit('update', { ...body, blocks: updatePdfRecord(body.blocks, record.id, value => ({ ...value, ...change })) })
+  if (body.kind === PdfObjectKind.PARAGRAPH) emit('update', { ...body, blocks: updatePdfRecord(body.blocks, record.id, value => ({ ...value, ...change })) })
   else emit('update', { ...body, items: updatePdfRecord(body.items, record.id, value => ({ ...value, ...change })) })
 }
 
@@ -217,26 +218,26 @@ function updateTextStyle(change: Partial<PdfBlockTextStyle>): void {
 }
 
 function updatePreset(value: unknown): void {
-  if (!props.editable || props.composing || props.body.kind !== 'list' || typeof value !== 'string' || !PDF_LIST_PRESETS.includes(value as PdfListPreset)) return
+  if (!props.editable || props.composing || props.body.kind !== PdfObjectKind.LIST || typeof value !== 'string' || !PDF_LIST_PRESETS.includes(value as PdfListPreset)) return
   const preset = value as PdfListPreset, listKind = preset.startsWith('ordered') ? 'ordered' : 'unordered'
   emit('update', { ...props.body, preset, listKind, startNumber: listKind === 'ordered' ? props.body.startNumber : 1 })
 }
 
 function updateLevel(value: unknown): void {
-  if (props.editable && !props.composing && props.body.kind === 'list' && selected.value && typeof value === 'number'
+  if (props.editable && !props.composing && props.body.kind === PdfObjectKind.LIST && selected.value && typeof value === 'number'
     && Number.isInteger(value) && value >= levelLimits.value.min && value <= levelLimits.value.max) {
     emit('update', { ...props.body, items: setPdfListItemLevel(props.body.items, selected.value.id, value) })
   }
 }
 
 function updateParagraph(value: boolean): void {
-  if (!props.editable || props.composing || props.body.kind !== 'list' || !selected.value
+  if (!props.editable || props.composing || props.body.kind !== PdfObjectKind.LIST || !selected.value
     || props.body.items[recordIndex.value]?.level !== 0) return
   emit('update', { ...props.body, items: setPdfListItemParagraph(props.body.items, selected.value.id, value) })
 }
 
 function updateStart(value: unknown): void {
-  if (props.editable && !props.composing && props.body.kind === 'list' && props.body.listKind === 'ordered' && typeof value === 'number'
+  if (props.editable && !props.composing && props.body.kind === PdfObjectKind.LIST && props.body.listKind === 'ordered' && typeof value === 'number'
     && Number.isInteger(value) && value >= 1 && value <= 1_000_000) emit('update', { ...props.body, startNumber: value })
 }
 </script>

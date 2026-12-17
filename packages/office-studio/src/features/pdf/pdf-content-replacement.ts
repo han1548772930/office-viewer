@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import { normalizeContentObject, type NativePdfContentObject, type PdfContentObject } from './pdf-content-object-model.ts'
 import type { PdfParagraphBlock, PdfTableContent } from './pdf-structured-content.ts'
 import { replacePdfTextRecordRanges, updatePdfTextRecord } from './pdf-structured-records.ts'
@@ -55,13 +56,13 @@ function visitEditableText(objects: readonly PdfContentObject[], visit: (id: str
   return objects.map(object => {
     if (object.visible === false || object.locked) return object
     const { body } = object
-    if (!body) return object.kind === 'text' ? record(object, object.id.startsWith('native-text-') ? object.id : undefined) : object
-    if (body.kind === 'paragraph') {
+    if (!body) return object.kind === PdfObjectKind.TEXT ? record(object, object.id.startsWith('native-text-') ? object.id : undefined) : object
+    if (body.kind === PdfObjectKind.PARAGRAPH) {
       const blocks = body.blocks.map(block => replaceRecord(block, supply(block.text)))
       if (blocks.every((block, index) => block === body.blocks[index])) return object
       return Object.freeze({ ...object, ...normalizeContentObject({ ...object, body: { ...body, blocks } }) })
     }
-    if (body.kind === 'list') {
+    if (body.kind === PdfObjectKind.LIST) {
       const items = body.items.map(item => replaceRecord(item, supply(item.text)))
       if (items.every((item, index) => item === body.items[index])) return object
       return Object.freeze({ ...object, ...normalizeContentObject({ ...object, body: { ...body, items } }) })
@@ -82,7 +83,7 @@ export function pdfObjectReplacementTargets(objects: readonly PdfContentObject[]
     const source = new Map(bindSourceOperations.map((object, index) => [object.id, { object, index }]))
     objects.forEach((object, index) => {
       const native = source.get(object.id)
-      if (native?.index !== index || object.kind !== 'text') return
+      if (native?.index !== index || object.kind !== PdfObjectKind.TEXT) return
       const original = native.object
       if (object.text === original.text && object.angle === original.angle && object.direction === original.direction
         && object.basisRotation === (original.basisRotation ?? original.rotation)

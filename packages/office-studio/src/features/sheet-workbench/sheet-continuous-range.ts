@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 
@@ -11,11 +12,11 @@ export function expandSheetContinuousRange(sheet: Pick<SpreadsheetSheet, 'cells'
     const cell = cells.get(span ? `${span.startRow}:${span.startCol}` : `${row}:${col}`)
     return { span, hasValue: cell !== undefined && (cell.value !== null && cell.value !== '' || cell.richText !== undefined) }
   }
-  function sideHasValue(axis: 'row' | 'column', position: number, start: number, end: number): boolean {
+  function sideHasValue(axis: SheetAxis, position: number, start: number, end: number): boolean {
     const merges = new Set<CellRange>()
     let hasValue = false
     for (let index = start; index <= end; index += 1) {
-      const cell = cellAt(axis === 'row' ? position : index, axis === 'column' ? position : index)
+      const cell = cellAt(axis === SheetAxes.Row ? position : index, axis === SheetAxes.Column ? position : index)
       hasValue ||= cell.hasValue
       if (cell.span) merges.add(cell.span)
       if (hasValue && !sheet.mergedRanges.length) break

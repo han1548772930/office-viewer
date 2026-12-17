@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import { assertDocumentPageSetupRequest, type DocumentPageSetupRequest } from '../features/document/services/document-settings'
@@ -33,7 +34,7 @@ export function registerDocumentPageSetupCommand(api: OfficeStudio, commit: (req
     if (!model) return false
     const state = api.getDocumentInputState(unitId)
     if (params.host !== undefined) validateDocumentBlockHost(params.host)
-    const currentInput = state?.valid && state.modelRevision === api.getDocumentRevision(unitId) && state.location.kind === 'body' ? state.location : undefined
+    const currentInput = state?.valid && state.modelRevision === api.getDocumentRevision(unitId) && state.location.kind === DocInputKind.Body ? state.location : undefined
     const host = params.host ?? (!params.selection ? currentInput?.host : undefined)
     const scoped = host ? documentModelForBlockHost(model, host) : model
     const first = textTargets(scoped)[0] ?? (scoped.blocks[0] ? { blockId: scoped.blocks[0].id } : undefined)
@@ -41,7 +42,7 @@ export function registerDocumentPageSetupCommand(api: OfficeStudio, commit: (req
     if (!params.selection && !currentSelection && !first) return false
     const selection = params.selection ?? currentSelection ?? collapsedSelection({ ...first!, offset: 0 })
     const retainStoryInput = !params.selection && params.host === undefined && state?.valid
-      && state.modelRevision === api.getDocumentRevision(unitId) && state.location.kind === 'story'
+      && state.modelRevision === api.getDocumentRevision(unitId) && state.location.kind === DocInputKind.Story
     const request: DocumentEditorCommandRequest = {
       unitId, selection: cloneDocumentSelection(selection),
       // A flat explicit body selection must not inherit a current note/story

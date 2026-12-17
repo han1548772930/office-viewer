@@ -1,7 +1,7 @@
 import { sheetTableContextSelection } from '../../features/sheet-tables/sheet-table-context-selection.ts'
 import { SHEET_HYPERLINK_OPERATIONS, type SheetHyperlinkRequest } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
-import { mergeSheetAxisIntervals } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, type SheetAxis, mergeSheetAxisIntervals } from '../../domain/sheet-axis-structure.ts'
 import { sheetBorderLabels } from '../../features/sheet-workbench/sheet-cell-border.ts'
 import { SHEET_BORDER_FORMAT_COMMANDS } from '../../features/sheet-workbench/sheet-border-format-command.ts'
 import { sheetClipboardCommandCapability, type SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
@@ -117,30 +117,30 @@ export function sheetContextMenuFeatureSearchContext(hit: GridHit, context: Shee
   return items.length ? [{ id: 'sheet.context-menu', title: translate('sheet.context-menu.search-group', '右键菜单'), items }] : []
 }
 
-function targetParams(hit: GridHit, sheetId: string, axis: 'row' | 'column', offset = 0) {
-  const index = axis === 'row'
-    ? hit.kind === 'row' || hit.kind === 'cell' ? hit.row : undefined
-    : hit.kind === 'column' || hit.kind === 'cell' ? hit.column : undefined
+function targetParams(hit: GridHit, sheetId: string, axis: SheetAxis, offset = 0) {
+  const index = axis === SheetAxes.Row
+    ? hit.kind === SheetAxes.Row || hit.kind === 'cell' ? hit.row : undefined
+    : hit.kind === SheetAxes.Column || hit.kind === 'cell' ? hit.column : undefined
   return index === undefined ? undefined : { sheetId, index: index + offset }
 }
 
-export function sheetContextStructureTarget(hit: GridHit, options: Pick<SheetContextMenuContext, 'sheetId' | 'selectedRanges' | 'rowCount' | 'columnCount'>, axis: 'row' | 'column') {
+export function sheetContextStructureTarget(hit: GridHit, options: Pick<SheetContextMenuContext, 'sheetId' | 'selectedRanges' | 'rowCount' | 'columnCount'>, axis: SheetAxis) {
   const rows = options.rowCount ?? 1_048_576, columns = options.columnCount ?? 16_384
   const selected = options.selectedRanges ?? []
   const inside = selected.some(range => hit.kind === 'cell'
     ? hit.row >= range.startRow && hit.row <= range.endRow && hit.column >= range.startColumn && hit.column <= range.endColumn
-    : hit.kind === 'row' ? range.startColumn === 0 && range.endColumn === columns - 1 && hit.row >= range.startRow && hit.row <= range.endRow
-      : hit.kind === 'column' && range.startRow === 0 && range.endRow === rows - 1 && hit.column >= range.startColumn && hit.column <= range.endColumn)
-  const index = axis === 'row' ? hit.kind === 'row' || hit.kind === 'cell' ? hit.row : 0 : hit.kind === 'column' || hit.kind === 'cell' ? hit.column : 0
-  const intervals = mergeSheetAxisIntervals(inside ? selected.map(range => axis === 'row'
+    : hit.kind === SheetAxes.Row ? range.startColumn === 0 && range.endColumn === columns - 1 && hit.row >= range.startRow && hit.row <= range.endRow
+      : hit.kind === SheetAxes.Column && range.startRow === 0 && range.endRow === rows - 1 && hit.column >= range.startColumn && hit.column <= range.endColumn)
+  const index = axis === SheetAxes.Row ? hit.kind === SheetAxes.Row || hit.kind === 'cell' ? hit.row : 0 : hit.kind === SheetAxes.Column || hit.kind === 'cell' ? hit.column : 0
+  const intervals = mergeSheetAxisIntervals(inside ? selected.map(range => axis === SheetAxes.Row
     ? { start: range.startRow, end: range.endRow } : { start: range.startColumn, end: range.endColumn }) : [{ start: index, end: index }])
-  const ranges = intervals.map(interval => axis === 'row' ? { startRow: interval.start, endRow: interval.end, startCol: 0, endCol: columns - 1 }
+  const ranges = intervals.map(interval => axis === SheetAxes.Row ? { startRow: interval.start, endRow: interval.end, startCol: 0, endCol: columns - 1 }
     : { startRow: 0, endRow: rows - 1, startCol: interval.start, endCol: interval.end })
   return { params: { sheetId: options.sheetId, ranges }, count: intervals.reduce((sum, interval) => sum + interval.end - interval.start + 1, 0), continuous: intervals.length === 1 }
 }
 
 export function createSheetContextMenuItems(hit: GridHit, options: SheetContextMenuContext): SheetContextMenuItem[] {
-  if (hit.kind !== 'cell' && hit.kind !== 'row' && hit.kind !== 'column' && hit.kind !== 'all') return []
+  if (hit.kind !== 'cell' && hit.kind !== SheetAxes.Row && hit.kind !== SheetAxes.Column && hit.kind !== 'all') return []
 
   const clipboardItems: SheetContextMenuItem[] = [
     { id: 'copy', label: '复制', commandId: 'sheet.command.copy', quick: true, icon: 'CopyDoubleIcon' },
@@ -221,17 +221,17 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     { id: 'freeze', label: '冻结', commandId: '', icon: 'FreezeToSelectedIcon', disabled: options.canEditView === false, children: [
       ...(hit.kind === 'cell' || hit.kind === 'all' ? [{ id: 'freeze-selection', label: '冻结至活动单元格',
         commandId: 'sheet.command.freeze-selection', icon: 'FreezeToSelectedIcon', params: hit.kind === 'cell' ? { row: hit.row, column: hit.column } : undefined }] : []),
-      ...(hit.kind === 'row' || hit.kind === 'cell' && hit.row > 0 ? [{ id: 'freeze-row', label: `冻结至第 ${hit.row + 1} 行`,
+      ...(hit.kind === SheetAxes.Row || hit.kind === 'cell' && hit.row > 0 ? [{ id: 'freeze-row', label: `冻结至第 ${hit.row + 1} 行`,
         commandId: 'sheet.command.set-row-frozen', icon: 'FreezeRowIcon', params: { row: hit.row } }] : []),
-      ...(hit.kind === 'column' || hit.kind === 'cell' && hit.column > 0 ? [{ id: 'freeze-column', label: `冻结至第 ${hit.column + 1} 列`,
+      ...(hit.kind === SheetAxes.Column || hit.kind === 'cell' && hit.column > 0 ? [{ id: 'freeze-column', label: `冻结至第 ${hit.column + 1} 列`,
         commandId: 'sheet.command.set-col-frozen', icon: 'FreezeColumnIcon', params: { column: hit.column } }] : []),
-      ...(hit.kind === 'column' ? [] : [{ id: 'freeze-first-row', label: '冻结首行', commandId: 'sheet.command.freeze-first-row', icon: 'FreezeRowIcon' }]),
-      ...(hit.kind === 'row' ? [] : [{ id: 'freeze-first-column', label: '冻结首列', commandId: 'sheet.command.freeze-first-column', icon: 'FreezeColumnIcon' }]),
+      ...(hit.kind === SheetAxes.Column ? [] : [{ id: 'freeze-first-row', label: '冻结首行', commandId: 'sheet.command.freeze-first-row', icon: 'FreezeRowIcon' }]),
+      ...(hit.kind === SheetAxes.Row ? [] : [{ id: 'freeze-first-column', label: '冻结首列', commandId: 'sheet.command.freeze-first-column', icon: 'FreezeColumnIcon' }]),
       { id: 'unfreeze', label: '取消冻结', commandId: 'sheet.command.unfreeze', icon: 'CancelFreezeIcon', disabled: !options.frozen },
     ] },
   ]
-  const range = hit.kind === 'row' ? `A${hit.row + 1}:${columnLabel(16383)}${hit.row + 1}`
-    : hit.kind === 'column' ? `${columnLabel(hit.column)}1:${columnLabel(hit.column)}1048576`
+  const range = hit.kind === SheetAxes.Row ? `A${hit.row + 1}:${columnLabel(16383)}${hit.row + 1}`
+    : hit.kind === SheetAxes.Column ? `${columnLabel(hit.column)}1:${columnLabel(hit.column)}1048576`
       : hit.kind === 'cell' ? hit.key : undefined
   const protect: SheetContextMenuItem = {
     id: 'protect-range', label: '保护行列', commandId: '', icon: 'ProtectIcon', children: [
@@ -246,8 +246,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const pivotTableActions: SheetContextMenuItem[] = pivotTable ? [{ id: SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange,
     label: '数据透视表', translationKey: 'sheet.items.sheet.operation.open-pivot', icon: 'PivotTableIcon',
     commandId: SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange, disabled: pivotTable.disabled, params: pivotTable.input,
-    separatorBefore: hit.kind === 'column' || !options.sort }] : []
-  const outlineActions = (axis: 'row' | 'column'): SheetContextMenuItem[] => {
+    separatorBefore: hit.kind === SheetAxes.Column || !options.sort }] : []
+  const outlineActions = (axis: SheetAxis): SheetContextMenuItem[] => {
     const entry = createSheetOutlineContextMenuItem(options.outline?.context, axis)
     if (entry.hidden) return []
     const context = options.outline!.context
@@ -295,7 +295,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     )
   }
 
-  if (hit.kind === 'row') return [
+  if (hit.kind === SheetAxes.Row) return [
     ...clipboard,
     { id: 'insert-row-above', label: `在上方插入 ${rowStructure.count} 行`, count: rowStructure.count, commandId: 'sheet.command.insert-row-before', icon: 'InsertRowAboveDoubleIcon', params: rowStructure.params, separatorBefore: true, disabled: !rowStructure.continuous || options.canStructureRows === false },
     { id: 'insert-row-below', label: `在下方插入 ${rowStructure.count} 行`, count: rowStructure.count, commandId: 'sheet.command.insert-row-after', icon: 'InsertRowBelowDoubleIcon', params: rowStructure.params, disabled: !rowStructure.continuous || options.canStructureRows === false },
@@ -310,7 +310,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     ...sparklineActions,
     ...imageActions,
   ]
-  if (hit.kind === 'column') return [
+  if (hit.kind === SheetAxes.Column) return [
     ...clipboard,
     { id: 'insert-column-left', label: `在左侧插入 ${columnStructure.count} 列`, count: columnStructure.count, commandId: 'sheet.command.insert-col-before', icon: 'LeftInsertColumnDoubleIcon', params: columnStructure.params, separatorBefore: true, disabled: !columnStructure.continuous || options.canStructureColumns === false },
     { id: 'insert-column-right', label: `在右侧插入 ${columnStructure.count} 列`, count: columnStructure.count, commandId: 'sheet.command.insert-col-after', icon: 'RightInsertColumnDoubleIcon', params: columnStructure.params, disabled: !columnStructure.continuous || options.canStructureColumns === false },

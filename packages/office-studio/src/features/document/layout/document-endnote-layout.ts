@@ -1,3 +1,4 @@
+import { DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentSectionIds } from '../services/section-header-footer'
@@ -44,7 +45,7 @@ export class DocumentEndnoteLayout {
 
   finishSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string, final: boolean): void {
     const sectionIndex = this.sections.indexOf(sectionId)
-    const references = [...this.labels.values()].filter(label => label.reference.kind === 'endnote' && !this.placed.has(label.reference.note.id)
+    const references = [...this.labels.values()].filter(label => label.reference.kind === DocNoteKind.Endnote && !this.placed.has(label.reference.note.id)
       && (!label.reference.host || this.referencePages.has(`endnote:${label.reference.note.id}`))
       && (final || label.settings.position === 'sectEnd' && !documentSectionSuppressesEndnotes(this.model, sectionId)
         && this.sections.indexOf(label.reference.sectionId) <= sectionIndex))
@@ -157,7 +158,7 @@ export class DocumentEndnoteLayout {
       this.noticePages.add(pageIndex)
       const page = flow.pages[pageIndex]!, notice = measure(page, 'continuationNotice')
       if (!notice) continue
-      const contents = result.auxiliaryContent!.filter(content => content.page === pageIndex && content.host.kind === 'note' && content.host.noteKind === 'endnote')
+      const contents = result.auxiliaryContent!.filter(content => content.page === pageIndex && content.host.kind === DocHostKind.Note && content.host.noteKind === DocNoteKind.Endnote)
       const bottom = Math.max(page.content.y, ...contents.map(content => content.y + content.height))
       result.noteDecorations!.push(positionDocumentNoteDecoration(notice, page, page.content.x, bottom))
     }

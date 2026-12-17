@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocNoteKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentSectionHeaderFooter } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -28,8 +29,8 @@ function prepareStories(model: DocumentModel): DocumentModel {
     const content = resolveDocumentStoredBlockHost(prepared, { kind: 'story', sectionId, story }).content
     section.storyContent = { ...section.storyContent, [story]: content }
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    for (const [noteId, note] of Object.entries((noteKind === 'footnote' ? prepared.footnotes : prepared.endnotes) ?? {})) {
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
+    for (const [noteId, note] of Object.entries((noteKind === DocNoteKind.Footnote ? prepared.footnotes : prepared.endnotes) ?? {})) {
       if (note.content?.blocks !== undefined) continue
       note.content = resolveDocumentStoredBlockHost(prepared, { kind: 'note', noteKind, noteId }).content
     }
@@ -49,7 +50,7 @@ function prepareStories(model: DocumentModel): DocumentModel {
 }
 
 function hostKey(host: DocumentAuxiliaryBlockHost, sections: readonly string[]): string {
-  if (host.kind === 'story') {
+  if (host.kind === DocHostKind.Story) {
     const section = sections.indexOf(host.sectionId)
     if (section < 0) throw new RangeError('比较内容区的节已失效。')
     return JSON.stringify(['story', section, host.story])
@@ -72,7 +73,7 @@ function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState)
   const targets = documentRevisionTargets(model)
   return { ...state, notes: undefined, bodyMarkers: undefined, changes: state.changes.filter(change => targets.has(change.blockId)),
     paragraphFormats: state.paragraphFormats?.filter(change => targets.has(change.blockId)),
-    paragraphs: state.paragraphs?.filter(change => targets.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)) }
+    paragraphs: state.paragraphs?.filter(change => targets.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.beforeBlockId)) }
 }
 
 function comparisonScope(model: DocumentModel, state: DocumentRevisionState, host?: DocumentAuxiliaryBlockHost): DocumentModel {
@@ -120,9 +121,9 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
     for (const target of targets.values()) for (const run of documentRevisionTargetBlock(model, target)?.runs ?? []) units += run.text.length
     for (const change of state.changes) {
       if (!targets.has(change.blockId)) throw new Error('待处理修订无法定位。')
-      if (change.kind === 'deletion') for (const run of change.runs) units += run.text.length
+      if (change.kind === DocRevisionKind.Deletion) for (const run of change.runs) units += run.text.length
     }
-    for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') for (const run of change.block.runs) units += run.text.length
+    for (const change of state.paragraphs ?? []) if (change.kind === DocRevisionKind.Deletion) for (const run of change.block.runs) units += run.text.length
     if (units > limits.textUnits) throw new RangeError('文档正文超出比较预算。')
   }
   // A later host can reject a permission/range/format mismatch. Prepare all
@@ -152,8 +153,8 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
     originalState.bodyMarkers ?? [], revisedState.bodyMarkers ?? [], leftNotes, rightNotes, mode === 'combine', permission) : []
   if (changes.length + paragraphs.length + notes.length + bodyMarkers.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
   result.changed ||= !equivalentModelData(originalState.bodyMarkers ?? [], bodyMarkers)
-  result.insertions += bodyMarkers.filter(change => change.kind === 'insertion').length
-  result.deletions += bodyMarkers.filter(change => change.kind === 'deletion').length
+  result.insertions += bodyMarkers.filter(change => change.kind === DocRevisionKind.Insertion).length
+  result.deletions += bodyMarkers.filter(change => change.kind === DocRevisionKind.Deletion).length
   result.insertions += notes.length
   if (mode === 'compare') result.acceptedExisting += originalState.notes?.length ?? 0
   if (mode === 'compare') result.acceptedExisting += originalState.bodyMarkers?.length ?? 0

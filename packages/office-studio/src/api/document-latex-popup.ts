@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection'
 import { sameDocumentBlockHost } from '../features/document/model/document-block-host'
@@ -17,7 +18,7 @@ export function resolveDocumentLatexPopupTarget(document: FDocument, input: Docu
   if (input.unitId !== undefined && input.unitId !== document.id) throw new RangeError('公式编辑器的目标文档不一致。')
   if (input.expectedRevision !== undefined && input.expectedRevision !== modelRevision
     || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration) throw new RangeError('公式编辑器的内容或历史已变化。')
-  if (!state?.valid || state.location.kind !== 'body' || state.modelRevision !== modelRevision) throw new RangeError('公式编辑器需要有效的文档文字输入会话。')
+  if (!state?.valid || state.location.kind !== DocInputKind.Body || state.modelRevision !== modelRevision) throw new RangeError('公式编辑器需要有效的文档文字输入会话。')
   if (input.expectedInputGeneration !== undefined && input.expectedInputGeneration !== state.generation) throw new RangeError('公式编辑器的输入会话已变化。')
   const activeSegment = state.location.host ? documentSegmentIdForHost(source, state.location.host) : ''
   const segmentId = input.segmentId ?? input.selection?.segmentId ?? activeSegment

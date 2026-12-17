@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model.ts'
 import { DOCUMENT_STORY_KEYS } from '../features/document/model/document-story.ts'
 
@@ -42,7 +43,7 @@ export function captureNativeWatermarkStoryBaselines(model: DocumentModel): void
             ? [{ partName: ref.partName, nodeId: ref.nodeId, blockId: block.id as string }] : []
         }) : []
         blockOwners.push(...own)
-        if (block.type !== 'table') continue
+        if (block.type !== DocBlockType.Table) continue
         const rows = record(metadata?.table)?.rows
         if (!Array.isArray(rows)) continue
         const tableRef = own.find(ref => ref.partName.toLowerCase() === ownerPart.toLowerCase())

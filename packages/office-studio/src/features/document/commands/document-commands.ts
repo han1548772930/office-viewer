@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import { documentListMarkerCommand, documentListMarkerDefinition, documentListStartCommand, type DocumentListStartCommand, type DocumentListRangeRequest, type DocumentListMarkerCommand, type DocumentListMarkerMode } from './document-list-marker'
 import { documentRunProofingMetadata, validatedDocumentProofingLanguage, type DocumentProofingLanguage } from '../spelling/document-proofing-language'
 import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentPermissionRule, DocumentSectionBreakType } from '../../../domain/model'
@@ -210,7 +211,7 @@ function adjacentChecklistId(model: DocumentModel, target: TextTarget | undefine
   const siblings = blockContainer(model, target), index = siblings.indexOf(blockAtPoint(model, target)!)
   if (index < 0) return undefined
   for (const block of [siblings[index - 1], siblings[index + 1]]) {
-    if (block?.type === 'checklist' && block.checklist?.listId) return block.checklist.listId
+    if (block?.type === DocBlockType.Checklist && block.checklist?.listId) return block.checklist.listId
   }
   return undefined
 }
@@ -300,11 +301,11 @@ function legacyNumberingTargets(model: DocumentModel, block: DocumentBlock): Tex
 }
 
 export function orderedNumberingParagraph(block: DocumentBlock | undefined): block is DocumentBlock {
-  if (!block || block.type === 'checklist' || !blockHasNumbering(block)) return false
+  if (!block || block.type === DocBlockType.Checklist || !blockHasNumbering(block)) return false
   const { level } = blockListLevel(block)
   if (level) return level.format !== 'bullet' && !level.pictureBullet && level.pictureBulletId === undefined
   const preset = blockListPreset(block)
-  return block.type === 'numbered' || !!preset && listKind(preset) === 'numbered'
+  return block.type === DocBlockType.Numbered || !!preset && listKind(preset) === 'numbered'
 }
 
 function numberingCommandPlan(model: DocumentModel, selection: DocumentSelection): { block: DocumentBlock; targets: TextTarget[] } | undefined {
@@ -323,7 +324,7 @@ function numberingCommandPlan(model: DocumentModel, selection: DocumentSelection
   for (let position = index; position < targets.length; position++) {
     const target = targets[position]!, candidate = blockAtPoint(model, target)
     if (!candidate || !blockHasNumbering(candidate)) continue
-    if (candidate.type === 'checklist' || blockNumberingId(candidate) !== id) {
+    if (candidate.type === DocBlockType.Checklist || blockNumberingId(candidate) !== id) {
       if (consecutive) continue
       break
     }
@@ -346,7 +347,7 @@ function precedingCompatibleNumbering(model: DocumentModel, block: DocumentBlock
     }
     // Imported multilevel headings and continuous Office counters can share a
     // definition with a previous parent even when no sibling exists yet.
-    if (!nativeFallback && native && (block.type === 'heading' || native.abstract.consecutiveNumbering === true)
+    if (!nativeFallback && native && (block.type === DocBlockType.Heading || native.abstract.consecutiveNumbering === true)
       && numberingStyleKey(candidate) === key) nativeFallback = candidate
   }
   return nativeFallback
@@ -398,7 +399,7 @@ export function isDocumentListNestingLevel(value: unknown): value is number {
 function listNestingTargets(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext) {
   return selectedTargets(model, selection).flatMap(target => {
     const block = blockAtPoint(model, target)
-    if (!block || block.type === 'checklist' || !blockHasNumbering(block)) return []
+    if (!block || block.type === DocBlockType.Checklist || !blockHasNumbering(block)) return []
     const range = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
     assertDocumentTextSelectionEditable(model, range)
@@ -462,12 +463,12 @@ export function selectDocumentListMarker(model: DocumentModel, point: DocumentPo
 
 function markerParagraphs(model: DocumentModel, selection: DocumentSelection, mode: DocumentListMarkerMode) {
   const first = selectedTargets(model, selection)[0], active = first && blockAtPoint(model, first)
-  if (!first || !active || !blockHasNumbering(active) || active.type === 'checklist' || !blockListLevel(active).level) throw new RangeError('请先选择列表项。')
+  if (!first || !active || !blockHasNumbering(active) || active.type === DocBlockType.Checklist || !blockListLevel(active).level) throw new RangeError('请先选择列表项。')
   const id = blockNumberingId(active), index = blockListLevel(active).index
   const candidates = mode === 'item' ? [first] : id ? textTargets(model) : legacyNumberingTargets(model, active)
   const paragraphs = candidates.flatMap(target => {
     const block = blockAtPoint(model, target)
-    if (!block || block.type === 'checklist' || id && blockNumberingId(block) !== id) return []
+    if (!block || block.type === DocBlockType.Checklist || id && blockNumberingId(block) !== id) return []
     const current = blockListLevel(block)
     if (mode === 'level' && current.index !== index) return []
     if (!current.level) throw new RangeError('列表级别缺少定义。')
@@ -667,7 +668,7 @@ export function executeDocumentCommand(
       { ...command, id: 'doc.command.horizontal-line' }, permissionContext, sourceModel)
   }
   const blockControls = (model.contentControls ?? []).some(control => control.blockRange)
-  const pictureControls = (model.contentControls ?? []).some(control => control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string')
+  const pictureControls = (model.contentControls ?? []).some(control => control.type === DocControlType.Picture && typeof control.metadata?.pictureBlockId === 'string')
   const sectionWatermarks = !command.host && model.watermark?.rules.some(rule => rule.scope.kind === 'section')
   const pastedDrawingOwners = (blocks: readonly DocumentBlock[]): boolean => blocks.some(block =>
     block.metadata.documentClipboardDrawings !== undefined || block.runs.some(run => documentShapeAtom(run) || documentChartAtom(run))
@@ -713,7 +714,7 @@ function executeDocumentCommandMutation(
   if (command.id === 'doc.command.update-code-block') {
     const scoped = command.host ? documentModelForBlockHost(model, command.host) : model
     const block = findDocumentBlock(scoped, command.blockId)
-    if (block && block.type !== 'code' && codeBlockData(block)) {
+    if (block && block.type !== DocBlockType.Code && codeBlockData(block)) {
       return updateCodeBlockWithSelection(model, command.blockId, { ...(command.source === undefined ? {} : { source: command.source }),
         ...(command.patch?.language === undefined ? {} : { language: command.patch.language }),
         ...(command.patch?.showLineNumbers === undefined ? {} : { lineNumbers: command.patch.showLineNumbers }),
@@ -734,7 +735,7 @@ function executeDocumentCommandMutation(
     delete local.host
     let next: DocumentSelection
     if (local.id === 'doc.command.insert-page-field') {
-      if (host.kind !== 'story' || local.sectionId !== host.sectionId || local.story !== host.story || selection.tableSelection || !sameTarget(selection.anchor, selection.focus)) throw new RangeError('页面字段需要位于当前页眉页脚的同一段落内。')
+      if (host.kind !== DocHostKind.Story || local.sectionId !== host.sectionId || local.story !== host.story || selection.tableSelection || !sameTarget(selection.anchor, selection.focus)) throw new RangeError('页面字段需要位于当前页眉页脚的同一段落内。')
       assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(scoped, selection))
       const cache = local.cachedResult ?? ''
       next = replaceSelectionText(scoped, selection, cache, local.textStyle)
@@ -748,7 +749,7 @@ function executeDocumentCommandMutation(
     }
     applyDocumentBlockHostModel(draft, host, scoped)
     reconcileDocumentWatermarkPlacementSources(draft)
-    if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(draft, host.sectionId), host.story, model)
+    if (host.kind === DocHostKind.Story) assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(draft, host.sectionId), host.story, model)
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, draft))
     Object.assign(model, draft)
     transferDocumentRevisionTextEdits(draft, model)
@@ -895,7 +896,7 @@ function executeDocumentCommandMutation(
     }
     case 'doc.command.toggle-checklist-item': {
       const block = findBlockById(model.blocks, command.blockId)
-      if (!block || block.type !== 'checklist') throw new RangeError('The selected block is not a checklist item.')
+      if (!block || block.type !== DocBlockType.Checklist) throw new RangeError('The selected block is not a checklist item.')
       if (command.checked !== undefined && typeof command.checked !== 'boolean') throw new TypeError('Checklist checked must be a boolean')
       if (command.checked !== undefined && command.checked === (block.checklist?.checked === true)) return selection
       const target = targetForBlock(model, block)
@@ -1006,33 +1007,33 @@ function executeDocumentCommandMutation(
       if (command.id === 'doc.command.change-list-type' && !isListPreset(command.listType)) throw new RangeError('Unknown list preset')
       const explicit = command.id === 'doc.command.change-list-type' ? command.listType : undefined
       const type = command.id === 'doc.command.set-block-type' ? command.type : listKind(command.listType)
-      if (type === 'code' || type === 'callout' || type === 'columns') throw new RangeError('结构容器需要使用高级块命令创建。')
+      if (type === DocBlockType.Code || type === DocBlockType.Callout || type === DocBlockType.Columns) throw new RangeError('结构容器需要使用高级块命令创建。')
       const level = command.id === 'doc.command.set-block-type' ? command.level : undefined
-      const isList = type === 'bullet' || type === 'numbered' || type === 'checklist'
+      const isList = type === DocBlockType.Bullet || type === DocBlockType.Numbered || type === DocBlockType.Checklist
       const tableScope = command.id === 'doc.command.set-block-type' ? command.tableScope : undefined
       if (tableScope !== undefined && !isList) throw new RangeError('表格单元格范围仅用于列表类型。')
       const targets = paragraphCommandTargets(model, selection, tableScope)
       if (isList) for (const target of targets) assertParagraphFormatTarget(model, target, context)
       const toggleOff = !explicit && isList && targets.length > 0 && targets.every((target) => {
         const block = blockAtPoint(model, target)
-        if (type === 'checklist') return block?.type === 'checklist'
-        if (type === 'numbered') return orderedNumberingParagraph(block)
-        return !!block && block.type !== 'checklist' && blockHasNumbering(block) && !orderedNumberingParagraph(block)
+        if (type === DocBlockType.Checklist) return block?.type === DocBlockType.Checklist
+        if (type === DocBlockType.Numbered) return orderedNumberingParagraph(block)
+        return !!block && block.type !== DocBlockType.Checklist && blockHasNumbering(block) && !orderedNumberingParagraph(block)
       })
       let list: DocumentBlock['list']
       let adjacent: DocumentBlock | undefined
-      if (!toggleOff && (type === 'bullet' || type === 'numbered')) {
+      if (!toggleOff && (type === DocBlockType.Bullet || type === DocBlockType.Numbered)) {
         const first = targets[0], last = targets.at(-1)
         if (!explicit && targets.length === 1 && first && last) {
           const before = blockContainer(model, first), after = blockContainer(model, last)
           const left = before.indexOf(blockAtPoint(model, first)!), right = after.indexOf(blockAtPoint(model, last)!)
           adjacent = [before[left - 1], after[right + 1]].find(block => block && (block.list || blockNumberingDefinition(block))
-            && (type === 'numbered' ? orderedNumberingParagraph(block) : block.type !== 'checklist' && !orderedNumberingParagraph(block)))
+            && (type === DocBlockType.Numbered ? orderedNumberingParagraph(block) : block.type !== DocBlockType.Checklist && !orderedNumberingParagraph(block)))
         }
-        list = adjacent?.list ?? (adjacent && blockNumberingDefinition(adjacent) ? undefined : { id: documentId('list'), preset: explicit ?? (type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST') })
+        list = adjacent?.list ?? (adjacent && blockNumberingDefinition(adjacent) ? undefined : { id: documentId('list'), preset: explicit ?? (type === DocBlockType.Bullet ? 'BULLET_LIST' : 'ORDER_LIST') })
       }
       // Univer switchParagraphBullet adopts a neighbor only for a single selected paragraph.
-      const checklistListId = type === 'checklist' && !toggleOff
+      const checklistListId = type === DocBlockType.Checklist && !toggleOff
         ? (targets.length === 1 ? adjacentChecklistId(model, targets[0]) : undefined) ?? documentId('checklist')
         : undefined
       selection = replaceImportedNumberingMarkers(model, targets, selection, context)
@@ -1042,15 +1043,15 @@ function executeDocumentCommandMutation(
         if (!isList) {
           block.type = type
           delete block.metadata.namedStyleType
-          block.level = type === 'paragraph' ? 0 : level ?? 0
+          block.level = type === DocBlockType.Paragraph ? 0 : level ?? 0
           clearBlockNumbering(block)
           delete block.checklist
-          if (type === 'heading') block.runs = block.runs.map((run) => ({ ...run, bold: true, fontSize: level === 1 ? 24 : level === 2 ? 18 : 14 }))
-          if (type === 'paragraph') block.runs = block.runs.map((run) => ({ ...run, bold: false, fontSize: 11 }))
+          if (type === DocBlockType.Heading) block.runs = block.runs.map((run) => ({ ...run, bold: true, fontSize: level === 1 ? 24 : level === 2 ? 18 : 14 }))
+          if (type === DocBlockType.Paragraph) block.runs = block.runs.map((run) => ({ ...run, bold: false, fontSize: 11 }))
           return
         }
         const listDepth = blockHasNumbering(block) ? blockNumberingLevelIndex(block) : 0
-        const headingLevel = block.type === 'heading' ? block.level
+        const headingLevel = block.type === DocBlockType.Heading ? block.level
           : DOCUMENT_NAMED_PARAGRAPH_STYLES[block.metadata.namedStyleType as DocumentNamedParagraphStyle]?.level ?? 0
         clearBlockNumbering(block)
         if (toggleOff) {
@@ -1059,7 +1060,7 @@ function executeDocumentCommandMutation(
           delete block.checklist
           return
         }
-        if (type === 'checklist') {
+        if (type === DocBlockType.Checklist) {
           block.type = 'checklist'
           block.level = listDepth
           block.checklist = { listId: checklistListId!, checked: false }
@@ -1070,8 +1071,8 @@ function executeDocumentCommandMutation(
         if (adjacent) copyBlockNumbering(adjacent, block)
         if (list) block.list = { ...list }
         const nextDepth = Math.min(blockListLevel(block).maximum, listDepth)
-        if (block.type === 'heading') block.metadata.numberingLevel = nextDepth
-        if (block.type !== 'heading') block.level = nextDepth
+        if (block.type === DocBlockType.Heading) block.metadata.numberingLevel = nextDepth
+        if (block.type !== DocBlockType.Heading) block.level = nextDepth
         delete block.checklist
       })
       return selection
@@ -1155,7 +1156,7 @@ function executeDocumentCommandMutation(
       const blocks = copyDocumentBlocksForPaste(command.blocks,
         { source: sourceModel, destination: model, permission: context }, command.isolateNumbering)
       const bookmarks = takeDocumentPasteBookmarks(blocks)
-      const paragraph = blocks.length === 1 && blocks[0]?.type === 'paragraph' ? blocks[0] : undefined
+      const paragraph = blocks.length === 1 && blocks[0]?.type === DocBlockType.Paragraph ? blocks[0] : undefined
       const text = paragraph && runText(paragraph.runs)
       if (paragraph && paragraph.metadata[OFFICE_EMBEDDED_DOC_BLOCK] === undefined
         && !(command.isolateNumbering && blockHasNumbering(paragraph)) && text !== undefined && !/[\r\n]/.test(text)) {
@@ -1374,7 +1375,7 @@ export function documentFlowBreakTarget(model: DocumentModel, selection: Documen
 }
 
 function insertBreakBlock(model: DocumentModel, selection: DocumentSelection, type: 'columnBreak' | 'sectionBreak', sectionType?: DocumentSectionBreakType): DocumentSelection {
-  if (type === 'sectionBreak' && !['unspecified', 'nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].includes(sectionType ?? '')) {
+  if (type === DocBlockType.SectionBreak && !['unspecified', 'nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].includes(sectionType ?? '')) {
     throw new RangeError('分节符类型无效。')
   }
   const target = documentFlowBreakTarget(model, selection)
@@ -1386,7 +1387,7 @@ function insertBreakBlock(model: DocumentModel, selection: DocumentSelection, ty
   const marker = createParagraph()
   marker.type = type
   marker.runs = []
-  if (type === 'sectionBreak' && sectionType) {
+  if (type === DocBlockType.SectionBreak && sectionType) {
     // Word section properties own the independent page and column geometry.
     // See ONLYOFFICE core 17bd0351, SectionProperty.cpp, CSectionProperty.
     const setup = cloneModel(documentSectionSetup(model, sectionId))

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocHostKind, DocNoteKind } from '../../domain/document-kinds'
 import { Alert, Button, Drawer, Form, FormItem, Input, Select, Space, Spin, Switch, Tag, theme } from 'antdv-next'
 import { computed, ref, watch } from 'vue'
 import DocumentSpellingDictionary from './DocumentSpellingDictionary.vue'
@@ -26,9 +27,9 @@ function languageName(value: string): string {
 function issueArea(word: DocumentSpellingIssue): string {
   const host = word.host
   if (!host) return '正文'
-  if (host.kind === 'story') return host.story.toLowerCase().includes('header') ? '页眉' : '页脚'
-  const area = host.noteKind === 'footnote' ? '脚注' : '尾注'
-  return host.kind === 'noteDecoration' ? `${area}分隔内容` : area
+  if (host.kind === DocHostKind.Story) return host.story.toLowerCase().includes('header') ? '页眉' : '页脚'
+  const area = host.noteKind === DocNoteKind.Footnote ? '脚注' : '尾注'
+  return host.kind === DocHostKind.NoteDecoration ? `${area}分隔内容` : area
 }
 function selectLanguage(value: unknown): void { if (typeof value === 'string') emit('configure', { defaultLanguage: value }) }
 function setWordLanguage(value: unknown): void { if (props.issue && typeof value === 'string' && value !== props.issue.language) emit('setLanguage', props.issue.id, value) }

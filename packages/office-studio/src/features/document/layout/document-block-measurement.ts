@@ -1,3 +1,4 @@
+import { DocBlockType, DocDrawingKind, DocWrapStyle } from '../../../domain/document-kinds'
 import { documentInsetFrame } from '../model/document-structural-geometry'
 import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
@@ -149,17 +150,17 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         if (!label || !options.tableCellId || !count && !documentNoteLabelOverflows(paragraph, label, maximumImageHeight)) return label
         for (let index = 0; index + 1 < label.rows; index++) {
           const row = label.row(index), band = documentNoteLabelBand(x, cursor, width, row, obstacles)
-          output.dividers.push({ blockId: paragraph.id, tableCellId: options.tableCellId, ...(paragraph.type === 'image' ? { noteLabelImageId: paragraph.id } : {}),
+          output.dividers.push({ blockId: paragraph.id, tableCellId: options.tableCellId, ...(paragraph.type === DocBlockType.Image ? { noteLabelImageId: paragraph.id } : {}),
             x: band.x, y: band.y, width: 0, height: row.height, page: 0, noteBodyLabel: row.place(0, 0, row.height) })
           output.indivisible.push({ start: band.y, end: band.y + row.height, kind: 'line' })
           cursor += band.height
         }
         return label.row(label.rows - 1)
       }
-      const structuralLabel = paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak' ? markerFor(left, contentWidth) : undefined
+      const structuralLabel = paragraph.type === DocBlockType.PageBreak || paragraph.type === DocBlockType.ColumnBreak ? markerFor(left, contentWidth) : undefined
       // Cell breaks retain their authored marker on the incoming side. A
       // zero-width carrier keeps the glyph out of the editable line index.
-      if (structuralLabel && (paragraph.type === 'pageBreak' || paragraph.type === 'columnBreak')) {
+      if (structuralLabel && (paragraph.type === DocBlockType.PageBreak || paragraph.type === DocBlockType.ColumnBreak)) {
         const band = documentNoteLabelBand(left, cursor, contentWidth, structuralLabel, obstacles)
         cursor = band.y
         output.dividers.push({ blockId: paragraph.id, ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
@@ -168,7 +169,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         output.indivisible.push({ start: cursor, end: cursor + structuralLabel.height, kind: 'line' })
         cursor += structuralLabel.height
       }
-      if (options.tableCellId && paragraph.type === 'pageBreak') {
+      if (options.tableCellId && paragraph.type === DocBlockType.PageBreak) {
         // A boundary at the beginning or a second marker without intervening
         // content does not manufacture a blank table fragment.
         const previous = output.pageBreaks?.at(-1)?.at ?? 0
@@ -184,7 +185,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       if (!started) cursor += assertSpace(borderPlan?.spaceBefore ?? style.spaceBefore)
       if (isDocumentStructuredBlock(paragraph)) {
         const top = cursor, firstLine = output.lines.length
-        if (paragraph.type === 'columns') {
+        if (paragraph.type === DocBlockType.Columns) {
           const dimensions = documentColumnWidths(paragraph.columns!, contentWidth), metrics = documentColumnMetrics(paragraph.columns!)
           const pages: DocumentBlockContentMeasurement[] = []
           let x = left, placed = false, tallest = top
@@ -224,8 +225,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
             ...(config && output.lines[firstLine] ? { calloutFirstLineOffset: output.lines[firstLine]!.y - top } : {}),
             ...(paragraph.code ? { codeWrap: paragraph.code.wrap } : {}),
-            ...(paragraph.type === 'quote' ? { quoteLineColor: documentQuoteLineColor(paragraph) } : {}) })
-          if (paragraph.type === 'code') {
+            ...(paragraph.type === DocBlockType.Quote ? { quoteLineColor: documentQuoteLineColor(paragraph) } : {}) })
+          if (paragraph.type === DocBlockType.Code) {
             const paragraphs = documentTextFieldParagraphs({ blocks: paragraph.children! }), source = paragraphs.map(value => value.text).join('\n')
             const byId = new Map(paragraphs.map(value => [value.block.id, value]))
             for (const line of output.lines.slice(firstLine)) {
@@ -239,7 +240,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             }
           }
         }
-      } else if (paragraph.type === 'table') {
+      } else if (paragraph.type === DocBlockType.Table) {
         const nested = options.measureTableSteps
           ? yield* options.measureTableSteps(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0,
             maximumObjectHeight, display, parentCode, options.continuation?.tables.get(paragraph.id))
@@ -281,7 +282,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor,
           ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + cursor }) })))
         cursor += nested.height + insetBottom
-      } else if (paragraph.type === 'image') {
+      } else if (paragraph.type === DocBlockType.Image) {
         const image = imageForBlock(paragraph)
         if (image) {
           const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), contentWidth, measurer)
@@ -321,7 +322,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           if (inputAnchor) output.lines.push(layoutDocumentPictureInputAnchor(inputAnchor, positioned, target(inputAnchor.id), contentWidth, left, measurer, output.images, markers.get(inputAnchor.id), display))
           cursor += occupied
         }
-      } else if (paragraph.type === 'divider') {
+      } else if (paragraph.type === DocBlockType.Divider) {
         const structuralLabel = markerFor(left, contentWidth)
         const area = { x: left, y: 0, width: contentWidth, height: Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor }
         const marker = structuralLabel && placeBeforeNoteFloats(blocks, index, display,
@@ -356,17 +357,17 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         for (const run of paragraph.runs) {
           if (resumed && sourceOffset < resumed.offset) { sourceOffset += run.text.length; continue }
           const chart=documentChartGlyph(run,display,contentWidth,maximumImageHeight)
-          if(chart&&chart.chart.placement.wrappingStyle!=='inline'&&(!chart.group||chart.group.primaryRef.kind==='chart'&&chart.group.primaryId===chart.chartId)){const area={x:left,y:0,width:contentWidth,height:Number.isFinite(maximumObjectHeight)?maximumObjectHeight:cursor+chart.box.height},rectangle={...positionDocumentImage(chart.chart.placement,{...area,content:area,pageNumber:1},area,cursor,chart.box),width:chart.box.width,height:chart.box.height},obstacle=documentImageObstacle(rectangle,chart.chart.placement)
+          if(chart&&chart.chart.placement.wrappingStyle!==DocWrapStyle.Inline&&(!chart.group||chart.group.primaryRef.kind===DocDrawingKind.Chart&&chart.group.primaryId===chart.chartId)){const area={x:left,y:0,width:contentWidth,height:Number.isFinite(maximumObjectHeight)?maximumObjectHeight:cursor+chart.box.height},rectangle={...positionDocumentImage(chart.chart.placement,{...area,content:area,pageNumber:1},area,cursor,chart.box),width:chart.box.width,height:chart.box.height},obstacle=documentImageObstacle(rectangle,chart.chart.placement)
             floatingShapes.push({shapeId:'chart:'+chart.chartId,rectangle,pageX:left,paragraphY:cursor});if(obstacle)obstacles.push(obstacle)}
           const shapeAtom = documentShapeGlyph(run, display, contentWidth, maximumImageHeight)
-          if (shapeAtom && (shapeAtom.group?.placement??shapeAtom.shape.placement).wrappingStyle !== 'inline' && (!shapeAtom.group||shapeAtom.group.primaryRef.kind==='shape'&&shapeAtom.group.primaryId===shapeAtom.shapeId)) {
+          if (shapeAtom && (shapeAtom.group?.placement??shapeAtom.shape.placement).wrappingStyle !== DocWrapStyle.Inline && (!shapeAtom.group||shapeAtom.group.primaryRef.kind===DocDrawingKind.Shape&&shapeAtom.group.primaryId===shapeAtom.shapeId)) {
             const area = { x: left, y: 0, width: contentWidth, height: Math.max(shapeAtom.box.height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + shapeAtom.box.height) }
             const placed = positionDocumentFloatingShape(shapeAtom, { ...area, content: area, pageNumber: 1 }, area, cursor)
             floatingShapes.push(placed)
             if (placed.obstacle) obstacles.push(placed.obstacle)
           }
           const atom = documentImageAtom(run),imageGroup=atom&&display?.drawingGroups?.get('image:'+atom.imageId)
-          if (atom && (imageGroup?.placement.wrappingStyle??atom.image.wrappingStyle ?? 'inline') !== 'inline' && (!imageGroup||imageGroup.primaryRef.kind==='image'&&imageGroup.primaryId===atom.imageId)) {
+          if (atom && (imageGroup?.placement.wrappingStyle??atom.image.wrappingStyle ?? 'inline') !== 'inline' && (!imageGroup||imageGroup.primaryRef.kind===DocDrawingKind.Image&&imageGroup.primaryId===atom.imageId)) {
             const image = imageGroup?{...atom.image,...imageGroup.placement}:atom.image, box = documentImageGroupBox(image, contentWidth, maximumImageHeight,imageGroup)
             const area = { x: left, y: 0, width: contentWidth, height: Math.max(box.height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + box.height) }
             const positioned: LayoutImage = { ...positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box), ...box,
@@ -391,7 +392,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         // A hidden final paragraph mark still owns a source position. It
         // contributes neither fixed line height nor paragraph spacing.
         const end = rawLines[0]
-        if (atCellEnd && options.hideCellEndMark && paragraph.type === 'paragraph' && !list && !code
+        if (atCellEnd && options.hideCellEndMark && paragraph.type === DocBlockType.Paragraph && !list && !code
           && !resumed && !floatingShapes.length && rawLines.length === 1 && end && !end.embedded
           && end.start === end.end && !end.glyphs.length && !paragraph.runs.some(run => run.text.length)
           && !borderPlan?.top && !borderPlan?.bottom && !borderPlan?.left && !borderPlan?.right) {
@@ -441,7 +442,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             for (const [fragmentIndex, fragment] of row.fragments.entries()) {
               const first = lineIndex === 0 && fragmentIndex === 0
               const line = positionLine(fragment.raw, target(paragraph.id), fragment.band.x, cursor, fragment.band.width, row.height,
-                0, paragraph.style.align, !row.complete, first ? list?.marker ?? (paragraph.type === 'quote' ? '│' : undefined) : undefined)
+                0, paragraph.style.align, !row.complete, first ? list?.marker ?? (paragraph.type === DocBlockType.Quote ? '│' : undefined) : undefined)
               Object.assign(line, { rowKey, fragmentIndex, fragmentCount: row.fragments.length })
               if (options.tableCellId) line.tableCellId = options.tableCellId
               if (first) appendListMarker(line, paragraph, list, wholeGeometry, fragment.band.x - wholeIndent, output.images)
@@ -450,7 +451,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
                 line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
                 if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
               }
-              if (first && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+              if (first && paragraph.type === DocBlockType.Checklist) line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
               bindDocumentParagraphBorderFrame(line, left, contentWidth, wholeGeometry)
               bindDocumentFloatingShapeOrigins(line, floatingShapes)
               appendDocumentInlineImages(line, output.images); output.lines.push(line)
@@ -481,12 +482,12 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           const line = positionLine({ ...raw, start: baseOffset + raw.start, end: baseOffset + raw.end,
             glyphs: raw.glyphs.map(glyph => ({ ...glyph, offset: baseOffset + glyph.offset, end: baseOffset + glyph.end })) },
           target(paragraph.id), band.x, cursor, geometry.width(lineIndex), height, 0, paragraph.style.align,
-          rawIndex < rawLines.length - 1, lineIndex === 0 ? list?.marker ?? (paragraph.type === 'quote' ? '│' : undefined) : undefined)
+          rawIndex < rawLines.length - 1, lineIndex === 0 ? list?.marker ?? (paragraph.type === DocBlockType.Quote ? '│' : undefined) : undefined)
           if (options.tableCellId) line.tableCellId = options.tableCellId
           if (lineIndex === 0) appendListMarker(line, paragraph, list, geometry, band.x - wholeIndent, output.images)
           if (code) { line.codeBlock = { language: code.language, lineNumber: lineIndex + 1 }; line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
             if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8) }
-          if (lineIndex === 0 && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+          if (lineIndex === 0 && paragraph.type === DocBlockType.Checklist) line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
           bindDocumentParagraphBorderFrame(line, left, contentWidth, wholeGeometry)
           bindDocumentFloatingShapeOrigins(line, floatingShapes)
           appendDocumentInlineImages(line, output.images)
@@ -513,7 +514,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         }
       }
       const after = assertSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
-      if (atCellEnd && nesting === 0 && paragraph.type === 'paragraph' && after > 0 && !borderPlan?.trailing) {
+      if (atCellEnd && nesting === 0 && paragraph.type === DocBlockType.Paragraph && after > 0 && !borderPlan?.trailing) {
         const last = output.lines.at(-1)
         if (last?.target.cellBlockId === paragraph.id && Math.abs(last.y + last.height - cursor) <= 1e-6) {
           output.hasCellTrailingSpace = true

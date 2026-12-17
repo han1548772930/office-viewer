@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../domain/document-kinds'
 import type { DocumentModel, DocumentBlock } from '../domain/model.ts'
 import type { DocumentDrawingHost, DocumentDrawingShapeDTO, DocumentDrawingGroup, DocumentDrawingRef } from '../domain/document-shapes.ts'
 import { assertSheetShapeJson } from '../features/sheet-shapes/sheet-shape-model.ts'
@@ -124,9 +125,9 @@ export function applyImportedDocumentShapes(model: DocumentModel, value: unknown
   for (const [key, ids] of ownerMaps) {
     const groupIds = new Map<string, string>()
     for (const group of sourceState.groups) {
-      const leaves = drawingDescendants(index, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== 'group')
+      const leaves = drawingDescendants(index, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== DocDrawingKind.Group)
       const imageIds = ownerImageMaps.get(key)!
-      if (!leaves.length || leaves.some(ref => ref.kind === 'shape' ? !ids.has(ref.id) : ref.kind === 'image' ? !imageIds.has(ref.id) : ref.kind === 'chart' ? !ownerChartMaps.get(key)!.has(ref.id) : true)) continue
+      if (!leaves.length || leaves.some(ref => ref.kind === DocDrawingKind.Shape ? !ids.has(ref.id) : ref.kind === DocDrawingKind.Image ? !imageIds.has(ref.id) : ref.kind === DocDrawingKind.Chart ? !ownerChartMaps.get(key)!.has(ref.id) : true)) continue
       const id = seenGroups.has(group.id) ? `group-${crypto.randomUUID()}` : group.id; seenGroups.add(group.id); groupIds.set(group.id, id)
       representedGroups.add(group.id)
     }

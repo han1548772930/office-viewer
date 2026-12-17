@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import type { DocumentEditorCommandRequest, DocumentEditorCommandResult } from './document-editor-commands'
 import type { HistorySavepoint } from '../platform/history/history-types'
@@ -71,7 +72,7 @@ export function scheduleDocumentTocPagination(api: OfficeStudio, request: Docume
     && (() => { const latest = api.getDocumentInputState(unitId)
       if (!input) return !!updating && latest === undefined
       if (!input.valid) return !!updating && JSON.stringify(latest) === JSON.stringify(input)
-      if (!updating && (input.location.kind !== 'body' || input.location.host)) return false
+      if (!updating && (input.location.kind !== DocInputKind.Body || input.location.host)) return false
       return latest?.valid === true && latest.modelRevision === expectedRevision && latest.generation === input.generation
         && JSON.stringify(latest.location) === JSON.stringify(input.location) })()
   const buildRequest = (pageNumbers: ReturnType<typeof documentTocPageNumbers>, pageLocations: ReturnType<typeof documentTocPageLocations>): DocumentEditorCommandRequest => ({

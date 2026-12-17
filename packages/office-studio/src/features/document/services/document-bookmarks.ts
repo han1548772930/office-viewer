@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentBookmarkName, assertDocumentBookmarkParagraphRange, documentBookmarkMetadata, documentBookmarkNameKey,
@@ -119,7 +120,7 @@ export function documentBookmarkLocation(model: DocumentModel, idOrName: string,
   permission(model, scoped, selection, context, edit)
   const rank = (endpoint: DocumentBookmarkEndpoint) => assertDocumentNoteReferenceBoundaryRank(paragraphs.find(item => item.block.id === endpoint.blockId)!.noteReferences,
     endpoint.offset, endpoint.noteReferenceCount)
-  const stored = bookmark.host?.kind === 'story' && !sameDocumentBlockHost(resolveDocumentBlockHost(model, bookmark.host).sourceHost, bookmark.host)
+  const stored = bookmark.host?.kind === DocHostKind.Story && !sameDocumentBlockHost(resolveDocumentBlockHost(model, bookmark.host).sourceHost, bookmark.host)
   return { bookmark: cloneModel(bookmark), model: scoped, selection, host: bookmark.host ? cloneModel(bookmark.host) : undefined, ...(stored ? { stored: true as const } : {}),
     startNoteReferenceCount: rank(bookmark.start), endNoteReferenceCount: rank(bookmark.end) }
 }

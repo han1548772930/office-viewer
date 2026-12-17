@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { imageForBlock, tableForBlock, type DocumentRun } from '../model/document-model'
@@ -43,7 +44,7 @@ function supportsNativeAutoFit(grid: DocumentTableGrid, markers: Map<string, Par
   if (grid.table.rows.some(row => row.style?.gridBefore || row.style?.gridAfter)) return false
   return grid.anchors.every(({ cell, colSpan, rowSpan }) => rowSpan === 1 && colSpan === 1
     && (!cell.style.textDirection || cell.style.textDirection === 'lrTb')
-    && documentTableCellBlocks(cell).every(child => child.type === 'paragraph' && !markers.has(child.id) && !codeBlockData(child)))
+    && documentTableCellBlocks(cell).every(child => child.type === DocBlockType.Paragraph && !markers.has(child.id) && !codeBlockData(child)))
 }
 
 function nativeFit(grid: DocumentTableGrid, fixed: number[], columns: DocumentTableIntrinsicWidth[], available: number): number[] {
@@ -96,7 +97,7 @@ function paragraphWidth(block: DocumentBlock, markers: Map<string, ParagraphList
   if (isDocumentStructuredBlock(block)) {
     const groups = documentStructuredChildContainers(block).map(blocks => blocks.map(child => paragraphWidth(child, markers, measurer, display, block.code ?? code)))
     const widths = groups.map(items => ({ minimum: Math.max(1, ...items.map(item => item.minimum)), preferred: Math.max(1, ...items.map(item => item.preferred)) }))
-    if (block.type === 'columns') {
+    if (block.type === DocBlockType.Columns) {
       const metrics = documentColumnMetrics(block.columns!), gap = block.columns!.gap * Math.max(0, widths.length - 1)
       return { minimum: widths.reduce((sum, item) => sum + item.minimum + 2 * metrics.horizontalPadding, gap),
         preferred: widths.reduce((sum, item) => sum + item.preferred + 2 * metrics.horizontalPadding, gap) }

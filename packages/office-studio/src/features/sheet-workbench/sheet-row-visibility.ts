@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { canonicalSheetAxisSpans, effectiveSheetRowSizes, sheetColumnWidth, sheetRowHeight, sheetAxisSpanAt, SparseAxisIndex, type SheetAxisDimensions, type SheetAxisSpan } from '../../domain/sheet-axis.ts'
 import type { SheetOutlineState } from '../../domain/model.ts'
 
@@ -10,8 +11,8 @@ export interface SheetOutlineVisibility {
 }
 
 /** Outline visibility is independent of manual hide/show commands. */
-export function sheetOutlineHiddenSpans(sheet: SheetOutlineVisibility, axis: 'row' | 'column'): SheetAxisSpan<boolean>[] {
-  const derived = axis === 'row' ? sheet.outlineHiddenRowSpans : sheet.outlineHiddenColumnSpans
+export function sheetOutlineHiddenSpans(sheet: SheetOutlineVisibility, axis: SheetAxis): SheetAxisSpan<boolean>[] {
+  const derived = axis === SheetAxes.Row ? sheet.outlineHiddenRowSpans : sheet.outlineHiddenColumnSpans
   return canonicalSheetAxisSpans([
     ...canonicalSheetAxisSpans(derived ?? []).filter(span => span.value),
     ...(sheet.outline?.groups ?? []).filter(group => group.axis === axis && group.collapsed).map(group => ({ start: group.start, end: group.end, value: true })),
@@ -19,8 +20,8 @@ export function sheetOutlineHiddenSpans(sheet: SheetOutlineVisibility, axis: 'ro
 }
 
 /** Union independent visibility reasons after resolving each reason's own overrides. */
-export function sheetAxisViewHiddenSpans(sheet: SheetAxisDimensions & SheetOutlineVisibility, axis: 'row' | 'column'): SheetAxisSpan<boolean>[] {
-  const manual = axis === 'row' ? sheet.rowHiddenSpans : sheet.columnHiddenSpans
+export function sheetAxisViewHiddenSpans(sheet: SheetAxisDimensions & SheetOutlineVisibility, axis: SheetAxis): SheetAxisSpan<boolean>[] {
+  const manual = axis === SheetAxes.Row ? sheet.rowHiddenSpans : sheet.columnHiddenSpans
   return canonicalSheetAxisSpans([
     ...canonicalSheetAxisSpans(manual ?? []).filter(span => span.value),
     ...sheetOutlineHiddenSpans(sheet, axis),
@@ -44,7 +45,7 @@ export function hiddenSheetRows(sheet: SheetRowVisibility): Set<number> {
 export function isSheetRowVisible(sheet: SheetRowVisibility, row: number, hidden: ReadonlySet<number> = hiddenSheetRows(sheet)): boolean {
   return Number.isInteger(row) && row >= 0 && row < sheet.rowCount && !hidden.has(row) && !sheetAxisSpanAt(sheet.rowHiddenSpans, row)?.value
     && !sheetAxisSpanAt(sheet.outlineHiddenRowSpans, row)?.value
-    && !sheet.outline?.groups.some(group => group.axis === 'row' && group.collapsed && group.start <= row && row <= group.end) && sheetRowHeight(sheet, row) > 0
+    && !sheet.outline?.groups.some(group => group.axis === SheetAxes.Row && group.collapsed && group.start <= row && row <= group.end) && sheetRowHeight(sheet, row) > 0
 }
 
 export function findVisibleSheetRow(sheet: SheetRowVisibility, start: number, direction: -1 | 1, fallback = true): number | undefined {
@@ -62,7 +63,7 @@ export function hiddenSheetColumns(sheet: SheetColumnVisibility): Set<number> {
 export function isSheetColumnVisible(sheet: SheetColumnVisibility, column: number, hidden: ReadonlySet<number> = hiddenSheetColumns(sheet)): boolean {
   return Number.isInteger(column) && column >= 0 && column < sheet.columnCount && !hidden.has(column) && !sheetAxisSpanAt(sheet.columnHiddenSpans, column)?.value
     && !sheetAxisSpanAt(sheet.outlineHiddenColumnSpans, column)?.value
-    && !sheet.outline?.groups.some(group => group.axis === 'column' && group.collapsed && group.start <= column && column <= group.end) && sheetColumnWidth(sheet, column) > 0
+    && !sheet.outline?.groups.some(group => group.axis === SheetAxes.Column && group.collapsed && group.start <= column && column <= group.end) && sheetColumnWidth(sheet, column) > 0
 }
 export function findVisibleSheetColumn(sheet: SheetColumnVisibility, start: number, direction: -1 | 1, fallback = true): number | undefined {
   if (!sheet.columnCount || !Number.isFinite(start)) return undefined

@@ -1,3 +1,4 @@
+import { DocHostKind, DocInputKind } from '../domain/document-kinds'
 import { DOCUMENT_TABLE_VIEWPORT_COMMANDS } from './document-table-ui-commands'
 import type { DocumentBlock, DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -213,11 +214,11 @@ export class FDocumentTable {
   }
   /** View-only operations. A missing or stale Canvas owner returns false. */
   setScrollLeft(scrollLeft: number): boolean {
-    return (!this.host || this.host.kind === 'story') && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft,
+    return (!this.host || this.host.kind === DocHostKind.Story) && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft,
       { tableId: this.tableId, host: this.host && { ...this.host }, scrollLeft })
   }
   ensureColumnRangeVisible(startColumn: number, endColumn = startColumn): boolean {
-    return (!this.host || this.host.kind === 'story') && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns,
+    return (!this.host || this.host.kind === DocHostKind.Story) && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns,
       { tableId: this.tableId, host: this.host && { ...this.host }, startColumn, endColumn })
   }
   getSource(): DocumentTable | undefined { const source = this.source(); return source && cloneModel(source) }
@@ -451,7 +452,7 @@ export class FDocumentTableCell {
 
 export function getDocumentTableAtSelection(document: FDocument): FDocumentTable | null {
   const session = document.getInputState()
-  if (!session?.valid || session.location.kind !== 'body') return null
+  if (!session?.valid || session.location.kind !== DocInputKind.Body) return null
   const host = session.location.host, segmentId = host ? documentSegmentIdForHost(document.getModel(), host) : '', scope = documentTableApiScope(document, segmentId)
   const selected = documentTableSelection(scope.model, session.location.selection)
   if (selected) { const block = findDocumentBlock(scope.model, selected.blockId); if (block) assertTableView(document, scope.model, block) }

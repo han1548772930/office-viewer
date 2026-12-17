@@ -1,3 +1,5 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { CellRange, SheetDataValidationRule, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { assignSheetAxisSpan, canonicalSheetAxisSpans, sheetAxisSpanAt, sheetColumnWidth, sheetManualRowHeight, sheetRowHeight, sheetRowIsAutoHeight,
   type SheetAxisDimensions, type SheetAxisSpan } from '../../domain/sheet-axis.ts'
@@ -27,7 +29,7 @@ export interface SheetAxisDimensionCommandInput extends SheetRangeCommandInput, 
   deltaY?: number
   deltaX?: number
 }
-export type SheetAxisDimensionAction = { axis: 'row' | 'column'; kind: 'set' | 'delta' | 'auto' | 'grow' }
+export type SheetAxisDimensionAction = { axis: SheetAxis; kind: 'set' | 'delta' | 'auto' | 'grow' }
 export interface SheetAxisDimensionOptions extends Pick<SheetAutoFitOptions, 'measure' | 'region' | 'styleContext' | 'validationTagOptions'> { userId?: string }
 
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
@@ -77,24 +79,24 @@ export function sheetAxisDimensionActionForCommand(id: string): SheetAxisDimensi
 }
 
 /** Delta/axis-header gestures use every selected whole row/column only when the anchor belongs to that selection. */
-export function sheetAxisDimensionTargetRanges(sheet: { rowCount?: number; columnCount?: number }, axis: 'row' | 'column', ranges: readonly CellRange[], anchor?: number): CellRange[] {
+export function sheetAxisDimensionTargetRanges(sheet: { rowCount?: number; columnCount?: number }, axis: SheetAxis, ranges: readonly CellRange[], anchor?: number): CellRange[] {
   assertSheetCommandRanges(ranges)
-  const rows = sheet.rowCount ?? 1_048_576, columns = sheet.columnCount ?? 16_384, count = axis === 'row' ? rows : columns
+  const rows = sheet.rowCount ?? 1_048_576, columns = sheet.columnCount ?? 16_384, count = axis === SheetAxes.Row ? rows : columns
   if (anchor !== undefined && (!Number.isSafeInteger(anchor) || anchor < 0 || anchor >= count)) throw new RangeError('行列尺寸目标超出工作表。')
   const selected = ranges.map(range => ({ startRow: range.startRow, endRow: Math.min(rows - 1, range.endRow),
     startCol: range.startCol, endCol: Math.min(columns - 1, range.endCol) }))
     .filter(range => range.startRow <= range.endRow && range.startCol <= range.endCol)
   if (anchor === undefined) return selected
   const all = selected.length === 1 && selected[0]!.startRow === 0 && selected[0]!.endRow === rows - 1 && selected[0]!.startCol === 0 && selected[0]!.endCol === columns - 1
-  const whole = selected.filter(range => axis === 'row' ? range.startCol === 0 && range.endCol === columns - 1 : range.startRow === 0 && range.endRow === rows - 1)
-  const anchored = whole.some(range => axis === 'row' ? range.startRow <= anchor && anchor <= range.endRow : range.startCol <= anchor && anchor <= range.endCol)
+  const whole = selected.filter(range => axis === SheetAxes.Row ? range.startCol === 0 && range.endCol === columns - 1 : range.startRow === 0 && range.endRow === rows - 1)
+  const anchored = whole.some(range => axis === SheetAxes.Row ? range.startRow <= anchor && anchor <= range.endRow : range.startCol <= anchor && anchor <= range.endCol)
   if (all || anchored) return all ? selected : whole
-  return axis === 'row' ? [{ startRow: anchor, endRow: anchor, startCol: 0, endCol: columns - 1 }]
+  return axis === SheetAxes.Row ? [{ startRow: anchor, endRow: anchor, startCol: 0, endCol: columns - 1 }]
     : [{ startRow: 0, endRow: rows - 1, startCol: anchor, endCol: anchor }]
 }
-function axisSpans(ranges: readonly CellRange[], axis: 'row' | 'column'): SheetAxisSpan<boolean>[] {
-  return canonicalSheetAxisSpans(ranges.map(range => ({ start: axis === 'row' ? range.startRow : range.startCol,
-    end: axis === 'row' ? range.endRow : range.endCol, value: true })))
+function axisSpans(ranges: readonly CellRange[], axis: SheetAxis): SheetAxisSpan<boolean>[] {
+  return canonicalSheetAxisSpans(ranges.map(range => ({ start: axis === SheetAxes.Row ? range.startRow : range.startCol,
+    end: axis === SheetAxes.Row ? range.endRow : range.endCol, value: true })))
 }
 function removeSparseSizes(values: Record<number, number> | undefined, spans: readonly SheetAxisSpan<boolean>[]): void {
   for (const key of Object.keys(values ?? {})) if (sheetAxisSpanAt(spans, Number(key))) delete values![Number(key)]
@@ -140,12 +142,12 @@ function measurementContext(sheet: ExcelSheetView, options: SheetAxisDimensionOp
       return range ? { startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol } : undefined
     } }
 }
-function groupedCells(sheet: ExcelSheetView, axis: 'row' | 'column', targets?: readonly SheetAxisSpan<boolean>[]): Map<number, Array<[string, ExcelCellView]>> {
+function groupedCells(sheet: ExcelSheetView, axis: SheetAxis, targets?: readonly SheetAxisSpan<boolean>[]): Map<number, Array<[string, ExcelCellView]>> {
   const groups = new Map<number, Array<[string, ExcelCellView]>>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
     const position = parseCellKey(key)
     if (!position || position.row < 0 || position.col < 0 || position.row >= sheet.rowCount || position.col >= sheet.columnCount) continue
-    const index = axis === 'row' ? position.row : position.col
+    const index = axis === SheetAxes.Row ? position.row : position.col
     if (targets && !sheetAxisSpanAt(targets, index)) continue
     const group = groups.get(index) ?? []; group.push([key, cell]); groups.set(index, group)
   }
@@ -158,44 +160,44 @@ function setRowMode(sheet: ExcelSheetView, spans: readonly SheetAxisSpan<boolean
     for (const span of spans) sheet.rowHeightSpans = assignSheetAxisSpan(sheet.rowHeightSpans, span.start, span.end)
   } else removeSparseSizes(sheet.rowAutoHeights, spans)
 }
-function hasAxisSize(sheet: ExcelSheetView, axis: 'row' | 'column', target: SheetAxisSpan<boolean>, value: number): boolean {
+function hasAxisSize(sheet: ExcelSheetView, axis: SheetAxis, target: SheetAxisSpan<boolean>, value: number): boolean {
   const boundaries = new Set([target.start])
   const add = (index: number) => { if (index >= target.start && index <= target.end) boundaries.add(index) }
-  for (const span of axis === 'row' ? [...(sheet.rowHeightSpans ?? []), ...(sheet.rowAutoHeightSpans ?? [])] : sheet.columnWidthSpans ?? []) {
+  for (const span of axis === SheetAxes.Row ? [...(sheet.rowHeightSpans ?? []), ...(sheet.rowAutoHeightSpans ?? [])] : sheet.columnWidthSpans ?? []) {
     add(span.start); add(span.end + 1)
   }
-  for (const key of Object.keys(axis === 'row' ? sheet.rowHeights ?? {} : sheet.columnWidths ?? {})) { add(Number(key)); add(Number(key) + 1) }
-  if (axis === 'column') add(1) // The standalone first-column fallback differs from other default columns.
+  for (const key of Object.keys(axis === SheetAxes.Row ? sheet.rowHeights ?? {} : sheet.columnWidths ?? {})) { add(Number(key)); add(Number(key) + 1) }
+  if (axis === SheetAxes.Column) add(1) // The standalone first-column fallback differs from other default columns.
   for (const index of boundaries) {
-    if (axis === 'row') {
+    if (axis === SheetAxes.Row) {
       if (sheetRowIsAutoHeight(sheet, index) || (sheetManualRowHeight(sheet, index) ?? sheet.defaultRowHeight ?? 26) !== value) return false
     } else if (sheetColumnWidth(sheet, index) !== value) return false
   }
   return true
 }
-function setSize(sheet: ExcelSheetView, axis: 'row' | 'column', spans: readonly SheetAxisSpan<boolean>[], value: number): void {
-  const bounded = axis === 'row' ? Math.min(2000, value) : value
+function setSize(sheet: ExcelSheetView, axis: SheetAxis, spans: readonly SheetAxisSpan<boolean>[], value: number): void {
+  const bounded = axis === SheetAxes.Row ? Math.min(2000, value) : value
   const changed = spans.filter(span => !hasAxisSize(sheet, axis, span, bounded))
   if (!changed.length) return
-  removeSparseSizes(axis === 'row' ? sheet.rowHeights : sheet.columnWidths, changed)
+  removeSparseSizes(axis === SheetAxes.Row ? sheet.rowHeights : sheet.columnWidths, changed)
   for (const span of changed) {
-    if (axis === 'row') sheet.rowHeightSpans = assignSheetAxisSpan(sheet.rowHeightSpans, span.start, span.end, bounded)
+    if (axis === SheetAxes.Row) sheet.rowHeightSpans = assignSheetAxisSpan(sheet.rowHeightSpans, span.start, span.end, bounded)
     else sheet.columnWidthSpans = assignSheetAxisSpan(sheet.columnWidthSpans, span.start, span.end, bounded)
   }
-  if (axis === 'row') setRowMode(sheet, changed, false)
+  if (axis === SheetAxes.Row) setRowMode(sheet, changed, false)
 }
 
 export function applySheetViewAxisDimensionCommand(sheet: ExcelSheetView, ranges: readonly CellRange[], action: SheetAxisDimensionAction,
   input: SheetAxisDimensionCommandInput, userId: string, options: SheetAxisDimensionOptions): boolean {
   if (!canEditWorksheetProtection(sheet, userId)) throw new Error('此工作表受保护，当前用户不能调整行列尺寸。')
-  const anchor = input.index ?? (action.axis === 'row' ? input.anchorRow : input.anchorCol)
+  const anchor = input.index ?? (action.axis === SheetAxes.Row ? input.anchorRow : input.anchorCol)
   const targets = sheetAxisDimensionTargetRanges(sheet, action.axis, ranges, anchor), spans = axisSpans(targets, action.axis)
   if (!spans.length) return false
   const before = dimensionSignature(sheet)
   if (action.kind === 'set' || action.kind === 'delta') {
-    const delta = action.axis === 'row' ? input.deltaY : input.deltaX
+    const delta = action.axis === SheetAxes.Row ? input.deltaY : input.deltaX
     const value = action.kind === 'delta' ? anchor !== undefined && delta !== undefined
-      ? (action.axis === 'row' ? sheetRowHeight(sheet, anchor) : sheetColumnWidth(sheet, anchor)) + delta : undefined : input.value
+      ? (action.axis === SheetAxes.Row ? sheetRowHeight(sheet, anchor) : sheetColumnWidth(sheet, anchor)) + delta : undefined : input.value
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError('行列尺寸必须是有限的非负数。')
     setSize(sheet, action.axis, spans, value)
   } else {
@@ -212,7 +214,7 @@ export function applySheetViewAxisDimensionCommand(sheet: ExcelSheetView, ranges
         if (value <= natural) { setRowMode(sheet, singleton, true); (sheet.rowAutoHeights ??= {})[row] = natural }
         else setSize(sheet, 'row', singleton, value)
       }
-    } else if (action.axis === 'row') {
+    } else if (action.axis === SheetAxes.Row) {
       setRowMode(sheet, spans, true)
       removeSparseSizes(sheet.rowAutoHeights, spans)
       for (const [row, entries] of groups) {
@@ -256,7 +258,7 @@ function heightRuleSignature(rule: SheetDataValidationRule, index: number): stri
 }
 /** Rule-only changes invalidate sparse populated rows in both the old and new layout ranges. */
 function validationHeightRanges(sheet: ExcelSheetView, previous: ExcelSheetView): CellRange[] {
-  const rules = (value: ExcelSheetView) => (value.dataValidations ?? []).filter(rule => rule.type === 'list' || rule.type === 'listMultiple')
+  const rules = (value: ExcelSheetView) => (value.dataValidations ?? []).filter(rule => isSheetListValidation(rule.type))
   const before = new Map(rules(previous).map((rule, index) => [rule.id, { rule, signature: heightRuleSignature(rule, index) }]))
   const ranges: CellRange[] = []
   rules(sheet).forEach((rule, index) => {
@@ -341,7 +343,7 @@ export function refreshWorkbookAutoRowHeights(workbook: WorkbookModel, previous:
   let sheets = workbook.sheets
   workbook.sheets.forEach((sheet, index) => {
     const old = previousSheets.get(sheet.id)
-    const sourceRanges = sourceChanged ? (sheet.dataValidations ?? []).filter(rule => (rule.type === 'list' || rule.type === 'listMultiple')
+    const sourceRanges = sourceChanged ? (sheet.dataValidations ?? []).filter(rule => isSheetListValidation(rule.type)
       && rule.formula1?.trim().startsWith('=')).flatMap(rule => rule.ranges) : []
     const sameTables = !sheet.rangeThemeRules?.length || workbook.tables === previous?.tables
       || tableHeightSignature(workbook, sheet.id) === tableHeightSignature(previous, sheet.id)

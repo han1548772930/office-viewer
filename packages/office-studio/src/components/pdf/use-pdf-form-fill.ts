@@ -1,3 +1,4 @@
+import { PdfFieldKind, PdfFieldValueKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfFormField, type PdfFormValue } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -153,9 +154,9 @@ export function usePdfFormFill(options: {
     if (!pageFields.value.some(field => field.id === id) || !select(id)) return false
     const field = selected.value
     if (!field || field.id !== id) return false
-    if (field.readOnly || !field.onValue || field.value.kind !== 'button') return true
-    if (field.kind === 'checkbox') return change({ kind: 'button', name: field.value.name === field.onValue ? null : field.onValue }, true)
-    if (field.kind === 'radio') return change({ kind: 'button', name: field.onValue }, true)
+    if (field.readOnly || !field.onValue || field.value.kind !== PdfFieldValueKind.BUTTON) return true
+    if (field.kind === PdfFieldKind.CHECKBOX) return change({ kind: 'button', name: field.value.name === field.onValue ? null : field.onValue }, true)
+    if (field.kind === PdfFieldKind.RADIO) return change({ kind: 'button', name: field.onValue }, true)
     return true
   }
 

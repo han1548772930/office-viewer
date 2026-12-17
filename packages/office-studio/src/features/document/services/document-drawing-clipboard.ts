@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { cloneModel } from '../../../domain/serialization'
@@ -26,8 +27,8 @@ function clipboardLeaves(model: DocumentModel, selection: readonly DocumentDrawi
   drawingSelection(graph, selection); assertDrawingSelectionDisjoint(graph, selection)
   const leaves: DocumentDrawingRef[] = []
   for (const ref of drawingDescendants(graph, selection)) {
-    if (ref.kind === 'group') continue
-    if (ref.kind !== 'shape' && ref.kind !== 'image' && ref.kind !== 'chart' || !owners.has(drawingRefKey(ref))) throw new RangeError('复制绘图的真实对象已不存在。')
+    if (ref.kind === DocDrawingKind.Group) continue
+    if (ref.kind !== DocDrawingKind.Shape && ref.kind !== DocDrawingKind.Image && ref.kind !== DocDrawingKind.Chart || !owners.has(drawingRefKey(ref))) throw new RangeError('复制绘图的真实对象已不存在。')
     leaves.push({ kind: ref.kind, id: ref.id })
   }
   if (!leaves.length || leaves.length > 1000) throw new RangeError('一次复制最多选择 1000 个绘图对象。')
@@ -39,8 +40,8 @@ function clipboardLeaves(model: DocumentModel, selection: readonly DocumentDrawi
 export function documentDrawingClipboardPermissions(model: DocumentModel, selection: readonly DocumentDrawingRef[],
   context: DocumentPermissionContext, hostEditable = true): { copy: boolean; cut: boolean } {
   try {
-    const targets = clipboardLeaves(model, selection).flatMap(ref => ref.kind === 'shape' ? documentShapePermissionTargets(model, ref.id)
-      : ref.kind === 'chart' ? documentChartPermissionTargets(model, ref.id) : permissionTargetsForImage(model, ref.id))
+    const targets = clipboardLeaves(model, selection).flatMap(ref => ref.kind === DocDrawingKind.Shape ? documentShapePermissionTargets(model, ref.id)
+      : ref.kind === DocDrawingKind.Chart ? documentChartPermissionTargets(model, ref.id) : permissionTargetsForImage(model, ref.id))
     const rules = model.permissionRules ?? []
     const copy = resolveDocumentPermission(rules, context, 'view', targets).allowed && resolveDocumentPermission(rules, context, 'copy', targets).allowed
     return { copy, cut: copy && hostEditable && resolveDocumentPermission(rules, context, 'edit', targets).allowed }
@@ -54,15 +55,15 @@ export function documentDrawingClipboardData(model: DocumentModel, selection: re
   const images = documentImageEntries(model), blocks: DocumentBlock[] = [], labels: string[] = []
   const anchors = new Map<string, { paragraphId: string; runId: string }>()
   for (const ref of leaves) {
-    const point = ref.kind === 'shape' ? shapes.get(ref.id) : ref.kind === 'chart' ? charts.get(ref.id) : undefined
-    const image = ref.kind === 'image' ? images.find(entry => entry.imageId === ref.id) : undefined
+    const point = ref.kind === DocDrawingKind.Shape ? shapes.get(ref.id) : ref.kind === DocDrawingKind.Chart ? charts.get(ref.id) : undefined
+    const image = ref.kind === DocDrawingKind.Image ? images.find(entry => entry.imageId === ref.id) : undefined
     const source = point?.paragraph ?? image?.block
     if (!source) throw new RangeError('复制绘图缺少当前内容引用。')
     const block = createParagraph(); block.id = `document-clipboard-${blocks.length}`; block.style = cloneModel(source.style)
     if (point) {
       block.runs = [cloneModel(point.run)]
-      const shape = ref.kind === 'shape' ? model.shapes?.find(shape => shape.id === ref.id) : undefined
-      const chart = ref.kind === 'chart' ? model.charts?.find(chart => chart.id === ref.id) : undefined
+      const shape = ref.kind === DocDrawingKind.Shape ? model.shapes?.find(shape => shape.id === ref.id) : undefined
+      const chart = ref.kind === DocDrawingKind.Chart ? model.charts?.find(chart => chart.id === ref.id) : undefined
       labels.push(shape?.shapeData?.text?.text ?? shape?.name ?? chart?.title ?? chart?.name ?? '')
     } else if (image) {
       const run = image.inline ? cloneModel(image.inline.run) : createRun('\uFFFC', { metadata: cloneModel(source.metadata) })

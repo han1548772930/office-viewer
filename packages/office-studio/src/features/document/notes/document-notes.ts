@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocNoteKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentNote, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { tableForBlock, type DocumentPoint } from '../model/document-model'
@@ -68,8 +69,8 @@ export function normalizeDocumentNotes(data: Record<string, unknown>, blocks: Do
   const sourceRuns = blockIndex.flatMap((block, blockOrder) => block.runs.map((run, runIndex) => ({ block, blockOrder, run, runIndex,
     sourceMetadata: run.metadata && cloneModel(run.metadata) })))
   const claimed = new Map<string, string>()
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const property = kind === 'footnote' ? 'footnotes' : 'endnotes', notes: Record<string, DocumentNote> = {}
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const property = kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes', notes: Record<string, DocumentNote> = {}
     const entries = new Map<string, unknown>()
     for (const [sourceId, value] of [...noteEntries(data[property]), ...noteEntries(data.notes).filter(([, value]) => rawRecord(value).type === kind)]) {
       if (decorationNote(value)) continue
@@ -125,7 +126,7 @@ export function normalizeDocumentNotes(data: Record<string, unknown>, blocks: Do
     }
     let ordinal = 1
     references.sort((left, right) => left.source.blockOrder - right.source.blockOrder || left.source.runIndex - right.source.runIndex)
-    for (const { note, source } of references) source.run.text = note.customMark ?? formatDocumentNoteNumber(ordinal++, kind === 'footnote' ? 'decimal' : 'lowerRoman').text
+    for (const { note, source } of references) source.run.text = note.customMark ?? formatDocumentNoteNumber(ordinal++, kind === DocNoteKind.Footnote ? 'decimal' : 'lowerRoman').text
     if (Object.keys(notes).length) result[property] = notes
   }
   return result
@@ -137,8 +138,8 @@ export function reconcileDocumentNotesAfterStructure(model: DocumentModel, remov
   while (removed) {
     removed = false
     const references = documentNoteReferenceRecords(model)
-    for (const kind of ['footnote', 'endnote'] as const) {
-      const notes = kind === 'footnote' ? model.footnotes : model.endnotes
+    for (const kind of DOCUMENT_NOTE_KINDS) {
+      const notes = documentNotesByKind(model, kind)
       if (!notes) continue
       for (const [id, note] of Object.entries(notes)) {
         const reference = references.find(reference => reference.kind === kind && reference.note.id === id)
@@ -152,8 +153,8 @@ export function reconcileDocumentNotesAfterStructure(model: DocumentModel, remov
 
 /** Compatibility body query; richer navigation carries the actual story host separately. */
 export function noteReferencePoint(model: DocumentModel, note: DocumentNote): DocumentPoint | undefined {
-  for (const kind of ['footnote', 'endnote'] as const) {
-    if ((kind === 'footnote' ? model.footnotes : model.endnotes)?.[note.id] !== note) continue
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    if (documentNotesByKind(model, kind)?.[note.id] !== note) continue
     const location = documentNoteReferenceLocation(model, kind, note.id)
     return location?.host ? undefined : location?.point
   }

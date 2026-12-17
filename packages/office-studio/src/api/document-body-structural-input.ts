@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentDefaultStyle } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { createParagraph, runText } from '../features/document/model/document-model'
@@ -16,7 +17,7 @@ export function prepareDocumentBodyStructuralInputs(value: unknown, positions: D
     const from = stream[raw.startIndex] === T.rangeStart ? raw.startIndex + 1 : raw.startIndex
     const to = stream[raw.endIndex] === T.rangeEnd ? raw.endIndex : raw.endIndex + 1
     if (positions.some(position => position.start < to && position.end > from)) continue
-    const images = index.blocks.filter(entry => entry.block.type === 'image' && entry.start >= from && entry.end <= to)
+    const images = index.blocks.filter(entry => entry.block.type === DocBlockType.Image && entry.start >= from && entry.end <= to)
     const image = images[0]
     if (!image || images.some(entry => entry.container !== image.container)) continue
     const container = image.container as DocumentBlock[], at = container.indexOf(image.block)
@@ -48,7 +49,7 @@ export function prepareDocumentBodyStructuralInputs(value: unknown, positions: D
 
 export function documentBodyProjectedPictureInput(block: DocumentBlock, blocks: readonly DocumentBlock[]): DocumentBlock | undefined {
   const source = bodyRecord(block.metadata.univerBodyStructuralInputAnchor), image = blocks[blocks.indexOf(block) + 1]
-  if (source.version !== 1 || !image || image.type !== 'image' || image.id !== source.imageId || image.metadata.anchorBlockId !== block.id
+  if (source.version !== 1 || !image || image.type !== DocBlockType.Image || image.id !== source.imageId || image.metadata.anchorBlockId !== block.id
     || image.metadata.anchorOffset !== 0 || runText(block.runs) !== '') return undefined
   return image
 }

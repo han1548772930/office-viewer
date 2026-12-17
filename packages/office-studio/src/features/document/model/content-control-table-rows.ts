@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { documentContentControlGroupEditAllowed } from './content-control-group-lock'
 import { collapsedSelection, findDocumentBlock, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentSelection, type DocumentTable } from './document-model'
@@ -194,7 +195,7 @@ export function documentContentControlTableRowsMutationSelection(before: Documen
   if (before.id !== after.id) return undefined
   try {
     const item = before.contentControls?.find(control => control.id === id)
-    if (item?.type !== 'repeatingSectionItem' || item.placement !== 'row' || !item.tableRowRange) return undefined
+    if (item?.type !== DocControlType.RepeatingSectionItem || item.placement !== 'row' || !item.tableRowRange) return undefined
     const source = resolveDocumentContentControlTableRows(before, item.tableRowRange)
     const block = findDocumentBlock(after, source.block.id), table = block && tableForBlock(block)
     const previousRows = source.table.rows.map(row => row.id), removed = new Set(source.rowIds)
@@ -294,7 +295,7 @@ export function reconcileDocumentContentControlTableRows(before: DocumentModel, 
       && documentContentControlTableRowContentSignature(before, source.tableRowRange) !== documentContentControlTableRowContentSignature(after, control.tableRowRange)) {
       contentChecks.push(source)
     }
-    if (source?.type === 'repeatingSection' && source.repeatingSection?.doNotAllowInsertDelete
+    if (source?.type === DocControlType.RepeatingSection && source.repeatingSection?.doNotAllowInsertDelete
       && JSON.stringify(source.tableRowRange?.rowIds) !== JSON.stringify(control.tableRowRange.rowIds)) throw new RangeError('此重复节禁止通过表格命令增加或删除项目行。')
   }
   let changed = true

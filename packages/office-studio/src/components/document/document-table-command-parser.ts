@@ -1,3 +1,4 @@
+import { isDocumentTableColumnType } from '../../domain/document-kinds'
 import type { DocumentTableBorder, DocumentTableCellMargin, DocumentTableColumnTypeConfig } from '../../features/document/model/document-model'
 import type { DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { assertDocumentTableBorder, assertDocumentTableColor, assertDocumentTableColumnType, assertDocumentTableMargin,
@@ -47,7 +48,7 @@ function marginPatch(value: unknown): Partial<DocumentTableCellMargin> | undefin
   try { assertDocumentTableMarginPatch(result); return result } catch { return undefined }
 }
 function columnType(value: unknown): DocumentTableColumnTypeConfig | undefined {
-  if (!record(value) || value.type !== 'text' && value.type !== 'number' && value.type !== 'date' && value.type !== 'checkbox' && value.type !== 'dropdown') return undefined
+  if (!record(value) || !isDocumentTableColumnType(value.type)) return undefined
   const result: DocumentTableColumnTypeConfig = { type: value.type }
   if (value.dropdownOptions !== undefined) {
     if (!Array.isArray(value.dropdownOptions)) return undefined

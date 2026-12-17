@@ -1,3 +1,4 @@
+import { SheetAxes, isSheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { SheetAxisSpan } from '../../domain/sheet-axis.ts'
 import type { OutlineAxis, SheetOutlineGroup, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -60,15 +61,15 @@ export function normalizeSheetOutlineImport(rawValue: unknown, initialExtent: Sh
     const state = raw.outline
     const groupsInput = raw.outline.groups
     const groups: SheetOutlineGroup[] = groupsInput.map((value: unknown, index: number) => {
-      if (!object(value) || value.axis !== 'row' && value.axis !== 'column') throw new TypeError('大纲成员轴无效。')
-      const maximum = value.axis === 'row' ? MAX_ROWS : MAX_COLUMNS
+      if (!object(value) || !isSheetAxis(value.axis)) throw new TypeError('大纲成员轴无效。')
+      const maximum = value.axis === SheetAxes.Row ? MAX_ROWS : MAX_COLUMNS
       const start = axisIndex(value.start, maximum, '起点'), end = axisIndex(value.end, maximum, '终点')
       if (end < start) throw new TypeError('大纲成员范围倒置。')
       const id = value.id === undefined ? `xlsx-outline-legacy-${index}` : value.id
       if (typeof id !== 'string' || !id.trim()) throw new TypeError('大纲成员 ID 无效。')
       const preserved = cloneModel(value)
       delete preserved.unitId; delete preserved.subUnitId
-      if (value.axis === 'row') rowCount = Math.max(rowCount, end + 1)
+      if (value.axis === SheetAxes.Row) rowCount = Math.max(rowCount, end + 1)
       else columnCount = Math.max(columnCount, end + 1)
       return { ...preserved, id, axis: value.axis, start, end, collapsed: optionalBoolean(value.collapsed, false, '折叠状态') }
     })
@@ -110,7 +111,7 @@ export function applySheetOutlineImport(sheet: SpreadsheetSheet, raw: unknown): 
 export function reconcileSheetOutlineImportedVisibility(sheet: SpreadsheetSheet, result: SheetOutlineImportResult, filteredRows: readonly number[] = []): void {
   if (!result.nativeSource || result.hiddenReasonsExact) return
   if (result.outline && !result.manualVisibilityNormalized) for (const axis of ['row', 'column'] as const) {
-    const count = axis === 'row' ? result.rowCount : result.columnCount
+    const count = axis === SheetAxes.Row ? result.rowCount : result.columnCount
     excludeHiddenRanges(sheet, axis, getSheetOutlineHiddenSpans(result.outline, axis, count))
   }
   if (filteredRows.length) {
@@ -153,7 +154,7 @@ function subtract(spans: readonly SheetAxisSpan<boolean>[] | undefined, cuts: re
 }
 function excludeHiddenRanges(sheet: SpreadsheetSheet, axis: OutlineAxis, input: readonly SheetOutlineHiddenRange[]): void {
   const ranges = mergeRanges(input)
-  if (axis === 'row') {
+  if (axis === SheetAxes.Row) {
     sheet.hiddenRows = sheet.hiddenRows?.filter(index => !within(ranges, index))
     sheet.rowHiddenSpans = subtract(sheet.rowHiddenSpans, ranges)
   } else {

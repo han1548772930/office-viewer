@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import { documentCellInsertionBand } from './document-table-text-hit'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentVisualCaretForPoint } from './document-visual-caret'
@@ -53,7 +54,7 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
   if (!(scale > 0 && viewport.width > 0)) return regions
   const canvasLeft = (viewport.scrollLeft - documentHorizontalSceneOrigin(layout, viewport)) / scale
   for (const fragment of layout.tableFragments ?? []) {
-    if (fragment.host && fragment.host.kind !== 'note' && fragment.host.kind !== 'story'
+    if (fragment.host && fragment.host.kind !== DocHostKind.Note && fragment.host.kind !== DocHostKind.Story
       || fragment.depth || fragment.tableRootId !== fragment.tableId) continue
     const page = layout.pages[fragment.page]
     if (!page || page.isParityBlank) continue
@@ -89,7 +90,7 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
   }
   // Parent windows are established before children. A repeated strip and
   // its continuation can carry the same source nested table.
-  const nested = (layout.tableFragments ?? []).filter(item => (!item.host || item.host.kind === 'story' || item.host.kind === 'note')
+  const nested = (layout.tableFragments ?? []).filter(item => (!item.host || item.host.kind === DocHostKind.Story || item.host.kind === DocHostKind.Note)
     && item.nestedViewportWidth && item.tableRootId)
     .sort((a, b) => a.depth - b.depth)
   for (const fragment of nested) {
@@ -268,8 +269,8 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
  * authoritative for the main document, even with a colliding table ID. */
 export function projectDocumentStoryTableViewports(layout: DocumentLayout, scoped: DocumentLayout,
   host: DocumentAuxiliaryBlockHost, regions: ReadonlyMap<string, DocumentTableViewport>): DocumentLayout {
-  if (!regions.size || host.kind !== 'note' && host.kind !== 'story') return layout
-  if (host.kind === 'note') {
+  if (!regions.size || host.kind !== DocHostKind.Note && host.kind !== DocHostKind.Story) return layout
+  if (host.kind === DocHostKind.Note) {
     // A single note can occur in multiple fragments of the same physical
     // page. Project each fragment separately so a neighbouring column's
     // lines cannot become targets during a click or selection drag.

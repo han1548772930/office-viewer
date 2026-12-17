@@ -1,19 +1,15 @@
+import { PdfAnnotationType, type PdfMarkerKind } from '../../features/pdf/pdf-kinds.ts'
 import { pdfAnnotationOutline } from '../../features/pdf/pdf-annotation-transform.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import { pdfDefaultAnnotationAppearance } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 
-export const PDF_MARKER_KINDS = ['highlight', 'underline', 'strikeout', 'squiggly'] as const
-export type PdfMarkerKind = typeof PDF_MARKER_KINDS[number]
+export { PDF_MARKER_KINDS, isPdfMarker, type PdfMarkerKind } from '../../features/pdf/pdf-kinds.ts'
 export const PDF_ANNOTATION_LABELS: Record<PdfAnnotationKind, string> = {
   highlight: '高亮', underline: '下划线', strikeout: '删除线', squiggly: '波浪线', ink: '自由绘图', text: '便签', stamp: '图章',
 }
 export interface PdfAnnotationStyle { paint?: PdfAnnotationInput['paint']; color: PdfAnnotationColor; opacity: number; lineWidth: number }
-
-export function isPdfMarker(kind: PdfAnnotationKind | null): kind is PdfMarkerKind {
-  return PDF_MARKER_KINDS.some(value => value === kind)
-}
 
 export function pdfAnnotationStyle(kind: PdfAnnotationKind): PdfAnnotationStyle {
   return pdfDefaultAnnotationAppearance(kind)
@@ -85,14 +81,14 @@ export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: P
     const annotation = annotations[index]!
     if (annotation.parentId || annotation.visible === false || annotation.locked || annotation.readOnly) continue
     const [left, top, right, bottom] = annotation.bounds
-    const tolerance = annotation.kind === 'ink' ? Math.max(4, annotation.lineWidth * width / pageWidth / 2) : 0
+    const tolerance = annotation.kind === PdfAnnotationType.INK ? Math.max(4, annotation.lineWidth * width / pageWidth / 2) : 0
     if (point[0] < left - tolerance / width || point[0] > right + tolerance / width || point[1] < top - tolerance / height || point[1] > bottom + tolerance / height) continue
-    if (annotation.kind === 'ink') {
+    if (annotation.kind === PdfAnnotationType.INK) {
       if (annotation.strokes.some(stroke => stroke.some((b, i) => i > 0 && pointOnStroke(point, stroke[i - 1]!, b, width, height, tolerance)))) return annotation
-    } else if ((annotation.kind === 'stamp' || annotation.kind === 'text') && annotation.frame) {
+    } else if ((annotation.kind === PdfAnnotationType.STAMP || annotation.kind === PdfAnnotationType.TEXT) && annotation.frame) {
       const outline = pdfAnnotationOutline(annotation.frame, width, height)
       if (insideOutline([point[0] * width, point[1] * height], outline)) return annotation
-    } else if (annotation.kind === 'text' || annotation.kind === 'stamp') return annotation
+    } else if (annotation.kind === PdfAnnotationType.TEXT || annotation.kind === PdfAnnotationType.STAMP) return annotation
     // QuadPoints use Z order. Traverse the perimeter in either winding.
     else if (annotation.quads.some(([a, b, c, d]) => insideOutline(point, [a, b, d, c]))) return annotation
   }

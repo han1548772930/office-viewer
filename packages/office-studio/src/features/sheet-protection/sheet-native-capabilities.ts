@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import { normalizeNativeEditableRanges, type NativeSheetEditableRange } from '../../domain/sheet-native-editable-ranges.ts'
 import { nativeEditableRangeCandidates, nativeEditableRangePermits, type NativeEditableRangeAccess } from './sheet-native-editable-range-access.ts'
 import type { CellRange, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
@@ -51,8 +52,8 @@ export function nativeRangeHasLockState(workbook: WorkbookModel, sheet: Spreadsh
     set.add(Math.max(start, low)); set.add(Math.min(end + 1, high + 1))
   }
   for (const [axis, set, low, high] of [['row', rows, range.startRow, range.endRow], ['column', cols, range.startCol, range.endCol]] as const) {
-    for (const key of Object.keys(axis === 'row' ? sheet.rowStyles ?? {} : sheet.columnStyles ?? {})) add(set, Number(key), Number(key), low, high)
-    for (const span of (axis === 'row' ? sheet.rowStyleSpans : sheet.columnStyleSpans) ?? []) add(set, span.start, span.end, low, high)
+    for (const key of Object.keys(axis === SheetAxes.Row ? sheet.rowStyles ?? {} : sheet.columnStyles ?? {})) add(set, Number(key), Number(key), low, high)
+    for (const span of (axis === SheetAxes.Row ? sheet.rowStyleSpans : sheet.columnStyleSpans) ?? []) add(set, span.start, span.end, low, high)
   }
   // Header/footer edges and visibility transitions split the regions. Inside a
   // region each of the four row/column parities has one inherited style, even
@@ -198,10 +199,10 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
       previous.rowStyleSpans, previous.columnStyleSpans, previous.rangeThemeRules], [after.defaultStyle, after.styles, after.rangeThemes, next.defaultStyle, next.rowStyles,
       next.columnStyles, next.rowStyleSpans, next.columnStyleSpans, next.rangeThemeRules])
     for (const axis of ['row', 'column'] as const) {
-      const first = (axis === 'row' ? previous.rowCount : previous.columnCount) ?? (axis === 'row' ? 1048576 : 16384)
-      const last = (axis === 'row' ? next.rowCount : next.columnCount) ?? (axis === 'row' ? 1048576 : 16384)
+      const first = (axis === SheetAxes.Row ? previous.rowCount : previous.columnCount) ?? (axis === SheetAxes.Row ? 1048576 : 16384)
+      const last = (axis === SheetAxes.Row ? next.rowCount : next.columnCount) ?? (axis === SheetAxes.Row ? 1048576 : 16384)
       if (first !== last) {
-        assertNativeSheetOperation(previous, axis === 'row' ? last > first ? 'insertRows' : 'deleteRows' : last > first ? 'insertColumns' : 'deleteColumns')
+        assertNativeSheetOperation(previous, axis === SheetAxes.Row ? last > first ? 'insertRows' : 'deleteRows' : last > first ? 'insertColumns' : 'deleteColumns')
         throw new Error('保护期间的行列结构变更必须使用行列命令。')
       }
     }

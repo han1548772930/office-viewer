@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocNoteKind, documentNotesByKind } from '../../../domain/document-kinds'
 import { tableForBlock } from '../model/document-model'
 import type { DocumentModel, DocumentPermissionRule, DocumentPermissionScope } from '../../../domain/model.ts'
 import { validateDocumentPermissionRules } from './document-permissions.ts'
@@ -48,13 +49,13 @@ export function documentPermissionTargetOptions(
   const add = (host: DocumentAuxiliaryBlockHost, label: string) => { auxiliary.set(documentBlockHostId(host), { host, label }) }
   const storyNames = { header: 'Header', footer: 'Footer', firstPageHeader: 'First page header', firstPageFooter: 'First page footer',
     evenPageHeader: 'Even page header', evenPageFooter: 'Even page footer' }
-  for (const entry of documentStoredBlockHosts(model)) if (entry.host.kind === 'story') {
+  for (const entry of documentStoredBlockHosts(model)) if (entry.host.kind === DocHostKind.Story) {
     add(entry.host, `${translate('doc.permissions.scope.section', 'Section')} ${documentSectionIds(model).indexOf(entry.host.sectionId) + 1} · ${translate(
       `doc.permissions.host.${entry.host.story}`, storyNames[entry.host.story])}`)
   }
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const label = translate(`doc.permissions.host.${kind}`, kind === 'footnote' ? 'Footnote' : 'Endnote')
-    Object.keys(kind === 'footnote' ? model.footnotes ?? {} : model.endnotes ?? {}).forEach((noteId, index) => {
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const label = translate(`doc.permissions.host.${kind}`, kind === DocNoteKind.Footnote ? 'Footnote' : 'Endnote')
+    Object.keys(documentNotesByKind(model, kind) ?? {}).forEach((noteId, index) => {
       add({ kind: 'note', noteKind: kind, noteId }, `${label} ${index + 1}`)
     })
     for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) {

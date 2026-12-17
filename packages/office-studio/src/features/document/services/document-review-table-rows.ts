@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { executeDocumentTableCommand } from '../commands/table-commands'
 import { findDocumentBlock, runText } from '../model/document-model'
@@ -19,7 +20,7 @@ export function documentTableRowReviewLocation(model: DocumentModel, change: Doc
   const location = Math.min(row, table.rows.length - 1)
   const selection = createDocumentTableViewSelection(scoped, change.tableId,
     { startRow: location, endRow: location, startColumn: 0, endColumn: grid.columnCount - 1 }, 'row')
-  const blocks = documentArchivedTableParagraphs(change.kind === 'deletion'
+  const blocks = documentArchivedTableParagraphs(change.kind === DocRevisionKind.Deletion
     ? documentArchivedTableRowBlocks(change) : documentTableRowRevisionBlocks(block, row))
   return { ...owner, scoped, selection, blocks }
 }
@@ -31,7 +32,7 @@ export function assertDocumentTableRowReviewAllowed(model: DocumentModel, change
   assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets)
   if (decision === 'reject') {
     const location = documentTableRowReviewLocation(model, change)
-    if (change.kind === 'deletion') validateDocumentArchivedTableRow(location.table, location.row, change)
+    if (change.kind === DocRevisionKind.Deletion) validateDocumentArchivedTableRow(location.table, location.row, change)
     else if (!supportsDocumentTableRowInsertionRevision(location.block, location.row)) throw new RangeError('此修订行缺少可完整处理的内容。')
     assertDocumentTextSelectionEditable(location.scoped, location.selection)
   }
@@ -45,22 +46,22 @@ export function rejectDocumentTableRowRevisions(model: DocumentModel, rows: read
   // First make archived rows live. Re-anchor earlier archives sharing the
   // boundary before the restored row to retain their original order.
   for (const original of rows) {
-    if (original.kind !== 'deletion' || !ids.has(original.id)) continue
+    if (original.kind !== DocRevisionKind.Deletion || !ids.has(original.id)) continue
     const index = pending.findIndex(change => change.id === original.id)
     const change = pending[index]!
-    if (change.kind !== 'deletion') throw new RangeError('归档表格行类型已改变。')
+    if (change.kind !== DocRevisionKind.Deletion) throw new RangeError('归档表格行类型已改变。')
     const { scoped, table, row, host, block } = documentTableRowReviewLocation(model, change)
     restoreDocumentArchivedTableRow(table, row, change)
     delete block.metadata.html
     if (host) applyDocumentBlockHostModel(model, host, scoped, { stored: true })
     pending = pending.flatMap((other, current) => {
       if (current === index) return []
-      return [current < index && other.kind === 'deletion' && other.tableId === change.tableId && other.beforeRowId === change.beforeRowId
+      return [current < index && other.kind === DocRevisionKind.Deletion && other.tableId === change.tableId && other.beforeRowId === change.beforeRowId
         ? { ...other, beforeRowId: change.rowId } : other]
     })
   }
   for (const change of rows) {
-    if (change.kind !== 'insertion' || !ids.has(change.id)) continue
+    if (change.kind !== DocRevisionKind.Insertion || !ids.has(change.id)) continue
     const { scoped, selection, blocks, host, block, table, row } = documentTableRowReviewLocation(model, change)
     if (!supportsDocumentTableRowInsertionRevision(block, row)) throw new RangeError('表格行修订缺少可保留的相邻网格。')
     const nextId = table.rows[row + 1]?.id ?? null
@@ -70,7 +71,7 @@ export function rejectDocumentTableRowRevisions(model: DocumentModel, rows: read
     if (host) applyDocumentBlockHostModel(model, host, scoped, { stored: true })
     for (const block of blocks) if (!findDocumentBlock(scoped, block.id)) removedBlockIds.push(block.id)
     pending = pending.filter(other => other.id !== change.id).map(other =>
-      other.kind === 'deletion' && other.tableId === change.tableId && other.beforeRowId === change.rowId
+      other.kind === DocRevisionKind.Deletion && other.tableId === change.tableId && other.beforeRowId === change.rowId
         ? { ...other, beforeRowId: nextId } : other)
   }
   return { pending, removedBlockIds }
@@ -80,7 +81,7 @@ export function markDocumentTableRowRevisions(model: DocumentModel, rows: readon
   // The markup projection materializes removed rows, while insertion markup
   // remains independent and keeps its live row geometry.
   for (const change of rows) {
-    if (change.kind === 'deletion') {
+    if (change.kind === DocRevisionKind.Deletion) {
       const { scoped, table, row, host, blocks } = documentTableRowReviewLocation(model, change)
       restoreDocumentArchivedTableRow(table, row, change)
       for (const { id } of blocks) {

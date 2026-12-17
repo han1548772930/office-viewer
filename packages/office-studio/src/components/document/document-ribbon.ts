@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType } from '../../domain/document-kinds'
 import { documentListMarkerCommand, documentListStartCommand } from '../../features/document/commands/document-list-marker'
 import type { Component } from 'vue'
 import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
@@ -214,7 +215,7 @@ export function documentRibbonSelectionHasCode(model: DocumentModel, selection: 
     : targets.slice(targets.findIndex(target => sameTarget(target, start)), targets.findIndex(target => sameTarget(target, end)) + 1)
   const selectedIds = new Set(selected.map(target => target.cellBlockId ?? target.blockId))
   const intersects = (blocks: readonly DocumentBlock[], inCode: boolean): boolean => blocks.some(block => {
-    const code = inCode || block.type === 'code'
+    const code = inCode || block.type === DocBlockType.Code
     if (code && selectedIds.has(block.id)) return true
     return documentBlockChildContainers(block).some(children => intersects(children, code))
   })
@@ -225,7 +226,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const { state } = context
   const textFormattingDisabled = context.textFormattingDisabled ?? context.editingDisabled
   const fontSizeDisabled = textFormattingDisabled || context.fontSizeDisabled
-  const insertTextToolDisabled = Boolean(context.editingDisabled || context.selectionHasCode || context.structuredBlock?.type === 'code')
+  const insertTextToolDisabled = Boolean(context.editingDisabled || context.selectionHasCode || context.structuredBlock?.type === DocBlockType.Code)
   const breaksDisabled = insertTextToolDisabled || !!context.editingHeaderFooter || !!context.editingAuxiliaryContent
   const flowBreakDisabled = breaksDisabled || state.hasSelection || !!state.table || !!context.flowBreakTargetDisabled
   const tableInsertDisabled = !!(context.editingDisabled || context.tableInsertionDisabled || state.hasSelection)
@@ -233,11 +234,11 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const controlsDisabled = !!context.editingDisabled || !!context.controlInsertionDisabled || !context.contentControlsAvailable || context.tableControlInsertion?.repeatingAvailable === false
   const controlTypeDisabled = (type: string) => {
     if (controlsDisabled) return true
-    if (context.tableControlInsertion) return type !== 'repeatingSection'
+    if (context.tableControlInsertion) return type !== DocControlType.RepeatingSection
     const text = context.textControlInsertion
     if (!text) return false
-    if (type === 'group' || type === 'repeatingSection') return !text.block
-    if (type === 'richText' || type === 'text' || type === 'docPartObj') return !text.inline && !text.block
+    if (type === DocControlType.Group || type === DocControlType.RepeatingSection) return !text.block
+    if (type === DocControlType.RichText || type === DocControlType.Text || type === DocControlType.DocPartObj) return !text.inline && !text.block
     return !text.inline
   }
   // Univer 1.6.3 docs-sdt-ui InsertSdtMenuFactory is SUBITEMS: choose a type before inserting.
@@ -370,7 +371,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { id: 'doc-layout-extensions', title: '段落工具', order: 4, items: [
         { id: 'doc-extra-styles', type: 'menu', title: '更多段落样式', icon: FileText, order: 10, disabled: context.editingDisabled, gridLayout: { row: 1, column: 3 }, children: [
           action('doc-heading-six', tocLabel('options.doc.doc-block-style.H6', '标题 6'), undefined, 'doc.command.set-block-type', { type: 'heading', level: 6 }, { activated: state.blockStyle === 'H6' }),
-          action('doc-quote', tocLabel('options.doc.doc-block-style.quote', '引用'), undefined, 'doc.operation.insert-quote', undefined, { disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason, activated: context.structuredBlock?.type === 'quote' || state.blockStyle === 'quote' }),
+          action('doc-quote', tocLabel('options.doc.doc-block-style.quote', '引用'), undefined, 'doc.operation.insert-quote', undefined, { disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason, activated: context.structuredBlock?.type === DocBlockType.Quote || state.blockStyle === 'quote' }),
         ] },
         action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentStart ?? (state.paragraph.indent ?? 0) * 24) !== 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
         action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? true), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
@@ -606,7 +607,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   if (context.selectedContentControl) {
     const control = context.selectedContentControl
     const values: RibbonItem[] = []
-    if (control.type === 'checkbox') {
+    if (control.type === DocControlType.Checkbox) {
       values.push({
         ...action('doc-controls-checkbox-style', '复选框样式', SquareCheckBig, 'doc.command.set-selected-sdt-checkbox-style'),
         type: 'select', value: control.checkboxStyle ?? null, placeholder: '自定义', order: 0,
@@ -618,11 +619,11 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ], valueParams: value => ({ value }),
       })
     }
-    if (control.type === 'picture') values.push(action('doc-controls-change-picture', control.signature ? '填写签名' : '更换图片', control.signature ? FilePenLine : ImagePlus, 'doc.command.change-selected-sdt-picture', undefined, {
+    if (control.type === DocControlType.Picture) values.push(action('doc-controls-change-picture', control.signature ? '填写签名' : '更换图片', control.signature ? FilePenLine : ImagePlus, 'doc.command.change-selected-sdt-picture', undefined, {
       disabled: control.canReplacePicture === false, disabledReason: control.replacePictureDisabledReason, order: 1,
       gridLayout: { row: 1, column: 1, showLabel: true },
     }))
-    if (control.type === 'date') values.push({
+    if (control.type === DocControlType.Date) values.push({
       ...action('doc-controls-date-format', '日期格式', CalendarDays, 'doc.command.set-selected-sdt-date-format'),
       type: 'select', value: control.dateFormat ?? 'yyyy-MM-dd', order: 2, gridLayout: { row: 1, column: 1, showLabel: true },
       disabled: context.editingDisabled || (['contentLocked', 'sdtContentLocked'].includes(control.lock ?? '') && !control.showingPlaceholder && !!control.dateValue),
@@ -632,10 +633,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     if (control.placeholder || control.signature) values.push(action('doc-controls-reset-placeholder', control.signature ? '清除签名' : '恢复占位符', TextCursorInput, 'doc.command.reset-selected-sdt-placeholder', undefined, {
       disabled: !control.canResetPlaceholder, disabledReason: control.resetPlaceholderDisabledReason, order: 3, gridLayout: { row: 1, column: 2, showLabel: true },
     }))
-    if (control.type === 'text') values.push(action('doc-controls-multiline', '允许换行', TextCursorInput, 'doc.command.toggle-selected-sdt-multiline', undefined, {
+    if (control.type === DocControlType.Text) values.push(action('doc-controls-multiline', '允许换行', TextCursorInput, 'doc.command.toggle-selected-sdt-multiline', undefined, {
       activated: control.multiLine, disabled: context.editingDisabled, order: 4, gridLayout: { row: 1, column: 1, showLabel: true },
     }))
-    if (control.type === 'text' || control.type === 'richText') values.push(action('doc-controls-temporary', '编辑后移除', RemoveFormatting, 'doc.command.toggle-selected-sdt-temporary', undefined, {
+    if (control.type === DocControlType.Text || control.type === DocControlType.RichText) values.push(action('doc-controls-temporary', '编辑后移除', RemoveFormatting, 'doc.command.toggle-selected-sdt-temporary', undefined, {
       activated: control.temporary, disabled: context.editingDisabled, order: 5, gridLayout: { row: 2, column: 1, showLabel: true },
     }))
     const behavior: RibbonItem[] = [
@@ -656,7 +657,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         order: 3, gridLayout: { row: 2, column: 2, showLabel: true },
       }),
     ]
-    const duplicateItems = control.type === 'repeatingSectionItem' && !['cell', 'table'].includes(control.placement ?? '') ? [
+    const duplicateItems = control.type === DocControlType.RepeatingSectionItem && !['cell', 'table'].includes(control.placement ?? '') ? [
       action('doc-controls-duplicate-item', '复制', Copy, 'doc.command.duplicate-selected-repeating-sdt-item', undefined, {
         disabled: control.canDuplicateItem === false, disabledReason: control.duplicateItemDisabledReason, order: 0,
         gridLayout: { row: 1, column: 1, showLabel: true },
@@ -669,7 +670,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       // Fixed 1.6.3 docs-sdt-ui xn excludes row duplication from stock actions;
       // retain the project's complete repeating-row command as an extension.
       ...(control.placement === 'row' ? [] : duplicateItems),
-      ...(control.type === 'repeatingSectionItem' && !['cell', 'table'].includes(control.placement ?? '') ? [
+      ...(control.type === DocControlType.RepeatingSectionItem && !['cell', 'table'].includes(control.placement ?? '') ? [
         action('doc-controls-delete-item', '删除项目', Trash2, 'doc.command.delete-selected-repeating-sdt-item', undefined, {
           disabled: control.canDeleteItem === false, disabledReason: control.deleteItemDisabledReason, order: 1,
           gridLayout: { row: 2, column: 1, showLabel: true },
@@ -811,7 +812,7 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
   }
   if (id === 'doc.command.set-block-type') {
     const { type, tableScope } = params
-    if (type !== 'paragraph' && type !== 'heading' && type !== 'bullet' && type !== 'numbered' && type !== 'checklist' && type !== 'quote') return undefined
+    if (type !== DocBlockType.Paragraph && type !== DocBlockType.Heading && type !== DocBlockType.Bullet && type !== DocBlockType.Numbered && type !== DocBlockType.Checklist && type !== DocBlockType.Quote) return undefined
     const level = params.level
     if (level !== undefined && (typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 6)) return undefined
     if (tableScope !== undefined && (tableScope !== 'top-left' || !['bullet', 'numbered', 'checklist'].includes(type))) return undefined

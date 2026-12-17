@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DOCUMENT_NOTE_KINDS, DocBlockType, DocControlType, DocDrawingKind, DocHostKind, DocInputKind, DocNoteKind } from '../domain/document-kinds'
 import { documentUsesModernFlavor } from '../features/document/model/document-paragraph-pagination'
 import DocumentListMarkerMenu from './document/DocumentListMarkerMenu.vue'
 import { documentListMarkerCommand, type DocumentListMarkerMode, type DocumentListRangeRequest } from '../features/document/commands/document-list-marker' 
@@ -331,9 +332,9 @@ const inspectionLayoutSource = shallowRef<DocumentModel>()
 const inspectionCaption = computed(() => {
   const host = blockHostInspection.value?.host
   if (!host) return ''
-  if (host.kind === 'story') return host.story.toLowerCase().includes('header') ? '页眉内容' : '页脚内容'
-  const kind = host.noteKind === 'footnote' ? '脚注' : '尾注'
-  return host.kind === 'note' ? `${kind}内容` : `${kind}${({ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' })[host.decoration]}`
+  if (host.kind === DocHostKind.Story) return host.story.toLowerCase().includes('header') ? '页眉内容' : '页脚内容'
+  const kind = host.noteKind === DocNoteKind.Footnote ? '脚注' : '尾注'
+  return host.kind === DocHostKind.Note ? `${kind}内容` : `${kind}${({ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' })[host.decoration]}`
 })
 const editingModel = computed(() => editingHost.value ? (blockHostInspection.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(model.value, editingHost.value) : model.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(blockHostInspection.value ? inspectionLayout.value : layout.value, editingHost.value))
@@ -536,9 +537,9 @@ const storyPage = computed(() => {
   const page = storyLocation.value && layout.value.pageHeaderFooters[storyLocation.value.page]
   return page && !page.isParityBlank ? page : undefined
 })
-const headerFooterSectionId = computed(() => editingHost.value?.kind === 'story' ? editingHost.value.sectionId
+const headerFooterSectionId = computed(() => editingHost.value?.kind === DocHostKind.Story ? editingHost.value.sectionId
   : storyPage.value?.sectionId ?? sectionIdForBlock(model.value, returnBodySelection.value?.focus.blockId ?? selection.value.focus.blockId))
-const storyKey = computed(() => editingHost.value?.kind === 'story' ? editingHost.value.story
+const storyKey = computed(() => editingHost.value?.kind === DocHostKind.Story ? editingHost.value.story
   : storyLocation.value?.area === 'footer' ? storyPage.value?.footerStory : storyPage.value?.headerStory)
 const storySection = computed(() => resolveSectionHeaderFooter(model.value, headerFooterSectionId.value))
 const storyLinkedToPrevious = computed(() => !!storyKey.value && sectionStoryLinkedToPrevious(storySection.value, storyKey.value))
@@ -555,7 +556,7 @@ const paragraphContext = computed(() => {
 const hyperlinkState = computed(() => {
   const state = documentHyperlinkSelectionState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value)
   if (!inputStateActive.value || documentInputComposing.value) return { ...state, available: false, reason: t('document.hyperlink.finish-input', '请先完成当前输入。') }
-  if (paragraphContext.value.host?.kind === 'story' && (!canEditStory.value || storyLinkedToPrevious.value)) {
+  if (paragraphContext.value.host?.kind === DocHostKind.Story && (!canEditStory.value || storyLinkedToPrevious.value)) {
     return { ...state, available: false, reason: t('document.hyperlink.story-unavailable', '当前页眉或页脚不能编辑链接。') }
   }
   return state
@@ -840,13 +841,13 @@ const noteInsertState = computed(() => documentNoteInsertState(model.value, sele
 const noteAdjacent = computed(() => {
   if (noteNavigationInactive.value) return { footnote: {}, endnote: {} } as Record<DocumentNoteKind, { previous?: string; next?: string }>
   const position = { selection: selection.value, host: editingHost.value }
-  return Object.fromEntries((['footnote', 'endnote'] as const).map(kind => [kind, {
+  return Object.fromEntries(DOCUMENT_NOTE_KINDS.map(kind => [kind, {
     previous: adjacentDocumentNote(model.value, kind, 'previous', position, noteNavigationMemory),
     next: adjacentDocumentNote(model.value, kind, 'next', position, noteNavigationMemory),
   }])) as Record<DocumentNoteKind, { previous?: string; next?: string }>
 })
 watch([model, selection, editingHost], () => {
-  if (!legacyStoryActive.value && (!tableInputCleared.value || editingHost.value?.kind === 'note')) noteNavigationMemory.observe(model.value, { selection: selection.value, host: editingHost.value })
+  if (!legacyStoryActive.value && (!tableInputCleared.value || editingHost.value?.kind === DocHostKind.Note)) noteNavigationMemory.observe(model.value, { selection: selection.value, host: editingHost.value })
 }, { immediate: true, flush: 'sync' })
 const canRefreshFields = computed(() => !documentInputComposing.value && canRefreshDocumentStoryFields(model.value, permissionContext.value))
 const fieldCacheState = computed(() => props.fieldCacheAdapter?.getState())
@@ -866,7 +867,7 @@ function commentRangeVisible(range: DocumentSelection) {
 const canSubmitComment = computed(() => inputStateActive.value && !documentInputComposing.value && canComment.value
   && !!commentDraftSelection.value && sameDocumentBlockHost(commentDraftHost.value, editingHost.value) && commentRangeVisible(commentDraftSelection.value))
 const canCreateComment = computed(() => {
-  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === 'story' || !canComment.value || selectionCollapsed(selection.value)
+  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === DocHostKind.Story || !canComment.value || selectionCollapsed(selection.value)
     || !commentRangeVisible(selection.value)) return false
   try { return documentCommentAnchorsForSelection(editingModel.value, selection.value).length > 0 }
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return false; throw error }
@@ -987,7 +988,7 @@ const selectedTocOptions = computed(() => documentTocOptionsAtBlock(blockAtPoint
 const previousTabBeforeToc = ref<string>()
 const canEditContextSelection = computed(() => !noteTableFocus.value && !noteObjectFocus.value && resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
-).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
+).allowed && !(editingHost.value?.kind === DocHostKind.Story && storyLinkedToPrevious.value))
 const editingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value))
 function documentCommandLocked(command: string) {
@@ -1167,7 +1168,7 @@ const baseContextMenuActions = computed(() => {
     commandId: 'doc.command.update-selected-fields', params: undefined,
     disabled: documentInputComposing.value || !canRefreshSelectedDocumentBodyFields(editingModel.value, selection.value, permissionContext.value), group: 'format' as const,
   }] : []
-  const noteActions = editingHost.value?.kind === 'note'
+  const noteActions = editingHost.value?.kind === DocHostKind.Note
     ? [{ ...documentNoteReturnContextItem(editingHost.value.noteKind, editingHost.value.noteId, documentInputComposing.value), group: 'layout' as const }]
     : []
   const noteMarker = documentContextMenu.value?.noteMarker
@@ -1178,7 +1179,7 @@ const baseContextMenuActions = computed(() => {
       disabled: !inputStateActive.value || documentInputComposing.value }).available,
   }] : []
   const structured = activeStructuredBlock.value
-  const structuredActions = structured && (structured.type === 'quote' || structured.type === 'callout' || structured.type === 'code' || structured.type === 'columns')
+  const structuredActions = structured && (structured.type === DocBlockType.Quote || structured.type === DocBlockType.Callout || structured.type === DocBlockType.Code || structured.type === DocBlockType.Columns)
     ? documentStructureContextItems({ blockId: structured.id, type: structured.type,
       code: structured.code, columns: structured.columns,
       columnId: structured.columns?.columns.find(column => !!documentBlockAncestry({ blocks: column.blocks }, selection.value.focus.cellBlockId ?? selection.value.focus.blockId))?.id,
@@ -1196,8 +1197,8 @@ const baseContextMenuActions = computed(() => {
   const menuContext: DocumentStructuredParagraphMenuContext = { paragraphId, afterBlockId,
     disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value,
     modern: documentUsesModernFlavor(editingModel.value), columnTargetRoot: editingModel.value.blocks.some(block => block.id === paragraphId), collapsed: selectionCollapsed(selection.value),
-    columnBelowRoot: editingModel.value.blocks.some(block => block.id === afterBlockId && block.type !== 'columns'),
-    inColumns: !!columnGroup, belowInColumns: !!documentBlockAncestry(editingModel.value, afterBlockId)?.slice(0, -1).some(block => block.type === 'columns'),
+    columnBelowRoot: editingModel.value.blocks.some(block => block.id === afterBlockId && block.type !== DocBlockType.Columns),
+    inColumns: !!columnGroup, belowInColumns: !!documentBlockAncestry(editingModel.value, afterBlockId)?.slice(0, -1).some(block => block.type === DocBlockType.Columns),
     activeBlockId: structured?.id, activeType: structured && ['quote', 'callout', 'code', 'columns'].includes(structured.type) ? structured.type as DocumentStructuredParagraphMenuContext['activeType'] : undefined,
     codeAllowed: structured?.children ? structured.children.every(isDocumentTextBlock) : !!paragraph && isDocumentTextBlock(paragraph),
     columns: columnGroup?.columns, columnGroupId: columnGroup?.id,
@@ -1264,7 +1265,7 @@ function documentContextMenuItem(item: { id: string; title: string; disabled?: b
 const currentMarks = computed(() => toolbarState.value.marks)
 const paragraphFormattingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || (legacyStoryActive.value && !currentStoryRange.value)
-  || (paragraphContext.value.host?.kind === 'story' && (!canEditStory.value || storyLinkedToPrevious.value))
+  || (paragraphContext.value.host?.kind === DocHostKind.Story && (!canEditStory.value || storyLinkedToPrevious.value))
   || !canFormatDocumentParagraphs(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
 const namedStyleState = computed(() => documentNamedParagraphStyleState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
 const shortcutPanelOpen = ref(false)
@@ -1293,13 +1294,13 @@ const ribbonShortcuts = computed(() => [
     { title: t('shortcut-panel.document-start', '移到文档开头'), shortcut: 'Ctrl+Home' },
     { title: t('shortcut-panel.document-end', '移到文档末尾'), shortcut: 'Ctrl+End' },
   ] : []),
-  ...(!legacyStoryActive.value && !editingHost.value && activeStructuredBlock.value?.type !== 'code'
+  ...(!legacyStoryActive.value && !editingHost.value && activeStructuredBlock.value?.type !== DocBlockType.Code
     ? [{ title: t('items.doc-page-break', '分页符'), shortcut: 'Ctrl+Enter' }] : []),
-  ...(toolbarState.value.table && activeStructuredBlock.value?.type !== 'code' ? [
+  ...(toolbarState.value.table && activeStructuredBlock.value?.type !== DocBlockType.Code ? [
     { title: t('shortcut-panel.next-cell', '移到下一个单元格'), shortcut: 'Tab' },
     { title: t('shortcut-panel.previous-cell', '移到上一个单元格'), shortcut: 'Shift+Tab' },
   ] : []),
-  ...(activeStructuredBlock.value?.type === 'code' ? [
+  ...(activeStructuredBlock.value?.type === DocBlockType.Code ? [
     { title: t('shortcut-panel.exit-code', '退出代码块'), shortcut: 'Ctrl+Enter' },
     { title: t('shortcut-panel.indent-code', '增加代码缩进'), shortcut: 'Tab' },
     { title: t('shortcut-panel.unindent-code', '减少代码缩进'), shortcut: 'Shift+Tab' },
@@ -1747,7 +1748,7 @@ watch(() => props.modelValue, (value) => {
       resolveDocumentBlockHost(model.value, editingHost.value)
       // Undo may leave a real note host but remove its last editable cell.
       // Retire the input bridge before sanitization can invent an empty point.
-      if (editingHost.value.kind === 'note' && !noteTableFocus.value && !noteObjectFocus.value
+      if (editingHost.value.kind === DocHostKind.Note && !noteTableFocus.value && !noteObjectFocus.value
         && !textTargets(editingModel.value).length) releaseNoteObjectView(true)
     }
     catch (error) { if (error instanceof RangeError) closeStory(false); else throw error }
@@ -1865,13 +1866,13 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
       paperSize.value = documentPaperSize(next.page)
       orientation.value = documentPageOrientation(next)
     }
-    if (state.location.kind === 'body') {
+    if (state.location.kind === DocInputKind.Body) {
       const range = state.location.selection, host = state.location.host
       if (!sameDocumentBlockHost(host, editingHost.value) || legacyStoryActive.value || JSON.stringify(selection.value) !== JSON.stringify(range)) canvasRef.value?.cancelInput(false)
       if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, selection.value)
       updateBlockHostInspection(next, host, state.location.stored === true, state.location.stored === true)
       editingHost.value = host ? { ...host } : undefined
-      if (host?.kind === 'story') {
+      if (host?.kind === DocHostKind.Story) {
         const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
         const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: storyLocation.value?.page })
         if (!storyLocation.value) { previousStoryTab.value = activeTab.value; headerFooterRibbonVisible.value = true }
@@ -1897,7 +1898,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
       return
     }
   } finally { applyingInputState = false }
-  if (state.location.kind !== 'story') return
+  if (state.location.kind !== DocInputKind.Story) return
   const range = state.location.range
   void nextTick(() => {
     if (!current()) return
@@ -2028,7 +2029,7 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false, fieldTarget?: DocumentSelection) {
-  if (fieldTarget && (editingHost.value?.kind !== 'story' || legacyStoryActive.value
+  if (fieldTarget && (editingHost.value?.kind !== DocHostKind.Story || legacyStoryActive.value
     || command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.insert-page-field')) return false
   if (noteObjectFocus.value) {
     if (!isDocumentImageCommand(command) || !('imageId' in command) || !sameDocumentBlockHost(command.host, noteObjectFocus.value.host)) return false
@@ -2129,7 +2130,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       standalonePendingMarks.value = { ...standalonePendingMarks.value, ...collapsedFormat.patch }
       colorMemory.value = rememberDocumentColors(colorMemory.value, command)
       const location = collapsedFormat.location
-      if (restoreFocus) scheduleInputFocus(() => location.kind === 'story' ? canvasRef.value?.focusStory(location.range.start, location.range.end) : canvasRef.value?.focus())
+      if (restoreFocus) scheduleInputFocus(() => location.kind === DocInputKind.Story ? canvasRef.value?.focusStory(location.range.start, location.range.end) : canvasRef.value?.focus())
       return true
     }
     const nextCommand = !fieldTarget && !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
@@ -2209,7 +2210,7 @@ function captureStructureTarget(requireEdit = true, passiveHover = false): Struc
   if (!inputStateActive.value || documentInputComposing.value || requireEdit && !canEditContextSelection.value) return undefined
   if (legacyStoryActive.value) activateStoryBlockEditing()
   const api = liveDocumentApi.value, source = model.value, input = api && captureInputSession(passiveHover ? undefined : source)
-  if (api && (api.id !== source.id || (input ? !input.valid || input.location.kind !== 'body' : !passiveHover))) return undefined
+  if (api && (api.id !== source.id || (input ? !input.valid || input.location.kind !== DocInputKind.Body : !passiveHover))) return undefined
   return { unitId: source.id ?? '', source, api, userId: permissionContext.value.userId, ...(api ? { revision: api.getModelRevision(), historyGeneration: api.getHistoryGeneration(), inputGeneration: input?.generation,
     ...(passiveHover && !input ? { passiveHover: true as const } : {}) }
     : { standaloneSnapshot: JSON.stringify(source), standaloneEpoch: inputStateEpoch, standaloneParentSource: props.modelValue }), selection: cloneDocumentSelection(selection.value), ...(editingHost.value ? { host: { ...editingHost.value } } : {}) }
@@ -2221,7 +2222,7 @@ function structureTargetCurrent(target: StructureDialogTarget): boolean {
   if (!target.api) return documentStandaloneStructureTargetCurrent(target, { model: model.value, epoch: inputStateEpoch, parentSource: props.modelValue })
   const state = captureInputSession()
   const current = target.passiveHover ? !state && target.source === model.value && !target.api.isDisposed
-    : !!state?.valid && state.location.kind === 'body' && state.generation === target.inputGeneration
+    : !!state?.valid && state.location.kind === DocInputKind.Body && state.generation === target.inputGeneration
   return current && target.api.getModelRevision() === target.revision && target.api.getHistoryGeneration() === target.historyGeneration
 }
 function structuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget): boolean {
@@ -2336,7 +2337,7 @@ function requestLatexPopup(params?: unknown): boolean {
       return showLatexPanel(request.rangeId, request.initialLatex)
     }
     const input = captureInputSession()
-    if (!input?.valid || input.location.kind !== 'body') return false
+    if (!input?.valid || input.location.kind !== DocInputKind.Body) return false
     return api.openLatexPopup({ ...request, expectedRevision: request.expectedRevision ?? api.getModelRevision(),
       expectedHistoryGeneration: request.expectedHistoryGeneration ?? api.getHistoryGeneration(), expectedInputGeneration: request.expectedInputGeneration ?? input.generation })
   } catch (cause) {
@@ -2350,7 +2351,7 @@ function acceptLatexPopupTarget(target: DocumentLatexPopupTarget): boolean {
   const api = liveDocumentApi.value, current = api?.getInputState()
   if (!api || !inputStateActive.value || documentInputComposing.value || latexComposing.value || !latexPopupOwner.value?.isCurrent()
     || api.getModel() !== target.source || target.unitId !== model.value.id || target.unitId !== api.id || api.getModelRevision() !== target.modelRevision
-    || api.getHistoryGeneration() !== target.historyGeneration || !current?.valid || current.location.kind !== 'body'
+    || api.getHistoryGeneration() !== target.historyGeneration || !current?.valid || current.location.kind !== DocInputKind.Body
     || current.generation !== target.inputGeneration) return false
   const targetLocation = { kind: 'body' as const, selection: target.selection, ...(target.host ? { host: target.host } : {}) }
   const viewMatches = () => sameDocumentInputLocation(targetLocation, { kind: 'body', selection: selection.value,
@@ -2371,7 +2372,7 @@ function acceptLatexPopupTarget(target: DocumentLatexPopupTarget): boolean {
     if (generation !== latexOpeningGeneration || api !== liveDocumentApi.value || model.value !== viewSource || !inputStateActive.value
       || documentInputComposing.value || !latexPopupOwner.value?.isCurrent() || api.getModelRevision() !== target.modelRevision
       || api.getModel() !== target.source
-      || api.getHistoryGeneration() !== target.historyGeneration || !latest?.valid || latest.location.kind !== 'body'
+      || api.getHistoryGeneration() !== target.historyGeneration || !latest?.valid || latest.location.kind !== DocInputKind.Body
       || latest.generation !== inputGeneration || !sameDocumentInputLocation(latest.location, targetLocation) || !viewMatches()) return
     showLatexPanel(target.rangeId, target.initialLatex)
   }).catch((cause: unknown) => {
@@ -2442,7 +2443,7 @@ function executeNoteMutation(request: DocumentNoteMutationRequest, source = mode
         return result.selectionCurrent && api === liveDocumentApi.value && api.id === model.value.id && inputStateActive.value
           && !documentInputComposing.value && state?.valid === true && state.modelRevision === result.modelRevision
           && api.getModelRevision() === result.modelRevision && state.generation === result.inputGeneration
-          && state.location.kind === 'body' && sameDocumentBlockHost(state.location.host, result.host)
+          && state.location.kind === DocInputKind.Body && sameDocumentBlockHost(state.location.host, result.host)
           && (!result.selection || JSON.stringify(state.location.selection) === JSON.stringify(result.selection))
       }
       if (!inputCurrent()) { syncCurrentInput(api); return false }
@@ -2471,7 +2472,7 @@ function executeNoteMutation(request: DocumentNoteMutationRequest, source = mode
     } else {
       const plan = prepareDocumentNoteMutation(source, request, permissionContext.value)
       if (!plan.changed) return true
-      const deletedActive = request.type === 'delete' && previousHost?.kind === 'note' && previousHost.noteKind === request.kind && previousHost.noteId === request.noteId
+      const deletedActive = request.type === 'delete' && previousHost?.kind === DocHostKind.Note && previousHost.noteKind === request.kind && previousHost.noteId === request.noteId
       const usePlannedSelection = request.type === 'insert' || deletedActive
       const nextSelection = usePlannedSelection && plan.selection ? plan.selection : mapDocumentNoteSelection(source, plan.model, previousSelection, previousHost)
       const host = usePlannedSelection ? plan.host : previousHost
@@ -2528,7 +2529,7 @@ function onNoteCanvasNavigation(request: DocumentNoteCanvasNavigationRequest) {
   } else navigateNote(request.kind, request.noteId, request.toReference, request.imageId)
 }
 function releaseNoteObjectView(cleared = false) {
-  if (!noteObjectFocus.value && !noteTableFocus.value && !(cleared && editingHost.value?.kind === 'note')) return
+  if (!noteObjectFocus.value && !noteTableFocus.value && !(cleared && editingHost.value?.kind === DocHostKind.Note)) return
   noteTableFocus.value = undefined
   canvasRef.value?.cancelInput(false)
   noteObjectFocus.value = undefined
@@ -2626,8 +2627,8 @@ function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean, 
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
 function updateBlockHostInspection(source: DocumentModel, host?: DocumentAuxiliaryBlockHost, force = false, stored = false) {
-  const required = !!host && (force || stored || blockHostInspection.value?.stored !== true && blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value?.host, host) || host.kind === 'noteDecoration'
-    || host.kind === 'note' && !documentNoteReferenceLocation(source, host.noteKind, host.noteId))
+  const required = !!host && (force || stored || blockHostInspection.value?.stored !== true && blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value?.host, host) || host.kind === DocHostKind.NoteDecoration
+    || host.kind === DocHostKind.Note && !documentNoteReferenceLocation(source, host.noteKind, host.noteId))
   if (!required || !host) { blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined; return }
   if (blockHostInspection.value?.documentId === source.id && blockHostInspection.value?.stored === (stored ? true : undefined) && sameDocumentBlockHost(blockHostInspection.value?.host, host)) return
   blockHostInspection.value = { host: { ...host }, documentId: source.id,
@@ -2661,9 +2662,9 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   const body = !editingHost.value && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, selection.value) : returnBodySelection.value
   const scoped = position.host ? documentModelForBlockHost(source, position.host) : source
   const targets = permissionTargetsForSelection(scoped, position.selection)
-  const note = position.host?.kind === 'note' ? position.host : origin
-  if (position.host?.kind === 'note') targets.push(...documentNotePermissionTargets(source, position.host.noteKind, position.host.noteId))
-  else if (note?.kind === 'note') targets.push({ scope: 'entity', id: documentBlockHostId(note) })
+  const note = position.host?.kind === DocHostKind.Note ? position.host : origin
+  if (position.host?.kind === DocHostKind.Note) targets.push(...documentNotePermissionTargets(source, position.host.noteKind, position.host.noteId))
+  else if (note?.kind === DocHostKind.Note) targets.push({ scope: 'entity', id: documentBlockHostId(note) })
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', targets).allowed) {
     notify('当前内容区没有查看权限。'); return
   }
@@ -2693,7 +2694,7 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   const session = api?.getInputState(), epoch = inputStateEpoch
   const positionCurrent = sameDocumentBlockHost(position.host, editingHost.value)
     && JSON.stringify(position.selection) === JSON.stringify(selection.value)
-    && (!api || session?.valid && api.getModelRevision() === revision && session.location.kind === 'body'
+    && (!api || session?.valid && api.getModelRevision() === revision && session.location.kind === DocInputKind.Body
       && sameDocumentBlockHost(session.location.host, position.host) && JSON.stringify(session.location.selection) === JSON.stringify(position.selection))
   if (closingNotes) notesClosingFocus = positionCurrent ? captureNoteOverlayFocus() : undefined
   scheduleInputFocus(() => {
@@ -2710,12 +2711,12 @@ function adjacentNote(kind: DocumentNoteKind, direction: 'previous' | 'next') {
 }
 function returnFromNote() {
   const host = editingHost.value
-  if (host?.kind === 'note') navigateToNote(host.noteKind, host.noteId)
+  if (host?.kind === DocHostKind.Note) navigateToNote(host.noteKind, host.noteId)
 }
 function openNoteSettings(kind: DocumentNoteKind) {
   if (!inputStateActive.value || documentInputComposing.value || !documentSupportsNotes(model.value)) return
-  const host = editingHost.value, reference = host?.kind === 'note' ? documentNoteReferenceLocation(model.value, host.noteKind, host.noteId) : undefined
-  const sectionId = editingHost.value?.kind === 'story' ? editingHost.value.sectionId
+  const host = editingHost.value, reference = host?.kind === DocHostKind.Note ? documentNoteReferenceLocation(model.value, host.noteKind, host.noteId) : undefined
+  const sectionId = editingHost.value?.kind === DocHostKind.Story ? editingHost.value.sectionId
     : reference?.sectionId ?? currentStoryRange.value?.sectionId ?? sectionIdForBlock(model.value, returnBodySelection.value?.focus.blockId ?? selection.value.focus.blockId)
   notesError.value = ''
   noteSettingsClosingFocus = undefined
@@ -2733,7 +2734,7 @@ function onUnresolvedTableInput(source: DocumentModel, previous: DocumentSelecti
     || legacyStoryActive.value || documentInputComposing.value) return
   const api = liveDocumentApi.value, state = api?.getInputState()
   if (api && (api.id !== source.id || api.getModel() !== source || state?.valid && (state.modelRevision !== api.getModelRevision()
-    || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, editingHost.value)
+    || state.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(state.location.host, editingHost.value)
     || !sameDocumentTableViewSelection(previous.tableSelection, state.location.selection.tableSelection)))) return
   inputStateEpoch++
   clipboardMediaAbort?.abort()
@@ -2809,7 +2810,7 @@ function acceptContentControlUiRequest(api: FDocument, request: DocumentContentC
     || api.getCurrentUserId() !== request.userId || api.getModelRevision() !== request.revision
     || api.getHistoryGeneration() !== request.historyGeneration || !sameDocumentBlockHost(request.host, editingHost.value)
     || !input?.valid || !current?.valid || input.generation !== current.generation || input.modelRevision !== current.modelRevision
-    || input.location.kind !== 'body' || current.location.kind !== 'body'
+    || input.location.kind !== DocInputKind.Body || current.location.kind !== DocInputKind.Body
     || !sameDocumentInputLocation(input.location, current.location)
     || JSON.stringify(request.selection) !== JSON.stringify(selection.value)) return false
   if (request.kind === 'select-parent') {
@@ -2837,13 +2838,13 @@ function afterSaveContentControlProperties() {
     || !sameDocumentBlockHost(target.host, editingHost.value) || api.getModelRevision() !== target.revision + 1
     || api.getHistoryGeneration() !== target.historyGeneration) return
   const latest = api.getInputState()
-  if (!latest || latest.generation !== target.inputGeneration || latest.location.kind !== 'body'
+  if (!latest || latest.generation !== target.inputGeneration || latest.location.kind !== DocInputKind.Body
     || !sameDocumentBlockHost(latest.location.host, target.host)) return
   const { selection: restored, stored } = latest.location
   if (!api.setInputSelection(restored, undefined, target.host, stored)) return
   const session = captureInputSession()
   if (session?.valid && session.generation === target.inputGeneration + 1 && session.modelRevision === target.revision + 1
-    && session.location.kind === 'body' && sameDocumentBlockHost(session.location.host, target.host)
+    && session.location.kind === DocInputKind.Body && sameDocumentBlockHost(session.location.host, target.host)
     && JSON.stringify(session.location.selection) === JSON.stringify(restored)) {
     contentControlPropertiesClosingTarget = captureStructureTarget(false)
   }
@@ -2892,7 +2893,7 @@ function toggleFormat(field: 'bold' | 'italic' | 'underline' | 'strike' | 'subsc
     const input = captureInputSession(source)
     const ownRenewal = previous?.valid === false && input?.valid === true && input.generation === previous.generation + 1
       && JSON.stringify(input.marks) === JSON.stringify(previous.marks)
-    if (!current() || scope !== storyActionVersion.value && !ownRenewal || api && (!input?.valid || input.location.kind !== 'story'
+    if (!current() || scope !== storyActionVersion.value && !ownRenewal || api && (!input?.valid || input.location.kind !== DocInputKind.Story
       || input.location.range.sectionId !== story.sectionId || input.location.range.story !== story.story
       || input.location.range.start !== story.start || input.location.range.end !== story.end)) {
       if (api) syncCurrentInput(api)
@@ -3049,7 +3050,7 @@ function insertContentControl(type: DocumentContentControlType | 'signature') {
   if (!inputStateActive.value || !canEditContextSelection.value || documentInputComposing.value) return
   const api = liveDocumentApi.value, source = model.value, host = editingHost.value && { ...editingHost.value }
   const selected = cloneDocumentSelection(selection.value), inputSession = captureInputSession(source)
-  if (!inputSession?.valid || api !== liveDocumentApi.value || source !== model.value || inputSession.location.kind !== 'body'
+  if (!inputSession?.valid || api !== liveDocumentApi.value || source !== model.value || inputSession.location.kind !== DocInputKind.Body
     || !sameDocumentBlockHost(inputSession.location.host, host) || JSON.stringify(inputSession.location.selection) !== JSON.stringify(selected)) return
   try {
     const input = documentContentControlInputForSelection(editingModel.value, type, selected)
@@ -3059,14 +3060,14 @@ function insertContentControl(type: DocumentContentControlType | 'signature') {
     if (!changed || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value
       || source.id !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)
       || api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
-      || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return
+      || latest.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(latest.location.host, host)) return
     const current = api.getModel(), result = documentContentControlSelectionAfterInsertion(source, current, input, host)
     if (!result) return
     model.value = current; onSelection(result.selection)
     const restored = captureInputSession()
     if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value || model.value !== current
       || !sameDocumentBlockHost(host, editingHost.value) || !restored?.valid || restored.modelRevision !== inputSession.modelRevision + 1
-      || restored.generation !== inputSession.generation + 1 || restored.location.kind !== 'body'
+      || restored.generation !== inputSession.generation + 1 || restored.location.kind !== DocInputKind.Body
       || !sameDocumentBlockHost(restored.location.host, host) || JSON.stringify(restored.location.selection) !== JSON.stringify(result.selection)) return
     activeContentControlId.value = result.controlId
     closeContentControlProperties(false)
@@ -3198,8 +3199,8 @@ function selectComment(commentId: string) {
   const host = comment.anchor[0] && documentBlockHostForId(model.value, comment.anchor[0].blockId)
   if (!sameDocumentBlockHost(host, editingHost.value)) {
     if (!host) closeStory(false)
-    else if (host.kind === 'note') openNoteCanvas(host.noteKind, host.noteId)
-    else if (host.kind === 'noteDecoration') openBlockHostInspection(model.value, host)
+    else if (host.kind === DocHostKind.Note) openNoteCanvas(host.noteKind, host.noteId)
+    else if (host.kind === DocHostKind.NoteDecoration) openBlockHostInspection(model.value, host)
     else {
       const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
       const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: activePageIndex.value })
@@ -3439,7 +3440,7 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
     top: local.y,
     ...captureDocumentContextTarget(story),
     listMarker: payload.listMarker && { point: { ...payload.point }, mode: payload.listMarker },
-    ...(payload.host?.kind === 'note' && payload.noteMarkerId ? { noteMarker: { type: 'edit-body-marker',
+    ...(payload.host?.kind === DocHostKind.Note && payload.noteMarkerId ? { noteMarker: { type: 'edit-body-marker',
       kind: payload.host.noteKind, noteId: payload.host.noteId, markerId: payload.noteMarkerId } } : {}),
     spellingPoint: !story && spelling.issueAt(payload.point, payload.host) ? payload.point : undefined,
   }
@@ -3691,7 +3692,7 @@ function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): 
         || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, editingHost.value)) return false
       if (note) return id === DOCUMENT_TABLE_UI_COMMANDS.properties ? openNoteTableProperties(values) : toggleNoteTableToolbar()
       if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
-        if (editingHost.value && editingHost.value.kind !== 'story' || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
+        if (editingHost.value && editingHost.value.kind !== DocHostKind.Story || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
           'view', permissionTargetsForBlock(editingModel.value, values.tableId)).allowed) return false
         return canvasRef.value?.positionTable(id, { ...values, host: editingHost.value }) ?? false
       }
@@ -3714,7 +3715,7 @@ function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): 
     const input = api.getInputState(), host = editingHost.value && { ...editingHost.value }
     return api.executeTableUiCommand(id, { ...values, host, expectedRevision: api.getModelRevision(),
       expectedHistoryGeneration: api.getHistoryGeneration(), expectedUserId: api.getCurrentUserId(),
-      ...(input?.valid && input.location.kind === 'body' && sameDocumentBlockHost(input.location.host, host) ? { inputGeneration: input.generation } : {}) })
+      ...(input?.valid && input.location.kind === DocInputKind.Body && sameDocumentBlockHost(input.location.host, host) ? { inputGeneration: input.generation } : {}) })
   } catch (error) { notify(error instanceof Error ? error.message : String(error)); return false }
 }
 function applyTableProperties(command: DocumentTableCommand) {
@@ -3890,7 +3891,7 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && painter.value && !event.isComposing) { event.preventDefault(); painter.value = undefined; canvasRef.value?.focus(); return }
   if (event.key === 'Escape' && noteTableContext.value) { event.preventDefault(); noteTableContext.value = undefined; canvasRef.value?.focus(); return }
   if (event.key === 'Escape' && documentContextMenu.value) { event.preventDefault(); documentContextMenu.value = undefined; canvasRef.value?.focus(); return }
-  if (event.key === 'Escape' && editingHost.value?.kind === 'note') { event.preventDefault(); closeStory() }
+  if (event.key === 'Escape' && editingHost.value?.kind === DocHostKind.Note) { event.preventDefault(); closeStory() }
 }
 watch([workbenchRef, menuExtensions], ([root, registry], _previous, cleanup) => {
   if (!root || !registry) return
@@ -3957,7 +3958,7 @@ function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=ca
   const accepted=execute({...request.command,...(request.host?{host:request.host}:{})},true,feedback)
   if(accepted&&feedback.selectionCurrent&&selected===selectedDrawingRefs.value&&['doc.command.remove-drawings','doc.command.group-drawings','doc.command.ungroup-drawings'].includes(request.command.id))selectedDrawingRefs.value=[]}
 let chartDrawingUiGuard: { source: DocumentModel; api: FDocument | undefined; refs: DocumentDrawingRef[] } | undefined
-function onDrawingOperation(object:DocumentCanvasDrawing,target:DocumentDrawingUiTarget){const session=captureInputSession();if(object.ref.kind==='chart'&&target.source===model.value&&target.userId===permissionContext.value.userId
+function onDrawingOperation(object:DocumentCanvasDrawing,target:DocumentDrawingUiTarget){const session=captureInputSession();if(object.ref.kind===DocDrawingKind.Chart&&target.source===model.value&&target.userId===permissionContext.value.userId
   &&inputStateActive.value&&!documentInputComposing.value&&sameDocumentBlockHost(target.host,editingHost.value)&&JSON.stringify(target.selection)===JSON.stringify(selection.value)
   &&target.refs.length===1&&target.refs[0]?.kind==='chart'&&target.refs[0]?.id===object.ref.id
   &&selectedDrawingRefs.value.length===1&&selectedDrawingRefs.value[0]?.kind==='chart'&&selectedDrawingRefs.value[0]?.id===object.ref.id
@@ -4002,7 +4003,7 @@ function executeNoteTable(command: DocumentNoteTableCommand, feedback?: { select
         const current = api === liveDocumentApi.value && !api.isDisposed && inputStateActive.value ? api.getInputState() : undefined
         feedback.selectionCurrent = current?.generation === before.generation + 1 && current.modelRevision === before.modelRevision + 1
           && current.modelRevision === api.getModelRevision() && (current.valid
-            ? current.location.kind === 'body' && sameDocumentBlockHost(current.location.host, focus.host)
+            ? current.location.kind === DocInputKind.Body && sameDocumentBlockHost(current.location.host, focus.host)
               && current.location.selection.focus.blockId === focus.tableSelection.tableId
             : current.noteFocusCleared === true || sameDocumentBlockHost(current.noteTable?.host ?? current.noteObject?.host, focus.host))
       }
@@ -4265,7 +4266,7 @@ function pictureRequestCurrent(request: DocumentPictureReplacementRequest): bool
 }
 function openSelectedPictureReplacement(): boolean {
   const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
-  if (control?.type !== 'picture' || !api) return false
+  if (control?.type !== DocControlType.Picture || !api) return false
   const inputSession = captureInputSession(source)
   if (!inputSession?.valid || api !== liveDocumentApi.value) return false
   const request: DocumentPictureReplacementRequest = { api, source, controlId: control.id, userId: api.getCurrentUserId(), selection: cloneDocumentSelection(selection.value),
@@ -4280,7 +4281,7 @@ function openSelectedPictureReplacement(): boolean {
 }
 function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCommand['id'], ribbonCommandId?: DocumentContentControlRibbonCommandId) {
   const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
-  if (control?.type !== 'repeatingSectionItem' || !api) return
+  if (control?.type !== DocControlType.RepeatingSectionItem || !api) return
   const inputSession = captureInputSession(source), host = editingHost.value && { ...editingHost.value }
   if (!inputSession?.valid || api !== liveDocumentApi.value) return
   const command: DocumentContentControlRepeatingItemCommand = { id, params: { controlId: control.id } }
@@ -4295,14 +4296,14 @@ function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCom
     if (!changed || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value
       || source.id !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)
       || api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
-      || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return
+      || latest.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(latest.location.host, host)) return
     const current = api.getModel(), result = documentContentControlSelectionAfterRepeatingItemEdit(request, current)
     if (!result) return
     model.value = current; onSelection(result.selection)
     const selected = captureInputSession()
     if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value || model.value !== current
       || !sameDocumentBlockHost(host, editingHost.value) || !selected?.valid || selected.modelRevision !== inputSession.modelRevision + 1
-      || selected.generation !== inputSession.generation + 1 || selected.location.kind !== 'body'
+      || selected.generation !== inputSession.generation + 1 || selected.location.kind !== DocInputKind.Body
       || !sameDocumentBlockHost(selected.location.host, host) || JSON.stringify(selected.location.selection) !== JSON.stringify(result.selection)) return
     activeContentControlId.value = result.controlId
     canvasRef.value?.scrollToBlock(result.selection.focus.blockId)
@@ -4402,7 +4403,7 @@ function replaceSelectedPicture(image: DocumentImage | undefined): boolean {
     const latest = api.getInputState()
     if (changed && inputStateActive.value && !documentInputComposing.value && !legacyStoryActive.value && api === liveDocumentApi.value && request.source.id === model.value.id
       && sameDocumentBlockHost(host, editingHost.value) && api.getModelRevision() === input.modelRevision + 1
-      && latest?.generation === input.generation && latest.location.kind === 'body' && sameDocumentBlockHost(latest.location.host, host)) {
+      && latest?.generation === input.generation && latest.location.kind === DocInputKind.Body && sameDocumentBlockHost(latest.location.host, host)) {
       const current = api.getModel(), nextSelection = documentContentControlSelectionForId(current, controlId, host)
       if (nextSelection) {
         model.value = current; onSelection(nextSelection)
@@ -4410,7 +4411,7 @@ function replaceSelectedPicture(image: DocumentImage | undefined): boolean {
         if (inputStateActive.value && api === liveDocumentApi.value && request === pictureReplacementRequest.value && model.value === current
           && !documentInputComposing.value && !legacyStoryActive.value && sameDocumentBlockHost(host, editingHost.value)
           && selected?.valid && selected.modelRevision === input.modelRevision + 1 && selected.generation === input.generation + 1
-          && selected.location.kind === 'body' && sameDocumentBlockHost(selected.location.host, host)
+          && selected.location.kind === DocInputKind.Body && sameDocumentBlockHost(selected.location.host, host)
           && JSON.stringify(selected.location.selection) === JSON.stringify(nextSelection)) {
           activeContentControlId.value = controlId
           const pictureBlockId = documentContentControlInHost(current, controlId, host)?.metadata?.pictureBlockId
@@ -4481,7 +4482,7 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
     api.setInputSelection(range, undefined, host, stored)
     const state = api.getInputState()
     if (api !== liveDocumentApi.value || source !== model.value || api.getModel() !== owner || api.getModelRevision() !== revision
-      || !state?.valid || state.location.kind !== 'body' || state.location.stored !== (stored ? true : undefined) || !sameDocumentBlockHost(state.location.host, host)
+      || !state?.valid || state.location.kind !== DocInputKind.Body || state.location.stored !== (stored ? true : undefined) || !sameDocumentBlockHost(state.location.host, host)
       || JSON.stringify(state.location.selection) !== JSON.stringify(range)) return false
     syncCurrentInput(api)
   } else {
@@ -4489,7 +4490,7 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
     if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(source, selection.value)
     updateBlockHostInspection(source, host, stored, stored)
     editingHost.value = host ? { ...host } : undefined
-    if (host?.kind === 'story') {
+    if (host?.kind === DocHostKind.Story) {
       const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
       const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: storyLocation.value?.page })
       if (!storyLocation.value) previousStoryTab.value = activeTab.value
@@ -4579,15 +4580,15 @@ const clipboardPermissions = computed(() => documentInputComposing.value || lega
     copy: activeListSelection.value.ranges.every(range => {
       const targets = permissionTargetsForSelection(editingModel.value, range)
       return (['view', 'copy'] as const).every(action => resolveDocumentPermission(editingModel.value.permissionRules ?? [], permissionContext.value, action, targets).allowed)
-    }), cut: !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value) && activeListSelection.value.ranges.every(range => {
+    }), cut: !(editingHost.value?.kind === DocHostKind.Story && storyLinkedToPrevious.value) && activeListSelection.value.ranges.every(range => {
       const targets = permissionTargetsForSelection(editingModel.value, range)
       return (['view', 'copy', 'edit'] as const).every(action => resolveDocumentPermission(editingModel.value.permissionRules ?? [], permissionContext.value, action, targets).allowed)
     }),
   } : selectedDrawingRefs.value.length ? documentDrawingClipboardPermissions(editingModel.value, selectedDrawingRefs.value, permissionContext.value,
-    !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
+    !(editingHost.value?.kind === DocHostKind.Story && storyLinkedToPrevious.value))
   : selectedShapeId.value ? documentShapeClipboardPermissions(editingModel.value,selectedShapeId.value,permissionContext.value)
   : documentClipboardPermissions(editingModel.value, selection.value, permissionContext.value, selectedImageIds.value,
-    !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value)))
+    !(editingHost.value?.kind === DocHostKind.Story && storyLinkedToPrevious.value)))
 const canCutSelection = computed(() => nativeDocumentProtectionAllows(model.value, 'edit') && clipboardPermissions.value.cut)
 const canPasteSelection = computed(() => !documentInputComposing.value && !imageOverlayActive.value && canEditContextSelection.value
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
@@ -5130,7 +5131,7 @@ function validTabAfterHeaderFooter() {
 function releaseHeaderFooterEditorView() {
   inputStateEpoch++; storyActionVersion.value++
   headerFooterRibbonVisible.value = false
-  if (!storyLocation.value && editingHost.value?.kind !== 'story') return
+  if (!storyLocation.value && editingHost.value?.kind !== DocHostKind.Story) return
   const restore = returnBodySelection.value
   canvasRef.value?.cancelInput(false)
   storyLocation.value = undefined; editingHost.value = undefined; blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined
@@ -5272,7 +5273,7 @@ function restoreStoryAfterOptions(location: StoryLocation, sectionId: string, ra
       if (page === undefined) { closeStory(false); return }
       storyLocation.value = { page, area: location.area }
       storySelection.value = clampDocumentTextRange(storyValue.value ?? '', range)
-      if (host?.kind === 'story') {
+      if (host?.kind === DocHostKind.Story) {
         const entry = layout.value.pageHeaderFooters[page], key = location.area === 'header' ? entry?.headerStory : entry?.footerStory
         if (!key) { closeStory(false); return }
         editingHost.value = { kind: 'story', sectionId, story: key }
@@ -5327,7 +5328,7 @@ function onStorySelection(range: { start: number; end: number }, preserveInputSt
   standalonePendingMarks.value = {}
   const story = currentStoryRange.value
   const api = liveDocumentApi.value, state = api?.getInputState()
-  if (story && !(state?.valid && state.location.kind === 'story' && state.location.range.sectionId === story.sectionId
+  if (story && !(state?.valid && state.location.kind === DocInputKind.Story && state.location.range.sectionId === story.sectionId
     && state.location.range.story === story.story && state.location.range.start === story.start && state.location.range.end === story.end)) api?.setInputSelection(selection.value, story)
 }
 function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession | undefined {
@@ -5349,7 +5350,7 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
   const locationCurrent = (candidate: DocumentInputSession | undefined) => {
     const story = currentStoryRange.value
     if (!candidate) return false
-    if (candidate.location.kind === 'story') return !!story && candidate.location.range.sectionId === story.sectionId
+    if (candidate.location.kind === DocInputKind.Story) return !!story && candidate.location.range.sectionId === story.sectionId
       && candidate.location.range.story === story.story && candidate.location.range.start === story.start && candidate.location.range.end === story.end
     return !story && sameDocumentBlockHost(candidate.location.host, editingHost.value)
       && JSON.stringify(candidate.location.selection) === JSON.stringify(selection.value)
@@ -5379,7 +5380,7 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
 }
 function captureStoryInputCommit(caret: number, source = model.value): DocumentStoryInputCommit | undefined {
   const state = captureInputSession(source), story = currentStoryRange.value
-  if (!state?.valid || state.location.kind !== 'story' || !story || state.location.range.sectionId !== story.sectionId || state.location.range.story !== story.story) return undefined
+  if (!state?.valid || state.location.kind !== DocInputKind.Story || !story || state.location.range.sectionId !== story.sectionId || state.location.range.story !== story.story) return undefined
   return { range: { ...state.location.range }, caret, modelRevision: state.modelRevision, generation: state.generation }
 }
 function advanceStoryInput(caret: number, marks: RunPatch, input?: DocumentStoryInputCommit, modelRevision = input ? input.modelRevision + 1 : undefined): boolean {
@@ -5391,7 +5392,7 @@ function advanceStoryInput(caret: number, marks: RunPatch, input?: DocumentStory
     const target = { ...input.range, start: caret, end: caret }
     const advanced = api.advanceInputMarks(selection.value, target), state = api.getInputState()
     if (!advanced || api !== liveDocumentApi.value || !state?.valid || state.modelRevision !== modelRevision || state.generation !== input.generation + 1
-      || state.location.kind !== 'story' || state.location.range.sectionId !== target.sectionId || state.location.range.story !== target.story
+      || state.location.kind !== DocInputKind.Story || state.location.range.sectionId !== target.sectionId || state.location.range.story !== target.story
       || state.location.range.start !== caret || state.location.range.end !== caret) { syncCurrentInput(api); return false }
     storySelection.value = { start: caret, end: caret }
     return true
@@ -5437,7 +5438,7 @@ function captureHeaderFooterDateTimeFocus(): () => void {
         || api !== liveDocumentApi.value || source !== model.value || generation !== api?.getHistoryGeneration()
         || !location || location.page !== storyLocation.value?.page || location.area !== storyLocation.value?.area
         || !sameDocumentBlockHost(host, editingHost.value)) return
-      if (host?.kind === 'story') canvasRef.value?.focus()
+      if (host?.kind === DocHostKind.Story) canvasRef.value?.focus()
       else canvasRef.value?.focusStory(range.start, range.end)
     })
   }
@@ -5445,7 +5446,7 @@ function captureHeaderFooterDateTimeFocus(): () => void {
 function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }, target?: DocumentSelection, legacy?: { start: number; end: number }) {
   const action = parseHeaderFooterAction(raw), currentLocation = storyLocation.value, key = storyKey.value
   if (!inputStateActive.value || !currentLocation || !key || !action || !headerFooterRequestScopeMatches({ requestScope: storyActionVersion.value }, action)) return
-  if (editingHost.value?.kind === 'story') { handleBlockStoryAction(action, currentLocation, key, feedback, target); return }
+  if (editingHost.value?.kind === DocHostKind.Story) { handleBlockStoryAction(action, currentLocation, key, feedback, target); return }
   const location = { ...currentLocation }, source = model.value, api = liveDocumentApi.value, sectionId = headerFooterSectionId.value, captureScope = storyActionVersion.value
   const targetCurrent = () => inputStateActive.value && api === liveDocumentApi.value && source.id === model.value.id
     && (!api || api.id === model.value.id) && sectionId === headerFooterSectionId.value && key === storyKey.value
@@ -5616,7 +5617,7 @@ function executeSelectedContentControlUiCommand(id: DocumentContentControlUiComm
   const api = liveDocumentApi.value, control = selectedContentControl.value, source = model.value
   if (!api || !control || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value) return false
   const input = captureInputSession(source), host = editingHost.value && { ...editingHost.value }
-  if (!input?.valid || input.location.kind !== 'body' || !sameDocumentBlockHost(input.location.host, host)) return false
+  if (!input?.valid || input.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(input.location.host, host)) return false
   try {
     return api.executeContentControlCommand(id, { controlId: control.id, host, expectedRevision: input.modelRevision,
       inputGeneration: input.generation, expectedHistoryGeneration: api.getHistoryGeneration(), expectedUserId: api.getCurrentUserId() })
@@ -5640,7 +5641,7 @@ function executeSelectedContentControlRibbonCommand(id: DocumentContentControlRi
       || permissionContext.value.userId !== userId || !sameDocumentBlockHost(host, editingHost.value)) return changed
     const latest = api.getInputState()
     if (api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
-      || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return changed
+      || latest.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(latest.location.host, host)) return changed
     const current = api.getModel(), scoped = host ? documentModelForBlockHost(current, host) : current
     const textChanged = [DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.resetPlaceholder, DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.checkboxStyle,
       DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.dateFormat].some(command => command === id)
@@ -5777,8 +5778,8 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.operation.edit-structured-block': {
       const blockId = params && typeof params === 'object' && 'blockId' in params && typeof params.blockId === 'string' ? params.blockId : undefined
       const block = blockId ? findDocumentBlock(editingModel.value, blockId) : activeStructuredBlock.value
-      if (block?.type === 'code') openCodeBlockPanel(block.id)
-      else if (block?.type === 'quote' || block?.type === 'callout' || block?.type === 'columns') openStructurePanel(block.type, block.id)
+      if (block?.type === DocBlockType.Code) openCodeBlockPanel(block.id)
+      else if (block?.type === DocBlockType.Quote || block?.type === DocBlockType.Callout || block?.type === DocBlockType.Columns) openStructurePanel(block.type, block.id)
       break
     }
     case 'doc.operation.open-latex': openLatexPanel(); break
@@ -5896,7 +5897,7 @@ function replaceListSelection(api: FDocument | undefined, request: DocumentWorkb
   if (api) {
     if (!api.setInputSelection(cloneDocumentSelection(primary), undefined, host, stored)) return false
     const state = api.getInputState()
-    if (!state?.valid || state.modelRevision !== request.revision || state.location.kind !== 'body'
+    if (!state?.valid || state.modelRevision !== request.revision || state.location.kind !== DocInputKind.Body
       || !sameDocumentInputLocation(state.location, { kind: 'body', selection: primary, host, ...(stored ? { stored: true as const } : {}) })) return false
   } else onSelection(cloneDocumentSelection(primary))
   if (api !== liveDocumentApi.value || source !== model.value || request.userId !== permissionContext.value.userId
@@ -5959,8 +5960,8 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <span>独立内容检查 · {{ inspectionCaption }}；正文分页将在返回后更新。</span>
       <Button size="small" :disabled="documentInputComposing" @click="closeActiveStory()">返回正文</Button>
     </div>
-    <div v-else-if="editingHost?.kind === 'note'" class="document-note-editing" data-document-note-canvas>
-      <span>{{ createRibbonTranslator(officeLocale, 'doc')(editingHost.noteKind === 'footnote' ? 'doc.notes.footnote-content' : 'doc.notes.endnote-content', editingHost.noteKind === 'footnote' ? '脚注内容' : '尾注内容') }}</span>
+    <div v-else-if="editingHost?.kind === DocHostKind.Note" class="document-note-editing" data-document-note-canvas>
+      <span>{{ createRibbonTranslator(officeLocale, 'doc')(editingHost.noteKind === DocNoteKind.Footnote ? 'doc.notes.footnote-content' : 'doc.notes.endnote-content', editingHost.noteKind === DocNoteKind.Footnote ? '脚注内容' : '尾注内容') }}</span>
       <Button size="small" :disabled="documentInputComposing" @click="returnFromNote">{{ createRibbonTranslator(officeLocale, 'doc')('doc.notes.finish-editing', '返回引用') }}</Button>
     </div>
     <div v-if="studio && selectedEmbeddingBlock">
@@ -5971,7 +5972,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
     <main v-show="menuExtensions?.isUIVisible('content') !== false" class="editor-workspace">
       <WorkbenchUIPart part="custom-left" :unit-id="model.id" />
       <WorkbenchUIPart part="left-sidebar" :unit-id="model.id" />
-      <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
+      <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== DocHostKind.Note" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :list-text-ranges="activeListSelection?.ranges" :list-range-request="activeListSelection" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" @unresolved-note-table="onUnresolvedNoteTable" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"

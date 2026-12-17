@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocBlockType } from '../../domain/document-kinds'
 import { computed, reactive, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch, Tooltip, theme } from 'antdv-next'
 import type { DocumentBlock, DocumentColumnGroup } from '../../domain/model'
@@ -28,7 +29,7 @@ watch(() => [props.open, props.kind, props.block] as const, ([open]) => {
   if (!open) return
   error.value = ''; keepContents.value = true
   Object.assign(callout, defaultDocumentCalloutConfig(), props.block?.callout)
-  quote.lineColor = props.block?.type === 'quote' ? documentQuoteStyle(props.block).lineColor : DOCUMENT_QUOTE_THEME.lineColor
+  quote.lineColor = props.block?.type === DocBlockType.Quote ? documentQuoteStyle(props.block).lineColor : DOCUMENT_QUOTE_THEME.lineColor
   textAppearance.color = props.block ? documentStructuredTextColor(props.block) : '#1f2937'; textAppearance.reset = false; textAppearance.changed = false
   const group = props.block?.columns
   columns.count = group?.columns.length ?? 2; columns.gap = group?.gap ?? 12

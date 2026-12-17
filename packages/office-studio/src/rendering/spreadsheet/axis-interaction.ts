@@ -1,9 +1,10 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { DrawCommand } from '../contracts'
 import type { GridViewport, SpreadsheetGeometry } from './layout'
 import type { SheetFreezeView } from '../../domain/sheet-freeze'
 import { interactionTint } from '../interaction-colors'
 
-export type SheetInteractionAxis = 'row' | 'column'
+export type SheetInteractionAxis = SheetAxis
 export interface SheetAxisResizeGesture {
   axis: SheetInteractionAxis; index: number; size: number; origin: number; start: number; boundary: number
 }
@@ -14,7 +15,7 @@ export interface SheetAxisResizeTheme { guide: string; handle: string }
 /** Fixed header resize controller changes the model only on pointerup. */
 export function sheetAxisResizePreview(gesture: SheetAxisResizeGesture, viewport: GridViewport, coordinate: number) {
   const delta = (coordinate - gesture.origin) / viewport.zoom
-  const end = gesture.axis === 'row' ? viewport.height : viewport.width
+  const end = gesture.axis === SheetAxes.Row ? viewport.height : viewport.width
   const size = Math.max(0, Math.min(gesture.size + delta, (end - 10 - gesture.start) / viewport.zoom))
   const moved = Math.abs(coordinate - gesture.origin) >= 2
   return { size: moved ? size : gesture.size, position: moved ? gesture.start + size * viewport.zoom : gesture.boundary, moved }
@@ -25,17 +26,17 @@ export function sheetAxisResizeCommands(geometry: SpreadsheetGeometry, viewport:
   gesture?: SheetAxisResizeGesture, coordinate?: number): DrawCommand[] {
   const target = gesture ?? hover
   if (!target || geometry.page) return []
-  const rect = geometry.cellRect(target.axis === 'row' ? target.index : 0, target.axis === 'column' ? target.index : 0, viewport, false)
+  const rect = geometry.cellRect(target.axis === SheetAxes.Row ? target.index : 0, target.axis === SheetAxes.Column ? target.index : 0, viewport, false)
   const preview = gesture && coordinate !== undefined ? sheetAxisResizePreview(gesture, viewport, coordinate) : undefined
-  const boundary = preview?.moved ? preview.position : target.axis === 'row' ? rect.y + rect.height : rect.x + rect.width
+  const boundary = preview?.moved ? preview.position : target.axis === SheetAxes.Row ? rect.y + rect.height : rect.x + rect.width
   const result: DrawCommand[] = []
-  if (gesture) result.push(target.axis === 'row'
+  if (gesture) result.push(target.axis === SheetAxes.Row
     ? { kind: 'rect', x: 0, y: boundary - 2, width: viewport.width, height: 4, fill: theme.guide }
     : { kind: 'rect', x: boundary - 2, y: 0, width: 4, height: viewport.height, fill: theme.guide })
-  const clip = target.axis === 'row'
+  const clip = target.axis === SheetAxes.Row
     ? { x: geometry.rowOutlineGutterWidth, y: geometry.headerHeight, width: geometry.headerWidth - geometry.rowOutlineGutterWidth, height: Math.max(0, viewport.height - geometry.headerHeight) }
     : { x: geometry.headerWidth, y: geometry.columnOutlineGutterHeight, width: Math.max(0, viewport.width - geometry.headerWidth), height: geometry.headerHeight - geometry.columnOutlineGutterHeight }
-  for (const offset of [-4, 4]) result.push(target.axis === 'row'
+  for (const offset of [-4, 4]) result.push(target.axis === SheetAxes.Row
     ? { kind: 'line', x1: geometry.rowOutlineGutterWidth + 3, y1: boundary + offset, x2: geometry.headerWidth - 3, y2: boundary + offset,
       width: 4, color: theme.handle, lineCap: 'round', clip }
     : { kind: 'line', x1: boundary + offset, y1: geometry.columnOutlineGutterHeight + 3, x2: boundary + offset, y2: geometry.headerHeight - 3,
@@ -44,7 +45,7 @@ export function sheetAxisResizeCommands(geometry: SpreadsheetGeometry, viewport:
 }
 
 function freezeBand(geometry: SpreadsheetGeometry, viewport: GridViewport, axis: SheetInteractionAxis) {
-  const rows = axis === 'row'
+  const rows = axis === SheetAxes.Row
   const frozen = rows ? geometry.frozenRows > geometry.frozenFirstRow : geometry.frozenColumns > geometry.frozenFirstColumn
   const size = 2 * Math.min(1, viewport.zoom) * (frozen ? 1 : 1.5)
   const end = rows ? geometry.headerHeight + geometry.frozenHeight * viewport.zoom : geometry.headerWidth + geometry.frozenWidth * viewport.zoom
@@ -56,7 +57,7 @@ export function hitSheetFreezeGuide(geometry: SpreadsheetGeometry, viewport: Gri
     || point.x >= viewport.width || point.y >= viewport.height) return
   for (const axis of ['row', 'column'] as const) {
     const { size, end } = freezeBand(geometry, viewport, axis)
-    const coordinate = axis === 'row' ? point.y : point.x
+    const coordinate = axis === SheetAxes.Row ? point.y : point.x
     if (coordinate >= end - size && coordinate <= end) return axis
   }
 }
@@ -73,7 +74,7 @@ export function sheetFreezeGuideCommands(geometry: SpreadsheetGeometry, viewport
     const start = position - size * (active ? .5 : 1)
     const header = active ? theme.active : hover === axis ? theme.hover : theme.normal
     const main = active || frozen ? theme.normal : interactionTint(theme.normal, .01)
-    if (axis === 'row') result.push({ kind: 'rect', x: 0, y: start, width: geometry.headerWidth, height: size, fill: header },
+    if (axis === SheetAxes.Row) result.push({ kind: 'rect', x: 0, y: start, width: geometry.headerWidth, height: size, fill: header },
       { kind: 'rect', x: geometry.headerWidth, y: start, width: Math.max(0, viewport.width - geometry.headerWidth), height: size, fill: main })
     else result.push({ kind: 'rect', x: start, y: 0, width: size, height: geometry.headerHeight, fill: header },
       { kind: 'rect', x: start, y: geometry.headerHeight, width: size, height: Math.max(0, viewport.height - geometry.headerHeight), fill: main })
@@ -85,7 +86,7 @@ export function sheetFreezeGuideCommands(geometry: SpreadsheetGeometry, viewport
  * the visible scroll origin, independently for each axis. */
 export function sheetFreezeDragTarget(geometry: SpreadsheetGeometry, viewport: GridViewport, axis: SheetInteractionAxis,
   point: { x: number; y: number }): SheetFreezeDragTarget {
-  const rows = axis === 'row', index = rows ? geometry.rows : geometry.columns,
+  const rows = axis === SheetAxes.Row, index = rows ? geometry.rows : geometry.columns,
     header = rows ? geometry.headerHeight : geometry.headerWidth, extent = rows ? viewport.height : viewport.width,
     frozenExtent = (rows ? geometry.frozenHeight : geometry.frozenWidth) * viewport.zoom,
     frozenFirst = rows ? geometry.frozenFirstRow : geometry.frozenFirstColumn,

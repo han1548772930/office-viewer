@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { sameDocumentBlockHost } from './document-block-host'
@@ -48,10 +49,10 @@ export function reconcileTrackedDocumentTableRows(before: DocumentModel, after: 
   for (const edit of edits) {
     const candidates = edit.rowIds.map(rowId => ({ tableId: edit.tableId, rowId, kind: 'insertion' as const,
       id: documentId('revision'), author: actor.author || actor.userId, authorId: actor.userId, date }))
-    if (edit.kind === 'insertion') {
+    if (edit.kind === DocRevisionKind.Insertion) {
       for (const change of candidates) {
         const owner = documentTableRowRevisionOwner(after, change)
-        if (owner && (!owner.host || owner.host.kind === 'story') && !documentTableRowRevisionOwner(before, change)
+        if (owner && (!owner.host || owner.host.kind === DocHostKind.Story) && !documentTableRowRevisionOwner(before, change)
           && supportsDocumentTableRowInsertionRevision(owner.block, owner.row)
           && !rows.some(row => row.tableId === change.tableId && row.rowId === change.rowId)) rows.push(change)
       }
@@ -61,7 +62,7 @@ export function reconcileTrackedDocumentTableRows(before: DocumentModel, after: 
     const original = sample && documentTableRowRevisionOwner(before, sample)
     const liveAnchor = original?.table.rows.find(row => !removed.has(row.id))
     const current = liveAnchor && documentTableRowRevisionOwner(after, { ...sample!, rowId: liveAnchor.id })
-    if (!original || !current || original.host && original.host.kind !== 'story' || !sameDocumentBlockHost(original.host, current.host)
+    if (!original || !current || original.host && original.host.kind !== DocHostKind.Story || !sameDocumentBlockHost(original.host, current.host)
       || !equivalentModelData(original.table.rows.filter(row => !removed.has(row.id)).map(row => row.id), current.table.rows.map(row => row.id))) continue
     const archives: DocumentDeletedTableRowRevision[] = []
     const retained = new Set(current.table.rows.map(row => row.id))
@@ -77,7 +78,7 @@ export function reconcileTrackedDocumentTableRows(before: DocumentModel, after: 
     for (const change of candidates) {
       const index = original.table.rows.findIndex(row => row.id === change.rowId)
       const xmlRow = original.table.rows[index]
-      const existing = rows.find(row => row.kind === 'insertion' && row.tableId === edit.tableId && row.rowId === change.rowId)
+      const existing = rows.find(row => row.kind === DocRevisionKind.Insertion && row.tableId === edit.tableId && row.rowId === change.rowId)
       const blocks = documentArchivedTableParagraphs(documentTableRowRevisionBlocks(original.block, index)).map(block => block.id)
       if (!xmlRow || !(existing ? supportsDocumentTableRowInsertionRevision : supportsDocumentTableRowRevision)(original.block, index)
         || existing && existing.authorId !== actor.userId
@@ -104,7 +105,7 @@ export function reconcileTrackedDocumentTableRows(before: DocumentModel, after: 
     const retainedRows: DocumentTableRowRevision[] = []
     for (const change of rows) {
       if (change.tableId !== edit.tableId) { retainedRows.push(change); continue }
-      if (change.kind === 'insertion') {
+      if (change.kind === DocRevisionKind.Insertion) {
         if (!removed.has(change.rowId)) retainedRows.push(change)
         continue
       }

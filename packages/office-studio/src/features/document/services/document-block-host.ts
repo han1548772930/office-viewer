@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocNoteKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import { bindDocumentControlNoteIndex } from '../model/content-control-note-boundary'
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent, DocumentStoryLock, DocumentThreadComment } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -30,17 +31,17 @@ export interface DocumentBlockHostView {
 
 export function validateDocumentBlockHost(host: DocumentAuxiliaryBlockHost): void {
   if (!host || typeof host !== 'object' || Array.isArray(host)) throw new TypeError('内容区地址无效。')
-  if (host.kind === 'story') {
+  if (host.kind === DocHostKind.Story) {
     if (typeof host.sectionId !== 'string' || !host.sectionId.trim() || !DOCUMENT_STORY_KEYS.includes(host.story)) throw new TypeError('页眉页脚块内容区地址无效。')
-  } else if (host.kind === 'noteDecoration') {
-    if (!['footnote', 'endnote'].includes(host.noteKind) || !DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(host.decoration)
+  } else if (host.kind === DocHostKind.NoteDecoration) {
+    if (!isDocumentNoteKind(host.noteKind) || !DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(host.decoration)
       || host.dormantIndex !== undefined && (!Number.isSafeInteger(host.dormantIndex) || host.dormantIndex < 0)) throw new TypeError('注释分隔内容区地址无效。')
-  } else if (host.kind !== 'note' || !['footnote', 'endnote'].includes(host.noteKind) || typeof host.noteId !== 'string' || !host.noteId.trim()) throw new TypeError('脚注或尾注块内容区地址无效。')
+  } else if (host.kind !== DocHostKind.Note || !isDocumentNoteKind(host.noteKind) || typeof host.noteId !== 'string' || !host.noteId.trim()) throw new TypeError('脚注或尾注块内容区地址无效。')
 }
 
 export function resolveDocumentBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentBlockHostView {
   validateDocumentBlockHost(host)
-  if (host.kind === 'story') {
+  if (host.kind === DocHostKind.Story) {
     const sections = documentSectionIds(model), index = sections.indexOf(host.sectionId)
     if (index < 0) throw new RangeError('页眉页脚块内容区不存在。')
     const section = resolveSectionHeaderFooter(model, host.sectionId), linked = sectionStoryLinkedToPrevious(section, host.story)
@@ -51,14 +52,14 @@ export function resolveDocumentBlockHost(model: DocumentModel, host: DocumentAux
       (section.pageFields ?? []).filter(field => field.story === host.story), sourceHost, documentStoryDefaultStyle(model))
     return { host: { ...host }, sourceHost, content, sectionId: host.sectionId, linked }
   }
-  if (host.kind === 'noteDecoration') {
+  if (host.kind === DocHostKind.NoteDecoration) {
     const source = documentNoteDecorationContent(model, host) ?? (host.dormantIndex === undefined
       ? defaultDocumentNoteDecoration(model, host.noteKind, host.decoration, true) : undefined)
     if (!source) throw new RangeError('注释分隔内容区不存在。')
     const content = migrateDocumentStoryBlocks(source, [], host, documentDefaultStyle(model))
     return { host: { ...host }, sourceHost: { ...host }, content, sectionId: DEFAULT_DOCUMENT_SECTION_ID, linked: false }
   }
-  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
   if (!note) throw new RangeError('脚注或尾注块内容区不存在。')
   const defaults = documentDefaultStyle(model)
   const legacy = note.content ?? { runs: [createRun(note.text, defaults.text)], paragraphs: documentStoryParagraphs(note.text, defaults.paragraph) }
@@ -71,8 +72,8 @@ export function resolveDocumentBlockHost(model: DocumentModel, host: DocumentAux
  * header for display would silently substitute another section's paragraphs. */
 export function resolveDocumentStoredBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentBlockHostView {
   validateDocumentBlockHost(host)
-  if (host.kind !== 'story') {
-    if (host.kind === 'noteDecoration' && !documentNoteDecorationContent(model, host)) throw new RangeError('注释分隔区没有对应的真实存储内容。')
+  if (host.kind !== DocHostKind.Story) {
+    if (host.kind === DocHostKind.NoteDecoration && !documentNoteDecorationContent(model, host)) throw new RangeError('注释分隔区没有对应的真实存储内容。')
     return resolveDocumentBlockHost(model, host)
   }
   if (!documentSectionIds(model).includes(host.sectionId)) throw new RangeError('存储页眉页脚所属节已不存在。')
@@ -93,11 +94,11 @@ export function *documentTextBlockHosts(model: DocumentModel): Generator<Documen
     const source = resolveDocumentBlockHost(model, host).sourceHost, key = documentBlockHostId(source)
     if (!seen.has(key)) { seen.add(key); yield source }
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
+    const notes = documentNotesByKind(model, noteKind)
     for (const noteId of Object.keys(notes ?? {})) yield { kind: 'note', noteKind, noteId }
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
     for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) {
       if (model.noteSettings?.[noteKind]?.[decoration]) yield { kind: 'noteDecoration', noteKind, decoration }
     }
@@ -112,7 +113,7 @@ function blockIds(blocks: NonNullable<DocumentStoryContent['blocks']>): Set<stri
 }
 
 function legacyStoryLockControls(view: DocumentBlockHostView): DocumentContentControl[] {
-  const content = view.content, ids = blockIds(content.blocks!), projection = projectDocumentStoryBlocks(content, view.host.kind === 'story' ? 'literal' : 'display')
+  const content = view.content, ids = blockIds(content.blocks!), projection = projectDocumentStoryBlocks(content, view.host.kind === DocHostKind.Story ? 'literal' : 'display')
   const paragraphs = documentTextFieldParagraphs({ blocks: content.blocks! }), result: DocumentContentControl[] = []
   for (const lock of content.locks ?? []) {
     const start = documentStoryInputToDisplayOffset(projection, lock.startOffset), end = documentStoryInputToDisplayOffset(projection, lock.endOffset, 'end')
@@ -144,7 +145,7 @@ export function documentModelForStoredBlockHost(model: DocumentModel, host: Docu
 
 /** An unregistered default decoration stays a detached editor draft until its first edit. */
 export function documentModelForInspectionBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {
-  return host.kind === 'noteDecoration' && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
+  return host.kind === DocHostKind.NoteDecoration && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
     ? documentModelForBlockHost(model, host) : documentModelForStoredBlockHost(model, host)
 }
 
@@ -159,13 +160,13 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
     if (anchor.length) comments[id] = { ...comment, anchor }
   }
   const scoped: DocumentModel = { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
-    defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
+    defaultStyle: host.kind === DocHostKind.Story ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
     sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, noteSettings: undefined, watermark: undefined,
     contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),charts:model.charts?.filter(chart=>sameDocumentBlockHost(chart.placement.host,view.sourceHost)),
     drawingState: documentDrawingStateForHost(model, view.sourceHost),
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
       documentEditingContentGeometry: geometry, documentEditingPublicSectionId: documentPublicSectionId(model, view.sectionId),
-      ...(host.kind === 'noteDecoration' ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
+      ...(host.kind === DocHostKind.NoteDecoration ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
   bindDocumentControlNoteIndex(scoped, model)
   inheritDocumentRevisionTracking(model, scoped)
   return scoped
@@ -190,7 +191,7 @@ export function documentBlockHostSelectionFromLegacyRange(model: DocumentModel, 
 
 function projectedStoryLocks(content: DocumentStoryContent, scoped: DocumentModel, sourceHost: DocumentAuxiliaryBlockHost): DocumentStoryLock[] | undefined {
   if (!content.locks?.length) return content.locks
-  const projection = projectDocumentStoryBlocks(content, sourceHost.kind === 'story' ? 'literal' : 'display')
+  const projection = projectDocumentStoryBlocks(content, sourceHost.kind === DocHostKind.Story ? 'literal' : 'display')
   const paragraphs = new Map(documentTextFieldParagraphs(scoped).map(paragraph => [paragraph.block.id, paragraph]))
   return content.locks.map(lock => {
     const anchors = (scoped.contentControls ?? []).flatMap(control => {
@@ -218,11 +219,11 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   for (const entry of documentStoredBlockHosts(model)) if (documentBlockHostId(entry.host) !== documentBlockHostId(previous.sourceHost)) for (const id of blockIds(entry.blocks)) foreignIds.add(id)
   if ([...nextIds].some(id => foreignIds.has(id))) throw new TypeError('块标识不能被多个内容区共享。')
   let content: DocumentStoryContent = { ...previous.content, blocks: scoped.blocks }
-  content = projectDocumentStoryBlocks(content, host.kind === 'story' ? 'literal' : 'display').content
+  content = projectDocumentStoryBlocks(content, host.kind === DocHostKind.Story ? 'literal' : 'display').content
   const locks = projectedStoryLocks(content, scoped, previous.sourceHost)
   if (locks === undefined) delete content.locks
   else content.locks = locks
-  if (host.kind === 'story') {
+  if (host.kind === DocHostKind.Story) {
     const section = options.stored ? { ...EMPTY_SECTION_HEADER_FOOTER, ...model.sectionHeaderFooters?.[host.sectionId] }
       : resolveSectionHeaderFooter(model, host.sectionId)
     const projection = projectDocumentStoryBlocks(content)
@@ -230,8 +231,8 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
     section.storyContent = { ...section.storyContent, [host.story]: content }
     section.pageFields = [...(section.pageFields ?? []).filter(field => field.story !== host.story), ...projection.pageFields.map(field => ({ ...field, story: host.story }))]
     model.sectionHeaderFooters = { ...model.sectionHeaderFooters, [host.sectionId]: section }
-  } else if (host.kind === 'note') {
-    const property = host.noteKind === 'footnote' ? 'footnotes' : 'endnotes', note = model[property]![host.noteId]!
+  } else if (host.kind === DocHostKind.Note) {
+    const property = host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes', note = model[property]![host.noteId]!
     model[property] = { ...model[property], [host.noteId]: { ...note, text: runText(content.runs), content } }
   } else setDocumentNoteDecorationContent(model, host, content)
   model.contentControls = [...(model.contentControls ?? []).filter(control => !allIds.has(control.blockId)),

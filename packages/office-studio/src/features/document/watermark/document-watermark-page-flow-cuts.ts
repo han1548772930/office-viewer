@@ -1,3 +1,4 @@
+import { DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout } from '../layout/document-layout-types'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -22,7 +23,7 @@ export function documentWatermarkPageFlowCuts(model: DocumentModel, layout: Docu
   const sources = new Set(projected.map(anchor => `${anchor.owner}/${anchor.blockId}/${anchor.blockKind}`))
   const seen = new Set(projected.map(anchor => `${anchor.owner}/${anchor.blockId}/${anchor.noteDecorationSource?.sourcePageIndex ?? anchor.pageIndex}`))
   const hosts = new Map<string, NoteHost | undefined>([['document', undefined]])
-  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === 'note') {
+  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === DocHostKind.Note) {
     hosts.set(`${content.host.noteKind}/${content.host.noteId}`, content.host)
   }
   const cuts: DocumentWatermarkPageFlowCut[] = []
@@ -34,7 +35,7 @@ export function documentWatermarkPageFlowCuts(model: DocumentModel, layout: Docu
   }
   for (const host of hosts.values()) {
     const scoped = host ? documentModelForBlockHost(model, host) : model
-    const owner = host ? host.noteKind === 'footnote' ? 'footnotes' : 'endnotes' : 'document'
+    const owner = host ? host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes' : 'document'
     const structures = [...new Set(projected.filter(anchor => anchor.owner === owner && anchor.blockKind === 'structure').map(anchor => anchor.blockId))]
     for (const page of layout.pages) {
       if (page.isParityBlank) continue

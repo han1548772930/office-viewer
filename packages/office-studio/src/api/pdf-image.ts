@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../features/pdf/pdf-kinds.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
 import { contentObjectId, MAX_PDF_IMAGE_BYTES, type PdfContentImage, type PdfContentObject } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfImageSourceType, type PdfImageSourceOptions, type PdfImageSourceType } from '../features/pdf/pdf-image-source.ts'
@@ -16,7 +17,7 @@ export class FPdfImage extends FPdfEditableElement<PdfImageContentObject> {
 
   getData(): Readonly<PdfImageContentObject> {
     const object = this.page.getContentObjects().find(candidate => candidate.id === this.getId())
-    if (object?.kind !== 'image' || !object.image) throw new Error('PDF image no longer exists.')
+    if (object?.kind !== PdfObjectKind.IMAGE || !object.image) throw new Error('PDF image no longer exists.')
     return object as PdfImageContentObject
   }
 

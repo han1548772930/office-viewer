@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SheetAxes, isSheetAxis, type SheetAxis } from '../domain/sheet-axis-structure.ts'
 import { nativeSheetRestriction } from '../domain/sheet-native-protection.ts'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from '../api/native-editable-range-commands.ts'
 import { hasEditableRangePassword } from '../domain/sheet-native-editable-ranges.ts'
@@ -506,7 +507,7 @@ const pivotRangePreviewActive = ref(false)
 let pivotRangePreviewOwner: object | undefined, pivotRangePreviewGeneration = 0
 const selectedKey = ref('A1')
 const selectionAnchor = ref('A1')
-let headerSelectionAnchor: { axis: 'row' | 'column'; index: number } | undefined
+let headerSelectionAnchor: { axis: SheetAxis; index: number } | undefined
 let headerSelectionBase: GridRange[] = []
 let applyingHeaderSelection = false
 let applyingApiSelection = false
@@ -5781,7 +5782,7 @@ function selectHeader(hit: GridHit, event: PointerEvent) {
     if (!group || group.collapsed || event.button !== 0 || pivotRangePreviewActive.value || sparklineRangeCanvas.value || conditionalRangePickerActive.value) return
     const target = sheetAxisHeaderRange(sheet, group.axis, group.start, group.end)
     const range: GridRange = { startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol,
-      rangeType: group.axis === 'row' ? 1 : 2 }
+      rangeType: group.axis === SheetAxes.Row ? 1 : 2 }
     if (!nativeSelectionAllowed([range])) return
     focusedChartId.value = null; selectedSlicerId.value = ''; selecting.value = false
     resetHeaderSelection(); setHeaderSelectionRanges([range])
@@ -5789,9 +5790,9 @@ function selectHeader(hit: GridHit, event: PointerEvent) {
     selectionAnchor.value = selectedKey.value; syncApiSelection()
     return
   }
-  const axis = hit.kind === 'row' ? 'row' : hit.kind === 'column' ? 'column' : undefined
-  const index = hit.kind === 'row' ? hit.row : hit.kind === 'column' ? hit.column : undefined
-  if (event.button === 2 && index !== undefined && selectedRanges.value.some(range => axis === 'row'
+  const axis = isSheetAxis(hit.kind) ? hit.kind : undefined
+  const index = hit.kind === SheetAxes.Row ? hit.row : hit.kind === SheetAxes.Column ? hit.column : undefined
+  if (event.button === 2 && index !== undefined && selectedRanges.value.some(range => axis === SheetAxes.Row
     ? range.startColumn === 0 && range.endColumn === sheet.columnCount - 1 && index >= range.startRow && index <= range.endRow
     : range.startRow === 0 && range.endRow === sheet.rowCount - 1 && index >= range.startColumn && index <= range.endColumn)) return
   const anchor = axis && event.shiftKey && headerSelectionAnchor?.axis === axis ? headerSelectionAnchor.index : index
@@ -5813,7 +5814,7 @@ function selectHeader(hit: GridHit, event: PointerEvent) {
   syncApiSelection()
 }
 
-function extendHeaderSelection(axis: 'row' | 'column', index: number): void {
+function extendHeaderSelection(axis: SheetAxis, index: number): void {
   const sheet = activeSheet.value, anchor = headerSelectionAnchor
   if (!sheet || !selecting.value || !anchor || anchor.axis !== axis) return
   const target = sheetAxisHeaderRange(sheet, axis, anchor.index, index)
@@ -6237,11 +6238,11 @@ function removeContextSparklines(params?: unknown): void {
     historyGeneration: studio.editor.history.captureSavepoint(unitId).generation, expectedUserId: studio.currentUserId, host: 'workbench' })
   if (changed) { const model = studio.getWorkbookModel(unitId); if (model) { workbook.value = readStudioWorkbookView(model); commitHistory({ prepared: true, syncSelection: false }) } }
 }
-function changeOutline(axis: 'row' | 'column', operation: SheetOutlineOperation): void {
+function changeOutline(axis: SheetAxis, operation: SheetOutlineOperation): void {
   const range = selectedRanges.value.length === 1 ? selectedRanges.value[0] : undefined
   if (!range) return
-  const start = axis === 'row' ? range.startRow : range.startColumn
-  const end = axis === 'row' ? range.endRow : range.endColumn
+  const start = axis === SheetAxes.Row ? range.startRow : range.startColumn
+  const end = axis === SheetAxes.Row ? range.endRow : range.endColumn
   runOutlineCommand({ kind: operation, axis, start, end })
 }
 function runOutlineCommand(action: SheetOutlineAction, context?: Pick<ChangeSheetOutlineInput, 'expectedRevision' | 'expectedHistoryGeneration' | 'expectedUserId' | 'host'>): void {
@@ -7009,17 +7010,17 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.operation.outline-summary-position': () => {
       if (typeof params !== 'object' || params === null || !('axis' in params) || !('atStart' in params)) return
       const value = params as { axis?: unknown; atStart?: unknown }
-      if ((value.axis === 'row' || value.axis === 'column') && typeof value.atStart === 'boolean') runOutlineCommand({ kind: 'summary-position', axis: value.axis, atStart: value.atStart }, sheetOutlineCommandInput(params))
+      if (isSheetAxis(value.axis) && typeof value.atStart === 'boolean') runOutlineCommand({ kind: 'summary-position', axis: value.axis, atStart: value.atStart }, sheetOutlineCommandInput(params))
     },
     'sheet.operation.outline-toggle-group': () => {
       if (typeof params !== 'object' || params === null || !('axis' in params) || !('groupId' in params)) return
       const value = params as { axis?: unknown; groupId?: unknown }
-      if ((value.axis === 'row' || value.axis === 'column') && typeof value.groupId === 'string') runOutlineCommand({ kind: 'toggle-group', axis: value.axis, groupId: value.groupId }, sheetOutlineCommandInput(params))
+      if (isSheetAxis(value.axis) && typeof value.groupId === 'string') runOutlineCommand({ kind: 'toggle-group', axis: value.axis, groupId: value.groupId }, sheetOutlineCommandInput(params))
     },
     'sheet.operation.outline-set-level': () => {
       if (typeof params !== 'object' || params === null || !('axis' in params) || !('level' in params)) return
       const value = params as { axis?: unknown; level?: unknown }
-      if ((value.axis === 'row' || value.axis === 'column') && typeof value.level === 'number' && Number.isSafeInteger(value.level)) runOutlineCommand({ kind: 'set-level', axis: value.axis, level: value.level }, sheetOutlineCommandInput(params))
+      if (isSheetAxis(value.axis) && typeof value.level === 'number' && Number.isSafeInteger(value.level)) runOutlineCommand({ kind: 'set-level', axis: value.axis, level: value.level }, sheetOutlineCommandInput(params))
     },
     'sheet.operation.open-function': () => openFunctionPanel(typeof params === 'string' ? params : undefined),
     'sheet.operation.insert-function': () => {

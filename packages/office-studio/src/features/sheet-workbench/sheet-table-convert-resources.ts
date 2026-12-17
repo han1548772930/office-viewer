@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
@@ -57,10 +58,10 @@ export function convertWorkbookTableReferencesToRanges(target: WorkbookModel, or
     if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule => mapConditionalFormatFormulas(rule,
       formula => rewrite(formula, { sheetId: sheet.id, implicit: owns(formula, rule.ranges), dynamicThisRow: true })))
     if (sheet.dataValidations) sheet.dataValidations = sheet.dataValidations.map(rule => {
-      if (rule.type === 'checkbox') return rule
+      if (rule.type === SheetDataValidationTypes.Checkbox) return rule
       const convert = (formula: string): string => rewrite(formula, { sheetId: sheet.id, implicit: owns(formula, rule.ranges), dynamicThisRow: true })
       return { ...rule,
-        ...(rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.trimStart().startsWith('=')) ? { formula1: convert(rule.formula1) } : {}),
+        ...(rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.trimStart().startsWith('=')) ? { formula1: convert(rule.formula1) } : {}),
         ...(rule.formula2 ? { formula2: convert(rule.formula2) } : {}),
       }
     })

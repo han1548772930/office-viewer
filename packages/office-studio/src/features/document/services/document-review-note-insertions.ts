@@ -1,3 +1,4 @@
+import { DocNoteKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentNoteInsertionRevision, documentNoteRevisionBelongsTo, documentNoteRevisionDescendants, documentNoteRevisionReference, type DocumentNoteInsertionRevision } from '../model/document-note-revisions'
@@ -28,7 +29,7 @@ export function documentNoteInsertionReviewDestination(model: DocumentModel, cha
         || !documentNoteReferenceRunMatches(deletion.reference, note, change.noteKind)) throw new RangeError('归档插入的真实删除引用不一致。')
     } else {
       const retained = { ...model, footnotes: { ...model.footnotes }, endnotes: { ...model.endnotes } }
-      for (const owner of archived.chain) for (const entry of owner.archive.notes) retained[entry.kind === 'footnote' ? 'footnotes' : 'endnotes'][entry.note.id] = entry.note
+      for (const owner of archived.chain) for (const entry of owner.archive.notes) retained[entry.kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'][entry.note.id] = entry.note
       documentNoteRevisionReference(retained, change)
     }
     return { anchor: { ...documentNoteDeletionAsAnchor(model, archived.root), id: change.id, author: change.author }, note, host: archived.root.host }
@@ -83,8 +84,8 @@ export function resolveDocumentNoteInsertions(model: DocumentModel, ids: Readonl
     setDocumentRevisionState(model, { ...state,
       changes: state.changes.filter(change => !descendants.blocks.has(change.blockId)),
       paragraphFormats: state.paragraphFormats?.filter(change => !descendants.blocks.has(change.blockId)),
-      paragraphs: state.paragraphs?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
-      bodyMarkers: state.bodyMarkers?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
+      paragraphs: state.paragraphs?.filter(change => !descendants.blocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.beforeBlockId)),
+      bodyMarkers: state.bodyMarkers?.filter(change => !descendants.blocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.anchor.blockId)),
       noteDeletions: state.noteDeletions?.filter(change => !descendants.blocks.has(change.anchor.blockId)),
       noteMoves: state.noteMoves?.filter(change => !descendants.blocks.has(change.blockId)),
       notes: state.notes?.filter(change => !documentNoteRevisionBelongsTo(change, descendants.notes)),

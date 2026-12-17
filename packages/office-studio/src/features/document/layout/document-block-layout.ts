@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import { documentSectionTabDisplay } from '../toc/document-toc-layout-context'
 import type { DocumentBlock, DocumentCodeConfig, DocumentSectionBreakType } from '../../../domain/model'
 import { paragraphListMarkers, type ParagraphListMarker } from '../model/document-lists'
@@ -55,7 +56,7 @@ function prepareNoteCarrier<T extends { occupied: number }>(block: DocumentBlock
         const row = group.row(index), band = documentNoteLabelBand(x, flow.cursor, width, row, flow.currentWrapObstacles)
         flow.ensureRoom(band.height, () => 0)
         if (column !== flow.column) break
-        result.dividers.push({ blockId: block.id, ...(block.type === 'image' ? { noteLabelImageId: block.id } : {}),
+        result.dividers.push({ blockId: block.id, ...(block.type === DocBlockType.Image ? { noteLabelImageId: block.id } : {}),
           page: flow.page.index, ...flow.location, x: band.x, y: band.y, width: 0, height: row.height,
           noteBodyLabel: row.place(0, 0, row.height) })
         flow.consume(band.height)
@@ -121,7 +122,7 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     yield { completed: index, total: blocks.length }
     if (anchorIds.has(block.id)) continue
     const sourceBreak = (side: 'before' | 'after') => {
-      if (block.type !== 'pageBreak' && block.type !== 'columnBreak' && block.type !== 'sectionBreak') return
+      if (block.type !== DocBlockType.PageBreak && block.type !== DocBlockType.ColumnBreak && block.type !== DocBlockType.SectionBreak) return
       const sources = result.sourceBreaks ?? (result.sourceBreaks = [])
       const source: LayoutSourceBreak = { blockId: block.id, kind: block.type, side, page: flow.page.index, transition: 'none',
         x: flow.column.x, y: flow.cursor, width: flow.column.width, height: 0, ...flow.location }
@@ -132,12 +133,12 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
       const after = sourceBreak('after')
       if (!before || !after) return
       before.transition = after.transition = before.page !== after.page ? 'page' : before.column !== after.column ? 'column' : 'none'
-      if (block.type === 'sectionBreak' && before.transition === 'none' && ['unspecified', 'nextPage'].includes(block.sectionBreak?.type ?? 'nextPage')
-        && blocks[index - 1]?.type === 'pageBreak') {
+      if (block.type === DocBlockType.SectionBreak && before.transition === 'none' && ['unspecified', 'nextPage'].includes(block.sectionBreak?.type ?? 'nextPage')
+        && blocks[index - 1]?.type === DocBlockType.PageBreak) {
         before.replacesPageBreakId = after.replacesPageBreakId = blocks[index - 1]!.id
       }
     }
-    if (block.type === 'pageBreak' || block.type === 'columnBreak') {
+    if (block.type === DocBlockType.PageBreak || block.type === DocBlockType.ColumnBreak) {
       const { marker, occupied } = prepareNoteCarrier(block, flow, result, display, measurer, () => flow.column, (label, x, width) => {
         const marker = label && { label, band: documentNoteLabelBand(x, flow.cursor, width, label, flow.currentWrapObstacles) }
         return { marker, occupied: marker?.band.height ?? 0 }
@@ -145,12 +146,12 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
       if (marker) flow.consume(occupied)
       const before = sourceBreak('before')
       if (before && marker) before.noteBodyLabel = marker.label.place(marker.band.x - before.x, marker.band.y - before.y, marker.label.height)
-      if (block.type === 'pageBreak') flow.pageBreak()
+      if (block.type === DocBlockType.PageBreak) flow.pageBreak()
       else flow.nextColumn(true)
       finishBreak(before)
       continue
     }
-    if (block.type === 'sectionBreak') {
+    if (block.type === DocBlockType.SectionBreak) {
       flow.finishPositionedTables()
       const type = block.sectionBreak?.type ?? 'nextPage'
       if (options.balanceColumns !== false && type === 'continuous' && !flow.continuousSectionBlockedByFootnotes(block.id) && flow.columnsChange(block.id)) {
@@ -175,7 +176,7 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     // Native table bodies and structured layout tables cannot contain an
     // introductory w:r directly. The note writer emits a separate paragraph.
     // Keep its label outside the first cell and repeated header fragments.
-    if (!tableContinuation && !continuation?.lineIndex && (block.type === 'table' || isDocumentStructuredBlock(block))) {
+    if (!tableContinuation && !continuation?.lineIndex && (block.type === DocBlockType.Table || isDocumentStructuredBlock(block))) {
       const leading = display.leadingLabels?.get(block.id)
       if (leading?.label) {
         const measurePrefix = () => {
@@ -200,9 +201,9 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     if (isDocumentStructuredBlock(block)) layoutDocumentStructuredBlock(block, flow, result,
       (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, textDisplay: display, markers, endInset,
         continuation: undefined, tableContinuation: undefined,
-        paragraphFlowStart: block.type !== 'columns' && childFlow === flow ? paragraphStart : undefined, code: block.code ?? options.code }))
-    else if (block.type === 'table') yield* layoutDocumentTableSteps(block, markers, flow, result, measurer, display, options.code, tableContinuation)
-    else if (block.type === 'image') {
+        paragraphFlowStart: block.type !== DocBlockType.Columns && childFlow === flow ? paragraphStart : undefined, code: block.code ?? options.code }))
+    else if (block.type === DocBlockType.Table) yield* layoutDocumentTableSteps(block, markers, flow, result, measurer, display, options.code, tableContinuation)
+    else if (block.type === DocBlockType.Image) {
       const image = imageForBlock(block)
       if (!image) continue
       const prepared = prepareNoteCarrier(block, flow, result, display, measurer, () => {
@@ -227,7 +228,7 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
       if (inputAnchor) result.lines.push(layoutDocumentPictureInputAnchor(inputAnchor, positioned, { blockId: inputAnchor.id },
         flow.column.width, flow.column.x, measurer, result.images, markers.get(inputAnchor.id), display))
       if (occupied > 0) flow.consume(occupied)
-    } else if (block.type === 'divider') {
+    } else if (block.type === DocBlockType.Divider) {
       const prepared = prepareNoteCarrier(block, flow, result, display, measurer, () => flow.column, (label, x, width) => {
         const frame = { page: flow.page, column: flow.column, cursor: flow.cursor, obstacles: flow.currentWrapObstacles }
         const place = (obstacles: typeof frame.obstacles) => {

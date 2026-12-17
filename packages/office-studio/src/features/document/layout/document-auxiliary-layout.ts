@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
@@ -83,7 +84,7 @@ function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readon
 export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: DocumentAuxiliaryBlockHost, bounds: LayoutRect, page: number,
   pageNumber: number, total: number, measurer: LayoutMeasurer, bottom = false, noteDisplay?: DocumentTextLayoutDisplay): LayoutAuxiliaryContent {
   const view = resolveDocumentBlockHost(model, host), scoped = documentModelForBlockHost(model, host)
-  const display = host.kind === 'story' ? storyPageDisplay(scoped, pageNumber, total) : { model: scoped, offsets: new Map<string, FieldDisplayMap[]>() }
+  const display = host.kind === DocHostKind.Story ? storyPageDisplay(scoped, pageNumber, total) : { model: scoped, offsets: new Map<string, FieldDisplayMap[]>() }
   const markers = paragraphListMarkers(display.model.blocks)
   const combControls = new Map(documentFormCombLayoutContext(model))
   for (const [blockId, controls] of combControls) {
@@ -102,7 +103,7 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
     combControls.set(blockId, controls.map(control => ({ ...control, startOffset: project(control.startOffset), endOffset: project(control.endOffset, true) })))
   }
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
-    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, storyTables: host.kind === 'story' || host.kind === 'note',
+    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, storyTables: host.kind === DocHostKind.Story || host.kind === DocHostKind.Note,
     display: { ...documentSectionTabDisplay({ ...documentTocLayoutContext(model), ...noteDisplay }, view.sectionId), ...documentShapeLayoutContext(model), combControls, paragraphBorderTraditional: documentUsesTraditionalPagination(model),
       paragraphCompatibilityMode: documentCompatibilityMode(model), paragraphKeepLinesDefault: scoped.defaultStyle?.paragraph.keepLines ?? false } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,

@@ -1,7 +1,9 @@
+import type { DocumentNoteKind } from '../../../domain/document-kinds'
+import { isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentNote } from '../../../domain/model'
 import type { DocumentRun } from './document-model'
 
-export type DocumentNoteReferenceKind = 'footnote' | 'endnote'
+export type DocumentNoteReferenceKind = DocumentNoteKind
 
 export function documentRunHasNoteReference(run: Pick<DocumentRun, 'metadata'>): boolean {
   return run.metadata?.note !== undefined && run.metadata.note !== null
@@ -32,7 +34,7 @@ export function documentNoteReferenceRunMatches(run: Pick<DocumentRun, 'id' | 'm
       Reflect.get(marker, 'footnoteId') != null ? 'footnote' : undefined, Reflect.get(marker, 'endnoteId') != null ? 'endnote' : undefined]
     for (const referenceKind of kinds) {
       if (referenceKind === undefined || referenceKind === null) continue
-      if (referenceKind !== 'footnote' && referenceKind !== 'endnote'
+      if (!isDocumentNoteKind(referenceKind)
         || kind !== undefined && referenceKind !== kind || explicitKind !== undefined && referenceKind !== explicitKind) return false
       explicitKind = referenceKind
     }

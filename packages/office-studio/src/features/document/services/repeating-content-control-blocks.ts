@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { createParagraph, documentId, findDocumentBlock, runText, runsForTarget, textTargets, type DocumentSelection } from '../model/document-model'
@@ -33,7 +34,7 @@ const wrapperLocked = (control: DocumentContentControl) => ['controlLocked', 'sd
 
 function context(model: DocumentModel, id: string): RepeatingBlocksContext {
   const item = model.contentControls?.find(control => control.id === id)
-  if (item?.type !== 'repeatingSectionItem' || item.placement !== 'block' || !item.blockRange || item.tableRowRange) {
+  if (item?.type !== DocControlType.RepeatingSectionItem || item.placement !== 'block' || !item.blockRange || item.tableRowRange) {
     throw new TypeError('重复块项目必须包含同一内容容器内连续的完整块范围。')
   }
   const range = resolveDocumentContentControlBlocks(model, item.blockRange), owned = documentContentControlOwnedBlockIds(range)
@@ -53,7 +54,7 @@ function context(model: DocumentModel, id: string): RepeatingBlocksContext {
       || !documentContentControlContains(model, parent, item)) throw new RangeError('重复块项目不属于其父控件的真实范围。')
     ancestors.push(parent); parentId = parent.parentId
   }
-  const section = ancestors.find(control => control.type === 'repeatingSection')
+  const section = ancestors.find(control => control.type === DocControlType.RepeatingSection)
   if (!section?.blockRange || resolveDocumentContentControlBlocks(model, section.blockRange).container !== range.container) {
     throw new RangeError('重复块项目必须属于同一块容器内的重复节。')
   }
@@ -171,7 +172,7 @@ export function prepareDocumentRepeatingContentControlBlocksMutation(before: Doc
   const result = documentContentControlBlocksMutationSelection(before, model, id, action)
   if (!result || result.controlId !== controlId) throw new RangeError('重复块提交结果无法解析合法选区。')
   reconcileDocumentTableAnchors(before, model, result.selection)
-  for (const group of before.contentControls ?? []) if (contentLocked(group) && group.type === 'group'
+  for (const group of before.contentControls ?? []) if (contentLocked(group) && group.type === DocControlType.Group
     && source.ancestors.some(parent => parent.id === group.id) && !documentContentControlGroupEditAllowed(before, model, group, { activeControlId: id })) {
     throw new RangeError('重复块项目编辑不能改变锁定分组的范围外内容。')
   }

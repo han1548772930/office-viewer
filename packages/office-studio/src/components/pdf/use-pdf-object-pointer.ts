@@ -1,3 +1,4 @@
+import { PDF_SELECT_OBJECT_TOOL, PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { projectPdfLinkMove, type PdfPageLink } from '../../features/pdf/pdf-link-model.ts'
@@ -81,7 +82,7 @@ export function usePdfObjectPointer(options: {
     const owner = options.owner(), pageId = options.pageId(), rotation = options.rotation(), revision = options.revision(), transformable = !options.transformLocked()
     let object: PdfContentObject | undefined, handle: PdfObjectControl | undefined, link: PdfPageLink | undefined
     let box: Gesture['marquee']
-    if (tool === 'select-object') {
+    if (tool === PDF_SELECT_OBJECT_TOOL) {
       const controls = !options.transformLocked() && selected ? options.controls() : undefined
       handle = controls ? objectControlAt(controls, origin, event.pointerType) : undefined
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
@@ -137,10 +138,10 @@ export function usePdfObjectPointer(options: {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (owner.object) {
       const { kind, bounds, angle, basisRotation } = owner.object
-      const textGrip = kind === 'text' && !!owner.handle && owner.handle !== 'rotate'
+      const textGrip = kind === PdfObjectKind.TEXT && !!owner.handle && owner.handle !== 'rotate'
       const distance = Math.hypot(dx * owner.width, dy * owner.height)
       if (!owner.transformable || options.transformLocked() || (textGrip ? distance === 0 : distance < 3)) return undefined
-      const flipX = kind === 'line' ? (owner.object.flipX !== !!owner.object.flipY) !== (Math.abs(owner.rotation - basisRotation) % 180 === 90) : owner.object.flipX
+      const flipX = kind === PdfObjectKind.LINE ? (owner.object.flipX !== !!owner.object.flipY) !== (Math.abs(owner.rotation - basisRotation) % 180 === 90) : owner.object.flipX
       if (owner.handle === 'rotate') return { kind, bounds, angle: rotatedObjectAngle(bounds, owner.origin, owner.point, owner.width, owner.height, angle), flipX, moving: true }
       // PDF 1.6.3 resolves each edge in local page units, even at a corner.
       const minimum = textGrip ? 1 : 20
@@ -149,12 +150,12 @@ export function usePdfObjectPointer(options: {
       if (textGrip && next.every((value, i) => Math.abs(value - bounds[i]!) < 1e-12)) return undefined
       return { kind, bounds: next, angle, flipX, moving: true }
     }
-    if (owner.tool === 'select-object') return undefined
-    const spec = options.placement?.() ?? (owner.tool === 'text' ? { kind: 'text' as const, vertical: options.verticalText?.() } : undefined)
+    if (owner.tool === PDF_SELECT_OBJECT_TOOL) return undefined
+    const spec = options.placement?.() ?? (owner.tool === PdfObjectKind.TEXT ? { kind: 'text' as const, vertical: options.verticalText?.() } : undefined)
     const bounds = spec && spec.kind === owner.tool
       ? pdfPlacementBounds(spec, owner.origin, owner.pageWidth, owner.pageHeight, owner.dragged ? owner.point : undefined, owner.rotation)
-      : objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === 'line')
-    if (bounds) return { kind: owner.tool, bounds, angle: 0, flipX: owner.tool === 'line' && dx * dy < 0, moving: false }
+      : objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === PdfObjectKind.LINE)
+    if (bounds) return { kind: owner.tool, bounds, angle: 0, flipX: owner.tool === PdfObjectKind.LINE && dx * dy < 0, moving: false }
   }
 
   function current(owner: Gesture): boolean {
@@ -200,7 +201,7 @@ export function usePdfObjectPointer(options: {
       return true
     }
     const outside = owner.point.x < 0 || owner.point.x > 1 || owner.point.y < 0 || owner.point.y > 1
-    const final = !owner.object && outside && (options.placement?.() || owner.tool === 'text') ? undefined : project(owner)
+    const final = !owner.object && outside && (options.placement?.() || owner.tool === PdfObjectKind.TEXT) ? undefined : project(owner)
     cancel()
     if (owner.object) {
       if (final) { options.transform(owner.object.id, final.bounds, owner.revision, final.angle, owner.owner); return true }

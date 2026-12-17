@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import { normalizePdfStructuredContent, normalizePdfTextRuns, type PdfBlockTextStyle, type PdfParagraphBlock,
   type PdfParagraphContent, type PdfStructuredContent, type PdfTextRun } from './pdf-structured-content.ts'
 import { pdfTextRecordRuns, pdfTextRecordStyleAt, setPdfTextRecordRangeStyle, setPdfTextRecordStyle,
@@ -7,7 +8,7 @@ import { pdfTextRecordRuns, pdfTextRecordStyleAt, setPdfTextRecordRangeStyle, se
  * field remains a derived compatibility value when a durable body is present.
  * Reference: pdfs 1.6.3 FPdfTextBox.setText/setTextStyle and its UTF-16 range. */
 export function pdfTextBoxContent(text: string, body?: PdfStructuredContent): PdfParagraphContent {
-  if (body && body.kind !== 'paragraph') throw new TypeError('PDF text boxes require a paragraph story.')
+  if (body && body.kind !== PdfObjectKind.PARAGRAPH) throw new TypeError('PDF text boxes require a paragraph story.')
   return normalizePdfStructuredContent(body ?? { kind: 'paragraph', blocks: [{ id: 'text', text }] }) as PdfParagraphContent
 }
 

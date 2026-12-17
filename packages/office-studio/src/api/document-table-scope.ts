@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import type { DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -15,7 +16,7 @@ export function documentTableApiScope(document: FDocument, segmentId = ''): Docu
  * Headless commands use an existing text target without manufacturing content. */
 export function documentTableApiSelection(document: FDocument, scope: DocumentTableApiScope): DocumentSelection {
   const session = document.getInputState()
-  if (session?.valid && session.modelRevision === document.getModelRevision() && session.location.kind === 'body'
+  if (session?.valid && session.modelRevision === document.getModelRevision() && session.location.kind === DocInputKind.Body
     && sameDocumentBlockHost(session.location.host, scope.host)) {
     const selection = session.location.selection
     return { ...cloneModel(selection), anchor: clampPoint(scope.model, selection.anchor), focus: clampPoint(scope.model, selection.focus) }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocControlType } from '../../domain/document-kinds'
 import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Form, FormItem, Input, Modal, Select, Space, Tooltip, theme } from 'antdv-next'
 import { computed, inject, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import type { ColorValueType, FormInstance } from 'antdv-next'
@@ -88,16 +89,16 @@ const hasPlaceholder = computed(() => selected.value != null && ![
   'checkbox', 'repeatingSection', 'repeatingSectionItem',
 ].includes(selected.value.type))
 const hasDataBinding = computed(() => selected.value?.dataBinding != null)
-const isDate = computed(() => selected.value?.type === 'date')
-const isList = computed(() => selected.value?.type === 'dropDownList' || selected.value?.type === 'comboBox')
-const isRepeatingSection = computed(() => selected.value?.type === 'repeatingSection')
-const isDocPart = computed(() => selected.value?.type === 'docPartObj')
+const isDate = computed(() => selected.value?.type === DocControlType.Date)
+const isList = computed(() => selected.value?.type === DocControlType.DropDownList || selected.value?.type === DocControlType.ComboBox)
+const isRepeatingSection = computed(() => selected.value?.type === DocControlType.RepeatingSection)
+const isDocPart = computed(() => selected.value?.type === DocControlType.DocPartObj)
 const glossaryChoices = computed(() => documentGlossaryChoices(props.glossaryEntries ?? [], properties.docPart)
   .map(entry => ({ value: entry.id, label: entry.name, title: entry.description })))
 const selectedGlossaryEntry = computed(() => props.glossaryEntries?.find(entry => entry.id === glossaryEntryId.value))
-const isText = computed(() => selected.value?.type === 'text' || selected.value?.type === 'richText')
-const isPlainText = computed(() => selected.value?.type === 'text')
-const isCheckbox = computed(() => selected.value?.type === 'checkbox')
+const isText = computed(() => selected.value?.type === DocControlType.Text || selected.value?.type === DocControlType.RichText)
+const isPlainText = computed(() => selected.value?.type === DocControlType.Text)
+const isCheckbox = computed(() => selected.value?.type === DocControlType.Checkbox)
 const contentLocked = computed(() => properties.lock === 'contentLocked' || properties.lock === 'sdtContentLocked')
 const colorValue = computed(() => properties.color && /^#?[\da-f]{6}$/i.test(properties.color) ? `#${properties.color.replace(/^#/, '')}` : token.value.colorPrimary)
 const checkboxStyle = computed(() => {
@@ -294,11 +295,11 @@ async function save(): Promise<void> {
       dataBinding: properties.dataBinding,
       metadata: properties.metadata,
     }
-    if (control.type === 'date') Object.assign(draft, { dateFormat: date?.format, dateLocale: date?.locale, dateCalendar: date?.calendar, dateStorage: date?.storage })
-    if (control.type === 'dropDownList' || control.type === 'comboBox') draft.items = properties.items
-    if (control.type === 'repeatingSection') draft.repeatingSection = properties.repeatingSection
-    if (control.type === 'docPartObj') draft.docPart = properties.docPart
-    if (control.type === 'checkbox') draft.checkbox = properties.checkbox
+    if (control.type === DocControlType.Date) Object.assign(draft, { dateFormat: date?.format, dateLocale: date?.locale, dateCalendar: date?.calendar, dateStorage: date?.storage })
+    if (control.type === DocControlType.DropDownList || control.type === DocControlType.ComboBox) draft.items = properties.items
+    if (control.type === DocControlType.RepeatingSection) draft.repeatingSection = properties.repeatingSection
+    if (control.type === DocControlType.DocPartObj) draft.docPart = properties.docPart
+    if (control.type === DocControlType.Checkbox) draft.checkbox = properties.checkbox
     const submitted = contentControlPropertyDraftPatch(control, draft)
     const current = api.getContentControl(control.id)?.getInfo()
     if (!current) throw new Error('内容控件已删除，请重新选择。')

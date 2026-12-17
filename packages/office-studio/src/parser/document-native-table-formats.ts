@@ -1,3 +1,4 @@
+import { DocHostKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
@@ -29,7 +30,7 @@ export function importedDocumentTableFormats(model: DocumentModel, revisions: re
     previous.push(native); candidates.set(key, previous)
   }
   const result = new Map<unknown, ImportProof>()
-  const scopes = [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model).filter(entry => entry.host.kind === 'story')]
+  const scopes = [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model).filter(entry => entry.host.kind === DocHostKind.Story)]
   for (const { blocks, host } of scopes) for (const block of documentRevisionTableBlocks(blocks)) {
     const table = tableForBlock(block)
     const refs = array(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs)

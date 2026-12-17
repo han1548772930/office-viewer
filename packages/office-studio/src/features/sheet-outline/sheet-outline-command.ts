@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import type { OutlineAxis } from '../../domain/model.ts'
 import type { SheetSelectionRange } from '../sheet-workbench/sheet-selection.ts'
 import { assertOutlineAxis, getSheetOutlineUpdate, type ChangeSheetOutlineInput, type OutlineRange, type OutlineWorksheet } from './sheet-outline.ts'
@@ -138,11 +139,11 @@ function singleSelection(context: SheetOutlineCommandContext): SheetSelectionRan
   return range
 }
 function selectionRange(range: SheetSelectionRange, axis: OutlineAxis): OutlineRange {
-  return { axis, start: axis === 'row' ? range.startRow : range.startCol, end: axis === 'row' ? range.endRow : range.endCol }
+  return { axis, start: axis === SheetAxes.Row ? range.startRow : range.startCol, end: axis === SheetAxes.Row ? range.endRow : range.endCol }
 }
 export function outlineSelectionLabel(range: OutlineRange, operation: 'group' | 'remove' = 'group'): string {
   const prefix = operation === 'remove' ? '取消' : ''
-  return range.axis === 'row' ? `${prefix}将多行（${range.start + 1} - ${range.end + 1}）分组`
+  return range.axis === SheetAxes.Row ? `${prefix}将多行（${range.start + 1} - ${range.end + 1}）分组`
     : `${prefix}将多列（${columnLabel(range.start)} - ${columnLabel(range.end)}）分组`
 }
 function columnLabel(index: number): string {

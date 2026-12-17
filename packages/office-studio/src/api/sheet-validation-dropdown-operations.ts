@@ -1,3 +1,4 @@
+import { isSheetDropdownValidation } from '../domain/sheet-validation-types.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { dataValidationsAt } from '../features/sheet-validation/validation-engine.ts'
@@ -67,7 +68,7 @@ export function registerSheetValidationDropdownOperations(api: OfficeStudio): Di
         api.assertCanEditRange(target.unitId, target.sheetId, range)
       }
       assertCurrent()
-      const rule = dataValidationsAt(sheet, row, column).find(rule => ['date', 'time', 'list', 'listMultiple'].includes(rule.type))
+      const rule = dataValidationsAt(sheet, row, column).find(rule => isSheetDropdownValidation(rule.type))
       if (!rule) return false
       const request: SheetValidationDropdownRequest = { ...target, row, column, ruleId: rule.id, expectedRuleSignature: JSON.stringify(rule),
         expectedRevision: revision, expectedHistoryGeneration: generation, expectedUserId: userId }

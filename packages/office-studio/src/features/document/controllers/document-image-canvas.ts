@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
@@ -82,8 +83,8 @@ export function documentImageAtPoint(model: DocumentModel, layout: DocumentLayou
   const ids = new Set(documentImageEntries(model).map(entry => entry.imageId)), properties=documentDrawingEffectiveProperties(model)
   const overText = !includeBehindText && layout.lines.some(line => x >= line.x && x <= line.x + line.width && y >= line.y && y <= line.y + line.height)
   const candidates = layout.images.filter(image => image.objectImage && !image.drawingGroupId && properties.get('image:'+image.blockId)?.visible!==false && properties.get('image:'+image.blockId)?.selectable!==false && ids.has(image.blockId)
-    && (!overText || image.wrappingStyle !== 'behindText') && documentImageContainsPoint(image, x, y))
-    .sort((a, b) => Number(b.wrappingStyle === 'inFrontOfText') - Number(a.wrappingStyle === 'inFrontOfText') || (b.layer ?? 0) - (a.layer ?? 0))
+    && (!overText || image.wrappingStyle !== DocWrapStyle.BehindText) && documentImageContainsPoint(image, x, y))
+    .sort((a, b) => Number(b.wrappingStyle === DocWrapStyle.InFrontOfText) - Number(a.wrappingStyle === DocWrapStyle.InFrontOfText) || (b.layer ?? 0) - (a.layer ?? 0))
   return candidates[0]
 }
 export function documentImageCanvasHandleAt(rectangle: DocumentImageFrame, x: number, y: number, zoom: number, view?: DocumentShapeCanvasControlView, pointerType = 'mouse'): DocumentShapeHandle | undefined {
@@ -155,7 +156,7 @@ export function documentImageGestureResult(gesture: DocumentImageGesture, x: num
     return { patch, rectangle }
   }
   if (!gesture.corner) return { rectangle: { ...old, x: old.x + dx, y: old.y + dy }, patch: {
-    wrappingStyle: gesture.image.wrappingStyle === 'inline' || !gesture.image.wrappingStyle ? 'inFrontOfText' : gesture.image.wrappingStyle,
+    wrappingStyle: gesture.image.wrappingStyle === DocWrapStyle.Inline || !gesture.image.wrappingStyle ? 'inFrontOfText' : gesture.image.wrappingStyle,
     ...((gesture.image.wrappingStyle ?? 'inline') === 'inline' ? { width: old.paintWidth ?? old.width, height: old.paintHeight ?? old.height } : {}),
     positionH: { relativeFrom: 0, posOffset: old.x + dx - gesture.pageOrigin.x },
     positionV: { relativeFrom: 0, posOffset: old.y + dy - gesture.pageOrigin.y },

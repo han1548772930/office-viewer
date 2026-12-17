@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../features/pdf/pdf-kinds.ts'
 import { FPdfTransformable } from './pdf-structured-content.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
@@ -54,7 +55,7 @@ export class FPdfDivider extends FPdfTransformable<DividerPage> {
   getType(): 'path' { return 'path' }
 
   getData(): Readonly<PdfContentObject> {
-    const object = this.page.getContentObjects().find(object => object.id === this.id && object.kind === 'divider')
+    const object = this.page.getContentObjects().find(object => object.id === this.id && object.kind === PdfObjectKind.DIVIDER)
     if (!object) throw new Error('PDF divider no longer exists.')
     return Object.freeze({ ...normalizeContentObject(object), id: object.id, basisRotation: object.basisRotation })
   }
@@ -107,5 +108,5 @@ export function insertPdfDivider(page: DividerPage, options: PdfDividerInsertOpt
 }
 
 export function getPdfDividers(page: DividerPage): readonly FPdfDivider[] {
-  return page.getContentObjects().filter(object => object.kind === 'divider').map(object => new FPdfDivider(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.DIVIDER).map(object => new FPdfDivider(page, object.id))
 }

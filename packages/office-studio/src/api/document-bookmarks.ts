@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import { cloneModel } from '../domain/serialization'
 import { documentBookmarkLocation, documentBookmarkByNameOrId, visibleDocumentBookmarks, type DocumentBookmarkCommand,
@@ -20,7 +21,7 @@ const optionsRecord = (options: unknown) => {
 
 function commandSelection(owner: FDocument): DocumentSelection {
   const input = owner.getInputState()
-  if (input?.valid && input.location.kind === 'body') return cloneDocumentSelection(input.location.selection)
+  if (input?.valid && input.location.kind === DocInputKind.Body) return cloneDocumentSelection(input.location.selection)
   const target = textTargets(owner.getModel())[0]
   if (!target) throw new RangeError('文档没有可定位的书签操作选区。')
   return collapsedSelection({ ...target, offset: 0 })
@@ -42,9 +43,9 @@ export function getDocumentBookmark(owner: FDocument, idOrName: string): Documen
 export function addDocumentBookmark(owner: FDocument, name: string, options: DocumentBookmarkCreateOptions = {}): DocumentBookmark | null {
   optionsRecord(options)
   const input = owner.getInputState(), sourceSelection = commandSelection(owner)
-  const range = options.range ?? (input?.valid && input.location.kind === 'body' ? cloneDocumentSelection(input.location.selection) : sourceSelection)
+  const range = options.range ?? (input?.valid && input.location.kind === DocInputKind.Body ? cloneDocumentSelection(input.location.selection) : sourceSelection)
   const rangeHost = Object.hasOwn(options, 'rangeHost') ? options.rangeHost
-    : options.range === undefined && input?.valid && input.location.kind === 'body' ? input.location.host : undefined
+    : options.range === undefined && input?.valid && input.location.kind === DocInputKind.Body ? input.location.host : undefined
   const existing = options.replaceExisting ? documentBookmarkByNameOrId(owner.getModel(), name) : undefined
   const id = options.bookmarkId ?? existing?.id ?? documentId('bookmark')
   const command: DocumentBookmarkCommand = { id: 'doc.command.add-bookmark', name, ...cloneModel(options), bookmarkId: id, range: cloneDocumentSelection(range), rangeHost }
@@ -73,6 +74,6 @@ export function goToDocumentBookmark(owner: FDocument, idOrName: string, select 
   owner.setInputSelection(selection, undefined, location.host, location.stored === true)
   const input = owner.getInputState()
   return source === owner.getModel() && revision === owner.getModelRevision() && history === owner.getHistoryGeneration() && userId === owner.getCurrentUserId()
-    && input?.valid === true && input.location.kind === 'body' && input.location.stored === location.stored && sameDocumentBlockHost(input.location.host, location.host)
+    && input?.valid === true && input.location.kind === DocInputKind.Body && input.location.stored === location.stored && sameDocumentBlockHost(input.location.host, location.host)
     && JSON.stringify(input.location.selection) === JSON.stringify(selection)
 }

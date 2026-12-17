@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind, isDocumentRevisionKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
   refreshDocumentParagraphRevisionWordCount, supportedRevisionParagraph, supportedRevisionParagraphSuccessor,
@@ -78,7 +79,7 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
   const native = found.map(record), mark = native.find(change => change.scope === 'paragraph_mark')
   const id = text(mark?.id), markId = text(mark?.sourceId), kind = mark?.kind
   const visible = normalized(runText(block.runs))
-  if (!mark || !id || !markId || kind !== 'insertion' && kind !== 'deletion' || !exactBodyOwner(mark, block, visible.length)) return undefined
+  if (!mark || !id || !markId || !isDocumentRevisionKind(kind) || !exactBodyOwner(mark, block, visible.length)) return undefined
   const source = record(block.metadata.source), details = record(source.details), proof = record(details.officeWholeParagraphRevision)
   if (proof.markSourceId !== markId) return undefined
   const author = text(mark.author) ?? '', date = text(mark.date)
@@ -95,8 +96,8 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
     if (native.length !== 2 + childProofs.length || runChange.kind !== kind || proof.textSourceId !== runChange.sourceId || !text(proof.textSourceId)
       || !captured && !childProofs.length || payload.map(item => normalized(text(record(item).text) ?? '')).join('') !== captured
       || (text(runChange.author) ?? '') !== author || text(runChange.date) !== date || !text(runChange.id)
-      || runRef.partName !== markRef.partName || !exactBodyOwner(runChange, block, 0, kind === 'insertion' ? visible.length : 0)) return undefined
-    if (kind === 'insertion') { if (captured !== visible) return undefined }
+      || runRef.partName !== markRef.partName || !exactBodyOwner(runChange, block, 0, kind === DocRevisionKind.Insertion ? visible.length : 0)) return undefined
+    if (kind === DocRevisionKind.Insertion) { if (captured !== visible) return undefined }
     else {
       if (visible) return undefined
       const removed = removedRuns(runChange, payload, captured, normalizeRun)
@@ -111,16 +112,16 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
     const change = candidates[0], captured = normalized(text(child.text) ?? ''), start = child.start, end = child.end
     const childId = text(change?.id), childSourceAuthorId = text(child.sourceAuthorId)
     if (candidates.length !== 1 || !change || used.has(change) || !childId || !text(child.sourceId) || !captured
-      || change.kind !== child.kind || child.kind !== 'insertion' && child.kind !== 'deletion'
+      || change.kind !== child.kind || !isDocumentRevisionKind(child.kind)
       || (text(change.author) ?? '') !== (text(child.author) ?? '') || text(change.date) !== text(child.date)
       || normalized(text(change.text) ?? '') !== captured || typeof start !== 'number' || typeof end !== 'number'
       || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < previousEnd || end < start
-      || !exactBodyOwner(change, block, kind === 'deletion' ? 0 : start, kind === 'deletion' ? 0 : end)) return undefined
+      || !exactBodyOwner(change, block, kind === DocRevisionKind.Deletion ? 0 : start, kind === DocRevisionKind.Deletion ? 0 : end)) return undefined
     let removed: InlineRun[] | undefined
-    if (child.kind === 'deletion') {
+    if (child.kind === DocRevisionKind.Deletion) {
       if (start !== end || !(removed = removedRuns(change, rows(child.runs), captured, normalizeRun))?.length) return undefined
     } else if (end - start !== captured.length) return undefined
-    if (kind === 'deletion') {
+    if (kind === DocRevisionKind.Deletion) {
       const from = child.quotedStart, to = typeof from === 'number' ? from + captured.length : -1
       if (typeof from !== 'number' || !Number.isSafeInteger(from) || from < quotedEnd || from - removedUnits !== start
         || !isDocumentTextBoundary(quoted, from) || !isDocumentTextBoundary(quoted, to) || quoted.slice(from, to) !== captured) return undefined
@@ -134,7 +135,7 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
       consumed.push({ native: change, sourceAuthorId: childSourceAuthorId })
     } else {
       if (!isDocumentTextBoundary(visible, start) || !isDocumentTextBoundary(visible, end)
-        || child.kind === 'insertion' && visible.slice(start, end) !== captured) return undefined
+        || child.kind === DocRevisionKind.Insertion && visible.slice(start, end) !== captured) return undefined
       if (removed) deletedRuns.set(change, removed)
       if (childSourceAuthorId !== undefined) sourceAuthors.set(change, childSourceAuthorId)
       nested.push(change)
@@ -150,9 +151,9 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
   const { officeWholeParagraphRevision: _consumed, ...retained } = details
   const snapshot = { ...block, runs, metadata: { ...block.metadata, source: { ...source, details: retained } } }
   if (!supportedRevisionParagraph(snapshot)) return undefined
-  const revision: DocumentParagraphRevision = kind === 'insertion' ? { id, kind, author, date, sourceAuthorId, blockId: block.id }
+  const revision: DocumentParagraphRevision = kind === DocRevisionKind.Insertion ? { id, kind, author, date, sourceAuthorId, blockId: block.id }
     : { id, kind, author, date, sourceAuthorId, block: snapshot, beforeBlockId: '', ...(archived.length ? { children: archived } : {}) }
-  if (revision.kind === 'deletion') validateDeletedParagraphRevisionChildren(revision)
+  if (revision.kind === DocRevisionKind.Deletion) validateDeletedParagraphRevisionChildren(revision)
   return { block: snapshot, consumed, nested, deletedRuns, sourceAuthors, revision }
 }
 
@@ -219,7 +220,7 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
       for (const [revision, author] of imported.sourceAuthors) result.sourceAuthors.set(revision, author)
       for (const { native: revision, sourceAuthorId } of imported.consumed) {
         result.promoted.add(revision)
-        if (scope.host?.kind === 'story') result.proofs.push({ host: scope.host, blockId: block.id,
+        if (scope.host?.kind === DocHostKind.Story) result.proofs.push({ host: scope.host, blockId: block.id,
           ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: withSourceAuthor(revision, sourceAuthorId) })
       }
     }

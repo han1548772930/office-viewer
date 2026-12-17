@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentDefaultStyle, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { applyNamedParagraphStyle, createParagraph, createRun, runText, DOCUMENT_NAMED_PARAGRAPH_STYLES, type DocumentNamedParagraphStyle } from '../features/document/model/document-model'
@@ -74,7 +75,7 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   const paragraphType = block.type, paragraphLevel = block.level
   applyDocumentBodyBlockSource(block, raw)
   const hasText = runText(block.runs).length > 0
-  if (block.type === 'divider' && hasText) { block.type = paragraphType; block.level = paragraphLevel }
+  if (block.type === DocBlockType.Divider && hasText) { block.type = paragraphType; block.level = paragraphLevel }
   const sourceDefinition = blockNumberingDefinition(block), contract = bodyRecord(bodyRecord(raw.officeStudio).numberingContract)
   // Public bullets are current data. The extension contributes provenance,
   // never an obsolete list/check state after a public edit or bullet:null.
@@ -100,8 +101,8 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   const border = bodyRecord(paragraphStyle.borderBottom)
   for (const field of DOCUMENT_PARAGRAPH_BORDER_FIELDS) documentParagraphBorderForField(block, field)
   const hasOtherBorders = DOCUMENT_PARAGRAPH_BORDER_FIELDS.some(field => field !== 'borderBottom' && Object.keys(bodyRecord(paragraphStyle[field])).length > 0)
-  if (block.type === 'divider' && hasOtherBorders) { block.type = paragraphType; block.level = paragraphLevel; delete block.metadata.documentDividerBorder }
-  if (!hasText && !hasOtherBorders && block.metadata.documentPublicHorizontalRule !== true && (block.type === 'divider' || Object.keys(border).length)) {
+  if (block.type === DocBlockType.Divider && hasOtherBorders) { block.type = paragraphType; block.level = paragraphLevel; delete block.metadata.documentDividerBorder }
+  if (!hasText && !hasOtherBorders && block.metadata.documentPublicHorizontalRule !== true && (block.type === DocBlockType.Divider || Object.keys(border).length)) {
     const width = bodyNumber(border.width) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.width
     const padding = bodyNumber(border.padding) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.padding
     const dashStyle = bodyNumber(border.dashStyle) ?? 1
@@ -204,7 +205,7 @@ function applyBullet(block: DocumentBlock, bullet: UniverBodyRecord, lists: Reco
       levels: baseLevels }, instance, levels }
   }
   const numbered = definition.levels.find(item => item.ilvl === level)?.format !== 'bullet'
-  if (block.type !== 'heading') { block.type = numbered ? 'numbered' : 'bullet'; block.level = level }
+  if (block.type !== DocBlockType.Heading) { block.type = numbered ? 'numbered' : 'bullet'; block.level = level }
   else block.metadata.numberingLevel = level
   block.metadata.numberingListId = listId; block.metadata.numberingDefinition = definition
   const sourcePreset = bodyRecord(raw?.officeStudio).preset
@@ -226,7 +227,7 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
   for (const key of ['borderTop', 'borderLeft', 'borderBottom', 'borderRight', 'borderBetween']) {
     if (!Object.hasOwn(style, key) && Object.hasOwn(borders, key)) style[key] = cloneModel(borders[key])
   }
-  if (block.type === 'divider') {
+  if (block.type === DocBlockType.Divider) {
     const border = documentHorizontalLineBorder(block)
     const sourceColor = bodyRecord(style.borderBottom).color
     style.borderBottom = { ...bodyRecord(style.borderBottom), width: border.width, padding: border.padding,
@@ -236,7 +237,7 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
   if (typeof block.metadata.documentCodeFontFamily === 'string') {
     style.textStyle = { ...bodyRecord(style.textStyle), ff: block.metadata.documentCodeFontFamily }
   }
-  if (block.type === 'heading') { style.outlineLevel = Math.max(0, block.level - 1); style.namedStyleType = block.level <= 5 ? block.level + 3 : 0 }
+  if (block.type === DocBlockType.Heading) { style.outlineLevel = Math.max(0, block.level - 1); style.namedStyleType = block.level <= 5 ? block.level + 3 : 0 }
   else { delete style.outlineLevel; style.namedStyleType = namedStyles.indexOf(block.metadata.namedStyleType as DocumentNamedParagraphStyle) > 0 ? namedStyles.indexOf(block.metadata.namedStyleType as DocumentNamedParagraphStyle) : 1 }
   if (block.metadata.headingCollapsed !== undefined) result.headingCollapsed = block.metadata.headingCollapsed
   const hasNumbering = blockHasNumbering(block)
@@ -257,7 +258,7 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
     else if (Object.hasOwn(direct, 'bullet')) result.bullet = cloneModel(direct.bullet) as UniverDocumentParagraph['bullet']
     else delete result.bullet
   }
-  if (!hasNumbering && block.type !== 'divider') { result.bullet = null; delete result.sourceBullet; delete result.directBullet }
+  if (!hasNumbering && block.type !== DocBlockType.Divider) { result.bullet = null; delete result.sourceBullet; delete result.directBullet }
   result.officeStudio = { ...documentBodyBlockSource(block), ...(numberingContract ? { numberingContract } : {}) }
   return result
 }
@@ -266,14 +267,14 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
  * sparse inheritance preservation and use the authored current numbering. */
 function documentBodyBulletState(block: DocumentBlock): string {
   return JSON.stringify({ type: block.type, id: blockNumberingId(block), level: blockNumberingLevelIndex(block),
-    list: block.list, ...(block.type === 'checklist' ? {} : { definition: blockNumberingDefinition(block) }) })
+    list: block.list, ...(block.type === DocBlockType.Checklist ? {} : { definition: blockNumberingDefinition(block) }) })
 }
 
 export interface DocumentBodyListResource { id: string; value: UniverBodyRecord; listId: string; counterId?: string }
 export function documentBodyListForBlock(block: DocumentBlock, instanceId?: string): DocumentBodyListResource | undefined {
   if (!blockHasNumbering(block)) return undefined
   const preset = blockListPreset(block)
-  const definition = block.type === 'checklist' ? checklistNumberingDefinition(block.checklist?.checked === true)
+  const definition = block.type === DocBlockType.Checklist ? checklistNumberingDefinition(block.checklist?.checked === true)
     : blockNumberingDefinition(block) ?? (preset ? presetNumberingDefinition(preset) : undefined)
   if (!definition) return undefined
   const listId = instanceId ?? blockNumberingId(block) ?? block.id, id = documentBodyListTypeForBlock(block)
@@ -300,7 +301,7 @@ export function documentBodyListForBlock(block: DocumentBlock, instanceId?: stri
       bulletAlignment: level.alignment === 'right' || level.alignment === 'end' ? 2 : level.alignment === 'center' ? 1 : 0,
       textStyle: { ...rawStyle, ...documentRunStyleToBody(style) }, isLegal: level.isLgl,
       paragraphProperties: { ...bodyRecord(prior.paragraphProperties), ...indent,
-        ...(block.type === 'checklist' && block.checklist?.checked ? { textStyle: { ...bodyRecord(bodyRecord(prior.paragraphProperties).textStyle), st: { s: 1 } } } : {}) } }
+        ...(block.type === DocBlockType.Checklist && block.checklist?.checked ? { textStyle: { ...bodyRecord(bodyRecord(prior.paragraphProperties).textStyle), st: { s: 1 } } } : {}) } }
     delete bodyRecord(value.officeStudio).nativeMissingLevel
     writtenLevels.set(level.ilvl, value)
   }
@@ -320,7 +321,7 @@ function documentBodyListType(definition: DocumentNumberingDefinition, listId: s
   return typeof saved === 'string' && saved ? saved : `office-list:${String(definition.abstract.abstractNumId ?? 'default')}:${encodeURIComponent(listId)}`
 }
 function documentBodyListTypeForBlock(block: DocumentBlock): string {
-  if (block.type === 'checklist') return block.checklist?.checked ? 'CHECK_LIST_CHECKED' : 'CHECK_LIST'
+  if (block.type === DocBlockType.Checklist) return block.checklist?.checked ? 'CHECK_LIST_CHECKED' : 'CHECK_LIST'
   const definition = blockNumberingDefinition(block), listId = blockNumberingId(block) ?? block.id
   if (definition && block.list?.preset && definition.instance.consecutiveListId !== undefined) {
     const group = consecutiveNumberingGroup(definition, listId)

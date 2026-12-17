@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel, InlineRun } from '../../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -117,7 +118,7 @@ export function *documentSpellingWords(model: DocumentModel, options: DocumentSp
   for (const target of restrictTarget ? [restrictTarget] : textTargets(scoped)) {
     const ancestry = documentBlockAncestry(scoped, target.cellBlockId ?? target.blockId)
     const block = blockAtPoint(scoped, target)
-    if (!block || !ancestry || ancestry.some(parent => parent.type === 'code') || readOfficeEmbeddedDocBlock(block.metadata) || canView?.(scoped, target) === false) continue
+    if (!block || !ancestry || ancestry.some(parent => parent.type === DocBlockType.Code) || readOfficeEmbeddedDocBlock(block.metadata) || canView?.(scoped, target) === false) continue
     yield* documentSpellingWordsInRuns(block.runs, target, options, documentProofingForParagraph(model, block, options.defaultLanguage), host)
   }
 }

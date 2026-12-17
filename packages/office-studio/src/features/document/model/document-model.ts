@@ -1,3 +1,5 @@
+import type { DocumentTableColumnType } from '../../../domain/document-kinds'
+import { DocBlockType } from '../../../domain/document-kinds'
 import { createDocumentDefaultStyle, type DocumentBlock, type DocumentModel, type DocumentParagraphStyle, type InlineRun } from '../../../domain/model'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex } from './document-numbering'
 import { documentTableTextMatrix, documentTableValuesToTsv } from './document-table-text'
@@ -102,7 +104,7 @@ export interface DocumentTablePositioning {
   allowOverlap: boolean
 }
 export interface DocumentTableColumnTypeConfig {
-  type: 'text' | 'number' | 'date' | 'checkbox' | 'dropdown'
+  type: DocumentTableColumnType
   dropdownOptions?: Array<{ id: string; label: string; color?: string }>
 }
 export interface DocumentCell {
@@ -192,13 +194,13 @@ export const DOCUMENT_NAMED_PARAGRAPH_STYLES: Record<DocumentNamedParagraphStyle
 export function applyNamedParagraphStyle(block: DocumentBlock, namedStyle: DocumentNamedParagraphStyle, retainSourceIdentity = false): void {
   const style = DOCUMENT_NAMED_PARAGRAPH_STYLES[namedStyle]
   const numberingLevel = blockHasNumbering(block) ? blockNumberingLevelIndex(block) : undefined
-  if ((block.type === 'bullet' || block.type === 'numbered') && !block.list && !blockNumberingDefinition(block)) {
-    block.list = { id: blockNumberingId(block) ?? documentId('list'), preset: block.type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST' }
+  if ((block.type === DocBlockType.Bullet || block.type === DocBlockType.Numbered) && !block.list && !blockNumberingDefinition(block)) {
+    block.list = { id: blockNumberingId(block) ?? documentId('list'), preset: block.type === DocBlockType.Bullet ? 'BULLET_LIST' : 'ORDER_LIST' }
   }
   block.metadata = { ...block.metadata, namedStyleType: namedStyle,
     ...(retainSourceIdentity ? {} : { documentParagraphStyleIdentity: `named:${namedStyle}` }) }
-  if (numberingLevel !== undefined && block.type !== 'checklist') block.metadata.numberingLevel = numberingLevel
-  if (block.type !== 'checklist') {
+  if (numberingLevel !== undefined && block.type !== DocBlockType.Checklist) block.metadata.numberingLevel = numberingLevel
+  if (block.type !== DocBlockType.Checklist) {
     block.type = style.level > 0 ? 'heading' : 'paragraph'
     block.level = style.level
   }
@@ -317,7 +319,7 @@ export function textTargets(model: Pick<DocumentModel, 'blocks'>): TextTarget[] 
   const visit = (blocks: DocumentBlock[], host?: Omit<TextTarget, 'cellBlockId'>) => {
     for (const block of blocks) {
       const table = tableForBlock(block)
-      if (block.type === 'table' && table) {
+      if (block.type === DocBlockType.Table && table) {
         table.rows.forEach((row, rowIndex) => row.cells.forEach((cell, cellIndex) => {
           for (const content of documentTableCellContentContainers(cell)) visit(content, { blockId: block.id, row: rowIndex, col: cellIndex })
         }))
@@ -505,31 +507,31 @@ export function normalizeDocument(model: DocumentModel): DocumentModel {
     const parsed = blocksFromHtml(html)
     if (!parsed.length) return [block]
     const first = parsed[0]
-    return [{ ...first, id: block.id, type: block.type === 'paragraph' ? first.type : block.type, level: block.level || first.level, style: { ...first.style, ...block.style }, metadata: { ...block.metadata, ...first.metadata, sourceHtml: html, html: undefined } }, ...parsed.slice(1)]
+    return [{ ...first, id: block.id, type: block.type === DocBlockType.Paragraph ? first.type : block.type, level: block.level || first.level, style: { ...first.style, ...block.style }, metadata: { ...block.metadata, ...first.metadata, sourceHtml: html, html: undefined } }, ...parsed.slice(1)]
   })
   result.blocks = normalizeBlocks(result.blocks)
   const normalizeProperties = (blocks: DocumentBlock[]) => { for (const block of blocks) {
-    if (block.type === 'table' && !tableForBlock(block)) block.metadata.table = createTable(1, 1)
+    if (block.type === DocBlockType.Table && !tableForBlock(block)) block.metadata.table = createTable(1, 1)
     const table = tableForBlock(block)
     if (table) for (const row of table.rows) for (const cell of row.cells) {
       if (cell.style === undefined) cell.style = {}
       if (cell.rowSpan === undefined) cell.rowSpan = 1
       if (cell.colSpan === undefined) cell.colSpan = 1
     }
-    if (block.type === 'checklist') {
+    if (block.type === DocBlockType.Checklist) {
       block.checklist = {
         listId: typeof block.checklist?.listId === 'string' && block.checklist.listId ? block.checklist.listId : documentId('checklist'),
         checked: block.checklist?.checked === true,
       }
     } else delete block.checklist
-    if (block.type === 'image' && !imageForBlock(block)) {
+    if (block.type === DocBlockType.Image && !imageForBlock(block)) {
       const src = typeof block.metadata.src === 'string' ? block.metadata.src : typeof block.metadata.source === 'string' ? block.metadata.source : ''
       block.metadata.image = { src, alt: String(block.metadata.alt ?? ''), width: Number(block.metadata.width ?? 0), height: Number(block.metadata.height ?? 0) } satisfies DocumentImage
     }
     for (const container of documentBlockChildContainers(block)) normalizeProperties(container)
   } }
   normalizeProperties(result.blocks)
-  if (result.watermark) assertDocumentWatermarkSections(result.watermark, ['first', ...result.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
+  if (result.watermark) assertDocumentWatermarkSections(result.watermark, ['first', ...result.blocks.filter(block => block.type === DocBlockType.SectionBreak).map(block => block.id)])
   if (!textTargets(result).length) result.blocks.push(createParagraph())
   assertDocumentShapePlaceholders(result)
   if(result.charts!==undefined)result.charts=normalizeDocumentCharts(result.charts,result)
@@ -648,8 +650,8 @@ export function blocksFromHtml(html: string): DocumentBlock[] {
     }
     if (element.querySelector(structural)) {
       const children = parseChildren(element, marks, paragraphStyle, depth + 1, listDepth)
-      if (tag === 'BLOCKQUOTE') for (const block of children) if (block.type === 'paragraph') block.type = 'quote'
-      if (/^H[1-6]$/.test(tag)) for (const block of children) if (block.type === 'paragraph') { block.type = 'heading'; block.level = Number(tag.slice(1)) }
+      if (tag === 'BLOCKQUOTE') for (const block of children) if (block.type === DocBlockType.Paragraph) block.type = 'quote'
+      if (/^H[1-6]$/.test(tag)) for (const block of children) if (block.type === DocBlockType.Paragraph) { block.type = 'heading'; block.level = Number(tag.slice(1)) }
       return children
     }
     const block = createParagraph()
@@ -663,7 +665,7 @@ export function blocksFromHtml(html: string): DocumentBlock[] {
       } else if (element.dataset.officeColumnBreak) block.type = 'columnBreak'
       else block.type = element.dataset.officePageBreak ? 'pageBreak' : 'divider'
     }
-    block.runs = inlineRunsFromElement(element, block.type === 'heading' ? { ...defaults, fontSize: block.level === 1 ? 24 : block.level === 2 ? 18 : 14, bold: true } : defaults)
+    block.runs = inlineRunsFromElement(element, block.type === DocBlockType.Heading ? { ...defaults, fontSize: block.level === 1 ? 24 : block.level === 2 ? 18 : 14, bold: true } : defaults)
     block.style = paragraphStyle
     return [countBlock(block)]
   }
@@ -998,25 +1000,25 @@ function documentBlocksHtml(blocks: readonly DocumentBlock[]): string {
     if (table) return documentTableHtml(table)
     const image = imageForBlock(block)
     if (image) return `<p><img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}"${image.width ? ` width="${image.width}"` : ''}${image.height ? ` height="${image.height}"` : ''}></p>`
-    if (block.type === 'pageBreak') return '<hr data-office-page-break="true" style="break-after:page">'
-    if (block.type === 'columnBreak') return '<hr data-office-column-break="true">'
-    if (block.type === 'sectionBreak') return `<hr data-office-section-break="${block.sectionBreak?.type ?? 'nextPage'}">`
-    if (block.type === 'divider') return '<hr>'
-    if (block.type === 'checklist') {
+    if (block.type === DocBlockType.PageBreak) return '<hr data-office-page-break="true" style="break-after:page">'
+    if (block.type === DocBlockType.ColumnBreak) return '<hr data-office-column-break="true">'
+    if (block.type === DocBlockType.SectionBreak) return `<hr data-office-section-break="${block.sectionBreak?.type ?? 'nextPage'}">`
+    if (block.type === DocBlockType.Divider) return '<hr>'
+    if (block.type === DocBlockType.Checklist) {
       const listId = block.checklist?.listId ?? block.id
       const previous = blocks[index - 1]
-      if (previous?.type === 'checklist' && (previous.checklist?.listId ?? previous.id) === listId) return ''
+      if (previous?.type === DocBlockType.Checklist && (previous.checklist?.listId ?? previous.id) === listId) return ''
       const items: string[] = []
       for (let cursor = index; cursor < blocks.length; cursor++) {
         const item = blocks[cursor]
-        if (item?.type !== 'checklist' || (item.checklist?.listId ?? item.id) !== listId) break
+        if (item?.type !== DocBlockType.Checklist || (item.checklist?.listId ?? item.id) !== listId) break
         const content = `<p style="text-align:${item.style.align};padding-left:${item.style.indent * 24}px;line-height:${item.style.lineHeight};margin:${item.style.spaceBefore}px 0 ${item.style.spaceAfter}px">${runsHtml(item.runs)}</p>`
         items.push(`<li data-office-checked="${item.checklist?.checked === true}">${content}</li>`)
       }
       return `<ul data-office-list-type="checklist" data-office-list-id="${escapeHtml(listId)}">${items.join('')}</ul>`
     }
-    const tag = block.type === 'heading' ? `h${Math.max(1, Math.min(6, block.level))}` : block.type === 'quote' ? 'blockquote' : 'p'
+    const tag = block.type === DocBlockType.Heading ? `h${Math.max(1, Math.min(6, block.level))}` : block.type === DocBlockType.Quote ? 'blockquote' : 'p'
     const content = `<${tag} style="text-align:${block.style.align};padding-left:${block.style.indent * 24}px;line-height:${block.style.lineHeight};margin:${block.style.spaceBefore}px 0 ${block.style.spaceAfter}px">${runsHtml(block.runs)}</${tag}>`
-    return block.type === 'bullet' || block.type === 'numbered' ? `<${block.type === 'bullet' ? 'ul' : 'ol'}><li>${content}</li></${block.type === 'bullet' ? 'ul' : 'ol'}>` : content
+    return block.type === DocBlockType.Bullet || block.type === DocBlockType.Numbered ? `<${block.type === DocBlockType.Bullet ? 'ul' : 'ol'}><li>${content}</li></${block.type === DocBlockType.Bullet ? 'ul' : 'ol'}>` : content
   }).join('')
 }

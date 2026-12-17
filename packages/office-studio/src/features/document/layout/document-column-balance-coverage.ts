@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { tableForBlock, targetKey } from '../model/document-model'
 import { isDocumentTextBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
@@ -45,7 +46,7 @@ export function columnBalanceReplay(layout: Fragment, source: readonly DocumentB
   // A source cursor carries each cell's unplaced suffix, including a final
   // split row or merged owner begun on earlier physical pages.
   if (!isDocumentTextBlock(first) && items(layout).some(item => owner(item) === start && !belongs(item))) {
-    if (first.type !== 'table') return undefined
+    if (first.type !== DocBlockType.Table) return undefined
     const fragment = layout.tableFragments?.find(table => belongs(table) && table.tableId === first.id && table.depth === 0 && !table.repeatedHeader)
     if (fragment?.sourceContinuation) return { blocks, tableContinuation: fragment.sourceContinuation }
     const row = fragment?.rows.find(row => Math.abs(row.y - fragment.y) <= 1e-6)

@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel, DocumentNote, InlineRun } from '../../../domain/model'
 import { documentId, runText } from './document-model'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from './document-note-boundary'
@@ -26,8 +27,8 @@ export function documentControlNoteReader(resources: DocumentModel) {
     if (known) return known
     if (!indexed) {
       const index = scopedNotes.get(resources) ?? resources
-      for (const kind of ['footnote', 'endnote'] as const) {
-        const notes = kind === 'footnote' ? index.footnotes : index.endnotes
+      for (const kind of DOCUMENT_NOTE_KINDS) {
+        const notes = kind === DocNoteKind.Footnote ? index.footnotes : index.endnotes
         for (const note of Object.values(notes ?? {})) {
           if (!note.referenceRunId) continue
           const entries = legacy.get(note.referenceRunId) ?? []

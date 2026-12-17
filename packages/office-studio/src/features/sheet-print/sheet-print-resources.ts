@@ -1,7 +1,7 @@
 import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetPrintSheetSettings } from '../../domain/sheet-print.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { mapSheetAxisIndex, transformSheetAxisRange, transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, mapSheetAxisIndex, transformSheetAxisRange, transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { normalizeSheetPrintSettings } from './sheet-print-model.ts'
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -37,7 +37,7 @@ export function copyWorksheetPrintSettings(original: WorkbookModel, candidate: W
 function localAxis(settings: SheetPrintSheetSettings, edit: SheetAxisEdit): SheetPrintSheetSettings {
   const result = cloneModel(settings)
   if (settings.printAreas) result.printAreas = settings.printAreas.flatMap(range => transformSheetAxisRange(range, edit))
-  const repeat = edit.axis === 'row' ? 'repeatRows' : 'repeatColumns', breaks = edit.axis === 'row' ? 'rowBreaks' : 'columnBreaks'
+  const repeat = edit.axis === SheetAxes.Row ? 'repeatRows' : 'repeatColumns', breaks = edit.axis === SheetAxes.Row ? 'rowBreaks' : 'columnBreaks'
   if (settings[repeat]) {
     const interval = transformSheetAxisReferenceInterval(settings[repeat]!, edit)
     if (interval) result[repeat] = interval; else delete result[repeat]

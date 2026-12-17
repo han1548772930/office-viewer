@@ -1,4 +1,5 @@
 <script lang="ts">
+import { DocHostKind } from '../../domain/document-kinds'
 export type DocumentBookmarkDialogAction =
   | { type: 'add'; name: string }
   | { type: 'rename'; id: string; name: string }
@@ -21,8 +22,8 @@ const editable = computed(() => !!selected.value && props.editableIds.includes(s
 const entries = computed(() => {
   const items = [...props.items]
   if (sort.value === 'name') items.sort((a, b) => a.name.localeCompare(b.name, props.locale))
-  return items.map(bookmark => ({ value: bookmark.id, label: `${bookmark.name}${bookmark.host ? ` · ${bookmark.host.kind === 'story'
-    ? `${bookmark.host.sectionId} / ${bookmark.host.story}` : bookmark.host.kind === 'note' ? `${bookmark.host.noteKind} / ${bookmark.host.noteId}`
+  return items.map(bookmark => ({ value: bookmark.id, label: `${bookmark.name}${bookmark.host ? ` · ${bookmark.host.kind === DocHostKind.Story
+    ? `${bookmark.host.sectionId} / ${bookmark.host.story}` : bookmark.host.kind === DocHostKind.Note ? `${bookmark.host.noteKind} / ${bookmark.host.noteId}`
       : `${bookmark.host.noteKind} / ${bookmark.host.decoration}`}` : ''}` }))
 })
 watch(() => props.open, open => {

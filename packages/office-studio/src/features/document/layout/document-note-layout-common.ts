@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig, DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -90,7 +91,7 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
     ? documentNoteLabelBand(frame.column.x, frame.cursor + before, width, marker, frame.obstacles).height : marker.height
   // A table (including projected layout tables) has a separate native
   // paragraph before it. That paragraph may be the only content in the frame.
-  if (block.type === 'table' || isDocumentStructuredBlock(block)) {
+  if (block.type === DocBlockType.Table || isDocumentStructuredBlock(block)) {
     const prefix = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, undefined, width)
     if (prefix) return labelHeight(prefix)
   }
@@ -102,7 +103,7 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
         cursor: frame.cursor + before + top }
       return top + noteOpening(children, inner.width, maximum, measurer, display, child, flow, markers, block.code ?? code)
     }
-    if (block.type === 'columns' && block.columns) {
+    if (block.type === DocBlockType.Columns && block.columns) {
       const group = block.columns, { horizontalPadding, minHeight } = documentColumnMetrics(group)
       const dimensions = documentColumnWidths(group, width)
       let required = Math.min(minHeight, maximum), x = 0
@@ -133,13 +134,13 @@ function noteOpening(blocks: readonly DocumentBlock[], width: number, maximum: n
       : documentNotePictureMetrics(image, width, maximum, marker)
     return before + Math.max(1, placement.occupied)
   }
-  if (block.type === 'divider' || block.type === 'pageBreak' || block.type === 'columnBreak') {
+  if (block.type === DocBlockType.Divider || block.type === DocBlockType.PageBreak || block.type === DocBlockType.ColumnBreak) {
     const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer, display.positionedNoteLabels?.get(block.id), width)
     if (marker && documentNoteLabelOverflows(block, marker, maximum)) {
-      const before = block.type === 'divider' ? block.style.spaceBefore : 0
+      const before = block.type === DocBlockType.Divider ? block.style.spaceBefore : 0
       return before + labelHeight(marker.row(0), before)
     }
-    if (block.type === 'divider') {
+    if (block.type === DocBlockType.Divider) {
       const before = block.style.spaceBefore
       if (!marker || !frame) return before + documentDividerMetrics(block, marker?.height ?? 0).height
       const target = { ...frame, cursor: frame.cursor + before }

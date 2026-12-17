@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -97,7 +98,7 @@ export function validateDocumentParagraphFormatRevision(change: DocumentParagrap
 }
 
 export function supportsDocumentParagraphFormatRevision(block: DocumentBlock): boolean {
-  return (block.type === 'paragraph' || block.type === 'heading') && !block.children?.length && !block.columns
+  return (block.type === DocBlockType.Paragraph || block.type === DocBlockType.Heading) && !block.children?.length && !block.columns
     && !block.sectionBreak && !block.list && !block.checklist && !block.metadata.codeBlock
 }
 

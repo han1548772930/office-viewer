@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import type { CellScalar, SheetDataValidationRule } from '../../domain/model.ts'
 import type { FormulaValue } from '../formula/formula-types.ts'
 import { isFormulaError } from '../formula/formula-types.ts'
@@ -15,7 +16,7 @@ export function normalizeSheetCheckboxValue(value: CellScalar | undefined): stri
 /** Checkbox operands belong to the rule, rather than shifting with each cell in its ranges. */
 export function sheetCheckboxRuleValues(rule: SheetDataValidationRule,
   readFormula?: SheetCheckboxFormulaReader): SheetCheckboxRuleValues | undefined {
-  if (rule.type !== 'checkbox') return undefined
+  if (rule.type !== SheetDataValidationTypes.Checkbox) return undefined
   const anchor = { row: rule.formulaAnchor?.row ?? rule.ranges[0]?.startRow ?? 0,
     column: rule.formulaAnchor?.col ?? rule.ranges[0]?.startCol ?? 0 }
   function operand(formula: string | undefined, fallback: number): CellScalar | undefined {

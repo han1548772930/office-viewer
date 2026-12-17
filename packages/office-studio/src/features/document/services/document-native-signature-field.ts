@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl } from '../../../domain/model'
 
 /** ONLYOFFICE web-apps DocumentHolderExt.js:1749-1804 (f79972a4) fills this
@@ -5,5 +6,5 @@ import type { DocumentContentControl } from '../../../domain/model'
  * asc_SetSignatureProps. Certificate/OPC signatures use a separate workflow;
  * this marker identifies the form type and makes no cryptographic claim. */
 export function isDocumentNativeSignatureField(control: Pick<DocumentContentControl, 'type' | 'metadata'>): boolean {
-  return control.type === 'picture' && control.metadata?.nativeSignatureForm === true
+  return control.type === DocControlType.Picture && control.metadata?.nativeSignatureForm === true
 }

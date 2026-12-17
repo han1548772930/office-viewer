@@ -1,3 +1,4 @@
+import { DocControlType, DocInputKind } from '../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel } from '../domain/model.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
@@ -138,11 +139,11 @@ function captureRibbonTarget(api: OfficeStudio, id: string, raw: unknown) {
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state)
   const explicit = input.controlId && source.contentControls?.find(control => control.id === input.controlId)
   const host = Object.hasOwn(input, 'host') ? input.host
-    : session?.valid && session.location.kind === 'body' ? session.location.host
+    : session?.valid && session.location.kind === DocInputKind.Body ? session.location.host
       : explicit ? documentBlockHostForId(source, explicit.blockRange?.blockIds[0] ?? explicit.tableRowRange?.tableId ?? explicit.blockId) : undefined
   const scoped = host ? documentModelForBlockHost(source, host, !uiCommand) : source
   const control = input.controlId ? scoped.contentControls?.find(control => control.id === input.controlId)
-    : session?.valid && session.modelRevision === revision && session.location.kind === 'body'
+    : session?.valid && session.modelRevision === revision && session.location.kind === DocInputKind.Body
       && api.activeDocumentId === unitId && api.editor.state.activeKind === 'document'
       ? selectedDocumentContentControlForSelection(scoped, session.location.selection) : undefined
   if (!control || control.metadata?.officeStoryLockSource) return undefined
@@ -153,12 +154,12 @@ function captureRibbonTarget(api: OfficeStudio, id: string, raw: unknown) {
     || input.inputGeneration !== undefined && (!session?.valid || session.generation !== input.inputGeneration || session.modelRevision !== revision)) {
     throw new RangeError('内容控件命令的文档、用户、历史或输入位置已改变。')
   }
-  if (session?.valid && session.location.kind === 'body' && !sameDocumentBlockHost(session.location.host, host)
+  if (session?.valid && session.location.kind === DocInputKind.Body && !sameDocumentBlockHost(session.location.host, host)
     && input.inputGeneration !== undefined) throw new RangeError('内容控件命令与输入内容区不一致。')
   const signature = workbookCommandParamsSignature(raw), activeId = api.activeDocumentId, activeKind = api.editor.state.activeKind
   const editor = uiCommand ? editors.get(api)?.get(unitId) : undefined
   const context: DocumentContentControlExecutionContext = { unitId, expectedRevision: revision, host: host && cloneModel(host),
-    ...(session?.valid && session.location.kind === 'body' && sameDocumentBlockHost(session.location.host, host) ? { inputGeneration: session.generation } : {}) }
+    ...(session?.valid && session.location.kind === DocInputKind.Body && sameDocumentBlockHost(session.location.host, host) ? { inputGeneration: session.generation } : {}) }
   return { unitId, source, scoped, control, input, context, session, userId, revision, history, historyGeneration, editor, activeId, activeKind, assertCurrent() {
     ribbonInput(raw)
     const latest = api.getDocumentInputState(unitId)
@@ -202,12 +203,12 @@ function executeContentControlUiCommand(api: OfficeStudio, id: DocumentContentCo
   target.assertCurrent()
   if (id === DOCUMENT_CONTENT_CONTROL_UI_COMMANDS.selectParent) {
     const parent = documentContentControlParentSelection(source, control.id, context.host,
-      target.session?.location.kind === 'body' ? target.session.location.selection.focus.pageAffinity : undefined)
+      target.session?.location.kind === DocInputKind.Body ? target.session.location.selection.focus.pageAffinity : undefined)
     const parentControl = parent && scoped.contentControls?.find(candidate => candidate.id === parent.controlId)
     if (!parent || !parentControl) return false
     assertDocumentPermission(source.permissionRules ?? [], permission, 'view', documentContentControlPermissionTargets(scoped, parentControl, source))
     const params = { unitId, selection: cloneModel(parent.selection), host: context.host,
-      ...(target.session?.location.kind === 'body' && target.session.location.stored ? { stored: true as const } : {}) }
+      ...(target.session?.location.kind === DocInputKind.Body && target.session.location.stored ? { stored: true as const } : {}) }
     const signature = workbookCommandParamsSignature(params)
     delegatedTargets.set(params, { commandId: SET_DOCUMENT_INPUT_SELECTION_OPERATION, unitId, assertCurrent() {
       target.assertCurrent(); assertDocumentWatermarkJson(params, true)
@@ -223,7 +224,7 @@ function executeContentControlUiCommand(api: OfficeStudio, id: DocumentContentCo
       || api.editor.history.units[unitId] !== target.history
       || api.editor.history.captureSavepoint(unitId).generation !== target.historyGeneration
       || editors.get(api)?.get(unitId) !== target.editor || !current?.valid || current.modelRevision !== target.revision
-      || current.location.kind !== 'body' || !sameDocumentBlockHost(current.location.host, context.host)
+      || current.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(current.location.host, context.host)
       || !sameDocumentInputLocation(current.location, { kind: 'body', selection: parent.selection, host: context.host,
         ...(params.stored ? { stored: true as const } : {}) })
       || target.session && current.generation !== target.session.generation + 1) return true
@@ -238,7 +239,7 @@ function executeContentControlUiCommand(api: OfficeStudio, id: DocumentContentCo
       ? contentControlSignatureCommandState(source, control.id, options) : contentControlPictureCommandState(source, control.id, options)
     if (!state.available) return false
   }
-  const selection = target.session?.valid && target.session.location.kind === 'body' && sameDocumentBlockHost(target.session.location.host, context.host)
+  const selection = target.session?.valid && target.session.location.kind === DocInputKind.Body && sameDocumentBlockHost(target.session.location.host, context.host)
     ? target.session.location.selection : documentContentControlSelectionForId(source, control.id, context.host)
   if (!selection) return false
   target.assertCurrent()
@@ -259,19 +260,19 @@ function mutation(id: DocumentContentControlRibbonCommandId, control: DocumentCo
   const update = (patch: Record<string, unknown>) => ({ params: { patch } })
   const commands = DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS
   if (id === commands.checkboxStyle) {
-    if (control.type !== 'checkbox' || typeof input.value !== 'string' || !isContentControlCheckboxStyle(input.value)) return undefined
+    if (control.type !== DocControlType.Checkbox || typeof input.value !== 'string' || !isContentControlCheckboxStyle(input.value)) return undefined
     return update({ checkbox: { ...control.checkbox, checked: control.checked ?? control.checkbox?.checked ?? false,
       ...cloneModel(CONTENT_CONTROL_CHECKBOX_STYLES[input.value]) }, metadata: { ...control.metadata, checkboxStyle: input.value } })
   }
   if (id === commands.appearance) return input.value && ['boundingBox', 'tags', 'hidden'].includes(input.value) ? update({ appearance: input.value }) : undefined
   if (id === commands.lock) return input.value && ['unlocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(input.value) ? update({ lock: input.value }) : undefined
-  if (id === commands.dateFormat) return control.type === 'date' && input.value?.trim() ? update({ dateFormat: input.value }) : undefined
-  if (id === commands.multiline) return control.type === 'text' ? update({ multiLine: !control.multiLine }) : undefined
-  if (id === commands.temporary) return control.type === 'text' || control.type === 'richText' ? update({ temporary: !control.temporary }) : undefined
+  if (id === commands.dateFormat) return control.type === DocControlType.Date && input.value?.trim() ? update({ dateFormat: input.value }) : undefined
+  if (id === commands.multiline) return control.type === DocControlType.Text ? update({ multiLine: !control.multiLine }) : undefined
+  if (id === commands.temporary) return control.type === DocControlType.Text || control.type === DocControlType.RichText ? update({ temporary: !control.temporary }) : undefined
   if (id === commands.resetPlaceholder) return isDocumentNativeSignatureField(control)
     ? { params: {} } : control.placeholder && !control.showingPlaceholder ? { params: {} } : undefined
   if (id === commands.remove) return { params: {} }
-  if (control.type !== 'repeatingSectionItem') return undefined
+  if (control.type !== DocControlType.RepeatingSectionItem) return undefined
   return { params: {} }
 }
 

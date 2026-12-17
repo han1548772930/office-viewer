@@ -1,3 +1,4 @@
+import { type SheetCopyType } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { HistorySavepoint } from '../../platform/history/history-types.ts'
 import type { SheetValidationIssue } from '../sheet-validation/validation-engine.ts'
@@ -33,7 +34,7 @@ export interface SheetClipboardTableFormulaScope {
 export interface SheetClipboardSnapshot {
   version: 1
   id: string
-  copyType: 'copy' | 'cut'
+  copyType: SheetCopyType
   formulaOnly: boolean
   rows: number[]
   columns: number[]

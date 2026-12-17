@@ -1,3 +1,4 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
@@ -167,7 +168,7 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
       })
     }
     sheet.dataValidations = sheet.dataValidations?.map(rule => ({ ...rule,
-      ...(rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.startsWith('=')) ? { formula1: rewrite(rule.formula1) } : {}),
+      ...(rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.startsWith('=')) ? { formula1: rewrite(rule.formula1) } : {}),
       ...(rule.formula2 ? { formula2: rewrite(rule.formula2) } : {}),
     }))
     sheet.conditionalFormats = sheet.conditionalFormats?.map(rule => mapConditionalFormatFormulas(rule, rewrite))

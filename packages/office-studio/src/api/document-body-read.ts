@@ -1,3 +1,4 @@
+import { DocBlockType, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { readOfficeEmbeddedDocBlock, OFFICE_EMBEDDED_DOC_BLOCK } from '../domain/office-embedded-anchor'
@@ -67,7 +68,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
   mapEntries(body.columnGroups, columnGroups, T.groupStart, 'columnGroups')
   for (const raw of documentBodyArray(documentBodyOfficeSource(body, '正文').flowBreaks, 'flowBreaks')) {
     const offset = checkPosition(raw.startIndex, 'flowBreaks')
-    const token = raw.blockType === 'pageBreak' ? T.pageBreak : raw.blockType === 'columnBreak' ? T.columnBreak : undefined
+    const token = raw.blockType === DocBlockType.PageBreak ? T.pageBreak : raw.blockType === DocBlockType.ColumnBreak ? T.columnBreak : undefined
     if (!token || stream[offset] !== token || flowBreaks.has(offset) || latexAt(offset)) throw new RangeError('分页或分栏来源与内容流标记不匹配。')
     documentBodyIdentity(raw.blockId, '分页或分栏')
     flowBreaks.set(offset, raw)
@@ -330,9 +331,9 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         if (descriptor.endIndex !== cursor - 1) throw new RangeError('高级块结束标记未与 blockRanges 正确匹配。')
         const block = createParagraph(); block.id = id; block.type = descriptor.blockType as 'quote' | 'callout' | 'code'; block.runs = []; block.children = children
         block.metadata = { univerBodyBlockRangeSource: cloneModel(descriptor) }
-        if (block.type === 'callout') {
+        if (block.type === DocBlockType.Callout) {
           block.callout = documentCalloutFromBody(resources.callouts?.[id]); block.metadata.univerBodyCalloutSource = cloneModel(resources.callouts?.[id] ?? {})
-        } else if (block.type === 'code') {
+        } else if (block.type === DocBlockType.Code) {
           block.code = documentCodeFromBody(resources.codes?.[id]); block.metadata.univerBodyCodeSource = cloneModel(resources.codes?.[id] ?? {})
         }
         applyDocumentBodyBlockSource(block, descriptor, options.defaults)
@@ -385,7 +386,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           append('\uFFFC', from, cursor, { univerBodyCustomBlock: cloneModel(raw), univerBodyRawCustomBlock: true })
           diagnostics.push(`DOCX 原始运行 ${id} 已保留，当前 body 适配尚未解释其绘制行为。`); continue
         }
-        if (noteType === 'footnote' || noteType === 'endnote') {
+        if (isDocumentNoteKind(noteType)) {
           const noteId = documentBodyIdentity(raw.noteId, '注释')
           if (options.note?.kind === noteType && (options.note.id === undefined || options.note.id === noteId)) {
             spans.push({ sourceStart: from, sourceEnd: cursor, targetStart: length, targetEnd: length })

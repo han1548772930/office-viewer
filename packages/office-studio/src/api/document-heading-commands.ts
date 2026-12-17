@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import { collapsedSelection } from '../features/document/model/document-model'
@@ -25,7 +26,7 @@ export function registerDocumentHeadingCollapseCommand(api: OfficeStudio,
     if (!section || section.collapsed === input.collapsed || !documentHeadingCollapseState(model, input.paragraphId, input.collapsed,
       { documentId: input.unitId, userId: api.currentUserId, permissionAdminUserId: api.permissionAdminUserId }, visibility).available) return false
     const revision = api.getDocumentRevision(input.unitId), state = api.getDocumentInputState(input.unitId)
-    const selection = state?.valid && state.modelRevision === revision && state.location.kind === 'body' && !state.location.host
+    const selection = state?.valid && state.modelRevision === revision && state.location.kind === DocInputKind.Body && !state.location.host
       ? cloneDocumentSelection(state.location.selection) : collapsedSelection({ ...section.target, offset: 0 })
     return commit({ unitId: input.unitId, selection, selectionHost: null,
       command: { id: SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, paragraphId: input.paragraphId, collapsed: input.collapsed },

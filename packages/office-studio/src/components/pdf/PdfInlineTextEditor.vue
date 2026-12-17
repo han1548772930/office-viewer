@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { TextArea, theme } from 'antdv-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
@@ -54,10 +55,10 @@ const placement = computed<CSSProperties>(() => {
 const appearance = computed<CSSProperties>(() => {
   const { object } = props
   const body = object.body
-  const block = body?.kind === 'paragraph' ? body.blocks.find(block => block.id === props.recordId)
-    : body?.kind === 'list' ? body.items.find(item => item.id === props.recordId) : undefined
-  const cell = body?.kind === 'table' ? body.cells.find(cell => cell.id === props.recordId) : undefined
-  const padding = cell?.style?.padding ?? (body?.kind === 'table' ? body.defaultCellStyle?.padding : undefined) ?? { top: 3, right: 3, bottom: 3, left: 3 }
+  const block = body?.kind === PdfObjectKind.PARAGRAPH ? body.blocks.find(block => block.id === props.recordId)
+    : body?.kind === PdfObjectKind.LIST ? body.items.find(item => item.id === props.recordId) : undefined
+  const cell = body?.kind === PdfObjectKind.TABLE ? body.cells.find(cell => cell.id === props.recordId) : undefined
+  const padding = cell?.style?.padding ?? (body?.kind === PdfObjectKind.TABLE ? body.defaultCellStyle?.padding : undefined) ?? { top: 3, right: 3, bottom: 3, left: 3 }
   const bounds = props.bounds, textBounds = props.textBounds
   const nativeArea: CSSProperties = bounds && textBounds ? { position: 'absolute',
     left: `${(textBounds[0]! - bounds[0]!) / (bounds[2]! - bounds[0]!) * 100}%`,
@@ -227,13 +228,13 @@ function keydown(event: KeyboardEvent): void {
     event.stopPropagation()
     emit('commit', true)
   }
-  else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && props.object.body?.kind !== 'table' && props.recordId
+  else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && props.object.body?.kind !== PdfObjectKind.TABLE && props.recordId
     && event.target instanceof HTMLTextAreaElement) {
     event.preventDefault(); event.stopPropagation()
     emit('split', event.target.selectionStart, event.target.selectionEnd)
   } else if (event.key === 'Tab' && props.recordId && !event.altKey && !event.ctrlKey && !event.metaKey && event.target instanceof HTMLTextAreaElement) {
     event.preventDefault(); event.stopPropagation(); emit('navigate', event.shiftKey ? 'backward' : 'forward', event.target.selectionStart, event.target.selectionEnd)
-  } else if ((event.key === 'Backspace' || event.key === 'Delete') && props.recordId && props.object.body?.kind !== 'table'
+  } else if ((event.key === 'Backspace' || event.key === 'Delete') && props.recordId && props.object.body?.kind !== PdfObjectKind.TABLE
     && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.target instanceof HTMLTextAreaElement) {
     const start = event.target.selectionStart, end = event.target.selectionEnd
     if (start === end && (event.key === 'Backspace' ? start === 0 : end === props.value.length)) {

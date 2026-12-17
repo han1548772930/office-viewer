@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, documentNotesByKind, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import type { OfficeStudio } from './office-studio'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
@@ -58,7 +59,7 @@ export class DocumentNoteCommandRejectedError extends Error {
 }
 
 export function documentNoteCommandId(request: DocumentNoteMutationRequest): string {
-  if (!Object.hasOwn(DOCUMENT_NOTE_COMMANDS, request.type) || !['footnote', 'endnote'].includes(request.kind)) {
+  if (!Object.hasOwn(DOCUMENT_NOTE_COMMANDS, request.type) || !isDocumentNoteKind(request.kind)) {
     throw new DocumentNoteCommandRejectedError('注释命令参数无效。')
   }
   return DOCUMENT_NOTE_COMMANDS[request.type][request.kind]
@@ -81,7 +82,7 @@ function requestForCommand(type: DocumentNoteMutationRequest['type'], kind: Docu
 /** Public commands return booleans; editor controllers request guarded selection feedback. */
 export function registerDocumentNoteCommands(api: OfficeStudio): void {
   for (const type of Object.keys(DOCUMENT_NOTE_COMMANDS) as DocumentNoteMutationRequest['type'][]) {
-    for (const kind of ['footnote', 'endnote'] as const) {
+    for (const kind of DOCUMENT_NOTE_KINDS) {
       api.registerCommand<DocumentNoteCommandParams, boolean | DocumentNoteCommandResult>(DOCUMENT_NOTE_COMMANDS[type][kind], input => {
         if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.unitId !== 'string' || !input.unitId.trim()) {
           throw new DocumentNoteCommandRejectedError('注释命令所属文档无效。')
@@ -106,8 +107,8 @@ export function mapDocumentNoteLocation(before: DocumentModel, after: DocumentMo
     const oldStored = documentStoredBlockHosts(before).some(entry => sameDocumentBlockHost(entry.host, host))
     const nextStored = documentStoredBlockHosts(after).some(entry => sameDocumentBlockHost(entry.host, host))
     let survives = !oldStored || nextStored
-    if (host.kind === 'note') survives = !!(host.noteKind === 'footnote' ? after.footnotes : after.endnotes)?.[host.noteId]
-    if (host.kind === 'noteDecoration' && host.dormantIndex !== undefined && survives) {
+    if (host.kind === DocHostKind.Note) survives = !!documentNotesByKind(after, host.noteKind)?.[host.noteId]
+    if (host.kind === DocHostKind.NoteDecoration && host.dormantIndex !== undefined && survives) {
       const source = documentNoteDecorationContent(before, host)?.metadata?.decorationSource
       const nextSource = documentNoteDecorationContent(after, host)?.metadata?.decorationSource
       // A numeric array index cannot identify a different native story after replacement.

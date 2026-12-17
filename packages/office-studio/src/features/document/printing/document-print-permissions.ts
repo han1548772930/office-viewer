@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutPage } from '../layout/document-layout-types'
 import { permissionTargetsForBlock, permissionTargetsForImage, assertDocumentPermission, type DocumentPermissionContext, type DocumentPermissionTarget } from '../permissions/document-permissions'
@@ -63,11 +64,11 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   if (stories && !stories.isParityBlank) for (const story of [stories.headerStory, stories.footerStory]) addStory(stories.sectionId, story)
   for (const item of layout.auxiliaryContent ?? []) if (item.page === page.index) {
     const host = item.host
-    if (host.kind === 'note') add(documentNotePermissionTargets(model, host.noteKind, host.noteId))
-    else if (host.kind === 'noteDecoration') add(documentNoteDecorationPermissionTargets(model, host))
+    if (host.kind === DocHostKind.Note) add(documentNotePermissionTargets(model, host.noteKind, host.noteId))
+    else if (host.kind === DocHostKind.NoteDecoration) add(documentNoteDecorationPermissionTargets(model, host))
     else {
       addStory(host.sectionId, host.story)
-      if (item.sourceHost.kind === 'story') addStory(item.sourceHost.sectionId, item.sourceHost.story)
+      if (item.sourceHost.kind === DocHostKind.Story) addStory(item.sourceHost.sectionId, item.sourceHost.story)
     }
   }
   // A separator or continuation notice can be the only note content on this page.

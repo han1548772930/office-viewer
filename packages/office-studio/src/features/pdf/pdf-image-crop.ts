@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import { rotateContentBounds, type PdfContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
@@ -71,7 +72,7 @@ export function movePdfImageCrop(crop: PdfAnnotationBounds, handle: PdfImageCrop
 
 /** Recover the uncropped size in authoring points, independent of the current page rotation. */
 function sourceFrame(page: PdfPage, object: PdfContentObject) {
-  if (object.kind !== 'image' || !object.image) throw new TypeError('Expected a PDF image.')
+  if (object.kind !== PdfObjectKind.IMAGE || !object.image) throw new TypeError('Expected a PDF image.')
   const [x, y, r, b] = rotateContentBounds(object.bounds, page.rotation, object.basisRotation)
   const [left, top, right, bottom] = object.image.crop
   const [pw, ph] = object.basisRotation % 180 ? [page.height, page.width] : [page.width, page.height]
@@ -89,7 +90,7 @@ export function pdfImageCropPatch(page: PdfPage, object: PdfContentObject, value
   const crop = value === null ? PDF_FULL_IMAGE : value
   if (!isValidPdfImageCrop(crop)) throw new RangeError('Invalid PDF image crop.')
   const image = object.image
-  if (!image || object.kind !== 'image') throw new TypeError('Expected a PDF image.')
+  if (!image || object.kind !== PdfObjectKind.IMAGE) throw new TypeError('Expected a PDF image.')
   const old = image.crop
   if (crop.every((edge, i) => edge === old[i])) return null
   const frame = sourceFrame(page, object)

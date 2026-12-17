@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { blockAtPoint, collapsedSelection, runText, sameTarget, selectionCollapsed, tableForBlock, textTargets, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
@@ -49,7 +50,7 @@ export function documentHeadingVisibility(model: DocumentModel): DocumentHeading
     for (const [index, block] of blocks.entries()) {
       result.identityCounts.set(block.id, (result.identityCounts.get(block.id) ?? 0) + 1)
       const target = byId.get(block.id)
-      if (block.type === 'heading' && Number.isInteger(block.level) && block.level >= 1 && block.level <= 5 && target) {
+      if (block.type === DocBlockType.Heading && Number.isInteger(block.level) && block.level >= 1 && block.level <= 5 && target) {
         while (open.length && open.at(-1)!.level >= block.level) open.pop()!.endIndex = index
         const section: DocumentHeadingSection = { paragraphId: block.id, target, block, level: block.level,
           collapsed: block.metadata.headingCollapsed === true, siblings: blocks, index, endIndex: blocks.length }
@@ -82,7 +83,7 @@ export function documentHeadingVisibility(model: DocumentModel): DocumentHeading
         })
         if (columns.some((column, i) => column !== block.columns!.columns[i])) projected = { ...projected, columns: { ...block.columns, columns } }
       }
-      const table = block.type === 'table' ? tableForBlock(block) : undefined
+      const table = block.type === DocBlockType.Table ? tableForBlock(block) : undefined
       if (table) {
         const rows = table.rows.map(row => {
           const cells = row.cells.map(cell => {

@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import { documentNoteBlockLabels, documentNoteLabelClip, documentNoteLabelImageId } from '../layout/document-note-image-label'
 import { documentListMarkerBounds, documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
@@ -159,11 +160,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const appendImage = (image: LayoutImage, source: HTMLImageElement, clip: RenderRect) => {
     if(drawingProperties.get('image:'+image.blockId)?.visible===false)return
     if(image.localGeometry){const geometry=image.localGeometry,crop=image.crop;pushDrawing({kind:'image',x:0,y:0,width:geometry.width,height:geometry.height,source,clip,drawingRef:{kind:'image',id:image.blockId},
-      matrix:multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:x(image.x),f:y(image.y)},geometry.matrix),...(crop?{sourceRect:{x:crop.left,y:crop.top,width:1-crop.left-crop.right,height:1-crop.top-crop.bottom}}:{})},image.page,image.wrappingStyle==='inFrontOfText');return}
+      matrix:multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:x(image.x),f:y(image.y)},geometry.matrix),...(crop?{sourceRect:{x:crop.left,y:crop.top,width:1-crop.left-crop.right,height:1-crop.top-crop.bottom}}:{})},image.page,image.wrappingStyle===DocWrapStyle.InFrontOfText);return}
     const width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height, crop = image.crop
     pushDrawing({ kind: 'image', x: x(image.x + (image.width - width) / 2), y: y(image.y + (image.height - height) / 2),drawingRef:{kind:'image',id:image.blockId},
       width: width * scale, height: height * scale, source, clip, rotation: image.angle, flipX: image.flipX, flipY: image.flipY,
-      ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) },image.page,image.wrappingStyle==='inFrontOfText')
+      ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) },image.page,image.wrappingStyle===DocWrapStyle.InFrontOfText)
   }
   const appendOle = (image: LayoutImage, clip: RenderRect): boolean => {
     const carrier = oleImages.get(image.blockId)
@@ -178,13 +179,13 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         f: y(image.y + image.height / 2 - b * width / 2 - d * height / 2) }
     for (const command of officeOleCanvasCommands(carrier.occurrence, width, height,
       carrier.occurrence.attachmentId ? oleFiles[carrier.occurrence.attachmentId] : undefined)) {
-      pushDrawing({ ...command, matrix, clip, drawingRef: { kind: 'image', id: image.blockId } }, image.page, image.wrappingStyle === 'inFrontOfText')
+      pushDrawing({ ...command, matrix, clip, drawingRef: { kind: 'image', id: image.blockId } }, image.page, image.wrappingStyle === DocWrapStyle.InFrontOfText)
     }
     return true
   }
   const appendShapes = (page: number, front: boolean) => {
     for(const placed of chartsByPage.get(page) ?? []){
-      if ((placed.chart.placement.wrappingStyle === 'inFrontOfText') !== front) continue
+      if ((placed.chart.placement.wrappingStyle === DocWrapStyle.InFrontOfText) !== front) continue
       if(!visible(placed)||drawingProperties.get('chart:'+placed.chart.id)?.visible===false||options.permission&&!resolveDocumentPermission(model.permissionRules??[],options.permission,'view',documentChartPermissionTargets(model,placed.chart.id)).allowed)continue
       const clip=placed.clip?intersectRect(rect(layout.pages[page]!),rect(placed.clip)):rect(layout.pages[page]!),matrix=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},placed.geometry.matrix)
       const cached=options.charts?.get(placed.chart.id)
@@ -194,7 +195,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
           matrix: command.matrix ? multiplyDrawingAffine(matrix, command.matrix) : matrix, ...(command.clip ? { localClip: command.clip } : {}) }, page, front)
     }
     for (const { shape, raster } of [...options.shapes?.values() ?? []].filter(entry => entry.shape.page === page
-      && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
+      && (entry.shape.shape.placement.wrappingStyle === DocWrapStyle.InFrontOfText) === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
       if (!visible(shape) || drawingProperties.get('shape:'+shape.shape.id)?.visible===false || raster.command.kind !== 'image') continue
       const clip = shape.clip ? intersectRect(rect(layout.pages[page]!), rect(shape.clip)) : rect(layout.pages[page]!)
       const command = raster.command, preview = shapePreview?.key === shape.key ? shapePreview : undefined
@@ -303,7 +304,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (visible(separator)) commands.push({ kind: 'line', x1: x(separator.x), y1: y(separator.y), x2: x(separator.x), y2: y(separator.y + separator.height),
         color: '#b3bdca', width: Math.max(1, scale), clip: rect(layout.pages[pageIndex]!) })
     }
-    for (const image of content.images.map(projectedImage).filter(image => image.wrappingStyle !== 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))) {
+    for (const image of content.images.map(projectedImage).filter(image => image.wrappingStyle !== DocWrapStyle.InFrontOfText).sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))) {
       if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src)
     const clip = image.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[pageIndex]!, image)), rect(image.clip)) : rect(layout.pages[pageIndex]!)
@@ -526,7 +527,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),
     ...(auxiliaryByPage.get(page) ?? []).flatMap(content => content.images)])
-    .map(projectedImage).filter(image => image.wrappingStyle === 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))
+    .map(projectedImage).filter(image => image.wrappingStyle === DocWrapStyle.InFrontOfText).sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))
   for (const image of foregroundImages) {
     if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src), page = layout.pages[image.page]

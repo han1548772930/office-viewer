@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingShapeDTO, DocumentShapeCreateInput, DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
@@ -78,7 +79,7 @@ export function executeDocumentShapeCommand(model: DocumentModel, selection: Doc
   if (command.id === 'doc.command.insert-shape') {
     const shapeId = command.shapeId ?? documentId('shape')
     if (candidate.shapes?.some(shape => shape.id === shapeId)) throw new RangeError('形状标识已存在。')
-    const selected = anchorSelection(candidate, command), floating = command.placement.wrappingStyle !== 'inline'
+    const selected = anchorSelection(candidate, command), floating = command.placement.wrappingStyle !== DocWrapStyle.Inline
     assertDocumentTextSelectionEditable(candidate, selected)
     const targets = permissionTargetsForSelection(candidate, selected)
     assertDocumentPermission(candidate.permissionRules ?? [], context, 'view', targets)

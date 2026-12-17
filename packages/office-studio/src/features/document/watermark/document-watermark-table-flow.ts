@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentTableSourceContinuation } from '../layout/document-block-continuation'
 import type { DocumentLayout, LayoutLine, LayoutTableFragment } from '../layout/document-layout-types'
@@ -39,12 +40,12 @@ function contains(block: DocumentBlock, id: string, depth = 0): boolean {
 }
 
 function sameFlowHost(left: LayoutLine['host'], right: LayoutLine['host']): boolean {
-  return !left && !right || left?.kind === 'note' && right?.kind === 'note'
+  return !left && !right || left?.kind === DocHostKind.Note && right?.kind === DocHostKind.Note
     && left.noteKind === right.noteKind && left.noteId === right.noteId
 }
 
 function tableFragmentsForPage(layout: DocumentLayout, page: number, host?: LayoutLine['host']): LayoutTableFragment[] {
-  return [...(layout.tableFragments ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.host.kind === 'note')
+  return [...(layout.tableFragments ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.host.kind === DocHostKind.Note)
     .flatMap(content => content.tableFragments)].filter(fragment => fragment.page === page && fragment.depth === 0
       && sameFlowHost(host, fragment.host)).sort((left, right) => left.y - right.y || left.x - right.x)
 }
@@ -76,7 +77,7 @@ export function documentWatermarkTablePageContinuations(model: DocumentModel, la
     if (fragment.repeatedHeader || seen.has(fragment.tableId)) continue
     seen.add(fragment.tableId)
     const table = findDocumentBlock(model, fragment.tableId)
-    if (!table || table.type !== 'table') throw new RangeError('水印表格续页的源表格已不存在。')
+    if (!table || table.type !== DocBlockType.Table) throw new RangeError('水印表格续页的源表格已不存在。')
     const tableContinuation = continuationForFragment(fragment, fragments)
     if (!tableContinuation) continue
     const lineTop = fragment.y - page.y
@@ -95,7 +96,7 @@ export function documentWatermarkTableFlowForLine(model: DocumentModel, layout: 
   for (const fragment of fragments) {
     if (fragment.repeatedHeader) continue
     const block = findDocumentBlock(model, fragment.tableId)
-    if (!block || block.type !== 'table' || !contains(block, id)) continue
+    if (!block || block.type !== DocBlockType.Table || !contains(block, id)) continue
     return continuationForFragment(fragment, fragments)
   }
   return undefined

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentDefaultStyle, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { runText } from '../features/document/model/document-model'
@@ -79,12 +80,12 @@ export function applyDocumentBodyBlockSource(block: DocumentBlock, record: Unive
   block.metadata = { ...metadata, ...block.metadata }
   if (source.list !== undefined) {
     const list = bodyRecord(source.list)
-    if (!isListPreset(list.preset) || (block.type === 'bullet' || block.type === 'numbered') && listKind(list.preset) !== block.type) throw new TypeError('公开列表预设无效。')
+    if (!isListPreset(list.preset) || (block.type === DocBlockType.Bullet || block.type === DocBlockType.Numbered) && listKind(list.preset) !== block.type) throw new TypeError('公开列表预设无效。')
     block.list = { id: documentBodyIdentity(list.id, '列表'), preset: list.preset }
   }
   if (source.checklist !== undefined) {
     const checklist = bodyRecord(source.checklist)
-    if (block.type !== 'checklist' || typeof checklist.checked !== 'boolean') throw new TypeError('公开检查列表状态无效。')
+    if (block.type !== DocBlockType.Checklist || typeof checklist.checked !== 'boolean') throw new TypeError('公开检查列表状态无效。')
     block.checklist = { listId: documentBodyIdentity(checklist.listId, '检查列表'), checked: checklist.checked }
   }
   if (source.emptyRun !== undefined) {

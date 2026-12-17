@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentGridMetrics, DocumentTextLayoutDisplay } from '../layout/document-layout-types'
 import { documentNoTabHangIndent, normalizeDocumentCompatibility } from '../model/document-compatibility'
@@ -67,12 +68,12 @@ export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTex
     }
   }
   add('first', model.metadata?.univerBodyFirstSectionSource)
-  for (const block of model.blocks) if (block.type === 'sectionBreak') add(block.id, block.metadata.univerBodySectionSource)
+  for (const block of model.blocks) if (block.type === DocBlockType.SectionBreak) add(block.id, block.metadata.univerBodySectionSource)
   const initial = sectionTabGrids.has('first') ? sectionTabGrids.get('first') : legacy
   const metrics = sectionGridMetrics.has('first') ? sectionGridMetrics.get('first') : legacyMetrics
   if (sectionTabGrids.size) {
     if (!sectionTabGrids.has('first')) sectionTabGrids.set('first', legacy)
-    for (const block of model.blocks) if (block.type === 'sectionBreak' && !sectionTabGrids.has(block.id)) sectionTabGrids.set(block.id, legacy)
+    for (const block of model.blocks) if (block.type === DocBlockType.SectionBreak && !sectionTabGrids.has(block.id)) sectionTabGrids.set(block.id, legacy)
     for (const id of sectionTabGrids.keys()) if (!sectionGridMetrics.has(id)) sectionGridMetrics.set(id, legacyMetrics)
   }
   return { tocTitleTabOffsets: documentTocTitleTabOffsets(model), tocDefaultTabStop: documentTocDefaultTabStop(model),

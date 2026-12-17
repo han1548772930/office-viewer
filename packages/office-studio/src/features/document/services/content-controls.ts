@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import { documentControlBlockOwner, documentControlBlockOwners } from '../model/content-control-owner'
 import type {
   DocumentBlock,
@@ -151,7 +152,7 @@ function insideBodyControlEditChain(model: DocumentModel, sourceModel: DocumentM
     if (result.has(current.id)) throw new RangeError('内容控件内部编辑遇到循环父级：' + current.id)
     if (!contains(current)) throw new RangeError('内容控件内部编辑不属于其父级范围：' + current.id)
     if ((current.blockRange || current.tableRowRange) && isContentLocked(current)
-      && !(current.type === 'group' && (context.contentControls ?? []).some(child => child.parentId === current!.id && contains(child)))) {
+      && !(current.type === DocControlType.Group && (context.contentControls ?? []).some(child => child.parentId === current!.id && contains(child)))) {
       throw new Error(`Content control content is locked: ${current.id}`)
     }
     result.add(current.id)
@@ -181,7 +182,7 @@ const lockedControl = new Set<DocumentContentControl['lock']>(['controlLocked', 
 
 function assertControlAcceptsParagraphBreak(control: DocumentContentControl): void {
   if (!['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(control.type)
-    && !(control.type === 'text' && control.multiLine === true)) throw new RangeError(`此类型内容控件不接受段落换行：${control.id}`)
+    && !(control.type === DocControlType.Text && control.multiLine === true)) throw new RangeError(`此类型内容控件不接受段落换行：${control.id}`)
 }
 
 function editHostedControl<T>(model: DocumentModel, blockId: string, edit: (scoped: DocumentModel) => T, requestedHost?: DocumentAuxiliaryBlockHost,
@@ -195,7 +196,7 @@ function editHostedControl<T>(model: DocumentModel, blockId: string, edit: (scop
     finalizeDocumentContentControlHostResources(model, candidate)
   }
   validateDocumentContentControlRanges(candidate)
-  if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(candidate, host.sectionId), host.story, model)
+  if (host.kind === DocHostKind.Story) assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(candidate, host.sectionId), host.story, model)
   Object.assign(model, candidate)
   return { value }
 }
@@ -319,7 +320,7 @@ export function createDocumentContentControl(
   assertNoPartialOverlap(candidate, controls, control)
   controls.push(control)
   controls.sort((left, right) => left.blockId.localeCompare(right.blockId) || left.startOffset - right.startOffset || left.id.localeCompare(right.id))
-  if (control.type === 'checkbox') {
+  if (control.type === DocControlType.Checkbox) {
     assertAncestorContentEditable(candidate, control)
     control.checked = input.checked ?? input.checkbox?.checked ?? false
     control.checkbox = { ...control.checkbox, checked: control.checked }
@@ -332,7 +333,7 @@ export function createDocumentContentControl(
     replaceControlText(candidate, control, control.placeholder)
     control.value = control.placeholder
   }
-  if (control.type === 'checkbox' || control.showingPlaceholder && control.placeholder
+  if (control.type === DocControlType.Checkbox || control.showingPlaceholder && control.placeholder
     && ['text', 'richText', 'date', 'dropDownList', 'comboBox', 'picture'].includes(control.type)) {
     finalizeDocumentContentControlHostResources(model, candidate)
   }
@@ -356,7 +357,7 @@ export function updateDocumentContentControl(model: DocumentModel, id: string, p
   controls[controls.findIndex(control => control.id === id)] = next
   let display: { text: string; marks?: RunPatch } | undefined
   const changed = (key: keyof ContentControlPatch) => Object.hasOwn(patch, key) && JSON.stringify(control[key]) !== JSON.stringify(next[key])
-  if (next.type === 'checkbox' && (changed('checkbox') || changed('type'))) {
+  if (next.type === DocControlType.Checkbox && (changed('checkbox') || changed('type'))) {
     next.checked = patch.checkbox?.checked ?? next.checked ?? next.checkbox?.checked ?? false
     next.checkbox = { ...next.checkbox, checked: next.checked }
     const glyph = contentControlCheckboxGlyph(next)
@@ -367,7 +368,7 @@ export function updateDocumentContentControl(model: DocumentModel, id: string, p
     && (changed('placeholder') || changed('showingPlaceholder'))) {
     display = { text: next.placeholder ?? '' }
     next.value = next.placeholder ?? ''
-  } else if (next.type === 'date' && !next.showingPlaceholder && next.dateValue
+  } else if (next.type === DocControlType.Date && !next.showingPlaceholder && next.dateValue
     && (changed('dateFormat') || changed('dateLocale') || changed('dateCalendar') || changed('type'))) {
     display = { text: formatContentControlDate(next.dateValue, next.dateFormat, next.dateLocale, next.dateCalendar) }
   } else if (['dropDownList', 'comboBox'].includes(next.type) && !next.showingPlaceholder && next.value !== undefined && changed('items')) {
@@ -393,27 +394,27 @@ export function setDocumentContentControlValue(model: DocumentModel, id: string,
   if (!['text', 'richText', 'date', 'dropDownList', 'comboBox'].includes(control.type)) {
     throw new TypeError(`Content control ${id} does not accept text values`)
   }
-  if (control.type === 'dropDownList' && !control.items?.some((item) => item.value === value)) {
+  if (control.type === DocControlType.DropDownList && !control.items?.some((item) => item.value === value)) {
     throw new RangeError(`Value is not present in dropdown content control: ${value}`)
   }
-  if (control.type === 'text' && control.multiLine !== true && /[\r\n]/.test(value)) throw new RangeError('此纯文本控件未启用多行输入。')
+  if (control.type === DocControlType.Text && control.multiLine !== true && /[\r\n]/.test(value)) throw new RangeError('此纯文本控件未启用多行输入。')
   assertDocumentTextFormInput(control.textForm, value.replace(/\r\n?/g, '\n'))
-  if (control.type === 'date' && value !== '' && !validContentControlIsoDate(value)) throw new RangeError('Date content control value must be YYYY-MM-DD')
-  const displayValue = control.type === 'date'
+  if (control.type === DocControlType.Date && value !== '' && !validContentControlIsoDate(value)) throw new RangeError('Date content control value must be YYYY-MM-DD')
+  const displayValue = control.type === DocControlType.Date
     ? formatContentControlDate(value, control.dateFormat, control.dateLocale, control.dateCalendar)
     : ['dropDownList', 'comboBox'].includes(control.type)
       ? control.items?.find((item) => item.value === value)?.displayText ?? value
       : value.replace(/\r\n?/g, '\n')
-  if (control.type === 'comboBox' && /[\r\n]/.test(displayValue)) throw new RangeError('组合框内容不能包含段落换行。')
-  const storedValue = control.type === 'text' || control.type === 'richText' ? displayValue : value
+  if (control.type === DocControlType.ComboBox && /[\r\n]/.test(displayValue)) throw new RangeError('组合框内容不能包含段落换行。')
+  const storedValue = control.type === DocControlType.Text || control.type === DocControlType.RichText ? displayValue : value
   const previousText = contentControlText(model, control)
   const replacesContents = previousText !== displayValue || contentControlHasNoteReferences(model, control)
   if (!replacesContents && !control.showingPlaceholder && control.value === storedValue
-    && (control.type !== 'date' || control.dateValue === value)) return
+    && (control.type !== DocControlType.Date || control.dateValue === value)) return
   const candidate = cloneModel(model), next = requireControl(candidate, id)
   if (replacesContents) replaceControlText(candidate, next, displayValue)
   next.value = storedValue
-  if (next.type === 'date') next.dateValue = value
+  if (next.type === DocControlType.Date) next.dateValue = value
   next.showingPlaceholder = false
   if (replacesContents) finalizeDocumentContentControlHostResources(model, candidate)
   synchronizeDocumentContentControlsAfterEdit(model, candidate, { origin: 'control-value', controlId: id })
@@ -425,7 +426,7 @@ export function setDocumentContentControlChecked(model: DocumentModel, id: strin
   if (blockId && editHostedControl(model, blockId, scoped => setDocumentContentControlChecked(scoped, id, checked))) return
   const control = requireControl(model, id)
   if (typeof checked !== 'boolean') throw new TypeError('复选框状态必须是布尔值。')
-  if (control.type !== 'checkbox') throw new TypeError(`Content control ${id} is not a checkbox`)
+  if (control.type !== DocControlType.Checkbox) throw new TypeError(`Content control ${id} is not a checkbox`)
   if (isContentLocked(control)) throw new Error(`Content control content is locked: ${id}`)
   assertAncestorContentEditable(model, control)
   const glyph = contentControlCheckboxGlyph(control, checked), previousText = contentControlText(model, control)
@@ -463,7 +464,7 @@ export function resetDocumentContentControlPlaceholder(model: DocumentModel, id:
 /** Picture/field restoration can fail after structural work; callers publish this candidate only. */
 function resetContentControlPlaceholderCandidate(model: DocumentModel, control: DocumentContentControl, placeholder: string): void {
   const id = control.id
-  if (control.type === 'picture') {
+  if (control.type === DocControlType.Picture) {
     if (control.blockRange) {
       // Replace the real owned image tree before clearing its pointers; no stale paragraph merge.
       replaceControlText(model, control, placeholder)
@@ -539,7 +540,7 @@ export function replacePictureContentControlImage(model: DocumentModel, id: stri
 
 function replacePictureContentControlImageInModel(model: DocumentModel, id: string, image: DocumentImage): string {
   const control = requireControl(model, id)
-  if (control.type !== 'picture') throw new TypeError(`Content control ${id} is not a picture control`)
+  if (control.type !== DocControlType.Picture) throw new TypeError(`Content control ${id} is not a picture control`)
   if (isContentLocked(control)) throw new Error(`Content control content is locked: ${id}`)
   assertAncestorContentEditable(model, control)
   const previousId = control.metadata?.pictureBlockId
@@ -557,7 +558,7 @@ function replacePictureContentControlImageInModel(model: DocumentModel, id: stri
   const existingPictureId = typeof control.metadata?.pictureBlockId === 'string' ? control.metadata.pictureBlockId : undefined
   const embeddedPicture = existingPictureId ? documentImageEntries(model).find(entry => entry.imageId === existingPictureId && entry.inline) : undefined
   if (embeddedPicture) {
-    for (const other of model.contentControls ?? []) if (other.id !== id && other.type === 'picture' && other.metadata?.pictureBlockId === existingPictureId) {
+    for (const other of model.contentControls ?? []) if (other.id !== id && other.type === DocControlType.Picture && other.metadata?.pictureBlockId === existingPictureId) {
       if (isContentLocked(other)) throw new RangeError('图片替换不能改变锁定子控件所引用的图片：' + other.id)
       throw new RangeError('图片对象不能被多个图片内容控件同时拥有：' + existingPictureId)
     }
@@ -567,9 +568,9 @@ function replacePictureContentControlImageInModel(model: DocumentModel, id: stri
     return embeddedPicture.imageId
   }
   const existingPicture = existingPictureId ? findBlock(model, existingPictureId) : undefined
-  if (existingPictureId && (!existingPicture || existingPicture.type !== 'image')) throw new RangeError('图片内容控件的对象不是实际图片：' + id)
-  if (existingPicture?.type === 'image') {
-    for (const other of model.contentControls ?? []) if (other.id !== id && other.type === 'picture' && other.metadata?.pictureBlockId === existingPicture.id) {
+  if (existingPictureId && (!existingPicture || existingPicture.type !== DocBlockType.Image)) throw new RangeError('图片内容控件的对象不是实际图片：' + id)
+  if (existingPicture?.type === DocBlockType.Image) {
+    for (const other of model.contentControls ?? []) if (other.id !== id && other.type === DocControlType.Picture && other.metadata?.pictureBlockId === existingPicture.id) {
       if (isContentLocked(other)) throw new RangeError('图片替换不能改变锁定子控件所引用的图片：' + other.id)
       throw new RangeError('图片对象不能被多个图片内容控件同时拥有：' + existingPicture.id)
     }
@@ -648,7 +649,7 @@ export function assertDocumentRepeatingSectionItemEditable(model: DocumentModel,
   if (host) { assertDocumentRepeatingSectionItemEditable(documentModelForBlockHost(model, host, true), id, action); return }
   if (item.placement === 'row') { assertDocumentRepeatingContentControlRowsEditable(model, id, action); return }
   if (item.blockRange) { assertDocumentRepeatingContentControlBlocksEditable(model, id, action); return }
-  if (item.type !== 'repeatingSectionItem') throw new TypeError(`Content control ${id} is not a repeating-section item`)
+  if (item.type !== DocControlType.RepeatingSectionItem) throw new TypeError(`Content control ${id} is not a repeating-section item`)
   if ((action === 'duplicate' ? ['row', 'cell', 'table'] : ['cell', 'table']).includes(item.placement ?? '')) {
     throw new TypeError(`This repeating-section placement cannot be ${action === 'duplicate' ? 'duplicated' : 'deleted'}`)
   }
@@ -694,7 +695,7 @@ export function assertDocumentRepeatingSectionItemEditable(model: DocumentModel,
   if (action === 'delete') for (const kind of ['footnotes', 'endnotes'] as const) for (const note of Object.values(model[kind] ?? {})) {
     if (note.referenceBlockId === item.blockId && runIds.has(note.referenceRunId)) assertDocumentRepeatingNoteContentRemovable(model, note)
   }
-  if (action === 'duplicate' && itemControls.some(control => control.type === 'picture'
+  if (action === 'duplicate' && itemControls.some(control => control.type === DocControlType.Picture
     && typeof control.metadata?.pictureBlockId === 'string' && findBlock(model, control.metadata.pictureBlockId))) {
     throw new RangeError('此旧行内重复项目的图片位于文字范围之外，需要先归一化为完整块范围。')
   }
@@ -888,7 +889,7 @@ export function deleteRepeatingSectionItem(model: DocumentModel, id: string, per
 }
 
 function assertRepeatingItemGroupLocksPreserved(before: DocumentModel, after: DocumentModel, item: DocumentContentControl): void {
-  for (const group of before.contentControls ?? []) if (group.type === 'group' && isContentLocked(group)
+  for (const group of before.contentControls ?? []) if (group.type === DocControlType.Group && isContentLocked(group)
     && hasAncestor(before.contentControls ?? [], item, group.id) && !documentContentControlGroupEditAllowed(before, after, group, { activeControlId: item.id })) {
     throw new RangeError('重复项目编辑不能改变锁定分组的范围外内容。')
   }
@@ -898,9 +899,9 @@ export function selectDocumentContentControlItem(model: DocumentModel, id: strin
   const blockId = hostedControlBlock(model, id)
   if (blockId && editHostedControl(model, blockId, scoped => selectDocumentContentControlItem(scoped, id, value))) return
   const control = requireControl(model, id)
-  if (control.type !== 'dropDownList' && control.type !== 'comboBox') throw new TypeError(`Content control ${id} is not a list control`)
+  if (control.type !== DocControlType.DropDownList && control.type !== DocControlType.ComboBox) throw new TypeError(`Content control ${id} is not a list control`)
   const item = control.items?.find((candidate) => candidate.value === value)
-  if (!item && control.type === 'dropDownList') throw new RangeError(`Value is not present in dropdown content control: ${value}`)
+  if (!item && control.type === DocControlType.DropDownList) throw new RangeError(`Value is not present in dropdown content control: ${value}`)
   setDocumentContentControlValue(model, id, value)
 }
 
@@ -1125,7 +1126,7 @@ export function transformContentControlsForBlockEdit(
     if (!derivedLabel && overlaps && isContentControlLockedAtEdit(model, control, startOffset, endOffset, insertion,
       sourceReferences, editStartRank, editEndRank)) throw new Error(`Content control content is locked: ${control.id}`)
     if (insertion && inside.has(control.id)) {
-      if (isContentLocked(control) && (control.type !== 'group' || isContentControlLockedAtEdit(model, control, startOffset, endOffset, true,
+      if (isContentLocked(control) && (control.type !== DocControlType.Group || isContentControlLockedAtEdit(model, control, startOffset, endOffset, true,
         sourceReferences, editStartRank, editEndRank))) throw new Error(`Content control content is locked: ${control.id}`)
       assertAncestorContentEditable(model, control)
       control.endOffset += replacementLength
@@ -1373,7 +1374,7 @@ export function transformContentControlsForBodyRangeEdit(
     }
     let start = from, end = to
     if (insertion && inside.has(control.id)) {
-      if (isContentLocked(previous) && (previous.type !== 'group' || isContentControlLockedAtEdit(sourceContext, previous, startOffset - paragraph.absoluteStart,
+      if (isContentLocked(previous) && (previous.type !== DocControlType.Group || isContentControlLockedAtEdit(sourceContext, previous, startOffset - paragraph.absoluteStart,
         endOffset - paragraph.absoluteStart, true, paragraph.noteReferences, paragraph === startParagraph ? editStartRank : undefined,
         paragraph === endParagraph ? editEndRank : undefined))) throw new Error(`Content control content is locked: ${control.id}`)
       assertAncestorContentEditable(sourceContext, previous)
@@ -1577,10 +1578,10 @@ function validateControl(model: DocumentModel, control: DocumentContentControl, 
   documentContentControlNoteBoundaryRanks(control, read(runsForTarget(model, target)))
   if (!['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(control.type)) throw new TypeError('Unsupported content control type')
   if (control.lock === undefined) control.lock = 'unlocked'
-  if (control.type === 'date' && control.dateValue !== undefined && control.dateValue !== '' && !validContentControlIsoDate(control.dateValue)) throw new RangeError('Date content control value must be YYYY-MM-DD')
-  if ((control.type === 'dropDownList' || control.type === 'comboBox') && (!control.items?.length || control.items.some((item) => !item.value))) throw new RangeError('List content controls require non-empty values')
-  if (control.type === 'dropDownList' && !control.showingPlaceholder && control.value !== undefined && !control.items?.some((item) => item.value === control.value)) throw new RangeError(`Dropdown value is not present in its item list: ${control.value}`)
-  if (control.type === 'checkbox' && control.checked === undefined) control.checked = false
+  if (control.type === DocControlType.Date && control.dateValue !== undefined && control.dateValue !== '' && !validContentControlIsoDate(control.dateValue)) throw new RangeError('Date content control value must be YYYY-MM-DD')
+  if ((control.type === DocControlType.DropDownList || control.type === DocControlType.ComboBox) && (!control.items?.length || control.items.some((item) => !item.value))) throw new RangeError('List content controls require non-empty values')
+  if (control.type === DocControlType.DropDownList && !control.showingPlaceholder && control.value !== undefined && !control.items?.some((item) => item.value === control.value)) throw new RangeError(`Dropdown value is not present in its item list: ${control.value}`)
+  if (control.type === DocControlType.Checkbox && control.checked === undefined) control.checked = false
   if (control.placement === 'row') {
     if (!control.tableRowRange) throw new RangeError(`Row content control requires a persisted table row range: ${control.id}`)
     const rows = resolveDocumentContentControlTableRows(model, control.tableRowRange)
@@ -1650,7 +1651,7 @@ function assertAncestorContentEditable(model: DocumentModel, control: DocumentCo
     if (candidate.id === control.id) continue
     if (candidate.tableRowRange || candidate.blockRange) {
       if (findBlock(model, candidate.blockRange?.blockIds[0] ?? candidate.tableRowRange!.tableId) && documentContentControlContains(model, candidate, control)
-        && isContentLocked(candidate) && !(candidate.type === 'group' && (model.contentControls ?? []).some(child => child.parentId === candidate.id
+        && isContentLocked(candidate) && !(candidate.type === DocControlType.Group && (model.contentControls ?? []).some(child => child.parentId === candidate.id
           && (child.id === control.id || documentContentControlContains(model, child, control))))) {
         throw new Error(`Content control content is locked: ${candidate.id}`)
       }
@@ -1688,7 +1689,7 @@ function repeatingSectionAncestor(controls: readonly DocumentContentControl[], c
     visited.add(parentId)
     const parent = controls.find(candidate => candidate.id === parentId)
     if (!parent) return undefined
-    if (parent.type === 'repeatingSection') return parent
+    if (parent.type === DocControlType.RepeatingSection) return parent
     parentId = parent.parentId
   }
   return undefined
@@ -1725,7 +1726,7 @@ function isTextEditBlockedByControl(
   globalStart = localStart,
   globalEnd = localEnd,
 ): boolean {
-  if (control.type === 'group') {
+  if (control.type === DocControlType.Group) {
     const children = (model.contentControls ?? []).filter((candidate) => candidate.parentId === control.id
       && !candidate.blockRange && !candidate.tableRowRange && candidate.blockId === control.blockId)
     const withinChild = children.some((child) => insertion
@@ -1744,14 +1745,14 @@ function isContentControlLockedAtEdit(model: DocumentModel, control: DocumentCon
   if (references) {
     const range = documentContentControlNoteBoundaryRanks(control, references)
     const from = assertDocumentNoteReferenceBoundaryRank(references, start, startRank), to = assertDocumentNoteReferenceBoundaryRank(references, end, endRank)
-    if (control.type === 'group' && (model.contentControls ?? []).some(child => child.parentId === control.id
+    if (control.type === DocControlType.Group && (model.contentControls ?? []).some(child => child.parentId === control.id
       && !child.blockRange && !child.tableRowRange && child.blockId === control.blockId
       && documentContentControlContainsNoteEdit(child, references, start, from, end, to))) return false
     return insertion ? compareDocumentNoteBoundaries(start, from, control.startOffset, range.start) > 0
       && compareDocumentNoteBoundaries(start, from, control.endOffset, range.end) < 0
       : compareDocumentNoteBoundaries(start, from, control.endOffset, range.end) < 0 && compareDocumentNoteBoundaries(control.startOffset, range.start, end, to) < 0
   }
-  if (control.type === 'group') {
+  if (control.type === DocControlType.Group) {
     const children = (model.contentControls ?? []).filter((candidate) => candidate.parentId === control.id
       && !candidate.blockRange && !candidate.tableRowRange && candidate.blockId === control.blockId)
     if (children.some((child) => insertion
@@ -1772,7 +1773,7 @@ function documentContentControlContainsNoteEdit(control: DocumentContentControl,
 
 function isStructuralContentControlLockedAtBlockEdit(model: DocumentModel, control: DocumentContentControl, blockId: string, start: number, end: number): boolean {
   if (!isContentLocked(control)) return false
-  if (control.type === 'group' && (model.contentControls ?? []).some(child => child.parentId === control.id
+  if (control.type === DocControlType.Group && (model.contentControls ?? []).some(child => child.parentId === control.id
     && documentContentControlContainsBlockRange(model, child, blockId, start, end))) return false
   return true
 }
@@ -1789,7 +1790,7 @@ function fullChildBlockIds(model: DocumentModel, child: DocumentContentControl):
 }
 
 function groupOwnsWholeBlockEdit(model: DocumentModel, group: DocumentContentControl, touched: readonly string[]): boolean {
-  return group.type === 'group' && (model.contentControls ?? []).some(child => {
+  return group.type === DocControlType.Group && (model.contentControls ?? []).some(child => {
     if (child.parentId !== group.id || !documentContentControlContains(model, group, child)) return false
     const owned = fullChildBlockIds(model, child)
     return touched.every(id => owned.has(id))

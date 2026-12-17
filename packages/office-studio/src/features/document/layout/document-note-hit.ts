@@ -1,3 +1,4 @@
+import { DocHostKind, DocWrapStyle } from '../../../domain/document-kinds'
 import { targetKey, type DocumentPoint } from '../model/document-model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { hitDocumentListMarker } from './document-list-marker-hit'
@@ -23,7 +24,7 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
   if (!page || page.isParityBlank) return undefined
   // document-scene paints foreground images after the body and all note
   // markers. Non-selectable images still obscure text underneath them.
-  const covers = (image: LayoutImage) => image.page === page.index && image.wrappingStyle === 'inFrontOfText'
+  const covers = (image: LayoutImage) => image.page === page.index && image.wrappingStyle === DocWrapStyle.InFrontOfText
     && visibleImage?.(image.blockId) !== false && documentImageContainsPoint(image, x, y)
   if (layout.pageContent[page.index]?.images?.some(covers)
     || layout.auxiliaryContent?.some(content => content.page === page.index && content.images?.some(covers))) return
@@ -37,7 +38,7 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
     if (contains(rect, x, y)) return { ...glyph.note, page: page.index, rect }
   }
   for (const content of layout.auxiliaryContent ?? []) {
-    if (content.page !== page.index || content.host.kind !== 'note') continue
+    if (content.page !== page.index || content.host.kind !== DocHostKind.Note) continue
     for (const item of [...content.images, ...content.dividers, ...(content.sourceBreaks ?? [])]) {
       if (!item.noteBodyLabel) continue
       const imageId = documentNoteLabelImageId(item)
@@ -59,7 +60,7 @@ export function documentNoteFragmentAtPoint(layout: DocumentLayout, x: number, y
   const page = documentPageAtPoint(layout.pages, x, y)
   if (!page || page.isParityBlank || !contains(page.content, x, y)) return undefined
   for (const content of layout.auxiliaryContent ?? []) {
-    if (content.host.kind !== 'note' || content.page !== page.index || !contains(content, x, y)) continue
+    if (content.host.kind !== DocHostKind.Note || content.page !== page.index || !contains(content, x, y)) continue
     const column = content.columns?.find(column => contains(column, x, y))
     if (content.columns?.length && !column) continue
     // A separator, image or an empty continuation may have no editable line.

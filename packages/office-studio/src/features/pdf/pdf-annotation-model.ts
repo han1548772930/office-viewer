@@ -1,9 +1,10 @@
+import { PdfAnnotationType, isPdfMarker } from './pdf-kinds.ts'
 import { normalizePdfMentions, pdfMentionBytes, type PdfAnnotationMention } from './pdf-annotation-mentions.ts'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP } from './pdf-stamps.ts'
 
-export type PdfAnnotationKind = 'highlight' | 'underline' | 'strikeout' | 'squiggly' | 'ink' | 'text' | 'stamp'
+export type PdfAnnotationKind = typeof PdfAnnotationType[keyof typeof PdfAnnotationType]
 export type PdfPoint = readonly [number, number]
 export type PdfAnnotationBounds = readonly [number, number, number, number]
 export type PdfAnnotationQuad = readonly [PdfPoint, PdfPoint, PdfPoint, PdfPoint]
@@ -89,7 +90,7 @@ export const MAX_PDF_ANNOTATION_POINTS = 131_072
 export const MAX_PDF_ANNOTATION_TEXT = 2 * 1024 * 1024
 const MAX_POINTS = 16_384
 export const MAX_PDF_NOTE_BYTES = 65_536
-const kinds: readonly PdfAnnotationKind[] = ['highlight', 'underline', 'strikeout', 'squiggly', 'ink', 'text', 'stamp']
+const kinds = Object.values(PdfAnnotationType)
 const encoder = new TextEncoder()
 
 function unit(value: unknown): value is number {
@@ -122,11 +123,11 @@ function quad(value: unknown): PdfAnnotationQuad {
 export function pdfDefaultAnnotationAppearance(kind: PdfAnnotationKind): { color: PdfAnnotationColor; opacity: number; lineWidth: number } {
   const lineWidth = 1.5
   switch (kind) {
-    case 'highlight': return { color: [250 / 255, 204 / 255, 21 / 255], opacity: .35, lineWidth }
-    case 'underline': return { color: [22 / 255, 163 / 255, 74 / 255], opacity: 1, lineWidth }
-    case 'strikeout': return { color: [220 / 255, 38 / 255, 38 / 255], opacity: 1, lineWidth }
-    case 'ink': return { color: [37 / 255, 99 / 255, 235 / 255], opacity: 1, lineWidth }
-    case 'text': return { color: [1, .8, 0], opacity: 1, lineWidth }
+    case PdfAnnotationType.HIGHLIGHT: return { color: [250 / 255, 204 / 255, 21 / 255], opacity: .35, lineWidth }
+    case PdfAnnotationType.UNDERLINE: return { color: [22 / 255, 163 / 255, 74 / 255], opacity: 1, lineWidth }
+    case PdfAnnotationType.STRIKEOUT: return { color: [220 / 255, 38 / 255, 38 / 255], opacity: 1, lineWidth }
+    case PdfAnnotationType.INK: return { color: [37 / 255, 99 / 255, 235 / 255], opacity: 1, lineWidth }
+    case PdfAnnotationType.TEXT: return { color: [1, .8, 0], opacity: 1, lineWidth }
     default: return { color: [.85, .13, .13], opacity: 1, lineWidth }
   }
 }
@@ -137,17 +138,17 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     throw new TypeError('Invalid PDF annotation bounds or kind.')
   }
   const { kind } = input
-  const stampName = input.stampName ?? (kind === 'stamp' ? 'Draft' : undefined)
+  const stampName = input.stampName ?? (kind === PdfAnnotationType.STAMP ? 'Draft' : undefined)
   const stampDate = input.stampDate ?? undefined
   const { stampImageAssetId } = input
-  if (stampImageAssetId !== undefined && (kind !== 'stamp' || stampName !== PDF_CUSTOM_IMAGE_STAMP
+  if (stampImageAssetId !== undefined && (kind !== PdfAnnotationType.STAMP || stampName !== PDF_CUSTOM_IMAGE_STAMP
     || typeof stampImageAssetId !== 'string' || !validAnnotationId(stampImageAssetId))) throw new TypeError('Invalid PDF stamp image asset.')
-  if (kind !== 'stamp' && (stampName !== undefined || stampDate !== undefined)
-    || kind === 'stamp' && (typeof stampName !== 'string' || !validAnnotationId(stampName))
+  if (kind !== PdfAnnotationType.STAMP && (stampName !== undefined || stampDate !== undefined)
+    || kind === PdfAnnotationType.STAMP && (typeof stampName !== 'string' || !validAnnotationId(stampName))
     || stampDate !== undefined && (!stampName?.startsWith('D_') || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(stampDate))) {
     throw new TypeError('Invalid PDF stamp name or date.')
   }
-  const stamp = kind === 'stamp' ? PDF_BUILTIN_STAMPS.find(entry => entry.name === stampName) : undefined
+  const stamp = kind === PdfAnnotationType.STAMP ? PDF_BUILTIN_STAMPS.find(entry => entry.name === stampName) : undefined
   const appearance = pdfDefaultAnnotationAppearance(kind)
   const color = input.color ?? stamp?.color ?? appearance.color
   const opacity = input.opacity ?? appearance.opacity
@@ -159,14 +160,14 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || reviewState !== undefined && (input.visible !== undefined || input.locked !== undefined)
     || !tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)
     || lineWidth < 0 || lineWidth > 72 || !text(content) || !text(author, 1024)
-    || input.parentId !== undefined && (kind !== 'text' || !validAnnotationId(input.parentId))
-    || reviewState !== undefined && (kind !== 'text' || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
+    || input.parentId !== undefined && (kind !== PdfAnnotationType.TEXT || !validAnnotationId(input.parentId))
+    || reviewState !== undefined && (kind !== PdfAnnotationType.TEXT || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
     throw new TypeError('Invalid PDF annotation appearance or content.')
   }
   const mentions = normalizePdfMentions(content, input.mentions)
-  if (mentions && (kind !== 'text' || reviewState !== undefined)) throw new TypeError('Only PDF notes can contain mentions.')
+  if (mentions && (kind !== PdfAnnotationType.TEXT || reviewState !== undefined)) throw new TypeError('Only PDF notes can contain mentions.')
   const { bounds, frame, paint } = input
-  if (paint !== undefined && (!paint || kind === 'text' || kind === 'stamp' || !paint.style
+  if (paint !== undefined && (!paint || kind === PdfAnnotationType.TEXT || kind === PdfAnnotationType.STAMP || !paint.style
     || paint.color !== undefined && !tuple(paint.color, 3) || typeof paint.inheritOpacity !== 'boolean')) {
     throw new TypeError('Invalid PDF annotation stroke.')
   }
@@ -175,7 +176,7 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || Math.abs(frame.angle) >= 360 || typeof frame.flipX !== 'boolean' || typeof frame.flipY !== 'boolean')) {
     throw new TypeError('Invalid PDF annotation frame.')
   }
-  const sourceQuads = input.quads ?? (['highlight', 'underline', 'strikeout', 'squiggly'].includes(kind) ? [[
+  const sourceQuads = input.quads ?? (isPdfMarker(kind) ? [[
     [bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]],
   ]] : [])
   const sourceStrokes = input.strokes ?? []
@@ -189,8 +190,9 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     }
     return Object.freeze(stroke.map(point))
   }))
-  if (kind === 'ink' ? !strokes.length || quads.length > 0 : strokes.length > 0
-    || (kind === 'text' || kind === 'stamp' ? quads.length > 0 : !quads.length)) throw new TypeError('Invalid PDF annotation geometry.')
+  if ((kind === PdfAnnotationType.INK) !== (strokes.length > 0) || isPdfMarker(kind) !== (quads.length > 0)) {
+    throw new TypeError('Invalid PDF annotation geometry.')
+  }
   return Object.freeze({
     kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, quads, strokes,
     ...(paint && { paint: Object.freeze({ inheritOpacity: paint.inheritOpacity, style: normalizePdfDividerStyle(paint.style),
@@ -246,7 +248,7 @@ export function annotationCost(annotation: PdfAnnotation): { points: number; tex
 }
 
 function validateIconEnvelope(page: PdfPage, item: PdfAuthoredAnnotation): void {
-  if (item.kind !== 'stamp' && item.kind !== 'text' || !item.frame) return
+  if (item.kind !== PdfAnnotationType.STAMP && item.kind !== PdfAnnotationType.TEXT || !item.frame) return
   const [width, height] = item.rotation % 180 ? [page.height, page.width] : [page.width, page.height]
   const [l, t, r, b] = item.frame.bounds, radians = item.frame.angle * Math.PI / 180
   const cos = Math.abs(Math.cos(radians)), sin = Math.abs(Math.sin(radians))
@@ -350,6 +352,6 @@ export function annotationThread(annotations: readonly PdfAnnotation[], ids: str
  * Source: pdfs-ui 1.6.3 clear-active-page-ink (ul), USER_CREATED predicate. */
 export function authoredPdfInkIds(page: PdfPage, native: readonly NativePdfAnnotation[]): readonly string[] {
   const imported = new Set(native.map(annotation => annotation.id))
-  return (page.annotations ?? []).filter(annotation => annotation.kind === 'ink' && !annotation.locked && annotation.visible !== false && !imported.has(annotation.id))
+  return (page.annotations ?? []).filter(annotation => annotation.kind === PdfAnnotationType.INK && !annotation.locked && annotation.visible !== false && !imported.has(annotation.id))
     .map(annotation => annotation.id)
 }

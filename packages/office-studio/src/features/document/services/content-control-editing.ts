@@ -1,3 +1,4 @@
+import { DocControlType, DocHostKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -298,8 +299,8 @@ function hostFontPlans(model: DocumentModel, destinations: Map<string, ControlPa
   const scopes = new Set([...byId.keys()].map(id => destinations.get(id)!.scopeId))
   return documentStoredBlockHosts(model).filter(entry => scopes.has(documentBlockHostId(entry.host))).map(entry => {
     const host = entry.host
-    const content = host.kind === 'story' ? model.sectionHeaderFooters?.[host.sectionId]?.storyContent?.[host.story]
-      : host.kind === 'note' ? (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]?.content
+    const content = host.kind === DocHostKind.Story ? model.sectionHeaderFooters?.[host.sectionId]?.storyContent?.[host.story]
+      : host.kind === DocHostKind.Note ? documentNotesByKind(model, host.noteKind)?.[host.noteId]?.content
         : documentNoteDecorationContent(model, host)
     if (!content?.blocks) throw new RangeError('内容控件字体的内容区块树不存在：' + documentBlockHostId(host))
     const staged = cloneModel(content)
@@ -309,21 +310,21 @@ function hostFontPlans(model: DocumentModel, destinations: Map<string, ControlPa
       paragraph.block.runs = cloneModel(runs)
       for (const ancestor of documentBlockAncestry({ blocks: staged.blocks! }, paragraph.block.id) ?? []) delete ancestor.metadata.html
     }
-    return { host, blocks: content.blocks, projection: projectDocumentStoryBlocks(staged, host.kind === 'story' ? 'literal' : 'display') }
+    return { host, blocks: content.blocks, projection: projectDocumentStoryBlocks(staged, host.kind === DocHostKind.Story ? 'literal' : 'display') }
   })
 }
 
 function publishHostFontPlans(model: DocumentModel, plans: readonly ControlHostFontPlan[]): void {
   for (const { host, blocks, projection } of plans) {
     const content = { ...projection.content, blocks }
-    if (host.kind === 'story') {
+    if (host.kind === DocHostKind.Story) {
       const section = model.sectionHeaderFooters![host.sectionId]!
       section[host.story] = projection.text
       section.storyContent = { ...section.storyContent, [host.story]: content }
       section.pageFields = [...(section.pageFields ?? []).filter(field => field.story !== host.story),
         ...projection.pageFields.map(field => ({ ...field, story: host.story }))]
-    } else if (host.kind === 'note') {
-      const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)![host.noteId]!
+    } else if (host.kind === DocHostKind.Note) {
+      const note = documentNotesByKind(model, host.noteKind)![host.noteId]!
       note.content = content; note.text = projection.text
     } else setDocumentNoteDecorationContent(model, host, content)
   }
@@ -402,15 +403,15 @@ export function synchronizeDocumentContentControlsAfterEdit(
       if (!['text', 'richText', 'date', 'dropDownList', 'comboBox', 'picture'].includes(control.type)) {
         throw new TypeError('此内容控件不支持占位恢复：' + control.id)
       }
-      if (control.type === 'date') {
+      if (control.type === DocControlType.Date) {
         if (previous.dateValue && validContentControlIsoDate(previous.dateValue)) control.metadata = { ...control.metadata, [CONTENT_CONTROL_LAST_KNOWN_DATE_METADATA]: previous.dateValue }
         delete control.dateValue
       }
-    } else if (control.type === 'dropDownList') {
+    } else if (control.type === DocControlType.DropDownList) {
       if (!explicit) throw new Error('下拉列表内容不能直接输入，请选择列表项：' + control.id)
       const item = control.items?.find(item => item.value === control.value)
       if (!item || text !== (item.displayText ?? item.value)) throw new RangeError('下拉列表保存值与显示内容不一致：' + control.id)
-    } else if (control.type === 'checkbox') {
+    } else if (control.type === DocControlType.Checkbox) {
       const checked = contentControlCheckboxGlyph(control, true), unchecked = contentControlCheckboxGlyph(control, false)
       let state: boolean
       if (explicit) {
@@ -426,7 +427,7 @@ export function synchronizeDocumentContentControlsAfterEdit(
       const currentRuns = fontPlans.get(to.block) ?? to.block.runs
       const nextRuns = checkboxFontRuns(currentRuns, control.startOffset, control.endOffset, glyph.fontFamily)
       if (JSON.stringify(nextRuns) !== JSON.stringify(currentRuns)) fontPlans.set(to.block, nextRuns)
-    } else if (control.type === 'date') {
+    } else if (control.type === DocControlType.Date) {
       const parsed = explicit ? control.dateValue : parseContentControlDateText(text, control.dateFormat, control.dateLocale, control.dateCalendar)
       if (explicit && parsed === undefined) throw new RangeError('日期值命令必须提供明确的 ISO 日期或空值：' + control.id)
       if (parsed !== undefined) {
@@ -442,18 +443,18 @@ export function synchronizeDocumentContentControlsAfterEdit(
         if (previous.dateValue && validContentControlIsoDate(previous.dateValue)) control.metadata = { ...control.metadata, [CONTENT_CONTROL_LAST_KNOWN_DATE_METADATA]: previous.dateValue }
         delete control.dateValue
       }
-    } else if (control.type === 'text' || control.type === 'richText') {
-      if (control.type === 'text' && control.multiLine !== true && /[\r\n]/.test(text)) throw new RangeError('此纯文本控件未启用多行输入：' + control.id)
+    } else if (control.type === DocControlType.Text || control.type === DocControlType.RichText) {
+      if (control.type === DocControlType.Text && control.multiLine !== true && /[\r\n]/.test(text)) throw new RangeError('此纯文本控件未启用多行输入：' + control.id)
       control.value = text.replace(/\r\n?/g, '\n')
       assertDocumentTextFormInput(control.textForm, control.value)
-    } else if (control.type === 'comboBox') {
+    } else if (control.type === DocControlType.ComboBox) {
       if (/[\r\n]/.test(text)) throw new RangeError('组合框内容不能包含段落换行：' + control.id)
       if (!explicit) control.value = text
       else {
         const display = control.items?.find(item => item.value === control.value)?.displayText ?? control.value
         if (display !== text) throw new RangeError('组合框保存值与显示内容不一致：' + control.id)
       }
-    } else if (control.type === 'picture' && !explicit) throw new Error('图片内容控件请使用图片替换命令：' + control.id)
+    } else if (control.type === DocControlType.Picture && !explicit) throw new Error('图片内容控件请使用图片替换命令：' + control.id)
     control.showingPlaceholder = placeholder
     if (control.dataBinding) control.dataBinding.dirty = true
     result.changedControlIds.push(control.id)

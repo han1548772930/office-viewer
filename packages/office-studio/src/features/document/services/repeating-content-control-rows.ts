@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { createParagraph, documentId, findDocumentBlock, findDocumentBlockContainer, runText, runsForTarget, tableForBlock, textTargets, type DocumentSelection, type DocumentTable } from '../model/document-model'
@@ -31,7 +32,7 @@ const wrapperLocked = (control: DocumentContentControl) => ['controlLocked', 'sd
 
 function context(model: DocumentModel, id: string): RepeatingRowsContext {
   const item = model.contentControls?.find(control => control.id === id)
-  if (item?.type !== 'repeatingSectionItem' || item.placement !== 'row' || !item.tableRowRange) throw new TypeError('重复行项目必须包含完整的持久表格行范围。')
+  if (item?.type !== DocControlType.RepeatingSectionItem || item.placement !== 'row' || !item.tableRowRange) throw new TypeError('重复行项目必须包含完整的持久表格行范围。')
   const rows = resolveDocumentContentControlTableRows(model, item.tableRowRange), ancestors: DocumentContentControl[] = [], seen = new Set([item.id])
   const target = textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === item.blockId)
   const text = target && runText(runsForTarget(model, target))
@@ -47,7 +48,7 @@ function context(model: DocumentModel, id: string): RepeatingRowsContext {
     if (!parent || !documentContentControlContains(model, parent, item)) throw new RangeError('重复行项目不在其父控件的持久范围内。')
     ancestors.push(parent); parentId = parent.parentId
   }
-  const section = ancestors.find(control => control.type === 'repeatingSection')
+  const section = ancestors.find(control => control.type === DocControlType.RepeatingSection)
   if (!section?.tableRowRange || section.tableRowRange.tableId !== item.tableRowRange.tableId) throw new RangeError('重复行项目必须属于同一表格中的重复节。')
   if (section.repeatingSection?.doNotAllowInsertDelete) throw new RangeError('此重复节禁止增加或删除项目。')
   return { item, rows, ancestors }
@@ -197,12 +198,12 @@ export function prepareDocumentRepeatingContentControlRowsMutation(before: Docum
   if (!result || controlId !== result.controlId) throw new RangeError('重复行提交结果无法解析合法选区。')
   reconcileDocumentTableAnchors(before, model, result.selection)
   reconcileDocumentContentControlTableRows(before, model)
-  for (const group of before.contentControls ?? []) if (contentLocked(group) && group.type === 'group'
+  for (const group of before.contentControls ?? []) if (contentLocked(group) && group.type === DocControlType.Group
     && source.ancestors.some(parent => parent.id === group.id) && !documentContentControlGroupEditAllowed(before, model, group, { activeControlId: id })) {
     throw new RangeError('重复行项目编辑不能改变锁定分组的范围外内容。')
   }
   if (permission) assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', permissionTargetsForChangedBlocks(before, model))
   model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
-  return { model, selection: result.selection, sectionId: source.ancestors.find(control => control.type === 'repeatingSection')!.id,
+  return { model, selection: result.selection, sectionId: source.ancestors.find(control => control.type === DocControlType.RepeatingSection)!.id,
     identityMap, ...(controlId ? { controlId } : {}) }
 }

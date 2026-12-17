@@ -1,3 +1,4 @@
+import { DocControlType, DocInputKind } from '../../../domain/document-kinds'
 import { documentContentControlNoteBoundaryRanks, documentControlNoteReader } from '../model/content-control-note-boundary'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest, DocumentContentControlValueCommand } from '../commands/content-control-command-types'
@@ -151,7 +152,7 @@ export function documentContentControlSelectionAfterRepeatingItemEdit(
   if (request.source.id !== current.id || request.command.params.controlId !== request.controlId) return undefined
   const before = contentControlScopedModel(request.source, request.host), after = contentControlScopedModel(current, request.host)
   const previous = before?.contentControls?.find(control => control.id === request.controlId)
-  if (!before || !after || previous?.type !== 'repeatingSectionItem'
+  if (!before || !after || previous?.type !== DocControlType.RepeatingSectionItem
     || !contentControlSelectionInModel(before, request.controlId)) return undefined
   if (previous.placement === 'row') return documentContentControlTableRowsMutationSelection(before, after, previous.id,
     request.command.id === 'doc.command.duplicate-repeating-section-item' ? 'duplicate' : 'delete')
@@ -177,7 +178,7 @@ export function documentContentControlSelectionAfterRepeatingItemEdit(
     || original.startOffset !== previous.startOffset || original.endOffset !== previous.endOffset
     || newText !== oldText.slice(0, previous.endOffset) + oldText.slice(previous.startOffset, previous.endOffset) + oldText.slice(previous.endOffset)) return undefined
   const oldIds = new Set(before.contentControls?.map(control => control.id))
-  const copies = after.contentControls?.filter(control => !oldIds.has(control.id) && control.type === 'repeatingSectionItem'
+  const copies = after.contentControls?.filter(control => !oldIds.has(control.id) && control.type === DocControlType.RepeatingSectionItem
     && control.parentId === previous.parentId && control.blockId === previous.blockId && control.startOffset === previous.endOffset
     && control.endOffset === previous.endOffset + previous.endOffset - previous.startOffset) ?? []
   if (copies.length !== 1) return undefined
@@ -227,7 +228,7 @@ export function documentContentControlSelectionAfterValueEdit(request: DocumentC
 export function captureDocumentContentControlFocusToken(request: DocumentContentControlSelectionRequest,
   current: DocumentInputSession | undefined): DocumentContentControlFocusToken | undefined {
   const source = request.inputSession
-  if (!source?.valid || !current?.valid || source.location.kind !== 'body' || current.location.kind !== 'body'
+  if (!source?.valid || !current?.valid || source.location.kind !== DocInputKind.Body || current.location.kind !== DocInputKind.Body
     || !sameDocumentBlockHost(source.location.host, request.host) || !sameDocumentBlockHost(current.location.host, request.host)
     || !Number.isSafeInteger(source.modelRevision) || !Number.isSafeInteger(current.modelRevision)
     || !Number.isSafeInteger(source.generation) || !Number.isSafeInteger(current.generation)
@@ -255,7 +256,7 @@ export function documentContentControlFocusCurrent(token: DocumentContentControl
   context: DocumentContentControlFocusContext): boolean {
   const current = context.session, captured = token.session
   if (context.disabled || token.request.source.id !== context.source.id || !sameDocumentBlockHost(token.request.host, context.host)
-    || !captured.valid || !current?.valid || current.location.kind !== 'body'
+    || !captured.valid || !current?.valid || current.location.kind !== DocInputKind.Body
     || captured.modelRevision !== current.modelRevision || captured.generation !== current.generation
     || !sameDocumentInputLocation(captured.location, current.location)
     || !sameDocumentInputLocation(current.location, documentInputLocation(context.selection, undefined, context.host))) return false
@@ -295,6 +296,6 @@ export function documentContentControlInteractionCurrent(request: DocumentConten
   if (session && (!session.valid || !current?.valid || session.modelRevision !== current.modelRevision
     || session.generation !== current.generation || !sameDocumentInputLocation(session.location, current.location))) return false
   // A root body request must never use a legacy header/footer text session.
-  if (session && (session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, request.host))) return false
+  if (session && (session.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(session.location.host, request.host))) return false
   return true
 }

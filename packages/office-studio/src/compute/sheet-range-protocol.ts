@@ -1,3 +1,4 @@
+import { type SheetCopyType } from '../domain/sheet-clipboard-modes.ts'
 import type { CellRange } from '../domain/model.ts'
 import type { SheetBorderFormatAction } from '../features/sheet-workbench/sheet-border-format-command.ts'
 import type { SheetFillApplyType } from '../features/sheet-workbench/sheet-fill.ts'
@@ -19,7 +20,7 @@ export type SheetRangeRequest =
   | { operation: 'numberFormat'; sheetId: string; ranges: CellRange[]; action: Exclude<SheetNumberFormatAction, { kind: 'cells' }> | { kind: 'cells' } }
   | { operation: 'textToNumber'; sheetId: string; ranges: CellRange[] }
   | { operation: 'formatPainter'; sheetId: string; ranges: CellRange[]; mergeConfirmed?: boolean }
-  | { operation: 'copy'; target: SheetClipboardLocation; id: string; copyType: 'copy' | 'cut'; formulaOnly: boolean; historyGeneration: number; serializationOnly?: boolean }
+  | { operation: 'copy'; target: SheetClipboardLocation; id: string; copyType: SheetCopyType; formulaOnly: boolean; historyGeneration: number; serializationOnly?: boolean }
   | { operation: 'crossCut'; target: SheetClipboardLocation; sourceUnitId: string; sourceRevision: number; sourceHistoryGeneration: number }
   | { operation: 'paste'; target: SheetClipboardLocation; mode: SheetPasteMode; sourceHistoryGeneration: number; validateRestoration?: boolean;
     textSize?: { rows: number; columns: number }; linkSourceName?: string }

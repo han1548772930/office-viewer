@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentTableGrid, documentTableWholeRange } from '../model/document-table-grid'
@@ -23,12 +24,17 @@ export function resolveDocumentNoteObjectFocus(model: DocumentModel, focus: Docu
   return documentNoteObjectPosition(model, focus.host, permission, focus.imageId)
 }
 
+function isStoredNoteHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost):
+  host is Extract<DocumentAuxiliaryBlockHost, { kind: typeof DocHostKind.Note }> {
+  if (!documentSupportsNotes(model) || host?.kind !== DocHostKind.Note || !isDocumentNoteKind(host.noteKind)
+    || typeof host.noteId !== 'string' || !host.noteId.trim()) return false
+  const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
+  return note?.id === host.noteId && !!note.content?.blocks?.length
+}
+
 export function documentNoteObjectPosition(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
   permission: DocumentPermissionContext, imageId?: string): DocumentNoteObjectFocus | undefined {
-  if (!documentSupportsNotes(model) || host?.kind !== 'note' || !['footnote', 'endnote'].includes(host.noteKind)
-    || typeof host.noteId !== 'string' || !host.noteId.trim()) return undefined
-  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
-  if (!note || note.id !== host.noteId || !note.content?.blocks?.length) return undefined
+  if (!isStoredNoteHost(model, host)) return undefined
   const scoped = documentModelForBlockHost(model, host)
   if (textTargets(scoped).length) return undefined
   if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', documentNotePermissionTargets(model, host.noteKind, host.noteId)).allowed) return undefined
@@ -39,10 +45,7 @@ export function documentNoteObjectPosition(model: DocumentModel, host: DocumentA
 /** Resolve a textless note without creating the fallback points used by text editing. */
 export function documentNoteTablePosition(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
   permission: DocumentPermissionContext, requested?: DocumentTableViewSelection): DocumentNoteTableFocus | undefined {
-  if (!documentSupportsNotes(model) || host?.kind !== 'note' || !['footnote', 'endnote'].includes(host.noteKind)
-    || typeof host.noteId !== 'string' || !host.noteId.trim()) return
-  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
-  if (!note || note.id !== host.noteId || !note.content?.blocks?.length) return
+  if (!isStoredNoteHost(model, host)) return
   try {
     const scoped = documentModelForBlockHost(model, host)
     if (textTargets(scoped).length) return
@@ -51,7 +54,7 @@ export function documentNoteTablePosition(model: DocumentModel, host: DocumentAu
     visitDocumentBlocks(scoped.blocks, block => {
       if (!block.id.trim() || ids.has(block.id)) throw new RangeError('注释块标识不唯一。')
       ids.add(block.id)
-      if (view || block.type !== 'table') return
+      if (view || block.type !== DocBlockType.Table) return
       const table = tableForBlock(block)
       if (table) view = { tableId: block.id, kind: 'table', range: documentTableWholeRange(documentTableGrid(table)) }
     })
@@ -88,9 +91,9 @@ export function resolveDocumentNoteNavigationRequest(model: DocumentModel, param
   if (!documentSupportsNotes(model) || params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) return undefined
   const { unitId, noteId, kind, toReference } = (params ?? {}) as Record<string, unknown>
   if (unitId !== undefined && (typeof unitId !== 'string' || !unitId || unitId !== model.id)
-    || kind !== undefined && kind !== 'footnote' && kind !== 'endnote'
+    || kind !== undefined && !isDocumentNoteKind(kind)
     || toReference !== undefined && typeof toReference !== 'boolean') return undefined
-  const active = host?.kind === 'note' ? host : undefined
+  const active = host?.kind === DocHostKind.Note ? host : undefined
   const id = noteId === undefined ? active?.noteId : noteId
   if (typeof id !== 'string' || !id || noteId === undefined && kind !== undefined && kind !== active?.noteKind) return undefined
   const expected = kind ?? (noteId === undefined ? active?.noteKind : undefined)
@@ -112,7 +115,7 @@ export class DocumentNoteNavigationMemory {
       this.positions.set(key, { body: cloneDocumentSelection(position.selection) })
       return
     }
-    if (position.host.kind !== 'note') return
+    if (position.host.kind !== DocHostKind.Note) return
     previous[position.host.noteKind] = position.host.noteId
     this.positions.set(key, previous)
   }
@@ -133,17 +136,17 @@ function bodySelectionExists(model: DocumentModel, selection: DocumentSelection)
 /** Strict previous/next distance, no wrapping; a cross-kind note reuses that kind's last location. */
 export function adjacentDocumentNote(model: DocumentModel, kind: DocumentNoteKind, direction: 'previous' | 'next',
   position: DocumentNoteNavigationPosition, memory: DocumentNoteNavigationMemory): string | undefined {
-  if (!documentSupportsNotes(model) || !position.host && position.selection.tableSelection || position.host && position.host.kind !== 'note') return undefined
+  if (!documentSupportsNotes(model) || !position.host && position.selection.tableSelection || position.host && position.host.kind !== DocHostKind.Note) return undefined
   const references = documentNoteReferenceRecords(model).filter(reference => reference.kind === kind && !reference.host && reference.point)
-  if (position.host?.kind === 'note') {
+  if (position.host?.kind === DocHostKind.Note) {
     const { noteId, noteKind } = position.host
-    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
+    const notes = documentNotesByKind(model, noteKind)
     if (notes?.[noteId]?.id !== noteId) return undefined
   }
   const remembered = memory.get(model)
   let selection = position.selection
-  let noteId = position.host?.kind === 'note' ? position.host.noteId : undefined
-  if (position.host?.kind === 'note' && position.host.noteKind !== kind) {
+  let noteId = position.host?.kind === DocHostKind.Note ? position.host.noteId : undefined
+  if (position.host?.kind === DocHostKind.Note && position.host.noteKind !== kind) {
     const last = remembered[kind]
     noteId = last && references.some(reference => reference.note.id === last) ? last : undefined
     const first = textTargets(model)[0]
@@ -184,7 +187,7 @@ export function documentNoteNavigationPosition(model: DocumentModel, kind: Docum
     const location = documentNoteReferenceLocation(model, kind, noteId)
     return location ? { selection: collapsedSelection(location.point), ...(location.host ? { host: location.host } : {}) } : undefined
   }
-  const note = (kind === 'footnote' ? model.footnotes : model.endnotes)?.[noteId]
+  const note = documentNotesByKind(model, kind)?.[noteId]
   if (!note) return undefined
   const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: kind, noteId }
   const target = textTargets(documentModelForBlockHost(model, host))[0]

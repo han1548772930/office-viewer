@@ -1,3 +1,4 @@
+import { SheetAxes } from '../domain/sheet-axis-structure.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
@@ -17,9 +18,9 @@ export function registerSheetAxisVisibilityCommands(api: OfficeStudio): Disposab
     if (!plan.changed) return false
     const before = api.getSelectionState(target.unitId, target.sheetId), last = plan.selections.at(-1)
     const after: ApiSheetSelection = { ranges: plan.selections.map(range => ({ unitId: target.unitId, sheetId: target.sheetId, startRow: range.startRow,
-      endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol, rangeType: action.axis === 'row' ? 1 : 2 })),
+      endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol, rangeType: action.axis === SheetAxes.Row ? 1 : 2 })),
       activeRangeIndex: plan.selections.length - 1, ...(last ? { primary: { row: last.startRow, column: last.startCol } } : {}) }
-    const changed = api.commitWorkbook(target.unitId, `${action.visible ? '显示' : '隐藏'}${action.axis === 'row' ? '行' : '列'}`, model => {
+    const changed = api.commitWorkbook(target.unitId, `${action.visible ? '显示' : '隐藏'}${action.axis === SheetAxes.Row ? '行' : '列'}`, model => {
       Object.assign(model.sheets.find(sheet => sheet.id === target.sheetId)!, plan.changes)
     }, { ...(before ? { selections: { sheetId: target.sheetId, before, after } } : {}),
       prepareView: model => {

@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { documentStoredBlockHosts } from '../model/document-block-host'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
@@ -73,8 +74,8 @@ export async function prepareDocumentOutputFonts(model: DocumentModel, options: 
     }
     for (const field of section.pageFields ?? []) add({ id: '', ...defaults, fontSize: 9, ...field.textStyle, text: field.cachedResult ?? '1234567890' })
   }
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const notes = kind === 'footnote' ? model.footnotes : model.endnotes
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const notes = documentNotesByKind(model, kind)
     for (const note of Object.values(notes ?? {})) for (const run of note.content?.runs ?? []) add(run)
     for (const key of ['separator', 'continuationSeparator', 'continuationNotice'] as const) for (const run of model.noteSettings?.[kind]?.[key]?.runs ?? []) add(run)
   }

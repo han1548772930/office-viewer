@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControlType, DocumentModel } from '../../../domain/model'
 import { documentId, findDocumentBlock, findDocumentBlockContainer, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentSelection } from '../model/document-model'
 import { createDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
@@ -60,9 +61,9 @@ export function documentContentControlTextInsertionState(model: DocumentModel, s
 export function documentContentControlInputForSelection(model: DocumentModel, requested: DocumentContentControlType | 'signature',
   selection: DocumentSelection, id = documentId('content-control')): ContentControlInput & { id: string } {
   const type = requested === 'signature' ? 'picture' : requested
-  if (type === 'repeatingSectionItem') throw new RangeError('重复节项由重复节控件生成，不能单独插入。')
+  if (type === DocControlType.RepeatingSectionItem) throw new RangeError('重复节项由重复节控件生成，不能单独插入。')
   if (selection.tableSelection) {
-    if (type !== 'repeatingSection') throw new RangeError('请在单元格正文中选择此控件的插入范围。')
+    if (type !== DocControlType.RepeatingSection) throw new RangeError('请在单元格正文中选择此控件的插入范围。')
     const view = resolveDocumentTableViewSelection(model, selection.tableSelection)
     const canonical = createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, selection)
     if (!sameTarget(canonical.anchor, selection.anchor) || !sameTarget(canonical.focus, selection.focus)
@@ -112,7 +113,7 @@ export function documentContentControlInputForSelection(model: DocumentModel, re
     docPartObj: { docPart: { gallery: 'Quick Parts', category: 'General', unique: false } },
   }
   const { targets, anchor, focus } = contentControlTextTargets(model, selection)
-  if (!sameTarget(anchor, focus) || type === 'repeatingSection' || type === 'group') {
+  if (!sameTarget(anchor, focus) || type === DocControlType.RepeatingSection || type === DocControlType.Group) {
     if (!['text', 'richText', 'group', 'repeatingSection', 'docPartObj'].includes(type)) throw new RangeError('此控件类型需要单段文字范围。')
     const { full, blockRange } = contentControlBlockRange(model, selection)
     const resolved = resolveDocumentContentControlBlocks(model, blockRange)
@@ -121,7 +122,7 @@ export function documentContentControlInputForSelection(model: DocumentModel, re
       .map(target => runText(runsForTarget(model, target))).join('\n')
     return { ...defaults[type], id, type, blockId: full.anchor.cellBlockId ?? full.anchor.blockId, startOffset: 0,
       endOffset: runText(runsForTarget(model, full.anchor)).length, placement: 'block', blockRange,
-      showingPlaceholder: false, ...(['text', 'richText'].includes(type) ? { value, ...(type === 'text' ? { multiLine: true } : {}) } : {}) }
+      showingPlaceholder: false, ...(['text', 'richText'].includes(type) ? { value, ...(type === DocControlType.Text ? { multiLine: true } : {}) } : {}) }
   }
   const target = focus, start = Math.min(selection.anchor.offset, selection.focus.offset), end = Math.max(selection.anchor.offset, selection.focus.offset)
   return { ...defaults[type], id, type, blockId: target.cellBlockId ?? target.blockId,
@@ -147,8 +148,8 @@ export function documentContentControlSelectionAfterInsertion(before: DocumentMo
     && JSON.stringify(control.blockRange) === JSON.stringify(input.blockRange))
   if (!control) return undefined
   const oldIds = new Set(before.contentControls?.map(control => control.id))
-  const items = control.type === 'repeatingSection' ? after.contentControls?.filter(item => !oldIds.has(item.id)
-    && item.type === 'repeatingSectionItem' && item.parentId === control.id && item.placement === control.placement
+  const items = control.type === DocControlType.RepeatingSection ? after.contentControls?.filter(item => !oldIds.has(item.id)
+    && item.type === DocControlType.RepeatingSectionItem && item.parentId === control.id && item.placement === control.placement
     && item.blockId === control.blockId && item.startOffset === control.startOffset && item.endOffset === control.endOffset
     && JSON.stringify(item.tableRowRange) === JSON.stringify(control.tableRowRange)
     && JSON.stringify(item.blockRange) === JSON.stringify(control.blockRange)) ?? [] : [control]

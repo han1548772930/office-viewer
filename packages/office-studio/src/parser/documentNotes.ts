@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocNoteKind, documentNotesByKind, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentDefaultStyle, DocumentEndnoteSettings, DocumentFootnoteSettings, DocumentModel,
   DocumentNote, DocumentSectionSetup, DocumentStoryContent } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -45,7 +46,7 @@ export function parsedDocumentSectionNoteSetup(section: Record<string, unknown>,
   if (section.noteProperties !== undefined && section.noteProperties !== null) {
     if (typeof section.noteProperties !== 'object' || Array.isArray(section.noteProperties)) throw new TypeError('导入的节注释设置无效。')
     const raw = record(section.noteProperties)
-    if (Object.keys(raw).some(key => key !== 'footnote' && key !== 'endnote')) throw new TypeError('导入的节注释类型无效。')
+    if (Object.keys(raw).some(key => !isDocumentNoteKind(key))) throw new TypeError('导入的节注释类型无效。')
     next.noteProperties = {
       ...(raw.footnote !== undefined ? { footnote: settingsProperties(raw.footnote, 'footnote', sectionId) as DocumentFootnoteSettings } : {}),
       ...(raw.endnote !== undefined ? { endnote: settingsProperties(raw.endnote, 'endnote', sectionId) as DocumentEndnoteSettings } : {}),
@@ -92,7 +93,7 @@ function noteSourceData(value: unknown, normalize: ReferenceStyleNormalizer): un
 export function normalizeParsedDocumentNotes(model: DocumentModel, data: Record<string, unknown>, stories: Record<string, unknown[]>,
   normalizeBlock: ParsedDocumentBlockNormalizer, claimed: Set<string>, normalizeStyle: ReferenceStyleNormalizer): void {
   const groups = new Map<NoteKind, Map<string, DocumentStoryContent>>()
-  for (const kind of ['footnote', 'endnote'] as const) {
+  for (const kind of DOCUMENT_NOTE_KINDS) {
     const rawGroups = new Map<string, unknown[]>()
     for (const raw of stories[kind] ?? []) {
       const noteId = record(raw).noteId
@@ -116,9 +117,9 @@ export function normalizeParsedDocumentNotes(model: DocumentModel, data: Record<
   if (data.noteSettings !== undefined && data.noteSettings !== null) {
     if (typeof data.noteSettings !== 'object' || Array.isArray(data.noteSettings)) throw new TypeError('导入的文档注释设置不是对象。')
     const rawSettings = record(data.noteSettings)
-    if (Object.keys(rawSettings).some(key => key !== 'footnote' && key !== 'endnote')) throw new TypeError('导入的文档注释设置类型无效。')
+    if (Object.keys(rawSettings).some(key => !isDocumentNoteKind(key))) throw new TypeError('导入的文档注释设置类型无效。')
     model.noteSettings = {}
-    for (const kind of ['footnote', 'endnote'] as const) {
+    for (const kind of DOCUMENT_NOTE_KINDS) {
       if (rawSettings[kind] === undefined) continue
       const raw = record(rawSettings[kind]), settings = settingsProperties(rawSettings[kind], kind)
       for (const key of DOCUMENT_NOTE_DECORATION_KEYS) {
@@ -131,7 +132,7 @@ export function normalizeParsedDocumentNotes(model: DocumentModel, data: Record<
           contents: raw.dormantDecorations.map(value => decorationContent(value, kind, groups.get(kind)!)) } }
       }
       validateDocumentNoteSettings(settings, kind)
-      if (kind === 'footnote') model.noteSettings.footnote = settings as DocumentFootnoteSettings
+      if (kind === DocNoteKind.Footnote) model.noteSettings.footnote = settings as DocumentFootnoteSettings
       else model.noteSettings.endnote = settings as DocumentEndnoteSettings
     }
   }
@@ -143,8 +144,8 @@ export function normalizeParsedDocumentNotes(model: DocumentModel, data: Record<
   const normalized = normalizeDocumentNotes({ ...data, footnotes: noteSourceData(data.footnotes, normalizeStyle),
     endnotes: noteSourceData(data.endnotes, normalizeStyle), notes: noteSourceData(data.notes, normalizeStyle) }, referenceBlocks)
   Object.assign(model, normalized)
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const notes = kind === 'footnote' ? model.footnotes : model.endnotes
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const notes = documentNotesByKind(model, kind)
     for (const [id, content] of groups.get(kind)!) {
       const note = notes?.[id]
       if (!note) throw new TypeError(`注释内容区 ${kind}:${id} 缺少对应的注释记录。`)

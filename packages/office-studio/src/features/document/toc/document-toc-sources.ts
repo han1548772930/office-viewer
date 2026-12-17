@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../model/document-text-fields'
@@ -42,7 +43,7 @@ function paragraphStyleNames(model: DocumentModel, block: DocumentBlock): string
     const item = record(raw), id = item.id ?? item.styleId, name = item.name ?? item.styleName
     if (typeof id === 'string' && names.includes(id) && typeof name === 'string') names.push(name)
   }
-  if (block.type === 'heading') names.push(`Heading ${block.level}`, `heading${block.level}`, `标题 ${block.level}`, `标题${block.level}`)
+  if (block.type === DocBlockType.Heading) names.push(`Heading ${block.level}`, `heading${block.level}`, `标题 ${block.level}`, `标题${block.level}`)
   return names.map(name => name.trim().toLowerCase())
 }
 
@@ -107,7 +108,7 @@ export function collectDocumentTocSourceHeadings(model: DocumentModel, options: 
   for (const { block } of documentTextFieldParagraphs(model)) {
     if (block.metadata.documentToc || !block.id) continue
     let level = paragraphStyleNames(model, block).map(name => styles.get(name)).find(value => value !== undefined)
-    if (level === undefined && sources.headings !== false && block.type === 'heading' && outlineLevel(block.level) && block.level >= (options.minimumLevel ?? 1) && block.level <= options.levels) level = block.level
+    if (level === undefined && sources.headings !== false && block.type === DocBlockType.Heading && outlineLevel(block.level) && block.level >= (options.minimumLevel ?? 1) && block.level <= options.levels) level = block.level
     if (level === undefined && sources.outline) {
       const raw = record(record(block.metadata.source).details), outline = record(raw.style).outlineLevel ?? record(block.metadata.style).outlineLevel
       if (Number.isInteger(outline) && Number(outline) >= 0 && Number(outline) < options.levels && Number(outline) + 1 >= (options.minimumLevel ?? 1)) level = Number(outline) + 1

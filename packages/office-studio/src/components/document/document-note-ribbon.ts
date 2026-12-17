@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../../domain/document-kinds'
 import { ArrowLeft, ArrowRight, BookMarked, FileCog, NotebookPen, Superscript } from 'lucide-vue-next'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import type { DocumentNoteActionState } from '../../features/document/commands/document-note-command-state'
@@ -13,10 +14,10 @@ export interface DocumentNoteRibbonContext {
 export function createDocumentNoteRibbon(context: DocumentNoteRibbonContext): RibbonTab | undefined {
   if (!context.visible) return undefined
   const group = (kind: DocumentNoteKind, order: number) => {
-    const label = kind === 'footnote' ? '脚注' : '尾注'
+    const label = kind === DocNoteKind.Footnote ? '脚注' : '尾注'
     const items: RibbonItem[] = [
       { id: `docs.operation.insert-${kind}`, commandId: `docs.operation.insert-${kind}`, title: `插入${label}`, type: 'button',
-        icon: kind === 'footnote' ? Superscript : BookMarked, order: 0, disabled: !context.insert.available, disabledReason: context.insert.reason,
+        icon: kind === DocNoteKind.Footnote ? Superscript : BookMarked, order: 0, disabled: !context.insert.available, disabledReason: context.insert.reason,
         gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } },
       { id: `docs.operation.previous-${kind}`, commandId: `docs.operation.previous-${kind}`, title: '上一条', type: 'button', icon: ArrowLeft,
         order: 1, disabled: context.disabled || !context.adjacent[kind].previous, disabledReason: '当前位置之前没有此类注释。',

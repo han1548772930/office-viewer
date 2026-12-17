@@ -1,3 +1,4 @@
+import { SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetFloatingImage } from '../../domain/sheet-images.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -114,7 +115,7 @@ export function assertSheetClipboardImages(snapshot: SheetClipboardSnapshot): vo
 /** Drawings are sheet content; they join the existing detached paste candidate and its single history transaction. */
 export function pasteSheetClipboardImages(original: WorkbookModel, candidate: WorkbookModel, target: SheetClipboardLocation,
   snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove): void {
-  if ((mode !== 'all' && mode !== 'exceptBorders') || snapshot.formulaOnly || snapshot.externalFormat || geometry.contentOnlyMerge || !snapshot.images?.length) return
+  if ((mode !== SheetPasteModes.All && mode !== SheetPasteModes.ExceptBorders) || snapshot.formulaOnly || snapshot.externalFormat || geometry.contentOnlyMerge || !snapshot.images?.length) return
   assertSheetClipboardImages(snapshot)
   const targetSheet = candidate.sheets.find(sheet => sheet.id === target.sheetId)!
   // Every sheet written here must be detached, including a source with no copied cells.

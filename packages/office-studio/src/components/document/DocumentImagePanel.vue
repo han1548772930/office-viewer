@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocWrapStyle } from '../../domain/document-kinds'
 import { computed, nextTick, ref, watch } from 'vue'
 import { Alert, Button, Drawer, Form, FormItem, Input, TextArea as InputTextArea, InputNumber, Modal, Select, Switch, Upload } from 'antdv-next'
 import { FileUp } from 'lucide-vue-next'
@@ -81,8 +82,8 @@ function submit() {
         <FormItem label="垂直翻转"><Switch v-model:checked="flipY" aria-label="垂直翻转" /></FormItem>
       </div>
       <FormItem label="文字环绕"><Select v-model:value="wrappingStyle" aria-label="文字环绕" :options="wrappingOptions" /></FormItem>
-      <template v-if="wrappingStyle !== 'inline'">
-        <FormItem v-if="wrappingStyle === 'wrapSquare'" label="文字位置"><Select v-model:value="wrapSide" aria-label="文字位置" :options="[{ value: 'both', label: '两侧' }, { value: 'left', label: '仅左侧' }, { value: 'right', label: '仅右侧' }, { value: 'largest', label: '宽度较大的一侧' }]" /></FormItem>
+      <template v-if="wrappingStyle !== DocWrapStyle.Inline">
+        <FormItem v-if="wrappingStyle === DocWrapStyle.WrapSquare" label="文字位置"><Select v-model:value="wrapSide" aria-label="文字位置" :options="[{ value: 'both', label: '两侧' }, { value: 'left', label: '仅左侧' }, { value: 'right', label: '仅右侧' }, { value: 'largest', label: '宽度较大的一侧' }]" /></FormItem>
         <div class="field-grid">
           <FormItem label="水平基准"><Select v-model:value="horizontal.relativeFrom" aria-label="水平基准" :options="hReference" /></FormItem>
           <FormItem label="水平定位"><Select v-model:value="hMode" aria-label="水平定位" :options="modeOptions" /></FormItem>

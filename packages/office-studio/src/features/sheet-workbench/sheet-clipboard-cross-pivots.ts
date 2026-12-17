@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import { createBlankSheet, type CellRange, type ChartModel, type PivotTableModel, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { copyPivotReportCache } from '../slicer/slicer-connections-lifecycle.ts'
@@ -61,7 +62,7 @@ export function captureClipboardPivotDependencies(workbook: WorkbookModel, selec
 export function assertClipboardPivotDependencies(snapshot: SheetClipboardSnapshot): void {
   const detached = snapshot.pivotDependencies, selected = snapshot.workbookResources
   if (detached === undefined) return
-  if (!detached || !selected || !snapshot.source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat
+  if (!detached || !selected || !snapshot.source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat
     || Object.keys(detached).some(key => !['pivotTables', 'charts', 'pivotCaches'].includes(key))) {
     throw new TypeError('剪贴板透视依赖无效。')
   }

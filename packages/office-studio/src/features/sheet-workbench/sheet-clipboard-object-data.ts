@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import { createBlankSheet, createCell, type CellRange, type CellScalar, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { chartSourceDateDelta, remapChartSourceDateCell } from '../charts/chart-source-import-dates.ts'
 import { chartNativeSourceTraceSteps } from '../charts/chart-native-source.ts'
@@ -111,7 +112,7 @@ export function* captureSheetClipboardObjectData(workbook: WorkbookModel, snapsh
 export function assertSheetClipboardObjectData(snapshot: SheetClipboardSnapshot): void {
   const data = snapshot.objectData
   if (data === undefined) return
-  if (!snapshot.source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat
+  if (!snapshot.source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat
     || !Array.isArray(data) || data.length < 1 || data.length > MAX_DATA_RANGES) throw new TypeError('剪贴板对象数据无效。')
   const expected = dataSources(snapshot)
   let capacity = 0, text = 0

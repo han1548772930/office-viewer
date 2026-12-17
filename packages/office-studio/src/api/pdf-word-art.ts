@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../features/pdf/pdf-kinds.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import { FPdfTransformable, pdfElementPageSize, projectedPdfElementBounds, type PdfPageElementPlacement } from './pdf-structured-content.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput } from '../features/pdf/pdf-content-object-model.ts'
@@ -23,7 +24,7 @@ export class FPdfWordArt extends FPdfTransformable<WordArtPage> {
   protected currentObject() { return this.getData() }
 
   getData(): Readonly<PdfContentObject & { wordArt: PdfWordArtStyle }> {
-    const object = this.page.getContentObjects().find(object => object.id === this.id && object.kind === 'text' && object.wordArt)
+    const object = this.page.getContentObjects().find(object => object.id === this.id && object.kind === PdfObjectKind.TEXT && object.wordArt)
     if (!object?.wordArt) throw new Error('PDF WordArt no longer exists.')
     const normalized = normalizeContentObject(object)
     return Object.freeze({ ...normalized, id: object.id, basisRotation: object.basisRotation, wordArt: normalized.wordArt! })
@@ -68,5 +69,5 @@ export function insertPdfWordArt(page: WordArtPage, options: PdfWordArtInsertOpt
 }
 
 export function getPdfWordArts(page: WordArtPage): readonly FPdfWordArt[] {
-  return page.getContentObjects().filter(object => object.kind === 'text' && object.wordArt).map(object => new FPdfWordArt(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.TEXT && object.wordArt).map(object => new FPdfWordArt(page, object.id))
 }

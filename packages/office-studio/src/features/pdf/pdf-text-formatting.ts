@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import { mergePdfTableCellStyle } from './pdf-table-theme.ts'
 import type { PdfContentObject, PdfContentAlignment } from './pdf-content-object-model.ts'
 import type { PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent, PdfTextBaseline, PdfTextListStyle } from './pdf-structured-content.ts'
@@ -61,7 +62,7 @@ export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTe
       listPreset: result.listPreset === next.listPreset ? result.listPreset : undefined,
       alignment: result.alignment === next.alignment ? result.alignment : undefined } : next
   }
-  if (body.kind === 'table') {
+  if (body.kind === PdfObjectKind.TABLE) {
     const hidden = new Set<number>()
     if (!selection.recordId) for (const merge of body.merges) {
       for (let row = merge.top; row <= merge.bottom; row++) for (let column = merge.left; column <= merge.right; column++) {
@@ -75,7 +76,7 @@ export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTe
       }
     })
   } else {
-    for (const record of body.kind === 'paragraph' ? body.blocks : body.items) {
+    for (const record of body.kind === PdfObjectKind.PARAGRAPH ? body.blocks : body.items) {
       if (selection.recordId && record.id !== selection.recordId) continue
       const selected = selection.recordId !== undefined && selection.start !== undefined
       const start = selected ? selection.start! : 0, end = selected ? selection.end ?? start : record.text.length
@@ -94,10 +95,10 @@ export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTe
 
 /** Per-record membership takes precedence over the legacy list object's default. */
 export function pdfTextRecordListStyle(body: PdfStructuredContent, recordId: string): PdfTextListStyle | null {
-  const record = (body.kind === 'paragraph' ? body.blocks : body.kind === 'list' ? body.items : body.cells).find(record => record.id === recordId)
+  const record = (body.kind === PdfObjectKind.PARAGRAPH ? body.blocks : body.kind === PdfObjectKind.LIST ? body.items : body.cells).find(record => record.id === recordId)
   if (!record) throw new RangeError('PDF list formatting record no longer exists.')
   if (record.list !== undefined) return record.list
-  if (body.kind !== 'list') return null
+  if (body.kind !== PdfObjectKind.LIST) return null
   const item = body.items.find(item => item.id === recordId)!
   return item.paragraph ? null : { kind: body.listKind, preset: body.preset, level: item.level, startNumber: body.startNumber }
 }
@@ -111,8 +112,8 @@ export function formatPdfTextList(body: PdfStructuredContent, style: PdfTextList
     found = true
     return { ...record, list }
   }
-  const next = body.kind === 'paragraph' ? { ...body, blocks: body.blocks.map(update) }
-    : body.kind === 'list' ? { ...body, items: (list?.level !== undefined && recordId !== undefined
+  const next = body.kind === PdfObjectKind.PARAGRAPH ? { ...body, blocks: body.blocks.map(update) }
+    : body.kind === PdfObjectKind.LIST ? { ...body, items: (list?.level !== undefined && recordId !== undefined
       ? setPdfListItemLevel(body.items, recordId, list.level) : body.items).map(record => {
       const next = update(record)
       return next !== record && list ? { ...next, paragraph: undefined, list: { ...list, level: record.level } } : next
@@ -136,8 +137,8 @@ export function formatPdfStructuredText(body: PdfStructuredContent, style: PdfBl
     return paragraph ? { ...next, style: { ...next.style, ...paragraph } } : next
   }
   let next: PdfStructuredContent
-  if (body.kind === 'paragraph') next = { ...body, blocks: body.blocks.map(format) }
-  else if (body.kind === 'list') next = { ...body, items: body.items.map(format) }
+  if (body.kind === PdfObjectKind.PARAGRAPH) next = { ...body, blocks: body.blocks.map(format) }
+  else if (body.kind === PdfObjectKind.LIST) next = { ...body, items: body.items.map(format) }
   else {
     const { fill, ...typography } = style
     next = { ...body, cells: body.cells.map(cell => matches(cell.id) ? { ...cell, style: { ...cell.style, ...typography,

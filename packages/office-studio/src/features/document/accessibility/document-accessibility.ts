@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { blockAtPoint, findDocumentBlock, sameTarget, tableForBlock, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model'
@@ -27,9 +28,9 @@ export interface DocumentAccessibilityState {
 
 function scopeLabel(host?: DocumentAuxiliaryBlockHost): string {
   if (!host) return '正文'
-  if (host.kind === 'story') return host.story.toLowerCase().includes('header') ? '页眉' : '页脚'
-  const note = host.noteKind === 'footnote' ? '脚注' : '尾注'
-  return host.kind === 'note' ? note : `${note}分隔符`
+  if (host.kind === DocHostKind.Story) return host.story.toLowerCase().includes('header') ? '页眉' : '页脚'
+  const note = host.noteKind === DocNoteKind.Footnote ? '脚注' : '尾注'
+  return host.kind === DocHostKind.Note ? note : `${note}分隔符`
 }
 
 /** A semantic mirror shares the same author model and permissions as the Canvas.
@@ -84,9 +85,9 @@ export function documentAccessibilityState(source: DocumentModel, model: Documen
       selectedText += describe(cutWindow(run.text, Math.max(0, start - from), Math.min(run.text.length, end - from, start + WINDOW_UNITS - from)))
     }
   }
-  const heading = block.type === 'heading' ? Math.max(1, Math.min(6, Math.trunc(block.level || 1))) : undefined
-  const kind = heading ? `${heading}级标题` : block.type === 'bullet' ? '项目符号列表' : block.type === 'numbered' ? '编号列表'
-    : block.type === 'checklist' ? `复选列表，${block.checklist?.checked ? '已选中' : '未选中'}` : '段落'
+  const heading = block.type === DocBlockType.Heading ? Math.max(1, Math.min(6, Math.trunc(block.level || 1))) : undefined
+  const kind = heading ? `${heading}级标题` : block.type === DocBlockType.Bullet ? '项目符号列表' : block.type === DocBlockType.Numbered ? '编号列表'
+    : block.type === DocBlockType.Checklist ? `复选列表，${block.checklist?.checked ? '已选中' : '未选中'}` : '段落'
   const details = [scopeLabel(options.host), ...(options.page === undefined ? [] : [`第${options.page + 1}页`]), kind]
   let table: DocumentAccessibilityState['table']
   if (point.row !== undefined && point.col !== undefined) {

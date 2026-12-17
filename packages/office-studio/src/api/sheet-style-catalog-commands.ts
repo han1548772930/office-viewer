@@ -1,3 +1,4 @@
+import { SheetAxes } from '../domain/sheet-axis-structure.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { CellRange, SheetCellStylePatch, SheetStyleSource, SpreadsheetSheet, WorkbookModel } from '../domain/model.ts'
@@ -37,7 +38,7 @@ function styleUseRanges(workbook: WorkbookModel, sheet: SpreadsheetSheet, change
   if (uses(workbook.defaultStyle) || uses(sheet.defaultStyle)) return [full]
   const ranges: CellRange[] = []
   for (const [axis, styles, spans] of [['row', sheet.rowStyles, sheet.rowStyleSpans], ['column', sheet.columnStyles, sheet.columnStyleSpans]] as const) {
-    const add = (start: number, end: number) => ranges.push(axis === 'row' ? { ...full, startRow: start, endRow: end } : { ...full, startCol: start, endCol: end })
+    const add = (start: number, end: number) => ranges.push(axis === SheetAxes.Row ? { ...full, startRow: start, endRow: end } : { ...full, startCol: start, endCol: end })
     for (const [index, style] of Object.entries(styles ?? {})) if (uses(style)) add(Number(index), Number(index))
     for (const span of spans ?? []) if (uses(span.value)) add(span.start, span.end)
   }

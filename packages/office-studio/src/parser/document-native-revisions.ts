@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { runText } from '../features/document/model/document-model'
 import { assertArchivedRowPictureOwners } from '../features/document/model/document-table-row-revisions'
@@ -109,7 +110,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     }
     const retainedBoundary = boundaries.get(id), parentSourceId = retainedBoundary?.parentDeletionSourceId
     let retainedReference: DocumentNoteReferenceRecord | undefined
-    if ((kind === 'move_to' || kind === 'insertion') && typeof parentSourceId === 'string' && block && target && mapped && matchesOwner
+    if ((kind === 'move_to' || kind === DocRevisionKind.Insertion) && typeof parentSourceId === 'string' && block && target && mapped && matchesOwner
       && revision.scope === 'text' && refs.length === 1 && ref.offsetEncoding === 'utf-16'
       && mapped.startOffset === mapped.endOffset && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount
       && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount) {
@@ -117,13 +118,13 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
         && entry.revision.anchor.blockId === block.id && entry.revision.anchor.offset === mapped.startOffset
         && sourceKey(record(rows(record(entry.native).sourceRefs)[0])) === sourceKey(ref))
       const note = importedDeletedNoteReference(retainedBoundary?.retainedNoteReference, id, normalizeRun)
-      const definition = note && (note.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[note.noteId]
+      const definition = note && documentNotesByKind(model, note.noteKind)?.[note.noteId]
       if (parent && note && definition && note.noteKind === parent.revision.noteKind && note.noteId === parent.revision.noteId
         && record(note.reference.metadata?.noteReference).customMark === record(parent.revision.reference.metadata?.noteReference).customMark) {
         const { host: _host, ...point } = target
         retainedReference = { kind: note.noteKind, note: definition, block, run: parent.revision.reference, runIndex: -1,
           offset: mapped.startOffset, point: { ...point, offset: mapped.startOffset },
-          sectionId: target.host?.kind === 'story' ? target.host.sectionId : 'first', ...(target.host ? { host: target.host } : {}) }
+          sectionId: target.host?.kind === DocHostKind.Story ? target.host.sectionId : 'first', ...(target.host ? { host: target.host } : {}) }
       }
     }
     if (kind === 'move_from' || kind === 'move_to') {
@@ -158,12 +159,12 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       }
       unresolved(id, revision, native); continue
     }
-    if (kind === 'insertion' && retainedReference) {
+    if (kind === DocRevisionKind.Insertion && retainedReference) {
       pendingNotes.push({ native, revision: { id, kind: 'insertion', noteKind: retainedReference.kind, noteId: retainedReference.note.id,
         blockId: block!.id, referenceRunId: retainedReference.run.id, author: string(revision.author) ?? '', date: string(revision.date) } })
       continue
     }
-    if (block && mapped && matchesOwner && kind === 'deletion' && revision.scope === 'text' && refs.length === 1
+    if (block && mapped && matchesOwner && kind === DocRevisionKind.Deletion && revision.scope === 'text' && refs.length === 1
       && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset
       && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount
       && mapped.startBodyMarkerCount !== undefined) {
@@ -178,13 +179,13 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
         continue
       }
     }
-    if (block && mapped && matchesOwner && target?.host?.kind === 'note' && revision.scope === 'text' && refs.length === 1
+    if (block && mapped && matchesOwner && target?.host?.kind === DocHostKind.Note && revision.scope === 'text' && refs.length === 1
       && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset
       && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount) {
       const common = { id, noteKind: target.host.noteKind, noteId: target.host.noteId,
         author: string(revision.author) ?? '', date: string(revision.date) }
       const first = mapped.startBodyMarkerCount, last = mapped.endBodyMarkerCount
-      if (kind === 'insertion' && first !== undefined && last === first + 1
+      if (kind === DocRevisionKind.Insertion && first !== undefined && last === first + 1
         && captured === parsedDocumentTextProjection(block).sourceText.slice(Number(ref.start), Number(ref.end))) {
         const marker = documentNoteBodyMarkerCollection(block)?.markers[first]
         if (marker) {
@@ -192,7 +193,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
         }
       }
       const removed = record(boundaries.get(id)?.deletedBodyMarker), markerSource = record(removed.source)
-      if (kind === 'deletion' && first !== undefined && first === last && Object.keys(markerSource).length
+      if (kind === DocRevisionKind.Deletion && first !== undefined && first === last && Object.keys(markerSource).length
         && captured === (typeof markerSource.text === 'string' ? markerSource.text : '')) {
         validateDocumentNoteBodyMarkerSource(markerSource)
         pendingMarkers.push({ native, revision: { ...common, kind, markerId: string(removed.id) || `removed-body-marker:${id}`,
@@ -200,7 +201,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
             noteReferenceCount: mapped.startNoteReferenceCount, bodyMarkerCount: first } } }); continue
       }
     }
-    if (block && mapped && matchesOwner && kind === 'insertion' && revision.scope === 'text' && refs.length === 1
+    if (block && mapped && matchesOwner && kind === DocRevisionKind.Insertion && revision.scope === 'text' && refs.length === 1
       && ref.offsetEncoding === 'utf-16' && mapped.endNoteReferenceCount === mapped.startNoteReferenceCount + 1
       && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount
       && captured === parsedDocumentTextProjection(block).sourceText.slice(Number(ref.start), Number(ref.end))) {
@@ -220,14 +221,14 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date),
         ...(sourceAuthorId === undefined ? {} : { sourceAuthorId }), ...mapped!, startOffset: start, endOffset: end }
       let visibleRuns: readonly InlineRun[] | undefined
-      try { visibleRuns = documentNoteBodyRunsWithoutSourceMarker(target?.host?.kind === 'note' ? target.host.noteKind : undefined, block.runs) }
+      try { visibleRuns = documentNoteBodyRunsWithoutSourceMarker(target?.host?.kind === DocHostKind.Note ? target.host.noteKind : undefined, block.runs) }
       catch (error) { if (!(error instanceof RangeError)) throw error }
-      if (kind === 'insertion' && start < end && captured === text.slice(start, end)
+      if (kind === DocRevisionKind.Insertion && start < end && captured === text.slice(start, end)
         && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
         && mapped!.startBodyMarkerCount === mapped!.endBodyMarkerCount
         && visibleRuns && canTrackDocumentInlineRuns(partitionDocumentContentControlNoteRuns(visibleRuns, mapped!).selected, true)) {
         supported = { ...anchor, kind }
-      } else if (kind === 'deletion' && start === end && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
+      } else if (kind === DocRevisionKind.Deletion && start === end && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
         && mapped!.startBodyMarkerCount === mapped!.endBodyMarkerCount) {
         const content = rows(revision.content), children = rows(record(content[0]).children)
         if (content.length === 1 && children.length && children.every(value => {
@@ -245,11 +246,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const items = pending.get(supported.blockId) ?? []
     items.push({ revision: supported, native }); pending.set(supported.blockId, items)
   }
-  const seen = new Set(structural.paragraphs.flatMap(change => [change.id, ...(change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : [])]))
+  const seen = new Set(structural.paragraphs.flatMap(change => [change.id, ...(change.kind === DocRevisionKind.Deletion ? change.children?.map(child => child.id) ?? [] : [])]))
   const storyProofs = new Map<string, unknown[]>()
   const addStoryProof = (blockId: string, native: unknown) => {
     const host = targets.get(blockId)?.host
-    if (host?.kind !== 'story' || !hasSource.has(blockId)) return
+    if (host?.kind !== DocHostKind.Story || !hasSource.has(blockId)) return
     const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
     const block = documentRevisionTargetBlock(model, targets.get(blockId)!)!
     proofs.push({ blockId, ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: native }); storyProofs.set(key, proofs)
@@ -266,7 +267,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     if (seen.has(change.id)) { unresolved(change.id, record(native), native); continue }
     seen.add(change.id)
     ;(state.tableRows ??= []).push(change)
-    if (host?.kind === 'story') {
+    if (host?.kind === DocHostKind.Story) {
       const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
       proofs.push({ blockId: change.tableId, ownerRefs, sourceRow, ...(cellTexts ? { cellTexts } : {}), ...(cellRevisions ? { cellRevisions } : {}),
         ...(cellFormats ? { cellFormats } : {}),
@@ -279,7 +280,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     if (seen.has(change.id)) { unresolved(change.id, record(native), native); continue }
     seen.add(change.id)
     ;(state.tableFormats ??= []).push(change)
-    if (host?.kind === 'story') {
+    if (host?.kind === DocHostKind.Story) {
       const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
       proofs.push({ blockId: change.tableId, ownerRefs, ...(sourceRow === undefined ? {} : { sourceRow }),
         ...(sourceCell === undefined ? {} : { sourceCell }), revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
@@ -300,10 +301,10 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   for (const { revision: change, native } of pendingMarkers) {
     if (seen.has(change.id) || markerOwners.get(change.markerId) !== 1) { unresolved(change.id, record(native), native); continue }
     seen.add(change.id); (state.bodyMarkers ??= []).push(change)
-    if (change.kind === 'deletion') {
+    if (change.kind === DocRevisionKind.Deletion) {
       const target = targets.get(change.anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
       if (block && !documentNoteBodyMarkerCollection(block)) setDocumentNoteBodyMarkers(block, { version: 1, kind: change.noteKind, markers: [] })
-      const note = (change.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[change.noteId]
+      const note = documentNotesByKind(model, change.noteKind)?.[change.noteId]
       // The deleted symbol itself proves it was visible before deletion. The
       // explicit empty collection still keeps it absent from the final view.
       if (note) note.showBodyReference = true
@@ -326,7 +327,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const conflicts = new Set<DocumentTrackedRevision>()
     for (const change of sorted) {
       if (change.startOffset < end && prior) { conflicts.add(change); conflicts.add(prior) }
-      if (change.kind === 'insertion' && change.endOffset > end) { end = change.endOffset; prior = change }
+      if (change.kind === DocRevisionKind.Insertion && change.endOffset > end) { end = change.endOffset; prior = change }
     }
     for (const change of sorted) {
       if (conflicts.has(change) || seen.has(change.id)) unresolved(change.id, record(native.get(change)), native.get(change))
@@ -360,7 +361,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   // replacing native XML; this is not a blanket "all changes mapped" flag.
   for (const { host } of documentStoredBlockHosts(model)) {
     const proofs = storyProofs.get(documentBlockHostId(host))
-    if (!proofs?.length || host.kind !== 'story') continue
+    if (!proofs?.length || host.kind !== DocHostKind.Story) continue
     const content = model.sectionHeaderFooters![host.sectionId]!.storyContent![host.story]!
     const owner = record(resolveDocumentStoredBlockHost(model, host).content.metadata?.officeStoryBlockSource)
     if (typeof owner.partName === 'string') content.metadata = { ...content.metadata,

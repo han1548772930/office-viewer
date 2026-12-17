@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { FDocument } from './facade'
 import { getDocumentImage, insertDocumentImage, documentImageLegalSelection, alignDocumentImages, transformDocumentImages, type DocumentImageInsertOptions } from './document-images'
@@ -61,7 +62,7 @@ export function resolveDocumentImageEditorTarget(document: FDocument, request: D
   if (request.segmentId !== undefined || request.subUnitId !== undefined) segment(document, request)
   const state = document.getInputState(), segmentId = request.segmentId ?? (request.subUnitId && request.subUnitId !== document.id ? request.subUnitId : undefined)
     ?? (state?.noteObject ? documentSegmentIdForHost(document.getModel(), state.noteObject.host)
-      : state?.valid && state.location.kind === 'body' && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
+      : state?.valid && state.location.kind === DocInputKind.Body && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
   const imageId = request.imageId ?? request.drawingId ?? state?.noteObject?.imageId
   if (request.imageId !== undefined && request.drawingId !== undefined && request.imageId !== request.drawingId) throw new TypeError('图片编辑目标身份冲突。')
   if (imageId !== undefined && !getDocumentImage(document, imageId, segmentId)) throw new RangeError('图片不属于指定内容区。')

@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { drawingAffinePoint, invertDrawingAffine } from '../../../domain/drawing-affine'
 import type { ChartVector } from '../../charts/chart-geometry'
@@ -12,12 +13,12 @@ import { sameDocumentBlockHost } from '../model/document-block-host'
 export function documentChartHoverPlacement(model: DocumentModel, objects: readonly DocumentCanvasDrawing[], charts: readonly DocumentLayoutChart[],
   top: DocumentCanvasDrawing | undefined, point: ChartVector): { placement: DocumentLayoutChart; point: ChartVector } | undefined {
   if (!top) return
-  if (top.ref.kind === 'group') {
+  if (top.ref.kind === DocDrawingKind.Group) {
     const refs = new Set(drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)), [top.ref]).map(drawingRefKey))
-    top = documentDrawingAtPoint(objects.filter(object => object.ref.kind !== 'group' && object.page === top!.page && sameDocumentBlockHost(object.host, top!.host)
+    top = documentDrawingAtPoint(objects.filter(object => object.ref.kind !== DocDrawingKind.Group && object.page === top!.page && sameDocumentBlockHost(object.host, top!.host)
       && (!top!.key || object.groupInstanceKey === top!.key) && refs.has(drawingRefKey(object.ref))).map(object => ({ ...object, groupId: undefined, selectable: true })), point.x, point.y, true)
   }
-  if (!top || top.ref.kind !== 'chart') return
+  if (!top || top.ref.kind !== DocDrawingKind.Chart) return
   const hit = top
   const candidates = charts.filter(chart => chart.chart.id === hit.ref.id && chart.page === hit.page
     && sameDocumentBlockHost(chart.host, hit.host) && (!hit.key || chart.key === hit.key))

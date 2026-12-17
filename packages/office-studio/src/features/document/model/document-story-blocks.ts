@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind } from '../../../domain/document-kinds'
 import { documentFieldCacheState } from './document-field-refresh'
 import type { DocumentBlock, DocumentDefaultStyle, DocumentPageField, DocumentSectionHeaderFooter, DocumentStoryContent, DocumentStoryParagraph } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -82,7 +83,7 @@ export function validateDocumentStoryBlocks(blocks: readonly DocumentBlock[]): v
       }
       for (const container of documentStructuredChildContainers(block)) visit(container, depth + 1)
       const table = tableForBlock(block)
-      if (block.type === 'table' && !table) throw new TypeError('内容区表格模型无效。')
+      if (block.type === DocBlockType.Table && !table) throw new TypeError('内容区表格模型无效。')
       if (!table) continue
       documentTableGrid(table)
       for (const row of table.rows) {
@@ -198,7 +199,7 @@ export function projectDocumentSectionStories(section: DocumentSectionHeaderFoot
 /** Legacy stories gain stable paragraph IDs and real cached-result field ranges on first block edit. */
 export function migrateDocumentStoryBlocks(content: DocumentStoryContent, fields: readonly DocumentPageField[], host: DocumentAuxiliaryBlockHost,
   defaults: DocumentDefaultStyle): DocumentStoryContent {
-  if (content.blocks !== undefined) return projectDocumentStoryBlocks(content, host.kind === 'story' ? 'literal' : 'display').content
+  if (content.blocks !== undefined) return projectDocumentStoryBlocks(content, host.kind === DocHostKind.Story ? 'literal' : 'display').content
   const key = encodeURIComponent(documentBlockHostId(host)), text = runText(content.runs)
   const paragraphs = content.paragraphs.length ? content.paragraphs : [{ startOffset: 0, endOffset: text.length, style: defaults.paragraph }]
   const blocks = paragraphs.map((paragraph, index) => {
@@ -230,5 +231,5 @@ export function migrateDocumentStoryBlocks(content: DocumentStoryContent, fields
     setDocumentTextFields(block, definitions)
     return block
   })
-  return projectDocumentStoryBlocks({ ...content, blocks }, host.kind === 'story' ? 'literal' : 'display').content
+  return projectDocumentStoryBlocks({ ...content, blocks }, host.kind === DocHostKind.Story ? 'literal' : 'display').content
 }

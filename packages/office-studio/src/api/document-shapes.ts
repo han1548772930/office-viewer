@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocWrapStyle } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import { createBlankDocument } from '../domain/model'
 import type { DocumentDrawingHost, DocumentDrawingShapeDTO, DocumentShapeCreateInput, DocumentShapePlacement } from '../domain/document-shapes'
@@ -29,8 +30,8 @@ function requiredShape(document: FDocument, shapeId: string): DocumentDrawingSha
   return shape
 }
 function positionOffsets(shape: DocumentDrawingShapeDTO): { x: number; y: number } {
-  return { x: shape.placement.wrappingStyle === 'inline' ? 0 : shape.placement.positionH?.posOffset ?? 0,
-    y: shape.placement.wrappingStyle === 'inline' ? 0 : shape.placement.positionV?.posOffset ?? 0 }
+  return { x: shape.placement.wrappingStyle === DocWrapStyle.Inline ? 0 : shape.placement.positionH?.posOffset ?? 0,
+    y: shape.placement.wrappingStyle === DocWrapStyle.Inline ? 0 : shape.placement.positionV?.posOffset ?? 0 }
 }
 function graphics(shape: DocumentDrawingShapeDTO,document:FDocument): ShapeRenderInput {
   const { placement: _placement, ...core } = shape, origin = positionOffsets(shape)
@@ -98,7 +99,7 @@ export function getDocumentShape(document: FDocument, shapeId: string): FDocumen
 }
 export function getDocumentShapes(document: FDocument): Array<FDocumentShape | FDocumentConnectorShape> {
   const model = document.getModel(), state = model.drawingState && readDrawingState(model.drawingState)
-  const order = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind === 'shape').map(ref => ref.id) : (model.shapes ?? []).map(shape => shape.id)
+  const order = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind === DocDrawingKind.Shape).map(ref => ref.id) : (model.shapes ?? []).map(shape => shape.id)
   return order.map(id => getDocumentShape(document, id)).filter((shape): shape is FDocumentShape | FDocumentConnectorShape => !!shape)
 }
 export function insertDocumentShape(document: FDocument, input: DocumentShapePublicCreateInput): FDocumentShape | FDocumentConnectorShape | null {

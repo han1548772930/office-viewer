@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { cloneModel } from '../domain/serialization'
 import { assertDocumentBodySerializable } from './document-body-codec'
@@ -121,7 +122,7 @@ export function registerDocumentParagraphStyleCommand(api: OfficeStudio): void {
       block.metadata.univerBodyParagraphSource = { ...retained, version: 1, paragraph: { ...publicParagraph, paragraphId: block.id, paragraphStyle: explicit } }
       if (typeof patch.outlineLevel === 'number') {
         if (patch.outlineLevel < 9) { block.type = 'heading'; block.level = patch.outlineLevel + 1 }
-        else if (block.type === 'heading') { block.type = 'paragraph'; block.level = 0 }
+        else if (block.type === DocBlockType.Heading) { block.type = 'paragraph'; block.level = 0 }
       }
       if (patch.paragraphMarkTextStyle !== undefined) block.metadata.univerBodyParagraphMarkTextStyle = cloneModel(patch.paragraphMarkTextStyle)
       markDocumentParagraphPaginationAuthored(block, Object.fromEntries(['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'].filter(key => patch[key] !== undefined)

@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentDrawingShapeDTO, DocumentDrawingGroup } from '../../../domain/document-shapes'
 
 /** Matches the native serializers' semantic fields. Native identity hydration
@@ -72,7 +73,7 @@ export function rebindDocumentGroupNativeSource(group: DocumentDrawingGroup, sha
     const definition = value as DocumentDrawingGroup
     if (definition && typeof definition === 'object' && Array.isArray(definition.members)) {
       definition.id = groupIds.get(definition.id) ?? definition.id
-      definition.members = definition.members.map(member => ({ ...member, id: (member.kind === 'group' ? groupIds : drawingIds).get(member.id) ?? member.id }))
+      definition.members = definition.members.map(member => ({ ...member, id: (member.kind === DocDrawingKind.Group ? groupIds : drawingIds).get(member.id) ?? member.id }))
     }
     return [groupIds.get(id) ?? id, value]
   }))

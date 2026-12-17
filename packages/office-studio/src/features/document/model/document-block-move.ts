@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { documentTableGrid, documentTableWholeRange } from './document-table-grid'
 import { createDocumentTableViewSelection } from './document-table-selection'
@@ -28,7 +29,7 @@ export function documentBlockMoveEntries(model: DocumentModel, sourceId: string)
   let root = model.blocks
   for (let i = path.length - 2; i >= 0; i--) {
     const table = path[i]!
-    if (table.type !== 'table') continue
+    if (table.type !== DocBlockType.Table) continue
     const cell = documentBlockChildContainers(table).find(children => children.includes(path[i + 1]!))
     if (!cell) return entries
     root = cell
@@ -36,14 +37,14 @@ export function documentBlockMoveEntries(model: DocumentModel, sourceId: string)
   }
   function collect(container: DocumentBlock[], columnGroupId?: string) {
     for (const [index, block] of container.entries()) {
-      if (block.type === 'columns') {
+      if (block.type === DocBlockType.Columns) {
         if (!columnGroupId) for (const column of block.columns?.columns ?? []) collect(column.blocks, block.id)
         continue
       }
-      if (!isDocumentTextBlock(block) && !isDocumentStructuredBlock(block) && block.type !== 'table') continue
+      if (!isDocumentTextBlock(block) && !isDocumentStructuredBlock(block) && block.type !== DocBlockType.Table) continue
       let hasColumns = false
-      if (block.type === 'table' || isDocumentStructuredBlock(block)) visitDocumentBlocks([block], child => {
-        if (child.type === 'columns') hasColumns = true
+      if (block.type === DocBlockType.Table || isDocumentStructuredBlock(block)) visitDocumentBlocks([block], child => {
+        if (child.type === DocBlockType.Columns) hasColumns = true
       })
       entries.set(block.id, { block, container, index, columnGroupId, hasColumns })
     }
@@ -59,7 +60,7 @@ export function documentBlockMoveAllowed(source: DocumentBlockMoveEntry, target:
 }
 
 export function documentMovedBlockSelection(model: DocumentModel, source: DocumentBlock): DocumentSelection {
-  if (source.type === 'table') {
+  if (source.type === DocBlockType.Table) {
     const table = tableForBlock(source)
     if (!table) throw new RangeError('表格数据已不存在。')
     return createDocumentTableViewSelection(model, source.id, documentTableWholeRange(documentTableGrid(table)), 'table')

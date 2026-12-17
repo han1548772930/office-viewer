@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentDrawingChartDTO } from '../../../domain/document-charts'
 import { verticalTableDrawingMatrix } from './document-table-vertical'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
@@ -10,7 +11,7 @@ export interface DocumentChartGlyph {chart:DocumentDrawingChartDTO;chartId:strin
 export interface DocumentLayoutChart extends LayoutRect {key:string;chart:DocumentDrawingChartDTO;geometry:DrawingAffineGeometry;page:number;line:LayoutLine;glyph:LayoutGlyph;clip?:LayoutRect;host?:LayoutLine['host'];drawingGroupId?:string}
 export function documentChartGlyph(run:LayoutGlyph['run'],display:DocumentTextLayoutDisplay|undefined,available:number,maximumHeight:number):DocumentChartGlyph|undefined{
   const atom=documentChartAtom(run);if(!atom)return undefined;const chart=display?.charts?.get(atom.chartId);if(!chart)throw new RangeError('文档图表占位缺少排版作者。')
-  const group=display?.drawingGroups?.get('chart:'+chart.id),placement=group?.placement??chart.placement,bounds=drawingAffineBounds(group?.frame??chart.geometry),scale=placement.wrappingStyle==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
+  const group=display?.drawingGroups?.get('chart:'+chart.id),placement=group?.placement??chart.placement,bounds=drawingAffineBounds(group?.frame??chart.geometry),scale=placement.wrappingStyle===DocWrapStyle.Inline?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
   return {chartId:chart.id,chart:group?{...chart,placement:{...chart.placement,...placement,anchor:chart.placement.anchor}}:chart,box:{x:0,y:0,left:bounds.left,top:bounds.top,width:bounds.width*scale,height:bounds.height*scale,scale},...(group?{group}:{})}
 }
 export function documentLayoutCharts(layout:DocumentLayout,

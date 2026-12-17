@@ -1,13 +1,12 @@
 import { expect, test } from '@playwright/test'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 
 test('row grouping collapses, expands, undoes and redoes through the workbook model', async ({ page }) => {
   await page.goto('/')
   const grid = page.getByRole('grid', { name: '工作表画布' })
   await expect(grid).toBeVisible()
 
-  await page.evaluate(async () => {
-    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(runtimePath)
+  await evaluateWorkbench(page, ({ studio }) => {
     const workbookId = studio.activeWorkbookId
     const workbook = studio.getWorkbookModel(workbookId)!
     studio.executeCommandSync('sheet.command.change-outline', {
@@ -17,9 +16,7 @@ test('row grouping collapses, expands, undoes and redoes through the workbook mo
     })
   })
 
-  const readOutline = () => page.evaluate(async () => {
-    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(runtimePath)
+  const readOutline = () => evaluateWorkbench(page, ({ studio }) => {
     const workbook = studio.getWorkbookModel(studio.activeWorkbookId)
     return workbook?.sheets.find(sheet => sheet.id === workbook.activeSheetId)?.outline?.groups ?? []
   })

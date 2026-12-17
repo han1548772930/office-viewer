@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentModelForInspectionBlockHost, resolveDocumentBlockHost, resolveDocumentStoredBlockHost } from '../services/document-block-host'
@@ -20,7 +21,7 @@ import {appendDocumentGroupImages} from './document-drawing-group-layout'
  */
 export function layoutDocumentBlockHostInspection(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
   measurer: LayoutMeasurer): DocumentLayout {
-  const virtualDecoration = host.kind === 'noteDecoration' && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
+  const virtualDecoration = host.kind === DocHostKind.NoteDecoration && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
   const view = virtualDecoration ? resolveDocumentBlockHost(model, host) : resolveDocumentStoredBlockHost(model, host)
   const scoped = documentModelForInspectionBlockHost(model, host)
   const setup = documentEffectiveSectionSetup(model, view.sectionId)

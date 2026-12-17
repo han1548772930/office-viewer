@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { worksheetHiddenState } from '../sheet-workbench/sheet-worksheet-visibility.ts'
 import { printableFrame, sheetPrintVisibility } from './sheet-print-drawings.ts'
 import { sheetImageFrame } from '../sheet-images/sheet-image-placement.ts'
@@ -191,11 +192,11 @@ function firstAppendixOwner(source: WorkbookModel['sheets'][number], geometry: S
     if (row !== undefined && row <= range.endRow && col !== undefined && col <= range.endCol) return range
   }
 }
-function repeatBand(config: SheetPrintSheetSettings | undefined, sheet: ExcelSheetView, axis: 'row' | 'column', layout: SheetPrintLayoutConfig): SheetPrintAxisRange | undefined {
-  const explicit = axis === 'row' ? config?.repeatRows : config?.repeatColumns
+function repeatBand(config: SheetPrintSheetSettings | undefined, sheet: ExcelSheetView, axis: SheetAxis, layout: SheetPrintLayoutConfig): SheetPrintAxisRange | undefined {
+  const explicit = axis === SheetAxes.Row ? config?.repeatRows : config?.repeatColumns
   if (explicit) return explicit
-  const count = axis === 'row' ? sheet.freeze?.rows : sheet.freeze?.columns
-  return count && layout.freeze.includes(axis === 'row' ? 'Row' : 'Column') ? { start: 0, end: count - 1 } : undefined
+  const count = axis === SheetAxes.Row ? sheet.freeze?.rows : sheet.freeze?.columns
+  return count && layout.freeze.includes(axis === SheetAxes.Row ? 'Row' : 'Column') ? { start: 0, end: count - 1 } : undefined
 }
 export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintSettings, context: SheetPrintTaskOptions & {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; ignorePrintArea?: boolean

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
@@ -94,20 +95,20 @@ function appendContainerDecorations(block: DocumentBlock, flow: DocumentSectionF
       ...(firstLineByFrame.has(key) ? { calloutFirstLineOffset: firstLineByFrame.get(key)! - top } : {}),
       ...(block.code ? { codeWrap: block.code.wrap } : {}),
       ...(block.columns ? { columnGroup: { columnIds: block.columns.columns.map(value => value.id), ...documentColumnWidths(block.columns, column.width), ...documentColumnMetrics(block.columns) } } : {}),
-      ...(block.type === 'quote' ? { quoteLineColor: documentQuoteLineColor(block) } : {}) })
+      ...(block.type === DocBlockType.Quote ? { quoteLineColor: documentQuoteLineColor(block) } : {}) })
   }
 }
 
 /** Container decoration, text and hit targets all use the parent's physical page cursor. */
 export function layoutDocumentStructuredBlock(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout, append: AppendChildren): void {
   if (!isDocumentStructuredBlock(block)) throw new TypeError('结构排版需要一个真实容器。')
-  if (block.type === 'columns') { layoutColumns(block, flow, result, append); return }
+  if (block.type === DocBlockType.Columns) { layoutColumns(block, flow, result, append); return }
   const from = offsets(result), start = cursorLocation(flow), { left, right, top, bottom } = documentDecoratedBlockInsets(block)
   let contentEnd = start
   flow.withColumnInsets(left, right, () => {
     flow.addSpace(top); append(block.children!, flow, bottom); contentEnd = cursorLocation(flow); flow.addSpace(bottom)
   })
-  if (block.type === 'code') {
+  if (block.type === DocBlockType.Code) {
     const paragraphs = documentTextFieldParagraphs({ blocks: block.children! }), byId = new Map(paragraphs.map(paragraph => [paragraph.block.id, paragraph]))
     const source = paragraphs.map(paragraph => runText(paragraph.block.runs)).join('\n')
     for (const line of result.lines.slice(from.lines)) {

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument } from './facade'
 import { getLatexFormulas, type DocumentLatexFormulaTarget, type LatexFormulaMode } from '../features/document/latex/latex-formula'
@@ -110,7 +111,7 @@ export function insertDocumentLatexAtRange(document: FDocument, start: number, e
 
 export function insertDocumentLatexAtSelection(document: FDocument, latex: string, options: DocumentLatexCreateOptions = {}): FDocumentLatex | null {
   const state = document.getInputState()
-  if (!state?.valid || state.location.kind !== 'body') return null
+  if (!state?.valid || state.location.kind !== DocInputKind.Body) return null
   const host = state.location.host, segmentId = host ? documentSegmentIdForHost(document.getModel(), host) : ''
   return insertAtSelection(document, cloneModel(state.location.selection), latex, options, host, segmentId)
 }
@@ -124,7 +125,7 @@ function insertAtSelection(document: FDocument, selection: DocumentSelection, la
     ...(host ? { host } : {}) }, selection)
   if (!result.changed || result.selectionCurrent === false) return null
   const latest = document.getInputState()
-  if (state && latest && !sameDocumentBlockHost(host, latest.location.kind === 'body' ? latest.location.host : undefined)) return null
+  if (state && latest && !sameDocumentBlockHost(host, latest.location.kind === DocInputKind.Body ? latest.location.host : undefined)) return null
   const item = documentLatexFormulaTargets(document, segmentId).find(item => !before.has(item.rangeId))
   return item ? new FDocumentLatex(document, item.rangeId, segmentId) : null
 }

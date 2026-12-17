@@ -1,3 +1,4 @@
+import { documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentBlockAncestry } from '../model/document-model'
 import { documentNoteReferenceRunMatches, materializeDocumentNoteReferenceMarker } from '../model/document-note-reference'
@@ -35,7 +36,7 @@ export function renumberDocumentNotes(model: DocumentModel): void {
         for (const run of block.runs) {
           const label = byBlock.get(block.id)?.find(label => documentNoteReferenceRunMatches(run, label.reference.note, label.reference.kind))
           if (label) {
-            const note = (label.reference.kind === 'footnote' ? model.footnotes : model.endnotes)![label.reference.note.id]!
+            const note = documentNotesByKind(model, label.reference.kind)![label.reference.note.id]!
             note.referenceBlockId = block.id; note.referenceRunId = run.id
             if (label.label !== run.text) {
               const end = offset + run.text.length

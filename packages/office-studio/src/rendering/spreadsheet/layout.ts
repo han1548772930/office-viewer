@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { fixedArrayLayoutIndex } from '../../features/sheet-workbench/sheet-fixed-array-index.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import type { RenderRect } from '../contracts'
@@ -22,9 +23,9 @@ export interface SpreadsheetPageLayout {
   originX: number; originY: number; paddingX: number; paddingY: number; width: number; height: number
 }
 export interface GridRange { startRow: number; startColumn: number; endRow: number; endColumn: number; rangeType?: 0 | 1 | 2 | 3 }
-export type GridHit = { kind: 'cell'; row: number; column: number; key: string } | { kind: 'fill-handle'; range: GridRange } | { kind: 'row'; row: number } | { kind: 'column'; column: number } | { kind: 'all' } | { kind: 'resize-row'; row: number; size: number } | { kind: 'resize-column'; column: number; size: number } | { kind: 'outline-line'; axis: 'row' | 'column'; groupId: string } | { kind: 'outline-toggle'; axis: 'row' | 'column'; groupId: string; collapsed: boolean } | { kind: 'outline-level'; axis: 'row' | 'column'; level: number }
-export interface OutlineControlRect extends RenderRect { axis: 'row' | 'column'; groupId: string; collapsed: boolean }
-export interface OutlineLevelControlRect extends RenderRect { axis: 'row' | 'column'; level: number; active: boolean }
+export type GridHit = { kind: 'cell'; row: number; column: number; key: string } | { kind: 'fill-handle'; range: GridRange } | { kind: 'row'; row: number } | { kind: 'column'; column: number } | { kind: 'all' } | { kind: 'resize-row'; row: number; size: number } | { kind: 'resize-column'; column: number; size: number } | { kind: 'outline-line'; axis: SheetAxis; groupId: string } | { kind: 'outline-toggle'; axis: SheetAxis; groupId: string; collapsed: boolean } | { kind: 'outline-level'; axis: SheetAxis; level: number }
+export interface OutlineControlRect extends RenderRect { axis: SheetAxis; groupId: string; collapsed: boolean }
+export interface OutlineLevelControlRect extends RenderRect { axis: SheetAxis; level: number; active: boolean }
 export const SHEET_OUTLINE_CONTROL_SIZE = 14
 const OUTLINE_LANE_SIZE = 20
 const OUTLINE_BUTTON_PADDING = 3
@@ -357,7 +358,7 @@ export class SpreadsheetGeometry {
     }
     if (x < this.rowOutlineGutterWidth || y < this.columnOutlineGutterHeight) {
       for (const line of this.outlineBracketLines(viewport).reverse()) {
-        const row = line.axis === 'row'
+        const row = line.axis === SheetAxes.Row
         if (row ? line.x1 !== line.x2 : line.y1 !== line.y2) continue
         const distance = row ? x - line.x1 : y - line.y1, along = row ? y : x
         if (Math.abs(distance) <= OUTLINE_LINE_HIT_SIZE / 2 && along >= (row ? line.y1 : line.x1) && along <= (line.hitEnd ?? (row ? line.y2 : line.x2)) && (line.clipEnd === undefined || along < line.clipEnd)) {
@@ -393,21 +394,21 @@ export class SpreadsheetGeometry {
   }
   outlineLevelRects(): OutlineLevelControlRect[] {
     return (['row', 'column'] as const).flatMap(axis => this.outlineLevels[axis].map(control => ({
-      ...control, x: axis === 'row' ? OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE : this.headerWidth - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING,
-      y: axis === 'row' ? this.headerHeight - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING : OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE,
+      ...control, x: axis === SheetAxes.Row ? OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE : this.headerWidth - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING,
+      y: axis === SheetAxes.Row ? this.headerHeight - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING : OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE,
       width: SHEET_OUTLINE_CONTROL_SIZE, height: SHEET_OUTLINE_CONTROL_SIZE,
     })))
   }
   outlineToggleRects(viewport: GridViewport): OutlineControlRect[] {
     const rects: OutlineControlRect[] = []
     for (const axis of ['row', 'column'] as const) {
-      const index = axis === 'row' ? this.rows : this.columns
-      const header = axis === 'row' ? this.headerHeight : this.headerWidth
-      const extent = axis === 'row' ? viewport.height : viewport.width
-      const frozen = axis === 'row' ? this.frozenRows : this.frozenColumns
-      const scroll = axis === 'row' ? viewport.scrollTop : viewport.scrollLeft
-      const origin = axis === 'row' ? this.sheetOriginY : this.sheetOriginX
-      const first = axis === 'row' ? this.frozenFirstRow : this.frozenFirstColumn
+      const index = axis === SheetAxes.Row ? this.rows : this.columns
+      const header = axis === SheetAxes.Row ? this.headerHeight : this.headerWidth
+      const extent = axis === SheetAxes.Row ? viewport.height : viewport.width
+      const frozen = axis === SheetAxes.Row ? this.frozenRows : this.frozenColumns
+      const scroll = axis === SheetAxes.Row ? viewport.scrollTop : viewport.scrollLeft
+      const origin = axis === SheetAxes.Row ? this.sheetOriginY : this.sheetOriginX
+      const first = axis === SheetAxes.Row ? this.frozenFirstRow : this.frozenFirstColumn
       for (const view of this.outlineViews[axis]) {
         if (view.end < first) continue
         let center: number
@@ -430,22 +431,22 @@ export class SpreadsheetGeometry {
         if (position < (fixed ? header : split) || position + SHEET_OUTLINE_CONTROL_SIZE > (fixed ? Math.min(split, extent) : extent)) continue
         const lane = OUTLINE_BUTTON_PADDING + (view.depth - 1) * OUTLINE_LANE_SIZE
         rects.push({ axis, groupId: view.id, collapsed: view.collapsed,
-          x: axis === 'row' ? lane : position, y: axis === 'row' ? position : lane,
+          x: axis === SheetAxes.Row ? lane : position, y: axis === SheetAxes.Row ? position : lane,
           width: SHEET_OUTLINE_CONTROL_SIZE, height: SHEET_OUTLINE_CONTROL_SIZE })
       }
     }
     return rects
   }
-  outlineBracketLines(viewport: GridViewport): Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> {
-    const lines: Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> = []
+  outlineBracketLines(viewport: GridViewport): Array<{ axis: SheetAxis; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> {
+    const lines: Array<{ axis: SheetAxis; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> = []
     for (const axis of ['row', 'column'] as const) {
-      const index = axis === 'row' ? this.rows : this.columns
-      const header = axis === 'row' ? this.headerHeight : this.headerWidth
-      const extent = axis === 'row' ? viewport.height : viewport.width
-      const frozen = axis === 'row' ? this.frozenRows : this.frozenColumns
-      const scroll = axis === 'row' ? viewport.scrollTop : viewport.scrollLeft
-      const origin = axis === 'row' ? this.sheetOriginY : this.sheetOriginX
-      const first = axis === 'row' ? this.frozenFirstRow : this.frozenFirstColumn
+      const index = axis === SheetAxes.Row ? this.rows : this.columns
+      const header = axis === SheetAxes.Row ? this.headerHeight : this.headerWidth
+      const extent = axis === SheetAxes.Row ? viewport.height : viewport.width
+      const frozen = axis === SheetAxes.Row ? this.frozenRows : this.frozenColumns
+      const scroll = axis === SheetAxes.Row ? viewport.scrollTop : viewport.scrollLeft
+      const origin = axis === SheetAxes.Row ? this.sheetOriginY : this.sheetOriginX
+      const first = axis === SheetAxes.Row ? this.frozenFirstRow : this.frozenFirstColumn
       const frozenEnd = Math.min(extent, header + (index.offset(frozen) - origin) * viewport.zoom)
       for (const view of this.outlineViews[axis]) {
         if (view.collapsed) continue
@@ -458,8 +459,8 @@ export class SpreadsheetGeometry {
           if (last <= first) return
           const line = (a: number, b: number, tick = false) => lines.push({ axis, groupId: view.id,
             ...(!tick ? { hitEnd: Math.max(b, hitOrigin + SHEET_OUTLINE_CONTROL_SIZE), clipEnd: high } : {}),
-            x1: axis === 'row' ? lane : a, y1: axis === 'row' ? a : lane,
-            x2: axis === 'row' ? lane + (tick ? 8 : 0) : b, y2: axis === 'row' ? b : lane + (tick ? 8 : 0) })
+            x1: axis === SheetAxes.Row ? lane : a, y1: axis === SheetAxes.Row ? a : lane,
+            x2: axis === SheetAxes.Row ? lane + (tick ? 8 : 0) : b, y2: axis === SheetAxes.Row ? b : lane + (tick ? 8 : 0) })
           const summary = view.anchor
           const adjacent = summary !== null && (summary < frozen) === (start < frozen) && index.size(summary) > 0
             ? header + (index.offset(summary) - origin + index.size(summary) / 2) * viewport.zoom - offset : undefined

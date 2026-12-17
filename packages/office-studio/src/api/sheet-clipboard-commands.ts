@@ -1,3 +1,4 @@
+import { SheetCopyTypes, SheetPasteModes } from '../domain/sheet-clipboard-modes.ts'
 import type { OfficeStudio, WorkbookCommitOptions } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
 import type { CellRange, WorkbookModel } from '../domain/model.ts'
@@ -153,7 +154,7 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
 /** A portable clipboard cannot authorize a live source, even if it claims an open workbook ID. */
 export function requireSheetClipboardLinkSource(api: OfficeStudio, destinationId: string, snapshot: SheetClipboardSnapshot): WorkbookModel {
   const source = snapshot.source
-  if (!source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || api.sheetClipboard.clipboard?.id !== snapshot.id) {
+  if (!source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || api.sheetClipboard.clipboard?.id !== snapshot.id) {
     throw new Error('只能链接本工作台中普通复制的单元格。')
   }
   const workbook = api.getWorkbookModel(source.unitId), sheet = workbook?.sheets.find(sheet => sheet.id === source.sheetId)
@@ -313,22 +314,22 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         ?? (input.html ? sheetImageObjectClipboardFromHtml(input.html) : undefined) : undefined
     if (imageClipboard) {
       const mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
-      const result = mode === 'all' || mode === 'exceptBorders' ? pasteSheetImageObjects(api, input, target, imageClipboard) : failure('empty-clipboard')
+      const result = mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders ? pasteSheetImageObjects(api, input, target, imageClipboard) : failure('empty-clipboard')
       if (result.accepted) publishPaste()
       return result
     }
     let clipboard = recent?.clipboard ?? pasteSource(api, input, !!compute)
     if (!clipboard) return failure('empty-clipboard')
     let mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
-    if (typeof clipboard !== 'string' && clipboard.formulaOnly && mode === 'all') mode = 'formulas'
-    if (typeof clipboard !== 'string' && clipboard.copyType === 'cut' && clipboard.source?.unitId !== target.unitId && mode === 'all' && !recent) {
+    if (typeof clipboard !== 'string' && clipboard.formulaOnly && mode === SheetPasteModes.All) mode = 'formulas'
+    if (typeof clipboard !== 'string' && clipboard.copyType === SheetCopyTypes.Cut && clipboard.source?.unitId !== target.unitId && mode === SheetPasteModes.All && !recent) {
       const result = yield* runCrossWorkbookCut(api, current, target, clipboard, input, assertCurrent,
         ranges => pasteSelection(api, input, target, ranges), compute)
       if (result.accepted) publishPaste()
       return result
     }
     let linkSourceName: string | undefined
-    if (mode === 'link') {
+    if (mode === SheetPasteModes.Link) {
       if (typeof clipboard === 'string' || supplied && (!input.html || sheetClipboardIdFromHtml(input.html) !== clipboard.id)) return failure('empty-clipboard')
       const owned = api.sheetClipboard.getClipboard(clipboard.id)
       if (!owned) return failure('empty-clipboard')
@@ -349,7 +350,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     if (compute) {
       const maximumRows = Math.max(typeof clipboard === 'string' ? 1 : clipboard.rows.length, target.range.endRow - target.range.startRow + 1)
       const maximumColumns = Math.max(typeof clipboard === 'string' ? 1 : clipboard.columns.length, target.range.endCol - target.range.startCol + 1)
-      const dependenciesClipboard = typeof clipboard !== 'string' && (mode === 'all' || mode === 'exceptBorders')
+      const dependenciesClipboard = typeof clipboard !== 'string' && (mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders)
         && (clipboard.portable || clipboard.source?.unitId !== target.unitId
           || clipboard.source?.historyGeneration !== undefined && clipboard.source.historyGeneration !== baseSavepoint.generation) ? clipboard : undefined
       const objectCapacity = dependenciesClipboard ? clipboardFormulaSourceCapacity(dependenciesClipboard) : { sheets: 0, cells: 0 }
@@ -401,7 +402,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     const differs = compute ? plan.result.changed : !equivalentSheetClipboardWorkbooks(current, candidate)
     if (!differs) {
       if (recent) api.sheetClipboard.setRecentPaste({ ...recent, mode, ranges: cloneModel(plan.result.ranges) })
-      if (clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
+      if (clipboard.copyType === SheetCopyTypes.Cut) api.sheetClipboard.consumeCut(clipboard.id)
       publishPaste()
       return { ...cloneModel(plan.result), changed: false }
     }
@@ -434,7 +435,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         stylesChanged: !!recent?.stylesChanged || (workerPaste ? workerPaste.stylesChanged : JSON.stringify(original.styles) !== JSON.stringify(candidate.styles)),
         savepoint: committed, contentRevision: baseRevision + 1 })
     }
-    if (changed && clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
+    if (changed && clipboard.copyType === SheetCopyTypes.Cut) api.sheetClipboard.consumeCut(clipboard.id)
     if (changed) {
       for (const sheet of candidate.sheets) {
         const before = current.sheets.find(item => item.id === sheet.id)

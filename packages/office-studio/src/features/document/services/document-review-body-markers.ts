@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId } from '../model/document-model'
@@ -19,9 +20,9 @@ export function documentBodyMarkerRevisionAsAnchor(model: DocumentModel, change:
 export function rebaseDocumentBodyMarkerReviewAnchors(model: DocumentModel, blockId: string,
   edit: Parameters<typeof rebaseDocumentRevisionsForEdit>[1]): void {
   const state = documentRevisionState(model)
-  if (!state.bodyMarkers?.some(change => change.kind === 'deletion' && change.anchor.blockId === blockId)) return
+  if (!state.bodyMarkers?.some(change => change.kind === DocRevisionKind.Deletion && change.anchor.blockId === blockId)) return
   const bodyMarkers = state.bodyMarkers.map(change => {
-    if (change.kind !== 'deletion' || change.anchor.blockId !== blockId) return change
+    if (change.kind !== DocRevisionKind.Deletion || change.anchor.blockId !== blockId) return change
     const point: DocumentTrackedRevision = { id: change.id, kind: 'deletion', runs: [], blockId, author: change.author,
       startOffset: change.anchor.offset, endOffset: change.anchor.offset,
       startNoteReferenceCount: change.anchor.noteReferenceCount, endNoteReferenceCount: change.anchor.noteReferenceCount,
@@ -35,7 +36,7 @@ export function rebaseDocumentBodyMarkerReviewAnchors(model: DocumentModel, bloc
 /** Derived markup restores deleted symbols and marks only those occurrences. */
 export function projectDocumentBodyMarkerMarkup(model: DocumentModel): void {
   const state = documentRevisionState(model), changes = state.bodyMarkers ?? []
-  const inserted = changes.filter(change => change.kind === 'insertion'), deleted = changes.filter(change => change.kind === 'deletion')
+  const inserted = changes.filter(change => change.kind === DocRevisionKind.Insertion), deleted = changes.filter(change => change.kind === DocRevisionKind.Deletion)
   resolveDocumentBodyMarkerRevisions(model, new Set(deleted.map(change => change.id)), 'reject')
   const records = documentBodyMarkerRecords(model)
   for (const change of [...inserted, ...deleted]) {
@@ -58,10 +59,10 @@ export function resolveDocumentBodyMarkerRevisions(model: DocumentModel, ids: Re
     if (!change) continue
     const anchor = documentBodyMarkerRevisionAnchor(model, change), target = documentRevisionTargets(model).get(anchor.blockId)
     const block = target && documentRevisionTargetBlock(model, target)
-    if (!block || !target?.host || target.host.kind !== 'note') throw new RangeError('正文标记修订需要真实注释段落。')
+    if (!block || !target?.host || target.host.kind !== DocHostKind.Note) throw new RangeError('正文标记修订需要真实注释段落。')
     setDocumentRevisionState(model, { ...state, bodyMarkers: state.bodyMarkers?.filter(item => item.id !== id) })
     const before = cloneModel(model), collection = documentNoteBodyMarkerCollection(block) ?? { version: 1 as const, kind: change.noteKind, markers: [] }
-    const markers = [...collection.markers], count = markers.length, deleting = change.kind === 'insertion'
+    const markers = [...collection.markers], count = markers.length, deleting = change.kind === DocRevisionKind.Insertion
     if (deleting) markers.splice(anchor.bodyMarkerCount, 1)
     else markers.splice(anchor.bodyMarkerCount, 0, { id: change.markerId || documentId('note-body-marker'), offset: anchor.offset,
       noteReferenceCount: anchor.noteReferenceCount, source: cloneModel(change.source) })

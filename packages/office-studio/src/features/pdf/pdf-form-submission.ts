@@ -1,3 +1,4 @@
+import { PdfFieldValueKind } from './pdf-kinds.ts'
 import { isWasmRecord } from '../../platform/wasm/task-protocol.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import { rotateContentBounds } from './pdf-content-object-model.ts'
@@ -229,7 +230,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     const buttonPages = entry.hiddenResetButtonPages
     if (buttonPages !== undefined) {
       const owners = new Set(entry.sourceIndices)
-      if (hiddenResetValue?.kind !== 'button' || hiddenResetValue.name === null || !Array.isArray(buttonPages)
+      if (hiddenResetValue?.kind !== PdfFieldValueKind.BUTTON || hiddenResetValue.name === null || !Array.isArray(buttonPages)
         || !buttonPages.length || buttonPages.length > owners.size || new Set(buttonPages).size !== buttonPages.length
         || buttonPages.some(index => !owners.has(index))) throw invalid()
       total += buttonPages.length * 8
@@ -239,8 +240,8 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
         || new Set(entry.sourceIndices).size !== entry.sourceIndices.length) throw invalid()
       total += 32 + encoder.encode(JSON.stringify(hiddenResetValue)).length
     }
-    const valueBytes = value.kind === 'text' ? encoder.encode(value.text).length
-      : value.kind === 'choice' ? value.values.reduce((count, text) => count + encoder.encode(text).length, 0) : encoder.encode(value.name ?? '').length
+    const valueBytes = value.kind === PdfFieldValueKind.TEXT ? encoder.encode(value.text).length
+      : value.kind === PdfFieldValueKind.CHOICE ? value.values.reduce((count, text) => count + encoder.encode(text).length, 0) : encoder.encode(value.name ?? '').length
     total += 128 + encoder.encode(entry.name + (entry.mappingName ?? '') + entry.label + (entry.selectedExportValue ?? '')).length
       + valueBytes + entry.sourceIndices.length * 8 + entry.ancestorIds.reduce((count, id) => count + encoder.encode(id).length, 0)
       + entry.buttonExports.reduce((count, item) => count + 24 + encoder.encode(item.state + item.value).length + (item.fdfName?.length ?? 0), 0)
@@ -362,8 +363,8 @@ export function hiddenPdfResetFields(submission: NativePdfFormSubmission | undef
 }
 
 function exportValue(field: NativePdfSubmissionField, value: PdfFormValue): { values: readonly string[]; fdfName?: string } {
-  if (value.kind === 'text') return { values: value.text === '' ? [] : [value.text] }
-  if (value.kind === 'choice') return { values: value.values }
+  if (value.kind === PdfFieldValueKind.TEXT) return { values: value.text === '' ? [] : [value.text] }
+  if (value.kind === PdfFieldValueKind.CHOICE) return { values: value.values }
   if (value.name === null) return { values: [] }
   const selected = samePdfFormValue(field.value, value) ? field.selectedExportValue : null
   const exportOption = (selected === null ? undefined : field.buttonExports.find(item => item.state === value.name && item.value === selected))

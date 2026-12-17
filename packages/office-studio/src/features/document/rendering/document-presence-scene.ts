@@ -1,3 +1,4 @@
+import { DocHostKind, DocInputKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect } from '../../../rendering/contracts'
 import { intersectRect } from '../../../rendering/geometry'
@@ -42,14 +43,14 @@ export function appendDocumentPresence(commands: DrawCommand[], model: DocumentM
         if (glyph.end > start && glyph.offset < end) commands.push({ kind: 'rect', ...context.rect(glyph), fill, clip })
       }
     }
-    if (location.kind === 'story') {
+    if (location.kind === DocInputKind.Story) {
       const range = location.range
       const host = { kind: 'story' as const, sectionId: range.sectionId, story: range.story }
       const area = range.story.toLowerCase().includes('header') ? 'header' : 'footer'
       let source: DocumentAuxiliaryBlockHost
       try { source = resolveDocumentBlockHost(model, host).sourceHost }
       catch { continue }
-      if (source.kind !== 'story' || !allowed([
+      if (source.kind !== DocHostKind.Story || !allowed([
         { scope: 'section', id: range.sectionId }, { scope: 'entity', id: documentBlockHostId(host) },
         { scope: 'entity', id: range.sectionId + ':' + area }, { scope: 'section', id: source.sectionId },
         { scope: 'entity', id: documentBlockHostId(source) }, { scope: 'entity', id: source.sectionId + ':' + area },

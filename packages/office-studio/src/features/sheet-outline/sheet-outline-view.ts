@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import type { OutlineAxis, SheetOutlineState } from '../../domain/model.ts'
 import { buildSheetOutlineTree, getSheetOutlineHiddenSpans, validateSheetOutlineState } from './sheet-outline.ts'
 import type { SheetOutlineTreeNode } from './sheet-outline-types.ts'
@@ -16,7 +17,7 @@ export interface SheetOutlineViewModel extends SheetOutlineTreeNode {
 export function getSheetOutlineViewModels(state: SheetOutlineState, axis: OutlineAxis, count: number, includeHidden = false): SheetOutlineViewModel[] {
   const roots = buildSheetOutlineTree(state, axis), result: SheetOutlineViewModel[] = []
   getSheetOutlineHiddenSpans(state, axis, count) // Validate this axis against the actual viewport extent.
-  const summaryAtStart = axis === 'row' ? state.summaryAbove : state.summaryLeft
+  const summaryAtStart = axis === SheetAxes.Row ? state.summaryAbove : state.summaryLeft
   function visit(node: SheetOutlineTreeNode, collapsedAncestors: readonly SheetOutlineTreeNode[]): void {
     const ancestorCollapsed = collapsedAncestors.some(parent => parent.start !== node.start || parent.end !== node.end)
     const rawAnchor = summaryAtStart ? node.start - 1 : node.end + 1

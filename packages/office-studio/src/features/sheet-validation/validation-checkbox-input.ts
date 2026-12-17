@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import type { WorkbookModel } from '../../domain/model.ts'
 import { isFormulaError } from '../formula/formula-types.ts'
 import type { SheetCellInputDefaults, SheetCellInputPlan } from '../sheet-workbench/sheet-cell-input-command.ts'
@@ -20,7 +21,7 @@ export function planSheetCheckboxInput(workbook: WorkbookModel, input: SheetChec
   defaults: SheetCellInputDefaults): SheetCellInputPlan {
   const target = resolveSheetValidationWidgetTarget(workbook, input, defaults)
   if ('result' in target) return target
-  if (target.rule.type !== 'checkbox') throw new TypeError('此规则没有复选框控件。')
+  if (target.rule.type !== SheetDataValidationTypes.Checkbox) throw new TypeError('此规则没有复选框控件。')
   const canReadSource = sheetValidationSourceReader(defaults.userId)
   const values = sheetCheckboxRuleValues(target.rule, (formula, anchor) =>
     sheetValidationFormulaValue(formula, workbook, target.sheet.id, anchor, canReadSource))

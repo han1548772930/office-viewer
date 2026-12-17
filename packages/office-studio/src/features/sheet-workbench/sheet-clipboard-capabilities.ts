@@ -1,3 +1,4 @@
+import { SheetCopyTypes, SheetPasteModes, type SheetCopyType } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SheetAutoFilter, SheetTableModel, SpreadsheetSheet } from '../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection,
   type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
@@ -73,7 +74,7 @@ export interface SheetClipboardEntryCapability {
 export interface SheetClipboardSourceState {
   kind: 'none' | 'internal' | 'text' | 'html' | 'image'
   id?: string
-  copyType?: 'copy' | 'cut'
+  copyType?: SheetCopyType
   formulaOnly: boolean
   hasValue: boolean
   hasFormula: boolean
@@ -96,7 +97,7 @@ export interface SheetClipboardCapabilities {
   source: SheetClipboardSourceState
 }
 
-const pasteModes: readonly SheetPasteMode[] = ['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments', 'link']
+const pasteModes = Object.values(SheetPasteModes)
 const permissionReasons: Readonly<Record<SheetClipboardPermissionPoint, string>> = {
   copy: '当前用户没有复制此区域的权限。', view: '当前用户没有查看此区域的权限。', edit: '此区域受保护，当前用户没有编辑权限。',
   setCellValue: '当前用户没有写入单元格内容的权限。', setCellStyle: '当前用户没有设置单元格格式的权限。', setColumnWidth: '当前用户没有设置列宽的权限。',
@@ -138,7 +139,7 @@ function targetPreview(input: SheetClipboardCapabilitiesInput, sheet: SheetClipb
   const rows = snapshot.rows.length, columns = snapshot.columns.length
   if (!rows || !columns) return { ranges: [], reason: '剪贴板中没有可粘贴的范围。' }
   let ranges: CellRange[]
-  if (snapshot.copyType === 'cut') {
+  if (snapshot.copyType === SheetCopyTypes.Cut) {
     const range = { startRow: selected.startRow, endRow: selected.startRow + rows - 1, startCol: selected.startCol, endCol: selected.startCol + columns - 1 }
     if (!validRange(range)) return { ranges: [], reason: '粘贴后会超出工作表范围。' }
     ranges = [range]
@@ -236,10 +237,10 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
       && !(sheet.mergedRanges ?? []).some(merge => sheetRangesIntersect(merge, range))) copyReason ??= '所选区域没有可复制的可见行。'
   }
   function pasteCapability(mode: SheetPasteMode, snapshot: SheetClipboardSnapshot | undefined, reader: boolean, restoring = false): SheetClipboardEntryCapability {
-    const effective = snapshot?.formulaOnly && mode === 'all' ? 'formulas' : mode
+    const effective = snapshot?.formulaOnly && mode === SheetPasteModes.All ? SheetPasteModes.Formulas : mode
     if (baseReason || !sheet || !selected) return capability(hidden, baseReason ?? '请选择有效的单元格范围。', effective)
-    if (effective === 'link' && !restoring) {
-      if (!snapshot?.source || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || snapshot.copyType !== 'copy' || input.linkSourceAllowed !== true) {
+    if (effective === SheetPasteModes.Link && !restoring) {
+      if (!snapshot?.source || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || snapshot.copyType !== SheetCopyTypes.Copy || input.linkSourceAllowed !== true) {
         return capability(hidden, '请先在本工作台中普通复制要链接的单元格。', effective)
       }
       if (snapshot.source.unitId !== input.workbook.id && !canNativeWorkbookStructure(input.workbook)) {
@@ -247,29 +248,29 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
       }
     }
     if (!snapshot && !reader && input.imageClipboard) {
-      if (effective !== 'all' && effective !== 'exceptBorders') return capability(hidden, '图片对象没有单元格值、公式、格式或列宽可供选择性粘贴。', effective)
+      if (effective !== SheetPasteModes.All && effective !== SheetPasteModes.ExceptBorders) return capability(hidden, '图片对象没有单元格值、公式、格式或列宽可供选择性粘贴。', effective)
       if (input.imageClipboard.source.userId !== input.userId) return capability(hidden, '图片剪贴板属于其他用户。', effective)
       const ranges = input.imagePasteRanges?.length ? input.imagePasteRanges : [selected]
       return capability(hidden, ranges.every(range => validRange(range)) ? firstPermissionReason(input, sheet, ranges, ['view', 'edit'], 'target', effective)
         : '图片粘贴位置超出工作表范围。', effective)
     }
     if (!snapshot && !reader) return capability(hidden, '系统剪贴板不可读，工作台内也没有可粘贴内容。', effective)
-    if (effective === 'comments' && snapshot && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return capability(hidden, '剪贴板没有单元格批注或评论。', effective)
-    if (snapshot?.externalFormat === 'text' && (effective === 'formats' || effective === 'columnWidths')) return capability(hidden, '文本剪贴板没有源格式或列宽。', effective)
-    if (effective === 'columnWidths' && snapshot && (!snapshot.columns.length || snapshot.columnWidths.length !== snapshot.columns.length
+    if (effective === SheetPasteModes.Comments && snapshot && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return capability(hidden, '剪贴板没有单元格批注或评论。', effective)
+    if (snapshot?.externalFormat === 'text' && (effective === SheetPasteModes.Formats || effective === SheetPasteModes.ColumnWidths)) return capability(hidden, '文本剪贴板没有源格式或列宽。', effective)
+    if (effective === SheetPasteModes.ColumnWidths && snapshot && (!snapshot.columns.length || snapshot.columnWidths.length !== snapshot.columns.length
       || !snapshot.columnWidths.every(width => Number.isFinite(width) && width >= 0 && width <= 2000))) {
       return capability(hidden, '剪贴板中没有可用的列宽。', effective)
     }
-    if (snapshot?.copyType === 'cut') {
+    if (snapshot?.copyType === SheetCopyTypes.Cut) {
       if (!snapshot.source) return capability(hidden, '剪切源已失效，请重新剪切。', effective)
       if (snapshot.source.unitId !== input.workbook.id) {
-        if (effective !== 'all') return capability(hidden, '跨工作簿剪切请使用普通粘贴。', effective)
+        if (effective !== SheetPasteModes.All) return capability(hidden, '跨工作簿剪切请使用普通粘贴。', effective)
         if (!input.cutSourceAllowed) return capability(hidden, '请保持本工作台中的剪切源打开，并确认有权移动源内容。', effective)
       } else {
       const origin = input.workbook.sheets.find(candidate => candidate.id === snapshot.source!.sheetId)
       if (!origin) return capability(hidden, '剪切源工作表已移除，请重新剪切。', effective)
       const points: SheetClipboardPermissionPoint[] = ['view', 'copy', 'edit']
-      if (effective === 'all') points.push('setCellValue', 'setCellStyle')
+      if (effective === SheetPasteModes.All) points.push('setCellValue', 'setCellStyle')
       const reason = firstPermissionReason(input, origin, [snapshot.source.range], points, 'source', effective)
       if (reason) return capability(hidden, reason, effective)
       }
@@ -277,37 +278,37 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     const preview = targetPreview(input, sheet, selected, snapshot)
     if (preview.reason) return capability(hidden, preview.reason, effective)
     const linkSource = snapshot?.source
-    if (!restoring && effective === 'link' && linkSource && linkSource.unitId === input.workbook.id && linkSource.sheetId === sheet.id
+    if (!restoring && effective === SheetPasteModes.Link && linkSource && linkSource.unitId === input.workbook.id && linkSource.sheetId === sheet.id
       && preview.ranges.some(range => sheetRangesIntersect(range, linkSource.range))) {
       return capability(hidden, '链接粘贴区域不能覆盖同一工作表中的源区域。', effective)
     }
-    const ranges = effective === 'columnWidths' ? [{ startRow: 0, endRow: Math.max(1, sheet.rowCount ?? 1_048_576) - 1,
+    const ranges = effective === SheetPasteModes.ColumnWidths ? [{ startRow: 0, endRow: Math.max(1, sheet.rowCount ?? 1_048_576) - 1,
       startCol: preview.ranges[0]!.startCol, endCol: preview.contentOnlyMerge ? preview.ranges[0]!.startCol : preview.ranges[0]!.endCol }] : preview.ranges
     const points: SheetClipboardPermissionPoint[] = ['view', 'edit']
-    if (effective === 'columnWidths') points.push('setColumnWidth')
-    else if (effective === 'formats') points.push('setCellStyle')
-    else if (effective !== 'comments') {
+    if (effective === SheetPasteModes.ColumnWidths) points.push('setColumnWidth')
+    else if (effective === SheetPasteModes.Formats) points.push('setCellStyle')
+    else if (effective !== SheetPasteModes.Comments) {
       points.push('setCellValue')
       // An unknown reader may contain plain text, which preserves destination formatting.
-      if (snapshot && snapshot.externalFormat !== 'text' && (effective === 'all' || effective === 'exceptBorders')) points.push('setCellStyle')
+      if (snapshot && snapshot.externalFormat !== 'text' && (effective === SheetPasteModes.All || effective === SheetPasteModes.ExceptBorders)) points.push('setCellStyle')
     }
     return capability(hidden, firstPermissionReason(input, sheet, ranges, points, 'target', effective), effective)
   }
   const previous = input.previousPasteMode ? pasteCapability(input.previousPasteMode, input.clipboard, false, true) : undefined
   const paste = Object.fromEntries(pasteModes.map(mode => {
     const cached = pasteCapability(mode, input.clipboard, false)
-    const unknown = input.systemClipboardAvailable && mode !== 'link' ? pasteCapability(mode, undefined, true) : undefined
+    const unknown = input.systemClipboardAvailable && mode !== SheetPasteModes.Link ? pasteCapability(mode, undefined, true) : undefined
     // A cached cut or text snapshot cannot rule out different, valid system content.
     let entry = unknown && !unknown.disabled ? unknown : cached.disabled && unknown ? unknown : cached
     if (previous?.disabled && mode !== input.previousPasteMode && !entry.disabled) {
       entry = { ...entry, disabled: true, reason: previous.reason ?? '当前没有撤回上一次粘贴内容的权限。' }
     }
-    return [mode, { ...entry, hidden: mode === 'all' ? hidden : specialHidden }]
+    return [mode, { ...entry, hidden: mode === SheetPasteModes.All ? hidden : specialHidden }]
   })) as Record<SheetPasteMode, SheetClipboardEntryCapability>
   const copy = capability(hidden, copyReason), cut = capability(hidden, cutReason), copyFormulas = capability(specialHidden,
     input.focusedImageRanges?.length ? '图片对象没有单元格公式。' : copyReason)
   const copySpecial = groupCapability(specialHidden, [copyFormulas])
-  const pasteSpecial = groupCapability(specialHidden, pasteModes.filter(mode => mode !== 'all').map(mode => paste[mode]))
+  const pasteSpecial = groupCapability(specialHidden, pasteModes.filter(mode => mode !== SheetPasteModes.All).map(mode => paste[mode]))
   const ribbonPaste = groupCapability(specialHidden || !!input.shapeTextEditing, pasteModes.map(mode => paste[mode]))
   return { copy, cut, copyFormulas, paste, copySpecial, pasteSpecial, ribbonPaste, source }
 }

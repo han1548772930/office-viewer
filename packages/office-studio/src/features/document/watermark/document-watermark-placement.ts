@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentWatermarkPlacement, DocumentWatermarkPositionAxis, DocumentWatermarkRule } from '../../../domain/document-watermark'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { SheetWatermarkModel } from '../../../domain/sheet-watermark'
@@ -64,7 +65,7 @@ function placementViews(model: DocumentModel, rule: DocumentWatermarkRule) {
 function bindPlacementView(model: DocumentModel, rule: DocumentWatermarkRule, view: ReturnType<typeof resolveDocumentBlockHost>, single: boolean, repair: boolean): void {
   const source = rule.placement?.source
   if (!source) return
-  if (view.sourceHost.kind !== 'story') invalid()
+  if (view.sourceHost.kind !== DocHostKind.Story) invalid()
   const story = view.sourceHost.story
   // Legacy/empty stories use the existing migration, so the hidden bookmark
   // names the same actual editable paragraph that the page layout consumes.

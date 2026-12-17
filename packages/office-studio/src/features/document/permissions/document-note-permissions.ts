@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocNoteKind, documentNotesByKind } from '../../../domain/document-kinds'
 import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -83,7 +84,7 @@ export function documentNotePermissionTargets(model: DocumentModel, kind: Docume
     const current = pending.pop()!, key = `${current.kind}:${current.id}`
     if (visited.has(key)) continue
     visited.add(key)
-    const note = (current.kind === 'footnote' ? model.footnotes : model.endnotes)?.[current.id]
+    const note = documentNotesByKind(model, current.kind)?.[current.id]
     if (!note) continue
     const host = { kind: 'note' as const, noteKind: current.kind, noteId: current.id }
     const reference = references.find(reference => reference.kind === current.kind && reference.note.id === current.id)
@@ -97,7 +98,7 @@ export function documentNotePermissionTargets(model: DocumentModel, kind: Docume
       for (const target of permissionTargetsForBlock(scoped, block.id)) add(target)
       addInlineDrawingPermissionTargets(scoped, block, 0, Number.POSITIVE_INFINITY, result)
     })
-    for (const nested of references) if (nested.host?.kind === 'note' && nested.host.noteKind === current.kind && nested.host.noteId === current.id) pending.push({ kind: nested.kind, id: nested.note.id })
+    for (const nested of references) if (nested.host?.kind === DocHostKind.Note && nested.host.noteKind === current.kind && nested.host.noteId === current.id) pending.push({ kind: nested.kind, id: nested.note.id })
   }
   return [...result.values()]
 }
@@ -106,8 +107,8 @@ export function documentNotePermissionTargets(model: DocumentModel, kind: Docume
 export function documentNoteMutationPermissionTargets(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
   const result = new Map(permissionTargetsForChangedBlocks(before, after).map(target => [`${target.scope}:${target.id}`, target]))
   const add = (target: DocumentPermissionTarget) => { result.set(`${target.scope}:${target.id}`, target) }
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const property = kind === 'footnote' ? 'footnotes' : 'endnotes'
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const property = kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
     for (const id of new Set([...Object.keys(before[property] ?? {}), ...Object.keys(after[property] ?? {})])) {
       if (JSON.stringify(before[property]?.[id]) === JSON.stringify(after[property]?.[id])) continue
       for (const model of [before, after]) for (const target of documentNotePermissionTargets(model, kind, id)) add(target)

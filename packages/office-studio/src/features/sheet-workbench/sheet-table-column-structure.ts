@@ -1,3 +1,4 @@
+import { SheetAxes, SheetAxisEditKinds } from '../../domain/sheet-axis-structure.ts'
 import { createCell, type SheetTableColumn, type SheetTableModel, type SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { mapSheetCellShiftPosition, type SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
@@ -57,14 +58,14 @@ export function allocateSheetTableColumns(table: SheetTableModel, count: number,
  * append. Generic cell/axis insertion instead moves ranges at their start. */
 export function transformTargetSheetTableColumns(table: SheetTableModel, edit: SheetCellShiftEdit): SheetTableModel {
   const width = table.range.endCol - table.range.startCol + 1, offset = edit.start - table.range.startCol
-  if (edit.axis !== 'column' || edit.bandStart !== table.range.startRow || edit.bandEnd !== table.range.endRow
-    || offset < 0 || offset > width || edit.kind === 'delete' && (offset + edit.count > width || edit.count >= width)
+  if (edit.axis !== SheetAxes.Column || edit.bandStart !== table.range.startRow || edit.bandEnd !== table.range.endRow
+    || offset < 0 || offset > width || edit.kind === SheetAxisEditKinds.Delete && (offset + edit.count > width || edit.count >= width)
     || table.columns.length !== width) throw new RangeError('表格列移位范围与目标表格不一致。')
-  const range = { ...table.range, endCol: table.range.endCol + (edit.kind === 'insert' ? edit.count : -edit.count) }
+  const range = { ...table.range, endCol: table.range.endCol + (edit.kind === SheetAxisEditKinds.Insert ? edit.count : -edit.count) }
   if (range.endCol >= 16_384) throw new RangeError('表格列插入超出Office列上限。')
   const next = cloneModel(table)
   const columns = [...next.columns]
-  if (edit.kind === 'delete') columns.splice(offset, edit.count)
+  if (edit.kind === SheetAxisEditKinds.Delete) columns.splice(offset, edit.count)
   else {
     const inserted = allocateSheetTableColumns(table, edit.count, offset)
     columns.splice(offset, 0, ...inserted)
@@ -87,7 +88,7 @@ export function transformTargetSheetTableColumns(table: SheetTableModel, edit: S
 /** Inserted columns expose their actual names on Canvas and in native files.
  * The planner has already moved old cells and retains any inherited style. */
 export function writeInsertedTableColumnHeaders(sheet: SpreadsheetSheet, table: SheetTableModel, edit: SheetCellShiftEdit): void {
-  if (edit.kind !== 'insert' || !table.showHeaderRow) return
+  if (edit.kind !== SheetAxisEditKinds.Insert || !table.showHeaderRow) return
   for (let index = 0; index < edit.count; index++) {
     const col = edit.start + index, row = table.range.startRow, key = `${row}:${col}`
     const previous = sheet.cells[key], header = createCell(row, col, table.columns[col - table.range.startCol]!.name)

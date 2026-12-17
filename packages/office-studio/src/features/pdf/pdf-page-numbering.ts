@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import { numberingOrdinal } from '../document/model/document-numbering-format.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import { normalizeContentObject, storedContentObjects, validateContentObjectEdits, type NativePdfContentObject,
@@ -35,7 +36,7 @@ const numberId = /^office-page-number-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12
 
 /** IDs persist in the native author index and identify fields after reopening. */
 export function isPdfPageNumberObject(object: Pick<PdfContentObject, 'id' | 'kind'>): boolean {
-  return object.kind === 'text' && numberId.test(object.id)
+  return object.kind === PdfObjectKind.TEXT && numberId.test(object.id)
 }
 
 function selectedPages(pages: readonly PdfPage[], ids: readonly string[]): readonly PdfPage[] {

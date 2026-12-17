@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import { cloneModel } from '../domain/serialization'
 import type { SheetImageResource } from '../domain/sheet-images'
@@ -37,7 +38,7 @@ export function documentImageTargets(document: FDocument, segmentId = ''): Docum
 }
 export function documentImageLegalSelection(document: FDocument, segmentId = ''): DocumentSelection {
   const model = document.getSegmentModel(segmentId), state = document.getInputState(), host = document.getSegmentHost(segmentId)
-  if (state?.valid && state.location.kind === 'body' && sameDocumentBlockHost(host, state.location.host)) {
+  if (state?.valid && state.location.kind === DocInputKind.Body && sameDocumentBlockHost(host, state.location.host)) {
     return { anchor: clampPoint(model, state.location.selection.anchor), focus: clampPoint(model, state.location.selection.focus) }
   }
   const target = textTargets(model)[0]
@@ -216,7 +217,7 @@ export async function insertDocumentImage(document: FDocument, options: Document
     || range.segmentId !== undefined && typeof range.segmentId !== 'string'
     || range.segmentId !== undefined && options.segmentId !== undefined && range.segmentId !== options.segmentId)) throw new TypeError('图片插入的文字范围或内容区冲突。')
   const state = document.getInputState(), segmentId = options.segmentId ?? options.textRange?.segmentId
-    ?? (state?.valid && state.location.kind === 'body' && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
+    ?? (state?.valid && state.location.kind === DocInputKind.Body && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
   const host = document.getSegmentHost(segmentId)
   const selection = options.textRange ? documentSelectionAtPublicBodyRange(document.getModel(), options.textRange.startOffset, options.textRange.endOffset, host)
     : documentImageLegalSelection(document, segmentId)

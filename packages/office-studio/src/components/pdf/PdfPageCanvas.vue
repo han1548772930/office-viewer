@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PDF_SELECT_OBJECT_TOOL, PdfAnnotationType, PdfFieldKind, PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Dropdown, Spin, theme } from 'antdv-next'
 import type { MenuItemType } from 'antdv-next'
@@ -140,13 +141,13 @@ const hoverPoint = shallowRef<PdfPagePoint>()
 const objectCursor = computed(() => {
   const point = hoverPoint.value
   if (!point || !painted.value || props.thumbnail) return undefined
-  if (props.objectTool !== 'select-object') {
+  if (props.objectTool !== PDF_SELECT_OBJECT_TOOL) {
     if (props.objectTool || props.drawingRegion || props.annotationTool) return undefined
     if (props.filling) {
       const field = fieldAt(point)
       if (!field) return 'default'
       if (props.designingFields) return 'pointer'
-      return field.readOnly ? 'default' : field.kind === 'text' ? 'text' : 'pointer'
+      return field.readOnly ? 'default' : field.kind === PdfFieldKind.TEXT ? 'text' : 'pointer'
     }
     const hit = selectedAnnotationHit(point, 'mouse')
     if (hit) return hit.handle ? pdfResizeCursor(hit.handle, hit.item.frame?.angle ?? 0) : 'move'
@@ -226,7 +227,7 @@ const objectPointer = usePdfObjectPointer({
   transform: transformObject,
 })
 const linkFrame = computed(() => {
-  if (props.objectTool !== 'select-object' || props.selectedObject || !props.selectedLinkId || !props.linkMovable) return
+  if (props.objectTool !== PDF_SELECT_OBJECT_TOOL || props.selectedObject || !props.selectedLinkId || !props.linkMovable) return
   const rect = objectPointer.linkPreview.value ?? props.links?.find(link => link.id === props.selectedLinkId)?.rectangle
   if (!rect) return
   const bounds = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height] as const
@@ -272,16 +273,16 @@ function selectedAnnotationHit(point: PdfPagePoint, pointerType: string) {
   const controls = annotationControls.value, item = props.selectedAnnotation
   if (!item || !controls) return
   const handle = objectControlAt(controls, point, pointerType)
-  if (handle || item.kind !== 'stamp' && annotationAt(point)?.id === item.id) {
+  if (handle || item.kind !== PdfAnnotationType.STAMP && annotationAt(point)?.id === item.id) {
     return { item, handle }
   }
 }
 const rotationSide = shallowRef<'top' | 'bottom' | 'inset'>()
 const objectControls = computed(() => {
   const object = props.selectedObject, preview = objectPointer.preview.value
-  if (!object || props.objectTool !== 'select-object') return undefined
+  if (!object || props.objectTool !== PDF_SELECT_OBJECT_TOOL) return undefined
   return objectControlLayout(preview?.bounds ?? object.bounds, preview?.angle ?? object.angle, props.width, props.height, props.viewportRegion, rotationSide.value,
-    object.kind === 'divider' ? 'divider' : object.kind === 'table' || object.body?.kind === 'table' ? 'table' : 'object')
+    object.kind === PdfObjectKind.DIVIDER ? 'divider' : object.kind === PdfObjectKind.TABLE || object.body?.kind === PdfObjectKind.TABLE ? 'table' : 'object')
 })
 watch(objectControls, controls => { rotationSide.value = controls?.rotation?.side }, { flush: 'sync', immediate: true })
 watch([() => props.interactionOwner, () => props.pdf, () => props.page.id, () => props.selectedObject?.id, () => props.objectTool], () => { rotationSide.value = undefined })
@@ -366,7 +367,7 @@ function annotationAt(point: PdfPagePoint) {
 function stampAt(point: PdfPagePoint): PdfAnnotation | undefined {
   if (!props.stampMovable || !props.annotations?.length) return
   const annotation = annotationAt(point)
-  if (annotation?.kind === 'stamp') return annotation
+  if (annotation?.kind === PdfAnnotationType.STAMP) return annotation
 }
 
 function onPointerDown(event: PointerEvent, element: HTMLElement): void {
@@ -377,17 +378,17 @@ function onPointerDown(event: PointerEvent, element: HTMLElement): void {
   cancelPointer()
   menuGeneration++
   pageMenu.value = undefined
-  if (props.paintingFormat && props.objectTool === 'select-object') {
+  if (props.paintingFormat && props.objectTool === PDF_SELECT_OBJECT_TOOL) {
     const target = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
     event.preventDefault()
     if (target) {
       const cell = tableCellAtPoint(target, point, props.width, props.height, props.page.rotation)
-      if (target.body?.kind !== 'table' || cell) emit('selectObject', target.id, false, cell)
+      if (target.body?.kind !== PdfObjectKind.TABLE || cell) emit('selectObject', target.id, false, cell)
     }
     return
   }
   if (props.placementSpec && event.pointerType === 'touch') return
-  if (props.page.elementStack && props.objectTool === 'select-object' && !props.placementSpec) {
+  if (props.page.elementStack && props.objectTool === PDF_SELECT_OBJECT_TOOL && !props.placementSpec) {
     const controls = objectControls.value
     const handle = !props.transformLocked && controls && objectControlAt(controls, point, event.pointerType)
     const annotation = !handle && annotationAt(point)
@@ -445,7 +446,7 @@ function touchEditAt(event: PointerEvent): boolean {
   if (!element || !(event.target instanceof element.ownerDocument.defaultView!.Node) || !element.contains(event.target)) return false
   const point = pointAt(event, element)
   if (!point) return false
-  if (props.objectTool === 'select-object') {
+  if (props.objectTool === PDF_SELECT_OBJECT_TOOL) {
     const controls = objectControls.value
     return !!(controls && objectControlAt(controls, point, 'touch')
       || props.page.elementStack && annotationAt(point)
@@ -488,7 +489,7 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   }
   if (!current() || props.backgroundPage) return
   if (props.drawingRegion || props.selectionRegion || props.annotationTool || props.filling) return
-  if (point && props.objectTool === 'select-object') {
+  if (point && props.objectTool === PDF_SELECT_OBJECT_TOOL) {
     const annotation = props.page.elementStack && props.editableAnnotations && annotationAt(point)
     if (annotation) {
       event.preventDefault(); event.stopPropagation(); pageMenu.value = { current, point, annotation }
@@ -513,12 +514,12 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
 
 function editTextObject(event: MouseEvent): void {
   const element = pdfPointerElement(event.currentTarget)
-  if (!event.isTrusted || props.backgroundPage || props.objectTool !== 'select-object' || !element
+  if (!event.isTrusted || props.backgroundPage || props.objectTool !== PDF_SELECT_OBJECT_TOOL || !element
     || !currentInteraction(props.interactionOwner ?? props.pdf, props.revision, props.page.id)) return
   const point = pointAt(event, element)
   if (point && props.page.elementStack && annotationAt(point)) return
   const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-  if (object?.kind === 'text' || object?.chart || object?.body) { event.preventDefault(); emit('editObject', object.id, point) }
+  if (object?.kind === PdfObjectKind.TEXT || object?.chart || object?.body) { event.preventDefault(); emit('editObject', object.id, point) }
 }
 
 async function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): Promise<void> {
@@ -554,7 +555,7 @@ function runPageMenu(action: string | number): void {
     if (invocation) emit('contextCommand', invocation.commandId, invocation.params ?? { pageId: props.page.id, at: [menu.point.x, menu.point.y] })
     return
   }
-  if (menu?.object && props.objectTool === 'select-object') { emit('objectAction', menu.object.id, String(action)); return }
+  if (menu?.object && props.objectTool === PDF_SELECT_OBJECT_TOOL) { emit('objectAction', menu.object.id, String(action)); return }
   if (action === 'copy' && menu?.copy) { emit('copyText'); return }
   if (action === 'replace-text-selection' && menu?.copy && props.replaceTextSelection) {
     emit('contextCommand', PDF_WORKBENCH_ACTIONS.replaceSelection, { pageId: props.page.id })
@@ -656,13 +657,13 @@ const previewContext = {
 }
 const objectRaster = usePdfObjectPreview({
   ...previewContext,
-  enabled: () => !props.thumbnail && props.objectTool === 'select-object' && !props.transformLocked && !props.paintingFormat,
+  enabled: () => !props.thumbnail && props.objectTool === PDF_SELECT_OBJECT_TOOL && !props.transformLocked && !props.paintingFormat,
   selected: () => props.selectedObject, preview: () => objectPointer.preview.value, pressedImage: () => objectPointer.pressedImage.value,
   translationSource: () => objectPointer.activeHandle.value ? undefined : raster.currentCanvas(),
 })
 const linkRaster = usePdfLinkPreview({
   ...previewContext,
-  enabled: () => !!props.linkMovable && !props.backgroundPage && !props.thumbnail && props.objectTool === 'select-object' && !props.paintingFormat,
+  enabled: () => !!props.linkMovable && !props.backgroundPage && !props.thumbnail && props.objectTool === PDF_SELECT_OBJECT_TOOL && !props.paintingFormat,
   rectangle: () => props.links?.find(item => item.id === props.selectedLinkId)?.rectangle,
   translationSource: raster.currentCanvas,
   selected: () => props.selectedLinkId, preview: () => objectPointer.linkPreview.value,
@@ -670,7 +671,7 @@ const linkRaster = usePdfLinkPreview({
 const annotationRaster = usePdfAnnotationPreview({
   ...previewContext,
   enabled: () => !props.thumbnail && !props.backgroundPage && !props.objectTool && !props.filling &&
-    (!!props.annotationTransformable || props.selectedAnnotation?.kind === 'stamp' && !!props.stampMovable),
+    (!!props.annotationTransformable || props.selectedAnnotation?.kind === PdfAnnotationType.STAMP && !!props.stampMovable),
   selected: () => props.selectedAnnotation,
   translationSource: () => pagePointer.activeHandle.value ? undefined : raster.currentCanvas(),
   preview: () => stampPreview.value ? { bounds: stampPreview.value, angle: props.selectedAnnotation?.frame?.angle ?? 0 } : pagePointer.annotationPreview.value,
@@ -787,7 +788,7 @@ function paint(current: RenderSurface): void {
     commands.push({ kind: 'rect', x: x * width, y: y * height, width: w * width, height: h * height,
       fill: interactionTint(token.value.colorPrimary, .10), stroke: token.value.colorPrimary, strokeWidth: 1 })
   }
-  if (props.objectTool === 'select-object' && (marquee || (props.objectSelection?.length ?? 0) > 1)) {
+  if (props.objectTool === PDF_SELECT_OBJECT_TOOL && (marquee || (props.objectSelection?.length ?? 0) > 1)) {
     const hits = new Set(marquee?.ids ?? props.objectSelection?.map(item => item.id))
     for (const object of props.objects ?? []) {
       if (hits.has(object.id)) commands.push(...objectFrameCommands(object.bounds, object.angle, width, height,
@@ -802,11 +803,11 @@ function paint(current: RenderSurface): void {
     pdfPlacementBounds(spec, textPlacementHover.value, pageWidth, pageHeight, undefined, props.page.rotation)))
   if (spec && bounds) {
     commands.push(...pdfPlacementPreview(spec, bounds, width, height, width / props.width, width / pageWidth, token.value.colorPrimary,
-      interactionTint(token.value.colorPrimary, .06), interactionTint(token.value.colorPrimary, spec.kind === 'text' ? .85 : .4), props.page.rotation))
+      interactionTint(token.value.colorPrimary, .06), interactionTint(token.value.colorPrimary, spec.kind === PdfObjectKind.TEXT ? .85 : .4), props.page.rotation))
   } else if (objectPreview && !objectPreview.moving) {
     commands.push(...objectDraftCommands(objectPreview.bounds, objectPreview.kind, objectPreview.flipX, width, height,
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .14)))
-  } else if (props.selectedObject && props.objectTool === 'select-object') {
+  } else if (props.selectedObject && props.objectTool === PDF_SELECT_OBJECT_TOOL) {
     const bounds = objectPreview?.bounds ?? props.selectedObject.bounds
     const object = objectPreview ? { ...props.selectedObject, angle: objectPreview.angle } : props.selectedObject
     if (props.selectedCell) commands.push(...tableCellFrameCommands(object, bounds, props.selectedCell, width, height, props.page.rotation,
@@ -849,7 +850,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pdf-page-canvas" :class="{ 'has-link': hoverLink && !followDisabled?.(hoverLink.target), 'is-drawing-link': drawingRegion === 'link', 'is-drawing-form': drawingRegion === 'form', 'is-drawing-redaction': drawingRegion === 'redact', 'is-selecting-text': !!startText, 'is-annotating': !!annotationTool,
-    'is-pending-placement': !!placementSpec, 'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
+    'is-pending-placement': !!placementSpec, 'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== PDF_SELECT_OBJECT_TOOL }" :aria-busy="loading"
     :data-pdf-find-highlights="highlights?.length || undefined" :data-pdf-text-selection="textSelection?.length || undefined" :data-pdf-annotation-tool="annotationTool"
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id" :data-pdf-selection-count="objectSelection?.length"
     :data-pdf-selected-link="linkFrame && selectedLinkId" :data-pdf-link-frame="linkFrame && JSON.stringify(linkFrame.bounds)"
@@ -869,7 +870,7 @@ onBeforeUnmount(() => {
     <Alert v-if="(error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks" :follow-disabled="followDisabled" :interaction-owner="interactionOwner" :revision="revision"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
-    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || (addTextMenu && !addTextMenu.hidden) || contextMenu.available" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
+    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === PDF_SELECT_OBJECT_TOOL || pasteObject || (addTextMenu && !addTextMenu.hidden) || contextMenu.available" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>

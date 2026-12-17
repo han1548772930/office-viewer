@@ -1,3 +1,4 @@
+import { DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostForId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -33,7 +34,7 @@ function sectionId(model: DocumentModel, id: string): string {
     seen.add(parentId)
     const parent = controls.get(parentId)
     if (!parent) break
-    if (parent.type === 'repeatingSection') return parent.id
+    if (parent.type === DocControlType.RepeatingSection) return parent.id
     parentId = parent.parentId
   }
   throw new RangeError('重复项目所属重复节已不存在。')
@@ -95,7 +96,7 @@ export function prepareDocumentRepeatingContentControlMutation(before: DocumentM
       if (!target || text === undefined || !isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end)) throw new RangeError('重复项目资源提交后的文字选区已失效。')
       plan.selection = { anchor: { ...target, offset: start }, focus: { ...target, offset: end } }
     }
-    if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(before, host.sectionId),
+    if (host.kind === DocHostKind.Story) assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(before, host.sectionId),
       resolveSectionHeaderFooter(candidate, host.sectionId), host.story, before)
     plan = { ...plan, model: candidate }
   }

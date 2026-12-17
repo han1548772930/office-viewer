@@ -1,3 +1,5 @@
+import { SheetCopyTypes, SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { createCell, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { EXTERNAL_LINK_PATH_TYPE, normalizeWorkbookExternalLinks, workbookExternalLinkTarget,
@@ -17,8 +19,8 @@ import { rebindExternalWorkbookLinks } from './sheet-external-link-rebind.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
 const hasSlot = /\[[1-9]\d{0,6}\]|\bINDIRECT\s*\(/iu
-const copyResources = (mode: SheetPasteMode) => mode === 'all' || mode === 'exceptBorders'
-const copyFormulas = (mode: SheetPasteMode) => copyResources(mode) || mode === 'formulas'
+const copyResources = (mode: SheetPasteMode) => mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders
+const copyFormulas = (mode: SheetPasteMode) => copyResources(mode) || mode === SheetPasteModes.Formulas
 
 function mapCopiedFormulas(snapshot: SheetClipboardSnapshot, mode: SheetPasteMode,
   transform: (formula: string) => string, write: boolean): void {
@@ -36,7 +38,7 @@ function mapCopiedFormulas(snapshot: SheetClipboardSnapshot, mode: SheetPasteMod
   if (!copyResources(mode)) return
   for (const rule of snapshot.dataValidations ?? []) for (const key of ['formula1', 'formula2'] as const) {
     const formula = rule[key]
-    if (!formula || key === 'formula1' && (rule.type === 'list' || rule.type === 'listMultiple') && !formula.startsWith('=')) continue
+    if (!formula || key === 'formula1' && isSheetListValidation(rule.type) && !formula.startsWith('=')) continue
     const expression = map(formula)
     if (write) rule[key] = expression
   }
@@ -66,7 +68,7 @@ function mapCopiedFormulas(snapshot: SheetClipboardSnapshot, mode: SheetPasteMod
 /** Keep the native catalog subset in the instance clipboard; never publish it as system clipboard HTML. */
 export function captureSheetClipboardExternalFormulas(workbook: WorkbookModel, snapshot: SheetClipboardSnapshot): SheetClipboardSnapshot['externalFormulaLinks'] {
   const catalog = workbook.externalLinks?.links
-  if (!catalog?.length || snapshot.copyType !== 'copy') return undefined
+  if (!catalog?.length || snapshot.copyType !== SheetCopyTypes.Copy) return undefined
   const slots = new Set<number>()
   mapCopiedFormulas(snapshot, snapshot.formulaOnly ? 'formulas' : 'all', formula => mapExternalFormulaSlots(formula, slot => {
     slots.add(slot); return undefined
@@ -82,7 +84,7 @@ export function captureSheetClipboardExternalFormulas(workbook: WorkbookModel, s
 export function assertSheetClipboardExternalFormulas(snapshot: SheetClipboardSnapshot): void {
   const entries = snapshot.externalFormulaLinks
   if (entries === undefined) return
-  if (!snapshot.source || snapshot.copyType !== 'copy' || snapshot.externalFormat || snapshot.portable || !Array.isArray(entries)
+  if (!snapshot.source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.externalFormat || snapshot.portable || !Array.isArray(entries)
     || entries.length > WORKBOOK_EXTERNAL_LINK_LIMIT) throw new TypeError('剪贴板中的外部公式来源无效。')
   const seen = new Set<number>()
   for (const entry of entries) {
@@ -100,7 +102,7 @@ export function rebindCopiedExternalFormulas(destination: WorkbookModel, snapsho
 } {
   const current = destination.externalLinks
   // A cut is recaptured from the live workbook by the planner, so its slot numbers are already current.
-  if (!copyFormulas(mode) || snapshot.copyType === 'cut') return { snapshot, catalog: current }
+  if (!copyFormulas(mode) || snapshot.copyType === SheetCopyTypes.Cut) return { snapshot, catalog: current }
   const required = new Set<number>()
   mapCopiedFormulas(snapshot, mode, formula => mapExternalFormulaSlots(formula, slot => { required.add(slot); return undefined }), false)
   if (!required.size) return { snapshot, catalog: current }
@@ -131,7 +133,7 @@ function absoluteColumn(column: number): string {
 export function planSheetClipboardPasteLink(workbook: WorkbookModel, snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry,
   destinationSheetId: string, userId: string, authorizedSourceName?: string): { cell(row: number, col: number): SpreadsheetCell; catalog: WorkbookExternalLinks | undefined } {
   const source = snapshot.source
-  if (!source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable) throw new TypeError('只能粘贴普通复制的工作表链接。')
+  if (!source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable) throw new TypeError('只能粘贴普通复制的工作表链接。')
   const current = workbook.externalLinks
   const make = (name: string, catalog = current) => ({ catalog, cell(row: number, col: number) {
     const cell = createCell(row, col, null)

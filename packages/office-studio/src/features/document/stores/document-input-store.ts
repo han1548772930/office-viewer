@@ -1,3 +1,4 @@
+import { DocHostKind, DocInputKind } from '../../../domain/document-kinds'
 import { defineStore } from 'pinia'
 import { shallowRef } from 'vue'
 import type { DocumentModel } from '../../../domain/model.ts'
@@ -148,7 +149,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
   function revalidateModel(unitId: string, model: DocumentModel, previousModel?: DocumentModel): boolean {
     const previous = read(unitId)
     if (previous?.noteObject || previous?.noteTable || previous?.noteFocusCleared) return invalidate(unitId)
-    if (!previous || previous.location.kind !== 'body') return false
+    if (!previous || previous.location.kind !== DocInputKind.Body) return false
     const host = previous.location.host
     let currentScope = model, previousScope = previousModel
     if (host) {
@@ -163,7 +164,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     }
     // An emptied note/embedded host has no valid caret. Keep the last real
     // coordinates while invalid instead of publishing clampPoint's empty ID.
-    if (!currentScope.blocks.length || host?.kind === 'note' && !textTargets(currentScope).length) return invalidate(unitId)
+    if (!currentScope.blocks.length || host?.kind === DocHostKind.Note && !textTargets(currentScope).length) return invalidate(unitId)
     const selection = previous.location.selection
     let view = selection.tableSelection
     if (view && previousScope) {
@@ -190,8 +191,8 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     if (!previous || previous.noteFocusCleared || previous.noteObject || previous.noteTable || noteRenewals.has(unitId) || previous.generation !== generation
       || (previous.valid ? modelRevision !== previous.modelRevision || documentInputLocationCollapsed(previous.location) : modelRevision !== previous.modelRevision + 1)
       || !documentInputLocationCollapsed(location) || previous.location.kind !== location.kind
-      || location.kind === 'body' && (previous.location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))
-      || location.kind === 'story' && (previous.location.kind !== 'story' || previous.location.range.sectionId !== location.range.sectionId
+      || location.kind === DocInputKind.Body && (previous.location.kind !== DocInputKind.Body || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))
+      || location.kind === DocInputKind.Story && (previous.location.kind !== DocInputKind.Story || previous.location.range.sectionId !== location.range.sectionId
         || previous.location.range.story !== location.range.story)) return false
     advances.set(unitId, { location: cloneDocumentInputLocation(location), modelRevision, generation,
       sourceRevision: previous.modelRevision, sourceValid: previous.valid })
@@ -214,7 +215,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     const previous = read(unitId)
     if (previous?.noteFocusCleared || previous?.noteObject || previous?.noteTable || noteRenewals.has(unitId) || previous?.generation !== generation || previous && (previous.valid || previous.modelRevision >= modelRevision)
       || !documentInputLocationCollapsed(location)
-      || previous?.location.kind === 'body' && (location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))) return false
+      || previous?.location.kind === DocInputKind.Body && (location.kind !== DocInputKind.Body || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))) return false
     const preparedMarks = mergeDocumentInputMarks({}, marks)
     advances.delete(unitId)
     noteRenewals.delete(unitId)
@@ -234,10 +235,10 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       || previous.modelRevision !== source.modelRevision || previous.generation !== source.generation
       || location.kind !== source.location.kind
       || !sourceLocation || !sameDocumentInputLocation(sourceLocation, source.location) || !sameDocumentInputMarks(previous.marks, source.marks)) return false
-    if (location.kind === 'story' && source.location.kind === 'story' && (location.range.sectionId !== source.location.range.sectionId
+    if (location.kind === DocInputKind.Story && source.location.kind === DocInputKind.Story && (location.range.sectionId !== source.location.range.sectionId
       || location.range.story !== source.location.range.story || !allowStoryOffsetRelocation && !sameDocumentInputLocation(location, source.location))) return false
-    if (location.kind === 'body' && source.location.kind === 'body' && (location.stored !== source.location.stored || !sameDocumentBlockHost(location.host, source.location.host))) return false
-    if (!allowBodyTargetRelocation && location.kind === 'body' && source.location.kind === 'body'
+    if (location.kind === DocInputKind.Body && source.location.kind === DocInputKind.Body && (location.stored !== source.location.stored || !sameDocumentBlockHost(location.host, source.location.host))) return false
+    if (!allowBodyTargetRelocation && location.kind === DocInputKind.Body && source.location.kind === DocInputKind.Body
       && (!sameTarget(location.selection.anchor, source.location.selection.anchor) || !sameTarget(location.selection.focus, source.location.selection.focus))) return false
     advances.delete(unitId)
     noteRenewals.delete(unitId)

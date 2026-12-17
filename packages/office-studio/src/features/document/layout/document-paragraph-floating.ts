@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { documentImageAtom } from '../images/document-image-atom'
 import { documentChartGlyph } from './document-chart-layout'
@@ -18,20 +19,20 @@ export function documentParagraphFloatingPlacement(block: DocumentBlock, page: L
   let sourceOffset = 0
   for (const run of block.runs) {
     const chart = documentChartGlyph(run, display, column.width, maximumHeight)
-    if (chart && chart.chart.placement.wrappingStyle !== 'inline'
-      && (!chart.group || chart.group.primaryRef.kind === 'chart' && chart.group.primaryId === chart.chartId)) {
+    if (chart && chart.chart.placement.wrappingStyle !== DocWrapStyle.Inline
+      && (!chart.group || chart.group.primaryRef.kind === DocDrawingKind.Chart && chart.group.primaryId === chart.chartId)) {
       const rectangle = { ...positionDocumentImage(chart.chart.placement, page, column, paragraphY, chart.box),
         width: chart.box.width, height: chart.box.height }, obstacle = documentImageObstacle(rectangle, chart.chart.placement)
       shapes.push({ shapeId: 'chart:' + chart.chartId, rectangle, pageX: page.x, paragraphY, ...(obstacle ? { obstacle } : {}) })
     }
     const shape = documentShapeGlyph(run, display, column.width, maximumHeight)
-    if (shape && (shape.group?.placement ?? shape.shape.placement).wrappingStyle !== 'inline'
-      && (!shape.group || shape.group.primaryRef.kind === 'shape' && shape.group.primaryId === shape.shapeId)) {
+    if (shape && (shape.group?.placement ?? shape.shape.placement).wrappingStyle !== DocWrapStyle.Inline
+      && (!shape.group || shape.group.primaryRef.kind === DocDrawingKind.Shape && shape.group.primaryId === shape.shapeId)) {
       shapes.push(positionDocumentFloatingShape(shape, page, column, paragraphY))
     }
     const atom = documentImageAtom(run), group = atom && display?.drawingGroups?.get('image:' + atom.imageId)
     if (atom && (group?.placement.wrappingStyle ?? atom.image.wrappingStyle ?? 'inline') !== 'inline'
-      && (!group || group.primaryRef.kind === 'image' && group.primaryId === atom.imageId)) {
+      && (!group || group.primaryRef.kind === DocDrawingKind.Image && group.primaryId === atom.imageId)) {
       const image = group ? { ...atom.image, ...group.placement } : atom.image, box = documentImageGroupBox(image, column.width, maximumHeight, group)
       const positioned: LayoutImage = { ...positionDocumentImage(image, page, column, paragraphY, box), ...box,
         blockId: atom.imageId, src: image.src, alt: image.alt, page: page.index, ...location, objectImage: true,

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import { collapsedSelection, textTargets } from '../features/document/model/document-model'
@@ -50,12 +51,12 @@ export function registerDocumentWatermarkCommand(api: OfficeStudio, commit: (req
     const params = raw as DocumentWatermarkCommandParams, unitId = params.unitId ?? api.activeDocumentId, model = api.getDocumentModel(unitId)
     if (!model) return false
     const revision = api.getDocumentRevision(unitId), state = api.getDocumentInputState(unitId)
-    const current = state?.valid && state.modelRevision === revision && state.location.kind === 'body' ? state.location : undefined
+    const current = state?.valid && state.modelRevision === revision && state.location.kind === DocInputKind.Body ? state.location : undefined
     const host = params.host ?? (!params.selection ? current?.host : undefined), scoped = host ? documentModelForBlockHost(model, host) : model
     const first = textTargets(scoped)[0] ?? { blockId: scoped.blocks[0]?.id ?? unitId }
     const caret = current && sameDocumentBlockHost(current.host, host) ? current.selection : undefined
     const selection = params.selection ?? caret ?? collapsedSelection({ ...first, offset: 0 })
-    const retainStory = !params.selection && params.host === undefined && state?.valid && state.modelRevision === revision && state.location.kind === 'story'
+    const retainStory = !params.selection && params.host === undefined && state?.valid && state.modelRevision === revision && state.location.kind === DocInputKind.Story
     const request: DocumentEditorCommandRequest = { unitId, selection: cloneDocumentSelection(selection),
       ...(retainStory ? {} : { selectionHost: host ? { ...host } : null }),
       command: { id: DOCUMENT_WATERMARK_COMMAND, watermark: params.watermark === null ? null : normalizeDocumentWatermark(params.watermark) },

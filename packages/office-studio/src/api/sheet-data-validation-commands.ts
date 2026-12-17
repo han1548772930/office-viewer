@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../domain/sheet-validation-types.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeComputeClient } from '../compute/client.ts'
@@ -70,7 +71,7 @@ function prepareValidationCommand(api: OfficeStudio, action: SheetDataValidation
 function executeValidationCommand(api: OfficeStudio, action: SheetDataValidationAction, value: unknown): boolean {
   const prepared = prepareValidationCommand(api, action, value)
   if (!prepared.changed) return false
-  const cellPlan = prepared.appliedRule?.type === 'checkbox' ? planSheetCheckboxRuleCells(prepared.workbook, prepared.sheet,
+  const cellPlan = prepared.appliedRule?.type === SheetDataValidationTypes.Checkbox ? planSheetCheckboxRuleCells(prepared.workbook, prepared.sheet,
     prepared.appliedRule, prepared.previous, prepared.userId, api.regionalSettings.region.value) : { cells: [], ranges: [] }
   return prepared.commit(cellPlan)
 }
@@ -85,7 +86,7 @@ async function executeValidationCommandAsync(api: OfficeStudio, compute: Pick<Of
   }
   if (onProgress !== undefined && typeof onProgress !== 'function') throw new TypeError('数据验证进度回调必须是函数。')
   const options = { signal, onProgress, maxMaterializationBytes } as SheetDataValidationAsyncOptions
-  const cellPlan = prepared.appliedRule?.type === 'checkbox' ? await planSheetCheckboxRuleCellsAsync(prepared.workbook, prepared.sheet,
+  const cellPlan = prepared.appliedRule?.type === SheetDataValidationTypes.Checkbox ? await planSheetCheckboxRuleCellsAsync(prepared.workbook, prepared.sheet,
     prepared.appliedRule, prepared.previous, prepared.userId, api.regionalSettings.region.value,
     { ...options, compute, modelRevision: prepared.revision, assertCurrent: () => prepared.assertAllowed(false) }) : { cells: [], ranges: [] }
   if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '数据验证操作已取消。')

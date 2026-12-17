@@ -3,7 +3,7 @@ import type { CellRange } from '../../domain/model.ts'
 import { indexFixedFormulaRanges, protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
 import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
-import { sheetAxisEditSegments, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds, sheetAxisEditSegments, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
 import { sheetCommandRangeIndexAt } from './sheet-range-command.ts'
@@ -190,8 +190,8 @@ export function assertFormulaSpillMerge(sheet: SpillSheet, ranges: readonly Cell
 export function assertFormulaSpillAxisEdit(sheet: SpillSheet, edit: SheetAxisEdit): void {
   const segments = sheetAxisEditSegments(edit)
   for (const spill of sheetFormulaSpillRanges(sheet)) {
-    const start = edit.axis === 'row' ? spill.startRow : spill.startCol
-    const end = edit.axis === 'row' ? spill.endRow : spill.endCol
+    const start = edit.axis === SheetAxes.Row ? spill.startRow : spill.startCol
+    const end = edit.axis === SheetAxes.Row ? spill.endRow : spill.endCol
     let covered = 0
     const offsets = new Set<number>()
     for (const segment of segments) {
@@ -210,17 +210,17 @@ export function assertFormulaSpillAxisEdit(sheet: SpillSheet, edit: SheetAxisEdi
 
 export function assertFormulaSpillCellShift(sheet: SpillSheet, edit: SheetCellShiftEdit): void {
   for (const spill of sheetFormulaSpillRanges(sheet)) {
-    const start = edit.axis === 'row' ? spill.startRow : spill.startCol
-    const end = edit.axis === 'row' ? spill.endRow : spill.endCol
-    const bandStart = edit.axis === 'row' ? spill.startCol : spill.startRow
-    const bandEnd = edit.axis === 'row' ? spill.endCol : spill.endRow
+    const start = edit.axis === SheetAxes.Row ? spill.startRow : spill.startCol
+    const end = edit.axis === SheetAxes.Row ? spill.endRow : spill.endCol
+    const bandStart = edit.axis === SheetAxes.Row ? spill.startCol : spill.startRow
+    const bandEnd = edit.axis === SheetAxes.Row ? spill.endCol : spill.endRow
     if (end < edit.start || bandEnd < edit.bandStart || bandStart > edit.bandEnd) continue
     const wholeBand = bandStart >= edit.bandStart && bandEnd <= edit.bandEnd
-    if (wholeBand && edit.kind === 'insert' && start >= edit.start && end + edit.count >= sheetAxisMaximum(edit.axis)) {
+    if (wholeBand && edit.kind === SheetAxisEditKinds.Insert && start >= edit.start && end + edit.count >= sheetAxisMaximum(edit.axis)) {
       throw new Error(`单元格移位会将 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式移出工作表。`)
     }
-    const deleted = edit.kind === 'delete' && start >= edit.start && end < edit.start + edit.count
-    const translated = start >= edit.start + (edit.kind === 'delete' ? edit.count : 0)
+    const deleted = edit.kind === SheetAxisEditKinds.Delete && start >= edit.start && end < edit.start + edit.count
+    const translated = start >= edit.start + (edit.kind === SheetAxisEditKinds.Delete ? edit.count : 0)
     if (!wholeBand || !deleted && !translated) {
       throw new Error(`单元格移位会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式，请选择完整数组或数组边界。`)
     }

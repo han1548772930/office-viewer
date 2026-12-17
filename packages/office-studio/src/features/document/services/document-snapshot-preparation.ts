@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentInput } from '../../../api/model-utils'
 import { cloneModel } from '../../../domain/serialization'
@@ -32,7 +33,7 @@ export function documentSnapshotNeedsNativePreparation(input: DocumentInput): bo
   if (value.kind !== 'document' || !Array.isArray(value.blocks) || value.body !== undefined || value.documentStyle !== undefined) return false
   const source = record(record(value.metadata).source), sections = source.sectionLayout
   if (!Array.isArray(sections)) return false
-  const markers = value.blocks.map(record).filter(block => block.type === 'sectionBreak')
+  const markers = value.blocks.map(record).filter(block => block.type === DocBlockType.SectionBreak)
   return sections.some((section, index) => {
     const flags = record(record(section).geometry).unsupportedFeatures
     if (flags !== undefined && !Array.isArray(flags)) throw new TypeError('原生分节来源标志须为数组。')

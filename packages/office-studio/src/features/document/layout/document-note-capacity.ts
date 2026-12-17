@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import { sameDocumentFootnoteBoundarySet, type DocumentFootnoteBoundaries, type DocumentFootnoteColumnReservations, type DocumentFootnoteColumnDecorationStates } from './document-note-footprint'
 import { sameDocumentNoteFrameSet, type DocumentNoteFrameFootprint } from './document-note-geometry'
@@ -128,7 +129,7 @@ export class DocumentNoteCapacityBacktracking {
       const page = state.references.get(key)
       if (!affectedNotes.has(key) && (page === undefined || !pressure.has(page))) continue
       let root = key, label = labels.get(root), visited = new Set<string>()
-      while (label?.reference.host?.kind === 'note' && !visited.has(root)) {
+      while (label?.reference.host?.kind === DocHostKind.Note && !visited.has(root)) {
         visited.add(root); root = `${label.reference.host.noteKind}:${label.reference.host.noteId}`; label = labels.get(root)
       }
       if (label && !label.reference.host) roots.set(root, label.reference.run.id)

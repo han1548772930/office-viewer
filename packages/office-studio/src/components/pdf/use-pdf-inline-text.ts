@@ -1,4 +1,5 @@
-﻿import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+﻿import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, type FPdf, type PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfBlockTextStyle, PdfParagraphStyle, PdfStructuredContent, PdfTableCellStyle, PdfTableTheme, PdfTextListStyle } from '../../features/pdf/pdf-structured-content.ts'
@@ -91,7 +92,7 @@ export function usePdfInlineText(host: {
       if (editing.body) {
         if (editing.body !== editing.initialBody
           && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!))) {
-          patch = editing.object.kind === 'text' && !editing.object.body && editing.body.kind === 'paragraph'
+          patch = editing.object.kind === PdfObjectKind.TEXT && !editing.object.body && editing.body.kind === PdfObjectKind.PARAGRAPH
             && isPlainPdfTextBoxContent(editing.body) ? { text: pdfTextBoxText(editing.body) } : { body: editing.body }
         }
       } else if (editing.value !== editing.object.text) patch = { text: editing.value }
@@ -116,7 +117,7 @@ export function usePdfInlineText(host: {
     finally { publishing = false }
   }
   async function start(object: PdfContentObject, point?: PdfPagePoint, cell?: PdfTableCellPosition): Promise<boolean> {
-    if ((!object.body && object.kind !== 'text') || !host.allowed() || !commit()) return false
+    if ((!object.body && object.kind !== PdfObjectKind.TEXT) || !host.allowed() || !commit()) return false
     const studio = host.studio(), pdf = host.pdf()
     const owner = { pdf, studio, revision: pdf.getRevision(), pageId: host.pageId(), userId: studio.currentUserId, objectId: object.id }
     origin = owner
@@ -127,19 +128,19 @@ export function usePdfInlineText(host: {
     try {
       // Simple text boxes use the same native glyph/caret layout as paragraph
       // stories. The temporary body becomes durable only after a real change.
-      let body = object.kind === 'text' && !object.wordArt ? pdfTextBoxContent(object.text, object.body) : object.body!
-      if (body.kind === 'paragraph' && !body.blocks.length) body = { ...body, blocks: [{ id: nextPdfRecordId('paragraph', []), text: '' }] }
-      else if (body.kind === 'list' && !body.items.length) body = { ...body, items: [{ id: nextPdfRecordId('item', []), text: '', level: 0 }] }
+      let body = object.kind === PdfObjectKind.TEXT && !object.wordArt ? pdfTextBoxContent(object.text, object.body) : object.body!
+      if (body.kind === PdfObjectKind.PARAGRAPH && !body.blocks.length) body = { ...body, blocks: [{ id: nextPdfRecordId('paragraph', []), text: '' }] }
+      else if (body.kind === PdfObjectKind.LIST && !body.items.length) body = { ...body, items: [{ id: nextPdfRecordId('item', []), text: '', level: 0 }] }
       const records = await pdf.getContentLayout(owner.pageId, object.id, { body, signal: controller.signal })
       if (task !== controller || origin !== owner || !current()) return false
       const page = pdf.getPageById(owner.pageId)!.getGeometry()
       const w = page.rotation % 180 === 0 ? page.width : page.height, h = page.rotation % 180 === 0 ? page.height : page.width
-      const anchor = !point && body.kind === 'table' && cell ? pdfTableRangeAtCell(body, cell) : undefined
+      const anchor = !point && body.kind === PdfObjectKind.TABLE && cell ? pdfTableRangeAtCell(body, cell) : undefined
       const id = point ? pdfInlineRecordAtPoint(object, records, point, w, h, page.rotation)
-        : body.kind === 'table' && anchor ? body.cells[anchor.top * body.columnCount + anchor.left]?.id : records[0]?.id
+        : body.kind === PdfObjectKind.TABLE && anchor ? body.cells[anchor.top * body.columnCount + anchor.left]?.id : records[0]?.id
       const record = pdfInlineRecords(body).find(record => record.id === id)
       if (!record || !records.some(layout => layout.id === record.id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
-      if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
+      if (body.kind === PdfObjectKind.TABLE && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
         throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
       }
       let caret: number | undefined
@@ -213,8 +214,8 @@ export function usePdfInlineText(host: {
     } catch (reason) { host.report(reason) }
   }
   function formatRange(body: PdfStructuredContent, id: string, start: number, end: number, style: PdfBlockTextStyle): PdfStructuredContent {
-    if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(record => record.id === id ? setPdfTextRecordRangeStyle(record, start, end, style) : record) }
-    if (body.kind === 'list') return { ...body, items: body.items.map(record => record.id === id ? setPdfTextRecordRangeStyle(record, start, end, style) : record) }
+    if (body.kind === PdfObjectKind.PARAGRAPH) return { ...body, blocks: body.blocks.map(record => record.id === id ? setPdfTextRecordRangeStyle(record, start, end, style) : record) }
+    if (body.kind === PdfObjectKind.LIST) return { ...body, items: body.items.map(record => record.id === id ? setPdfTextRecordRangeStyle(record, start, end, style) : record) }
     const { fill, ...textStyle } = style
     return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, style: { ...cell.style, ...textStyle,
       ...(Object.hasOwn(style, 'fill') ? { fontColor: fill } : {}) } } : cell) }
@@ -225,8 +226,8 @@ export function usePdfInlineText(host: {
     try {
       const { start, end } = selection.value
       validatePdfTextRecordSelection(editing.value, start, end)
-      if (body.kind !== 'table' && start === end && editing.value) {
-        const record = (body.kind === 'paragraph' ? body.blocks : body.items).find(record => record.id === id)!
+      if (body.kind !== PdfObjectKind.TABLE && start === end && editing.value) {
+        const record = (body.kind === PdfObjectKind.PARAGRAPH ? body.blocks : body.items).find(record => record.id === id)!
         const inherited = pendingStyle.value?.recordId === id && pendingStyle.value.offset === start
           ? pendingStyle.value.style : pdfTextRecordStyleAt(record, start, 'backward')
         const normalized = normalizePdfTextRuns('x', [{ start: 0, end: 1, textStyle: { ...inherited, ...style } }])![0]!.textStyle!
@@ -245,8 +246,8 @@ export function usePdfInlineText(host: {
     if (!editing || !body || !id || !current() || editing.composing || busy.value) return false
     try {
       let next: PdfStructuredContent
-      if (body.kind === 'paragraph') next = { ...body, blocks: body.blocks.map(record => record.id === id ? { ...record, style: { ...record.style, ...style } } : record) }
-      else if (body.kind === 'list') next = { ...body, items: body.items.map(record => record.id === id ? { ...record, style: { ...record.style, ...style } } : record) }
+      if (body.kind === PdfObjectKind.PARAGRAPH) next = { ...body, blocks: body.blocks.map(record => record.id === id ? { ...record, style: { ...record.style, ...style } } : record) }
+      else if (body.kind === PdfObjectKind.LIST) next = { ...body, items: body.items.map(record => record.id === id ? { ...record, style: { ...record.style, ...style } } : record) }
       else {
         if (Object.entries(style).some(([key, value]) => key !== 'align' && value !== undefined)) return false
         if (!Object.hasOwn(style, 'align')) return true
@@ -269,7 +270,7 @@ export function usePdfInlineText(host: {
   }
   function clearCellFormatting(): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || body?.kind !== 'table' || !id || !current() || editing.composing || busy.value) return false
+    if (!editing || body?.kind !== PdfObjectKind.TABLE || !id || !current() || editing.composing || busy.value) return false
     const cell = body.cells.find(cell => cell.id === id)
     if (!cell) return false
     if (cell.style === undefined) return true
@@ -282,7 +283,7 @@ export function usePdfInlineText(host: {
   }
   function formatTable(style?: PdfTableCellStyle, theme?: PdfTableTheme): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || body?.kind !== 'table' || !id || !current() || editing.composing || busy.value) return false
+    if (!editing || body?.kind !== PdfObjectKind.TABLE || !id || !current() || editing.composing || busy.value) return false
     try {
       const next = style ? formatPdfTableCell(body, id, style) : normalizePdfStructuredContent({ ...body, theme })
       draft.value = { ...editing, body: next }
@@ -307,8 +308,8 @@ export function usePdfInlineText(host: {
     else reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
   }
   function autoFits(object: PdfContentObject, body: PdfStructuredContent): boolean {
-    return object.autoFit === 'resizeShape' && body.kind === 'paragraph'
-      && !object.wordArt && (object.kind === 'paragraph' || object.kind === 'text')
+    return object.autoFit === 'resizeShape' && body.kind === PdfObjectKind.PARAGRAPH
+      && !object.wordArt && (object.kind === PdfObjectKind.PARAGRAPH || object.kind === PdfObjectKind.TEXT)
   }
   async function layoutPreview(owner: NonNullable<typeof origin>, object: PdfContentObject, body: PdfStructuredContent, signal: AbortSignal) {
     if (autoFits(object, body)) {
@@ -359,7 +360,7 @@ export function usePdfInlineText(host: {
       if (task !== controller || origin !== owner || !current() || draft.value !== editing) return
       const record = pdfInlineRecords(body).find(record => record.id === id)
       if (!record || !overflow && !records.some(layout => layout.id === id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
-      if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
+      if (body.kind === PdfObjectKind.TABLE && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
         throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
       }
       draft.value = { ...editing, object, body, layoutBody: body, records, autoFitOverflow: overflow, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret,
@@ -370,10 +371,10 @@ export function usePdfInlineText(host: {
   }
   function split(start: number, end: number): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return false
+    if (!editing || !body || !id || body.kind === PdfObjectKind.TABLE || !current() || editing.composing || busy.value) return false
     try {
       const pending = pendingStyle.value?.recordId === id && pendingStyle.value.offset === start && start === end ? pendingStyle.value.style : undefined
-      if (body.kind === 'paragraph') {
+      if (body.kind === PdfObjectKind.PARAGRAPH) {
         const result = enterPdfTextRecord(body.blocks, id, start, end)
         let next: PdfStructuredContent = { ...body, blocks: result.records }
         if (pending && !result.records.find(record => record.id === result.id)?.text) next = formatRange(next, result.id, 0, 0, pending)
@@ -389,9 +390,9 @@ export function usePdfInlineText(host: {
   }
   function deleteBoundary(direction: 'forward' | 'backward', start: number, end = start): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return false
+    if (!editing || !body || !id || body.kind === PdfObjectKind.TABLE || !current() || editing.composing || busy.value) return false
     try {
-      if (body.kind === 'paragraph') {
+      if (body.kind === PdfObjectKind.PARAGRAPH) {
         const result = deletePdfTextRecordBoundary(body.blocks, id, direction, start, end)
         if (!result) return false
         void transition({ ...body, blocks: result.records }, result.id, result.offset)
@@ -410,15 +411,15 @@ export function usePdfInlineText(host: {
       validatePdfTextRecordSelection(editing.value, start, end)
       const index = pdfInlineRecords(body).findIndex(record => record.id === id)
       if (index < 0) return false
-      if (body.kind === 'table') {
+      if (body.kind === PdfObjectKind.TABLE) {
         const next = navigatePdfTableCell(body, { row: Math.floor(index / body.columnCount), column: index % body.columnCount }, direction)
         void transition(next.table, next.table.cells[next.cell.row * next.table.columnCount + next.cell.column]!.id)
-      } else if (body.kind === 'paragraph' && start === 0 && pdfTextRecordListStyle(body, id)) {
+      } else if (body.kind === PdfObjectKind.PARAGRAPH && start === 0 && pdfTextRecordListStyle(body, id)) {
         const list = pdfTextRecordListStyle(body, id)!
         const level = (list.level ?? 0) + (direction === 'forward' ? 1 : -1)
         if (level < 0 || level > 8) return false
         void transition(formatPdfTextList(body, { ...list, level }, id), id, 0)
-      } else if (body.kind === 'list' && pdfTextRecordListStyle(body, id) && index > 0 && start === 0) {
+      } else if (body.kind === PdfObjectKind.LIST && pdfTextRecordListStyle(body, id) && index > 0 && start === 0) {
         const level = body.items[index]!.level + (direction === 'forward' ? 1 : -1)
         const range = pdfListItemLevelRange(body.items, index)
         if (level < range.min || level > range.max) return false

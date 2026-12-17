@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, CellScalar, SheetDataValidationRule, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { sheetModelCellViewAt } from '../../services/excelViewAdapter.ts'
 import { sheetRangeContainsCell, sheetRangesIntersect, subtractSheetCommandRange } from '../sheet-workbench/sheet-range-command.ts'
@@ -44,8 +45,8 @@ export interface SheetCheckboxRuleCellPreparation {
 }
 export function prepareSheetCheckboxRuleCells(workbook: WorkbookModel, sheet: SpreadsheetSheet, rule: SheetDataValidationRule,
   previous: SheetDataValidationRule | undefined, userId: string): SheetCheckboxRuleCellPreparation | undefined {
-  if (rule.type !== 'checkbox') return undefined
-  const oldCheckbox = previous?.type === 'checkbox' ? previous : undefined
+  if (rule.type !== SheetDataValidationTypes.Checkbox) return undefined
+  const oldCheckbox = previous?.type === SheetDataValidationTypes.Checkbox ? previous : undefined
   const rangesChanged = !oldCheckbox || JSON.stringify(oldCheckbox.ranges) !== JSON.stringify(rule.ranges)
   const definitionChanged = !oldCheckbox || oldCheckbox.formula1 !== rule.formula1 || oldCheckbox.formula2 !== rule.formula2
     || JSON.stringify(oldCheckbox.formulaAnchor) !== JSON.stringify(rule.formulaAnchor)

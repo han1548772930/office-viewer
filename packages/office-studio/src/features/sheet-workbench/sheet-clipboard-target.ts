@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { assertSheetClipboardArea, expandSheetClipboardRange } from './sheet-clipboard-data.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
@@ -52,7 +53,7 @@ export function createSheetClipboardTargetGeometry(
   const expanded = expandSheetClipboardRange(sheet, selected)
   const filtered = new Set([...(sheet.autoFilter?.filteredRows ?? []), ...(workbook.tables ?? [])
     .filter(table => table.sheetId === sheet.id).flatMap(table => table.autoFilter?.filteredRows ?? [])])
-  if (snapshot.copyType === 'cut') {
+  if (snapshot.copyType === SheetCopyTypes.Cut) {
     const rows = Array.from({ length: snapshot.rows.length }, (_, index) => selected.startRow + index)
     const columns = Array.from({ length: snapshot.columns.length }, (_, index) => selected.startCol + index)
     const ranges = sheetClipboardRowsToRanges(rows, columns[0]!, columns.at(-1)!)

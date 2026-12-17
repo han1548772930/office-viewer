@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentFieldLocked, documentFieldRetainsNestedFields, documentTextFieldParagraphs, documentTextFieldRanges, type DocumentTextFieldRange } from '../model/document-text-fields'
@@ -94,7 +95,7 @@ function headingTargets(model: DocumentModel, options: DocumentTocOptions): (tar
   const byParagraph = new Map<string, DocumentTocHeading[]>()
   for (const entry of entries) { const id = entry.paragraphId ?? entry.id, values = byParagraph.get(id) ?? []; values.push(entry); byParagraph.set(id, values) }
   const fallback = (block: DocumentBlock, offset = 0, id = block.id): DocumentTocHeading => ({ id, text: runText(block.runs).replace(/[\r\n\t]/g, ' ').trim(),
-    level: block.type === 'heading' ? block.level : 1, ...(id !== block.id || offset ? { paragraphId: block.id, sourceOffset: offset } : {}) })
+    level: block.type === DocBlockType.Heading ? block.level : 1, ...(id !== block.id || offset ? { paragraphId: block.id, sourceOffset: offset } : {}) })
   for (const block of paragraphs) if (!direct.has(block.id)) direct.set(block.id, fallback(block))
   const bookmarks = new Map<string, Array<{ block: DocumentBlock; offset?: number; childIndex?: unknown; entryId?: string }>>()
   const authoritative = new Set<string>()

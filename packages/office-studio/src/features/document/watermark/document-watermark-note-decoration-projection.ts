@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutNoteDecoration } from '../layout/document-layout-types'
 import { findDocumentBlock, runText } from '../model/document-model'
@@ -17,7 +18,7 @@ export interface DocumentWatermarkNoteDecorationProjection {
 export function documentWatermarkNoteDecorationProjections(model: DocumentModel, layout: DocumentLayout,
   anchors: readonly DocumentWatermarkPageAnchor[]): DocumentWatermarkNoteDecorationProjection[] {
   const pages = new Set(anchors.map(anchor => anchor.pageIndex))
-  const separators = (layout.noteDecorations ?? []).filter(fragment => fragment.noteKind === 'footnote' && fragment.kind === 'separator')
+  const separators = (layout.noteDecorations ?? []).filter(fragment => fragment.noteKind === DocNoteKind.Footnote && fragment.kind === 'separator')
   if (!separators.some(fragment => pages.has(fragment.page) && (fragment.continuedBefore || fragment.continuedAfter))) return []
   const source = documentModelForBlockHost(model, { kind: 'noteDecoration', noteKind: 'footnote', decoration: 'separator' })
   const groups = new Map<string, LayoutNoteDecoration[]>()

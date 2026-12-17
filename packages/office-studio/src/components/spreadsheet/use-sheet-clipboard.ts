@@ -1,3 +1,4 @@
+import { SheetCopyTypes, SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { computed, nextTick, onUnmounted, shallowRef, watch } from 'vue'
 import { createBlankWorkbook, type CellRange, type SpreadsheetSheet } from '../../domain/model.ts'
@@ -185,7 +186,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       imagePasteRanges: imageClipboard && selected ? sheetImageObjectPasteRanges(model, sheet, selected, imageClipboard) : undefined }
   })
   function linkSourceAllowed(snapshot?: SheetClipboardSnapshot): boolean {
-    if (!snapshot?.source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || clipboardStore().clipboard?.id !== snapshot.id) return false
+    if (!snapshot?.source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat || clipboardStore().clipboard?.id !== snapshot.id) return false
     const studio = context.studio(), unitId = capabilityWorkbook.value.id
     if (studio && unitId) {
       try { requireSheetClipboardLinkSource(studio, unitId, snapshot); return true } catch { return false }
@@ -204,7 +205,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     }) } : workbook
     let cutSourceAllowed = false
     const studio = context.studio()
-    if (studio && workbook.id && clipboard?.copyType === 'cut' && clipboard.source?.unitId !== workbook.id) {
+    if (studio && workbook.id && clipboard?.copyType === SheetCopyTypes.Cut && clipboard.source?.unitId !== workbook.id) {
       try { requireSheetClipboardCutSource(studio, workbook.id, clipboard); cutSourceAllowed = true } catch { /* command remains authoritative */ }
     }
     return { workbook: projected, sheetId: target?.sheetId ?? context.sheetId(),
@@ -469,8 +470,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   }
   async function pasteStandalone(host: SheetClipboardHost, snapshot: SheetClipboardSnapshot | string | undefined, mode: SheetPasteMode,
     task: number, recent?: StandaloneRecentPaste): Promise<SheetClipboardPasteResult> {
-    if (mode === 'link' && typeof snapshot !== 'string' && linkSourceAllowed(snapshot)) snapshot = clipboardStore().getClipboard(snapshot!.id)
-    else if (mode === 'link') snapshot = undefined
+    if (mode === SheetPasteModes.Link && typeof snapshot !== 'string' && linkSourceAllowed(snapshot)) snapshot = clipboardStore().getClipboard(snapshot!.id)
+    else if (mode === SheetPasteModes.Link) snapshot = undefined
     if (!snapshot) return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
     if (task !== requestNumber || !host.current()) return stalePaste()
     let model = cloneModel(host.model)
@@ -491,7 +492,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         else model.styles = cloneModel(recent.originalStyles)
       }
     }
-    if (typeof snapshot !== 'string' && snapshot.formulaOnly && mode === 'all') mode = 'formulas'
+    if (typeof snapshot !== 'string' && snapshot.formulaOnly && mode === SheetPasteModes.All) mode = 'formulas'
     const target = recent?.target ?? { unitId: host.unitId, sheetId: host.sheetId, range: host.range }
     const originalModel = model
     const baselineStyles = originalModel.styles === undefined ? undefined : cloneModel(originalModel.styles)
@@ -574,14 +575,14 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     content?: SheetSystemClipboardContent, clipboardId?: string, value?: string, explicitClipboardId?: string,
     type?: SheetClipboardCommandInput['type']): Promise<SheetClipboardPasteResult> {
     if (!host.current() || task !== requestNumber) return stalePaste()
-    if (mode === 'all') {
+    if (mode === SheetPasteModes.All) {
       const drawing = await context.pasteDrawingContent?.(content)
       if (drawing !== undefined) return { accepted: drawing, changed: drawing, ranges: [], issues: [] }
       if (!host.current() || task !== requestNumber) return stalePaste()
     }
     const objectClipboard = imageSource(content, content === undefined ? clipboardId : explicitClipboardId)
     if (objectClipboard) {
-      if (mode !== 'all' && mode !== 'exceptBorders') return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
+      if (mode !== SheetPasteModes.All && mode !== SheetPasteModes.ExceptBorders) return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
       if (objectClipboard.source.userId !== context.userId()) throw new Error('图片剪贴板属于其他用户。')
       if (!host.studio && objectClipboard.source.unitId === host.unitId) {
         const sourceSheet = host.model.sheets.find(sheet => sheet.id === objectClipboard.source.sheetId)
@@ -626,7 +627,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     const textSize = content?.text && !content.html ? await measureSheetClipboardText(content.text,
       () => { if (!host.current() || task !== requestNumber) throw new ComputeError('COMPUTE_STALE_RESULT', '粘贴宿主已更改') }) : undefined
     const largeText = !!textSize && textSize.rows * textSize.columns > SHEET_RANGE_WORKER_THRESHOLD
-    const textPreview: SheetClipboardSnapshot | undefined = largeText ? { version: 1, id: 'text-preview', copyType: 'copy', formulaOnly: false,
+    const textPreview: SheetClipboardSnapshot | undefined = largeText ? { version: 1, id: 'text-preview', copyType: SheetCopyTypes.Copy, formulaOnly: false,
       rows: Array.from({ length: textSize!.rows }, (_, index) => index), columns: Array.from({ length: textSize!.columns }, (_, index) => index),
       cells: {}, merges: [], columnWidths: Array.from({ length: textSize!.columns }, () => 96), externalFormat: 'text' } : undefined
     if (context.permission) {
@@ -756,7 +757,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       let content: SheetSystemClipboardContent | undefined
       let readFailure: unknown
       if (input.text !== undefined || input.html !== undefined) content = { text: input.text, html: input.html }
-      else if (mode !== 'link' && input.clipboardId === undefined && sheetSystemClipboardAvailable(system)) {
+      else if (mode !== SheetPasteModes.Link && input.clipboardId === undefined && sheetSystemClipboardAvailable(system)) {
         pendingRead = task
         try { content = await system.read() }
         catch (error) { readFailure = error; content = undefined }
@@ -764,7 +765,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       }
       if (!host.current() || task !== requestNumber) return stalePaste()
       if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
-        && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return await pasteFiles(host, content.files, task, content)
+        && !imageSource(content, input.clipboardId) && (mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders)) return await pasteFiles(host, content.files, task, content)
       if (content?.html && /<img\b/i.test(content.html)) content = await prepareContent(host, content, task)
       if (!host.current() || task !== requestNumber) return stalePaste()
       const result = await paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)
@@ -829,7 +830,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         if (host.sameTarget() && task === requestNumber) report(result)
       }
       if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
-        && !imageSource(content) && mode === 'all') void pasteFiles(host, content.files, task, content).catch(failed)
+        && !imageSource(content) && mode === SheetPasteModes.All) void pasteFiles(host, content.files, task, content).catch(failed)
       else if (content?.html && /<img\b/i.test(content.html)) void prepareContent(host, content, task).then(apply).catch(failed)
       else void apply(content).catch(failed)
     } catch (error) { failed(error) }

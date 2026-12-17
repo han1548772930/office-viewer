@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfFieldKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, useId } from 'vue'
 import { Button, Form, FormItem, Select, Tooltip, theme } from 'antdv-next'
 import { X } from 'lucide-vue-next'
@@ -26,25 +27,25 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id, dis
       <dt>禁止导出</dt><dd>{{ selected.noExport ? '是' : '否' }}</dd>
       <dt>类型</dt><dd>{{ kindLabels[selected.kind] }}</dd>
       <dt>控件逆时针旋转</dt><dd>{{ selected.widgetRotation ?? 0 }}°</dd>
-      <template v-if="selected.kind !== 'checkbox' && selected.kind !== 'radio'">
+      <template v-if="selected.kind !== PdfFieldKind.CHECKBOX && selected.kind !== PdfFieldKind.RADIO">
         <dt>文本对齐</dt><dd>{{ ['左对齐', '居中', '右对齐'][selected.quadding ?? 0] }}</dd>
       </template>
-      <template v-if="selected.kind === 'radio'">
+      <template v-if="selected.kind === PdfFieldKind.RADIO">
         <dt>同值联动</dt><dd>{{ selected.radiosInUnison ? '是' : '否' }}</dd>
       </template>
-      <template v-if="selected.kind === 'text' || selected.kind === 'dropdown' && selected.editable">
+      <template v-if="selected.kind === PdfFieldKind.TEXT || selected.kind === PdfFieldKind.DROPDOWN && selected.editable">
         <dt>禁用拼写检查</dt><dd>{{ selected.doNotSpellCheck ? '是' : '否' }}</dd>
       </template>
       <dt>必填</dt><dd>{{ selected.required ? '是' : '否' }}</dd>
       <dt>只读</dt><dd>{{ selected.readOnly ? '是' : '否' }}</dd>
-      <template v-if="selected.kind === 'text'">
+      <template v-if="selected.kind === PdfFieldKind.TEXT">
         <dt>最多字符数</dt><dd>{{ selected.maxLength ?? '不限' }}</dd>
         <dt>多行</dt><dd>{{ selected.multiline ? '是' : '否' }}</dd>
         <dt>按字符分格</dt><dd>{{ selected.comb ? '是' : '否' }}</dd>
         <dt>禁止滚动</dt><dd>{{ selected.doNotScroll ? '是' : '否' }}</dd>
         <dt>密码字段</dt><dd>{{ selected.password ? '是' : '否' }}</dd>
       </template>
-      <template v-if="selected.kind === 'dropdown' || selected.kind === 'list'">
+      <template v-if="selected.kind === PdfFieldKind.DROPDOWN || selected.kind === PdfFieldKind.LIST">
         <dt>允许多选</dt><dd>{{ selected.multiSelect ? '是' : '否' }}</dd>
         <dt>允许输入</dt><dd>{{ selected.editable ? '是' : '否' }}</dd>
         <dt>选择后立即提交</dt><dd>{{ selected.commitOnSelection ? '是' : '否' }}</dd>

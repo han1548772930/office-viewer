@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { mergePdfTableCellStyle } from '../../features/pdf/pdf-table-theme.ts'
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
@@ -7,7 +8,7 @@ import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-clien
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
 export function pdfInlineRecords(body: PdfStructuredContent) {
-  return body.kind === 'paragraph' ? body.blocks : body.kind === 'list' ? body.items : body.cells
+  return body.kind === PdfObjectKind.PARAGRAPH ? body.blocks : body.kind === PdfObjectKind.LIST ? body.items : body.cells
 }
 
 export function changePdfInlineRecord(body: PdfStructuredContent, id: string, text: string, selection?: { start: number; end: number }): PdfStructuredContent {
@@ -17,7 +18,7 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
   // Reuse the canonical record validator without renormalizing the entire table
   // on every input. Reject byte limits and forbidden control characters atomically.
   normalizePdfStructuredContent({ kind: 'paragraph', blocks: [{ id, text }] })
-  if (body.kind === 'table') return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
+  if (body.kind === PdfObjectKind.TABLE) return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
   const update = <T extends { id: string; text: string }>(record: T): T => {
     const insertedLength = selection && text.length - record.text.length + selection.end - selection.start
     if (selection && insertedLength !== undefined && insertedLength >= 0
@@ -27,7 +28,7 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
     }
     return updatePdfTextRecord(record, text)
   }
-  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? update(block) : block) }
+  if (body.kind === PdfObjectKind.PARAGRAPH) return { ...body, blocks: body.blocks.map(block => block.id === id ? update(block) : block) }
   return { ...body, items: body.items.map(item => item.id === id ? update(item) : item) }
 }
 
@@ -36,7 +37,7 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
   if (!body || !id) return object
   const record = pdfInlineRecords(body).find(record => record.id === id)
   if (!record) return object
-  if (body.kind === 'table') {
+  if (body.kind === PdfObjectKind.TABLE) {
     const cell = body.cells.find(cell => cell.id === id)!
     const style = layout?.cellStyle ?? mergePdfTableCellStyle(body.defaultCellStyle, cell.style ?? {}), fill = style.fill
     return { ...object, body, text: cell.text, alignment: style.horizontalAlignment ?? object.alignment,
@@ -50,7 +51,7 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
       textColor: layout?.textColor ?? (style.fontColor ? pdfStructuredRgb(style.fontColor) : object.textColor),
       fill: style.noFill ? null : layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
   }
-  const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
+  const block = body.kind === PdfObjectKind.PARAGRAPH ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
   const style = selection ? pdfTextRecordStyleAt(block, selection.start, selection.start === selection.end ? 'backward' : 'forward') : block.textStyle
   return { ...object, body, text: block.text, fontName: style?.fontFamily ?? object.fontName,
     fontSize: style?.fontSize ?? object.fontSize, bold: style?.bold ?? object.bold,
@@ -66,8 +67,8 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
  * Multiple spacing follows the active font; legacy/exact spacing stays in pt. */
 export function pdfInlineLineHeight(object: PdfContentObject, recordId: string | undefined, scale: number): number {
   const body = object.body
-  const record = body?.kind === 'paragraph' ? body.blocks.find(block => block.id === recordId)
-    : body?.kind === 'list' ? body.items.find(item => item.id === recordId) : undefined
+  const record = body?.kind === PdfObjectKind.PARAGRAPH ? body.blocks.find(block => block.id === recordId)
+    : body?.kind === PdfObjectKind.LIST ? body.items.find(item => item.id === recordId) : undefined
   const style = record?.style
   const points = style?.lineHeightMode === 'multiple' ? object.fontSize * (style.lineHeight ?? 1.2)
     : style?.lineHeight ?? object.fontSize * 1.2

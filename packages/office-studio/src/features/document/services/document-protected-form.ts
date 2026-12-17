@@ -1,3 +1,4 @@
+import { DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import { documentControlBlockOwner } from '../model/content-control-owner'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -32,7 +33,7 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   const candidates = model.contentControls?.filter(item => item.id === id)
   const control = candidates?.length === 1 ? candidates[0] : undefined
   if (!control || control.temporary || control.tableRowRange || control.metadata?.officeStoryLockSource
-    || !scalarTypes.has(control.type) && control.type !== 'picture') throw formControlError(id)
+    || !scalarTypes.has(control.type) && control.type !== DocControlType.Picture) throw formControlError(id)
   assertDocumentOformFieldRole(model, control, actor)
   const host = documentControlBlockOwner(model, control)
   const scoped = host ? documentModelForBlockHost(model, host, true) : model
@@ -40,7 +41,7 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   if (!block) throw formControlError(id)
   const range = control.blockRange && resolveDocumentContentControlBlocks(scoped, control.blockRange)
   const owned = range ? documentContentControlOwnedBlockIds(range) : new Set([block.id])
-  const picture = control.type === 'picture' ? documentContentControlPicture(scoped, control) : undefined
+  const picture = control.type === DocControlType.Picture ? documentContentControlPicture(scoped, control) : undefined
   const targets = documentContentControlPermissionTargets(scoped, control, model)
   if (picture) targets.push(...permissionTargetsForImage(scoped, picture.imageId))
   assertDocumentPermission(model.permissionRules ?? [], actor, 'view', targets)
@@ -101,7 +102,7 @@ function comparableControl(control: DocumentContentControl, filled: boolean): ob
   const { checked: _checkedState, ...checkboxDefinition } = checkbox ?? {}
   const { cachedResult: _cache, dirty: _dirty, ...binding } = dataBinding ?? {}
   const { pictureBlockId: _picture, pictureAnchorBlockId: _anchor, pictureTailBlockId: _tail, pictureImage: _image, ...otherMetadata } = metadata ?? {}
-  if (control.type === 'picture') return { ...props, metadata: otherMetadata, checkbox: checkboxDefinition, dataBinding: binding }
+  if (control.type === DocControlType.Picture) return { ...props, metadata: otherMetadata, checkbox: checkboxDefinition, dataBinding: binding }
   return { ...props, metadata, checkbox: checkboxDefinition, dataBinding: binding }
 }
 
@@ -110,10 +111,10 @@ function unchangedOtherHosts(before: DocumentModel, after: DocumentModel, hosts:
     const kind = key === 'footnotes' ? 'footnote' : 'endnote'
     const original = before[key] ?? {}, next = after[key] ?? {}
     if (Object.keys(original).length !== Object.keys(next).length || Object.entries(original).some(([id, note]) =>
-      !equivalentModelData(note, next[id], hosts.some(host => host.kind === 'note' && host.noteKind === kind && host.noteId === id) ? ['text', 'content'] : []))) return false
+      !equivalentModelData(note, next[id], hosts.some(host => host.kind === DocHostKind.Note && host.noteKind === kind && host.noteId === id) ? ['text', 'content'] : []))) return false
   }
   const stories = (model: DocumentModel) => Object.fromEntries(Object.entries(model.sectionHeaderFooters ?? {}).map(([id, value]) => {
-    const edited = hosts.filter((host): host is Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }> => host.kind === 'story' && host.sectionId === id)
+    const edited = hosts.filter((host): host is Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }> => host.kind === DocHostKind.Story && host.sectionId === id)
     if (!edited.length) return [id, value]
     const section = { ...value, storyContent: { ...value.storyContent }, pageFields: value.pageFields?.filter(field => !edited.some(host => host.story === field.story)) }
     for (const { story } of edited) { section[story] = ''; delete section.storyContent[story] }

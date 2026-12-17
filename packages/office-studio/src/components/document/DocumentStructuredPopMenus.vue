@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocBlockType } from '../../domain/document-kinds'
 import { computed, h, shallowRef, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Sigma, Table2 } from 'lucide-vue-next'
@@ -252,7 +253,7 @@ defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
           <Button v-if="color.id === 'border'" size="small" :aria-pressed="decoration.borderWidth === 0" :disabled="colorDisabled('no-border')"
             @pointerdown.prevent="prepareColor('no-border', true)" @click="decorationButton('no-border', $event)">无边框</Button>
         </template>
-        <Button v-if="decoration.type === 'callout'" size="small" :disabled="colorDisabled('reset')"
+        <Button v-if="decoration.type === DocBlockType.Callout" size="small" :disabled="colorDisabled('reset')"
           @pointerdown.prevent="prepareColor('reset', true)" @click="decorationButton('reset', $event)">重置颜色</Button>
         <Button size="small" :disabled="colorDisabled('unwrap')" @pointerdown.prevent="prepareColor('unwrap', true)"
           @click="decorationButton('unwrap', $event)">转为段落</Button>

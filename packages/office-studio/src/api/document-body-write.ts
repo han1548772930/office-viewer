@@ -1,3 +1,4 @@
+import { DocBlockType, DocNoteKind, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentDefaultStyle, DocumentStoryContent, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { readOfficeEmbeddedDocBlock } from '../domain/office-embedded-anchor'
@@ -51,7 +52,7 @@ function rebasedOffset(before: string, after: string, offset: number, affinity: 
 function noteIdentity(run: InlineRun): { id: string; kind: 'footnote' | 'endnote' } | undefined {
   const raw = bodyRecord(run.metadata?.note ?? run.metadata?.noteReference), id = raw.noteId ?? raw.id ?? raw.footnoteId ?? raw.endnoteId
   const kind = raw.kind ?? raw.type ?? raw.noteType ?? (raw.footnoteId !== undefined ? 'footnote' : raw.endnoteId !== undefined ? 'endnote' : undefined)
-  return (typeof id === 'string' || typeof id === 'number') && (kind === 'footnote' || kind === 'endnote') ? { id: String(id), kind } : undefined
+  return (typeof id === 'string' || typeof id === 'number') && isDocumentNoteKind(kind) ? { id: String(id), kind } : undefined
 }
 function controlProperties(control: DocumentContentControl): UniverBodyRecord {
   const source = bodyRecord(control.metadata?.univerBodySdtSource), raw = cloneModel(bodyRecord(source.properties))
@@ -103,7 +104,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   let currentSection = documentSectionSetupToBody(options.initialSection?.setup, content.metadata?.univerBodyFirstSectionSource)
   if (options.initialSection) currentSection.sectionId = options.initialSection.id
   const sectionIds = new Set<string>([typeof currentSection.sectionId === 'string' ? currentSection.sectionId : 'first',
-    ...content.blocks!.filter(block => block.type === 'sectionBreak').map(block => typeof block.metadata.documentPublicSectionId === 'string'
+    ...content.blocks!.filter(block => block.type === DocBlockType.SectionBreak).map(block => typeof block.metadata.documentPublicSectionId === 'string'
       ? block.metadata.documentPublicSectionId : block.id)])
   const append = (text: string) => { chunks.push(text); offset += text.length }
   const appendSection = (required = false) => {
@@ -128,17 +129,17 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
       if (isDocumentStructuredBlock(block)) {
         validateDocumentStructuredBlock(block)
         const start = offset
-        if (block.type === 'columns') {
+        if (block.type === DocBlockType.Columns) {
           append(T.groupStart)
           for (const column of block.columns!.columns) { append(T.columnStart); writeBlocks(column.blocks, depth + 1, quote); append(T.columnEnd) }
           append(T.groupEnd)
           columnGroups.push({ ...documentColumnGroupToBody(block), startIndex: start, endIndex: offset - 1, columnGroupId: block.id, officeStudio: documentBodyBlockSource(block) })
         } else {
-          append(T.blockStart); writeBlocks(block.children!, depth + 1, block.type === 'quote' ? { id: block.id, lineColor: documentQuoteLineColor(block) } : quote); append(T.blockEnd)
+          append(T.blockStart); writeBlocks(block.children!, depth + 1, block.type === DocBlockType.Quote ? { id: block.id, lineColor: documentQuoteLineColor(block) } : quote); append(T.blockEnd)
           blockRanges.push({ ...bodyRecord(block.metadata.univerBodyBlockRangeSource), startIndex: start, endIndex: offset - 1,
             blockId: block.id, blockType: block.type as 'quote' | 'callout' | 'code', officeStudio: documentBodyBlockSource(block) })
-          if (block.type === 'callout') { callouts[block.id] = documentCalloutToBody(block.callout!, block.metadata.univerBodyCalloutSource); writtenCallouts.add(block.id) }
-          if (block.type === 'code') { codes[block.id] = { ...bodyRecord(block.metadata.univerBodyCodeSource), ...block.code! }; writtenCodes.add(block.id) }
+          if (block.type === DocBlockType.Callout) { callouts[block.id] = documentCalloutToBody(block.callout!, block.metadata.univerBodyCalloutSource); writtenCallouts.add(block.id) }
+          if (block.type === DocBlockType.Code) { codes[block.id] = { ...bodyRecord(block.metadata.univerBodyCodeSource), ...block.code! }; writtenCodes.add(block.id) }
         }
         structures.blocks.push({ block, container: blocks, start, end: offset }); continue
       }
@@ -201,7 +202,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         drawing.drawingId = block.id; drawing.drawingType = 0
         registerDrawing(block.id, documentImageToDrawing(image, drawing), source.blockId); structures.blocks.push({ block, container: blocks, start, end: offset }); continue
       }
-      if (block.type === 'sectionBreak') {
+      if (block.type === DocBlockType.SectionBreak) {
         if (depth > 0) throw new RangeError('单元格中不能导出独立分节。')
         const start = offset; appendSection(true); structures.blocks.push({ block, container: blocks, start, end: offset })
         currentSection = documentSectionSetupToBody(block.sectionBreak?.setup, block.metadata.univerBodySectionSource)
@@ -210,13 +211,13 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         currentSection.sectionType = DOCUMENT_BODY_SECTION_TYPES.indexOf(block.sectionBreak?.type ?? 'unspecified')
         continue
       }
-      if (block.type === 'pageBreak' || block.type === 'columnBreak') {
+      if (block.type === DocBlockType.PageBreak || block.type === DocBlockType.ColumnBreak) {
         const start = offset
         flowBreaks.push({ startIndex: start, blockId: block.id, blockType: block.type, officeStudio: documentBodyBlockSource(block) })
-        if (block.type === 'pageBreak' && bodyRecord(block.metadata.univerBodyBreakSource).soft === true) renderedPageBreaks.push(offset)
-        append(block.type === 'pageBreak' ? T.pageBreak : T.columnBreak); structures.blocks.push({ block, container: blocks, start, end: offset }); continue
+        if (block.type === DocBlockType.PageBreak && bodyRecord(block.metadata.univerBodyBreakSource).soft === true) renderedPageBreaks.push(offset)
+        append(block.type === DocBlockType.PageBreak ? T.pageBreak : T.columnBreak); structures.blocks.push({ block, container: blocks, start, end: offset }); continue
       }
-      if (block.type === 'divider') { const start = offset; append(T.paragraph); paragraphs.push(documentParagraphToBody(block, offset - 1))
+      if (block.type === DocBlockType.Divider) { const start = offset; append(T.paragraph); paragraphs.push(documentParagraphToBody(block, offset - 1))
         structures.blocks.push({ block, container: blocks, start, end: offset }); continue }
       const start = offset, spans: DocumentBodyTextSpan[] = [], source = bodyRecord(block.metadata.univerBodyParagraphSource)
       let local = 0
@@ -248,7 +249,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         } else if (note) {
           const raw = bodyRecord(run.metadata?.univerBodyNoteRangeSource)
           append('\uFFFC')
-          ranges.push({ id: typeof raw.rangeId === 'string' ? raw.rangeId : `note:${run.id}`, type: note.kind === 'footnote' ? 8 : 9,
+          ranges.push({ id: typeof raw.rangeId === 'string' ? raw.rangeId : `note:${run.id}`, type: note.kind === DocNoteKind.Footnote ? 8 : 9,
             startBlockId: block.id, endBlockId: block.id, start: local, end: local + run.text.length,
             properties: { ...bodyRecord(raw.properties), noteId: note.id }, source: raw, atomic: true, absolute: { start: from, end: offset } })
         } else if (Object.keys(sourceCustom).length || run.metadata?.univerBodyDrawingSource) {
@@ -562,8 +563,8 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   for (const id of sourceDrawingIds) if (!writtenDrawingIds.has(id)) delete drawings[id]
   for (const id of sourceListIds) delete lists[id]
   for (const raw of documentArray(sourceBody.blockRanges)) {
-    if (raw.blockType === 'callout' && typeof raw.blockId === 'string' && !writtenCallouts.has(raw.blockId)) delete callouts[raw.blockId]
-    if (raw.blockType === 'code' && typeof raw.blockId === 'string' && !writtenCodes.has(raw.blockId)) delete codes[raw.blockId]
+    if (raw.blockType === DocBlockType.Callout && typeof raw.blockId === 'string' && !writtenCallouts.has(raw.blockId)) delete callouts[raw.blockId]
+    if (raw.blockType === DocBlockType.Code && typeof raw.blockId === 'string' && !writtenCodes.has(raw.blockId)) delete codes[raw.blockId]
   }
   for (const raw of documentArray(sourceBody.customRanges)) if (isDocumentBodyLatexRange(raw)
     && typeof raw.rangeId === 'string' && !writtenLatex.has(raw.rangeId)) delete latexFormulas[raw.rangeId]

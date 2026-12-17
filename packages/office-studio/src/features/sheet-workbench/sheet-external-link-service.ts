@@ -1,3 +1,4 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { EXTERNAL_LINK_PATH_TYPE, normalizeWorkbookExternalLinks, workbookExternalLinkTarget,
@@ -209,7 +210,7 @@ function disconnect(workbook: WorkbookModel, slots: number[], userId: string): v
       if (owner && owner.sheetId === sheet.id && frozen.has(`${owner.row}:${owner.column}`)) { authorizeCell(cell); freezeCell(cell) }
     }
     for (const rule of sheet.dataValidations ?? []) {
-      if (rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.startsWith('='))) rule.formula1 = rewriteExpression(rule.formula1)
+      if (rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.startsWith('='))) rule.formula1 = rewriteExpression(rule.formula1)
       if (rule.formula2) rule.formula2 = rewriteExpression(rule.formula2)
     }
     if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule => mapConditionalFormatFormulas(rule, rewriteExpression))

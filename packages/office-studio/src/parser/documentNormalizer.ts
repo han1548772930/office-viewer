@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentGlossaryEntry, type DocumentModel, type DocumentPageField, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
 import type { ParseEnvelope } from './contracts.ts'
 import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
@@ -161,12 +162,12 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   const sectionBreak = sectionBreakType === 'unspecified' || sectionBreakType === 'nextPage' || sectionBreakType === 'continuous' || sectionBreakType === 'nextColumn' || sectionBreakType === 'evenPage' || sectionBreakType === 'oddPage'
     ? { type: sectionBreakType as DocumentSectionBreakType }
     : undefined
-  const pageBreak = details.pageBreak === true || raw.pageBreak === true || raw.type === 'page_break' || raw.type === 'pageBreak'
-  const columnBreak = details.columnBreak === true || raw.columnBreak === true || raw.type === 'column_break' || raw.type === 'columnBreak'
+  const pageBreak = details.pageBreak === true || raw.pageBreak === true || raw.type === 'page_break' || raw.type === DocBlockType.PageBreak
+  const columnBreak = details.columnBreak === true || raw.columnBreak === true || raw.type === 'column_break' || raw.type === DocBlockType.ColumnBreak
   const style = record(details.style)
   const styleId = (text(details.styleId) || text(style.styleId)).toLowerCase()
   const titleStyle = styleId === 'title' || styleId === 'subtitle' ? styleId : undefined
-  const id = raw.type === 'table' ? normalizedDocumentTableId(raw, fallbackId) : text(raw.id, fallbackId)
+  const id = raw.type === DocBlockType.Table ? normalizedDocumentTableId(raw, fallbackId) : text(raw.id, fallbackId)
   const instructions = projectHiddenFieldInstructions(details)
   const nativeInlines = instructions.inlines
   const runs = nativeInlines.map((inline, index) => {
@@ -182,8 +183,8 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   const format = definition?.levels.get(listLevel)?.format
   const listLabel = text(details.listLabel).trimStart()
   const checklistLabel = listLabel.startsWith('☐') || listLabel.startsWith('☑')
-  const type = sectionBreak ? 'sectionBreak' : columnBreak ? 'columnBreak' : pageBreak ? 'pageBreak' : raw.type === 'table' ? 'table' : raw.type === 'figure' ? 'image'
-    : titleStyle ? 'paragraph' : raw.type === 'heading' || raw.type === 'section_heading' || level > 0 ? 'heading'
+  const type = sectionBreak ? 'sectionBreak' : columnBreak ? 'columnBreak' : pageBreak ? 'pageBreak' : raw.type === DocBlockType.Table ? 'table' : raw.type === 'figure' ? 'image'
+    : titleStyle ? 'paragraph' : raw.type === DocBlockType.Heading || raw.type === 'section_heading' || level > 0 ? 'heading'
       : checklistLabel ? 'checklist'
         : Object.keys(numbering).length && numbering.numId !== 0
           ? (format ? format !== 'bullet' : /^[\d一二三四五六七八九十]|^[a-z]+[.)]/i.test(listLabel)) ? 'numbered' : 'bullet'
@@ -261,16 +262,16 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   const numberingId = numbering.numId
   const numberingListId = listScope + text(details.numberingListId, `num-${numberingId}`)
   const hasNumbering = Object.keys(numbering).length > 0 && numberingId !== 0 && ['paragraph', 'heading', 'numbered', 'bullet', 'checklist'].includes(type)
-  if (type === 'numbered' || type === 'bullet' || type === 'checklist') block.level = listLevel
+  if (type === DocBlockType.Numbered || type === DocBlockType.Bullet || type === DocBlockType.Checklist) block.level = listLevel
   else if (hasNumbering) block.metadata.numberingLevel = listLevel
-  if (hasNumbering && type !== 'checklist' && definition?.preset && definition.levels.has(listLevel)) {
+  if (hasNumbering && type !== DocBlockType.Checklist && definition?.preset && definition.levels.has(listLevel)) {
     block.list = { id: numberingListId, preset: definition.preset }
   }
   if (definition && hasNumbering) {
     block.metadata.numberingDefinition = definition.definition
     block.metadata.numberingListId = numberingListId
   }
-  if (type === 'checklist') block.checklist = {
+  if (type === DocBlockType.Checklist) block.checklist = {
     listId: typeof numberingId === 'string' || typeof numberingId === 'number' ? listScope + String(numberingId) : id,
     checked: listLabel.startsWith('☑'),
   }
@@ -279,7 +280,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     block.metadata.officeNumberingMarker = { ...officeNumberingMarker, baseline: officeNumberingMarkerBaseline(block, officeNumberingMarker.text) }
   }
   if (sectionBreak) block.sectionBreak = sectionBreak
-  if (type === 'image') {
+  if (type === DocBlockType.Image) {
     const image = record(details.image)
     const src = text(details.src, text(details.asset, text(image.src)))
     // Duke's current figure DTO names pixel dimensions width/height. Older
@@ -294,7 +295,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     block.metadata.width = width
     block.metadata.height = height
   }
-  if (type === 'table') {
+  if (type === DocBlockType.Table) {
     block.metadata.table = normalizeDocumentTable(raw, id, (child, childId) => normalizeBlock(child, childId, lists))
     const officeTable = record(details.officeTable)
     if (officeTable.topologyMatches === false) block.metadata.officeTableStaleSource = { ...officeTable }
@@ -419,7 +420,7 @@ export function upgradeDocumentLegacyStoryBlocks(model: DocumentModel): Document
   const ownerIds = array(owners.ids)
   // A public splice can promote any descriptor to first. Resolve old story
   // resources by the rebound owner, including the original first descriptor.
-  const live = new Set(['first', ...model.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
+  const live = new Set(['first', ...model.blocks.filter(block => block.type === DocBlockType.SectionBreak).map(block => block.id)])
   const unique = new Set<unknown>(), repeated = new Set<unknown>()
   for (const id of ownerIds) { if (unique.has(id)) repeated.add(id); unique.add(id) }
   const rebound = model.metadata?.officeSectionLayoutOwners === undefined ? undefined

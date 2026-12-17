@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -15,7 +16,7 @@ export interface ComparisonParagraphPair {
 export function unsupportedComparisonContent(): Error { return new Error('此文档含有尚不能保真比较或合并的非行内正文，例如字段、评论或嵌入对象。') }
 
 function checkBlock(block: DocumentBlock): void {
-  if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'table'
+  if (block.type !== DocBlockType.Paragraph && block.type !== DocBlockType.Heading && block.type !== DocBlockType.Table
     || block.children?.length || block.columns || block.list || block.checklist || block.sectionBreak
     || block.metadata.nativeFieldSource || block.metadata.nativeComplexInlineBreak || block.metadata.officeTableStaleSource
     || readOfficeEmbeddedDocBlock(block.metadata)) throw unsupportedComparisonContent()
@@ -44,7 +45,7 @@ export function pairDocumentComparisonParagraphs(original: DocumentModel, revise
       if (!equivalentModelData(documentComparisonParagraphProperties(original, block), documentComparisonParagraphProperties(revised, other))) {
         throw new Error(`${label}的结构或段落格式不同。`)
       }
-      if (block.type !== 'table') { found.push({ block, revised: other, containingTables }); continue }
+      if (block.type !== DocBlockType.Table) { found.push({ block, revised: other, containingTables }); continue }
       const leftTable = tableForBlock(block), rightTable = tableForBlock(other)
       if (!leftTable || !rightTable || block.runs.length || other.runs.length) throw unsupportedComparisonContent()
       const mismatch = () => new Error(`${label}的表格结构或格式不同。`)

@@ -1,3 +1,5 @@
+import { SheetCopyTypes, SheetPasteModes, isSheetCopyType, isSheetPasteMode } from '../domain/sheet-clipboard-modes.ts'
+import { isSheetDataValidationType } from '../domain/sheet-validation-types.ts'
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
 import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
@@ -29,7 +31,7 @@ function location(value: unknown): void {
 function issues(value: unknown): void {
   if (!Array.isArray(value) || value.some(issue => !isRecord(issue) || !Number.isSafeInteger(issue.row) || Number(issue.row) < 0 || Number(issue.row) > 1_048_575
     || !Number.isSafeInteger(issue.column) || Number(issue.column) < 0 || Number(issue.column) > 16_383 || !identity(issue.ruleId)
-    || !['any', 'whole', 'decimal', 'textLength', 'date', 'time', 'checkbox', 'list', 'listMultiple', 'custom'].includes(String(issue.type))
+    || !isSheetDataValidationType(issue.type)
     || !['stop', 'warning', 'information'].includes(String(issue.severity)) || typeof issue.title !== 'string' || typeof issue.message !== 'string')) {
     throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '范围验证结果无效')
   }
@@ -168,14 +170,14 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
       || !Number.isSafeInteger(request.sourceHistoryGeneration) || Number(request.sourceHistoryGeneration) < 1)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '跨簿剪切的源身份或历史版本无效')
     }
-    if (request.operation === 'copy' && (!identity(request.id) || !['copy', 'cut'].includes(String(request.copyType))
+    if (request.operation === 'copy' && (!identity(request.id) || !isSheetCopyType(request.copyType)
       || typeof request.formulaOnly !== 'boolean' || !Number.isSafeInteger(request.historyGeneration) || Number(request.historyGeneration) < 1
       || request.serializationOnly !== undefined && typeof request.serializationOnly !== 'boolean')) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '复制控制无效')
     }
     if (request.operation === 'paste' && ((!hasText && (!value.clipboard || !value.clipboardControl))
-      || !['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments', 'link'].includes(String(request.mode))
-      || request.linkSourceName !== undefined && (request.mode !== 'link' || typeof request.linkSourceName !== 'string' || request.linkSourceName.length > 255 || !request.linkSourceName.trim())
+      || !isSheetPasteMode(request.mode)
+      || request.linkSourceName !== undefined && (request.mode !== SheetPasteModes.Link || typeof request.linkSourceName !== 'string' || request.linkSourceName.length > 255 || !request.linkSourceName.trim())
       || !Number.isSafeInteger(request.sourceHistoryGeneration) || Number(request.sourceHistoryGeneration) < 1
       || request.validateRestoration !== undefined && typeof request.validateRestoration !== 'boolean')) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '粘贴控制或源快照无效')
@@ -230,7 +232,7 @@ export function readSheetRangeDetails(bytes: Uint8Array, request: SheetRangeRequ
           || ['metadataChanged', 'resourcesChanged', 'stylesChanged'].some(key => typeof details[key] !== 'boolean')) throw new Error('paste')
         if (request.textSize) {
           const envelope = details.envelope
-          if (!isRecord(envelope) || envelope.version !== 1 || !identity(envelope.id) || envelope.copyType !== 'copy' || envelope.formulaOnly !== false
+          if (!isRecord(envelope) || envelope.version !== 1 || !identity(envelope.id) || envelope.copyType !== SheetCopyTypes.Copy || envelope.formulaOnly !== false
             || envelope.externalFormat !== 'text' || !Array.isArray(envelope.rows) || envelope.rows.length !== request.textSize.rows
             || !Array.isArray(envelope.columns) || envelope.columns.length !== request.textSize.columns
             || envelope.rows.some((entry, index) => entry !== index) || envelope.columns.some((entry, index) => entry !== index)) throw new Error('text')

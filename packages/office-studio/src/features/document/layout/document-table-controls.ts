@@ -1,3 +1,4 @@
+import { DocColumnType } from '../../../domain/document-kinds'
 import { documentTableTouchKey } from './document-table-touch-slice'
 import type { DocumentTableViewSelection } from '../model/document-model'
 import type { DocumentTableGrid } from '../model/document-table-grid'
@@ -261,7 +262,7 @@ export function documentTableLiveResize(source: LayoutTableFragment, current: La
 export function documentTableTypedControlRect(cell: LayoutCell, margin: { top: number; right: number; bottom: number; left: number },
   type: 'checkbox' | 'dropdown', scale: number, viewport: LayoutRect, fragments: readonly LayoutTableFragment[]): LayoutRect | undefined {
   if (!Number.isFinite(scale) || scale <= 0 || cell.host || cell.repeatedHeader) return
-  const width = (type === 'checkbox' ? 18 : 26) / scale
+  const width = (type === DocColumnType.Checkbox ? 18 : 26) / scale
   const height = Math.min(26 / scale, cell.height - margin.top - margin.bottom)
   if (width > cell.width - margin.left - margin.right || height < 18 / scale) return
   const rect = { x: cell.x + cell.width - margin.right - width, y: cell.y + margin.top, width, height }

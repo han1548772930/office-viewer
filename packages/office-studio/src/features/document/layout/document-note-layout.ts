@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { resolveDocumentNoteLabels, type DocumentNoteLabel } from '../notes/document-note-numbering'
 import { appendDocumentBlockSteps } from './document-block-layout'
@@ -50,7 +51,7 @@ function sameLabels(left: ReadonlyMap<string, DocumentNoteLabel>, right: Readonl
 function refreshStories(model: DocumentModel, result: DocumentLayout, flow: DocumentSectionFlow, measurer: LayoutMeasurer,
   display: DocumentTextLayoutDisplay): void {
   result.pageHeaderFooters = layoutDocumentPageStories(model, result.pages, flow.settings, measurer, display)
-  const notes = (result.auxiliaryContent ?? []).filter(content => content.host.kind !== 'story')
+  const notes = (result.auxiliaryContent ?? []).filter(content => content.host.kind !== DocHostKind.Story)
   result.auxiliaryContent = [...notes, ...result.pageHeaderFooters.flatMap(page => [page.headerBlockLayout, page.footerBlockLayout]
     .filter((content): content is NonNullable<typeof content> => !!content))]
 }
@@ -74,8 +75,8 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   const referenceFloors = new Map<string, number>(), splitContinuousFootnotes = new Set<string>()
   let sharedBoundaries: DocumentFootnoteBoundaries = new Map(), capacity = new DocumentNoteCapacityBacktracking()
   let labels = resolveDocumentNoteLabels(model, referencePages)
-  const sourceBoundaries = new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id))
-  const floatingTableIds = new Set(model.blocks.filter(block => block.type === 'table' && tableForBlock(block)?.style?.positioning).map(block => block.id))
+  const sourceBoundaries = new Set(model.blocks.filter(block => block.type === DocBlockType.SectionBreak && block.sectionBreak?.type === 'continuous').map(block => block.id))
+  const floatingTableIds = new Set(model.blocks.filter(block => block.type === DocBlockType.Table && tableForBlock(block)?.style?.positioning).map(block => block.id))
   let tablePredictions: DocumentFloatingTablePlacements = new Map()
   let convergence = new DocumentNoteConvergenceBudget(labels, sourceBoundaries)
   const relaxation = new DocumentNoteReferenceRelaxation<() => void>()
@@ -146,7 +147,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     const reached = documentLayoutReferencePages(result)
     // A reference inside a note becomes visible only after its parent was laid
     // out. Carry these addresses across passes, never invent an orphan region.
-    for (const [key, label] of labels) if (label.reference.host?.kind === 'note' && !reached.has(key) && referencePages.has(key)) {
+    for (const [key, label] of labels) if (label.reference.host?.kind === DocHostKind.Note && !reached.has(key) && referencePages.has(key)) {
       reached.set(key, referencePages.get(key)!)
     }
     const footnotes = layoutDocumentFootnotes(model, flow, result, measurer, labels, display, reached, decorations,

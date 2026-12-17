@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -41,7 +42,7 @@ export function documentNoteReferenceHosts(model: DocumentModel): DocumentNoteRe
     const blocks = content.blocks ?? migrateDocumentStoryBlocks(cloneModel(content), (section.pageFields ?? []).filter(field => field.story === story), host, documentStoryDefaultStyle(model)).blocks!
     result.push({ blocks, host, linked })
   }
-  for (const kind of ['footnote', 'endnote'] as const) for (const note of Object.values(kind === 'footnote' ? model.footnotes ?? {} : model.endnotes ?? {})) {
+  for (const kind of DOCUMENT_NOTE_KINDS) for (const note of Object.values(documentNotesByKind(model, kind) ?? {})) {
     if (!note.content) continue
     const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: kind, noteId: note.id }
     result.push({ host, blocks: note.content.blocks ?? migrateDocumentStoryBlocks(cloneModel(note.content), [], host, documentDefaultStyle(model)).blocks! })
@@ -74,8 +75,8 @@ function paragraphs(hosts: readonly DocumentNoteReferenceHost[]): Array<{ owner:
 /** Stable note/run identity repairs stale pointers; a reused ID or multiple owners is rejected. */
 export function documentNoteReferenceRecords(model: DocumentModel, onlyKind?: DocumentNoteKind): DocumentNoteReferenceRecord[] {
   const entries = paragraphs(documentNoteReferenceHosts(model)), result: DocumentNoteReferenceRecord[] = []
-  const pending = (['footnote', 'endnote'] as const).filter(kind => onlyKind === undefined || kind === onlyKind)
-    .flatMap(kind => Object.entries(kind === 'footnote' ? model.footnotes ?? {} : model.endnotes ?? {}).map(([key, note]) => ({ kind, key, note })))
+  const pending = DOCUMENT_NOTE_KINDS.filter(kind => onlyKind === undefined || kind === onlyKind)
+    .flatMap(kind => Object.entries(documentNotesByKind(model, kind) ?? {}).map(([key, note]) => ({ kind, key, note })))
   for (const { kind, key, note } of pending) {
     if (note.id !== key) throw new RangeError('注释集合标识与内容身份不一致：' + key)
     const matches = entries.flatMap(({ owner, block }) => block.runs.flatMap((run, runIndex) => documentNoteReferenceRunMatches(run, note, kind) ? [{ owner, block, run, runIndex }] : []))
@@ -87,15 +88,15 @@ export function documentNoteReferenceRecords(model: DocumentModel, onlyKind?: Do
     const targets = textTargets({ blocks: match.owner.blocks })
     const target = targets.find(target => (target.cellBlockId ?? target.blockId) === match.block.id)
     const rootId = documentBlockAncestry({ blocks: match.owner.blocks }, match.block.id)?.[0]?.id ?? match.block.id
-    const sectionId = match.owner.host?.kind === 'story' ? match.owner.host.sectionId
-      : match.owner.host?.kind === 'note' ? DEFAULT_DOCUMENT_SECTION_ID : sectionIdForBlock(model, rootId)
+    const sectionId = match.owner.host?.kind === DocHostKind.Story ? match.owner.host.sectionId
+      : match.owner.host?.kind === DocHostKind.Note ? DEFAULT_DOCUMENT_SECTION_ID : sectionIdForBlock(model, rootId)
     result.push({ kind, note, block: match.block, run: match.run as DocumentRun, runIndex: match.runIndex, offset,
       sectionId, ...(match.owner.host ? { host: { ...match.owner.host } } : {}), ...(match.owner.linked ? { linked: true } : {}),
       ...(target ? { point: { ...target, offset } } : {}) })
   }
   const parentSection = (record: DocumentNoteReferenceRecord, seen = new Set<string>()): string => {
     const host = record.host
-    if (host?.kind !== 'note') return record.sectionId
+    if (host?.kind !== DocHostKind.Note) return record.sectionId
     const key = `${host.noteKind}:${host.noteId}`
     if (seen.has(key)) throw new RangeError('注释引用形成循环内容区。')
     seen.add(key)

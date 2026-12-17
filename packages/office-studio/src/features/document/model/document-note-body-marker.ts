@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId, runText } from './document-model'
@@ -51,7 +52,7 @@ export function validateDocumentNoteBodyMarkerSource(value: unknown): asserts va
 export function validateDocumentNoteBodyMarkerCollection(value: unknown, text: string,
   references: readonly DocumentNoteReferenceOffset[]): asserts value is DocumentNoteBodyMarkerCollection {
   assertDocumentNoteReferenceOffsets(references, text)
-  if (!isRecord(value) || value.version !== 1 || !['footnote', 'endnote'].includes(String(value.kind))
+  if (!isRecord(value) || value.version !== 1 || !isDocumentNoteKind(String(value.kind))
     || !Array.isArray(value.markers) || value.markers.length > 4096) throw new TypeError('原生注释正文标记集合版本或结构无效。')
   const ids = new Set<string>()
   let previous: DocumentNoteBodyMarker | undefined

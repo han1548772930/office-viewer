@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../features/pdf/pdf-kinds.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
 import { pdfDefaultElementInsertionPlacement, type PdfElementInsertionPreset } from '../features/pdf/pdf-content-placement.ts'
@@ -103,7 +104,7 @@ export function pdfTransformPatch(page: Pick<TransformPage, 'getGeometry'>, obje
   const before = pdfTransformSnapshot(page, object)
   const { left, top, width, height, rotation, flipX = before.flipX, flipY = before.flipY } = input
   if (![left, top, width, height, rotation].every(Number.isFinite) || typeof flipX !== 'boolean' || typeof flipY !== 'boolean'
-    || (object.kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)) {
+    || (object.kind === PdfObjectKind.LINE ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)) {
     throw new RangeError('Invalid PDF element transform.')
   }
   const patch: Partial<PdfContentObjectInput> = {}
@@ -269,7 +270,7 @@ function textBoxStyle(style: PdfBlockTextStyle): Partial<PdfContentObjectInput> 
 export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
   getType(): 'text' { return 'text' }
   getData(): Readonly<PdfContentObject> {
-    const box = this.page.getContentObjects().find(object => object.id === this.getId() && object.kind === 'text' && !object.wordArt)
+    const box = this.page.getContentObjects().find(object => object.id === this.getId() && object.kind === PdfObjectKind.TEXT && !object.wordArt)
     if (!box) throw new Error('PDF text box no longer exists.')
     return Object.freeze({ ...normalizeContentObject(box), id: box.id, basisRotation: box.basisRotation })
   }
@@ -291,7 +292,7 @@ export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
   }
   setText(text: string): this {
     const data = this.getData()
-    return this.change(data.body?.kind === 'paragraph' ? { body: replacePdfTextBoxText(data.body, text) } : { text }, data)
+    return this.change(data.body?.kind === PdfObjectKind.PARAGRAPH ? { body: replacePdfTextBoxText(data.body, text) } : { text }, data)
   }
   getTextListStyle(recordId?: string): PdfTextListStyle | null {
     const data = this.getData(), body = pdfTextBoxContent(data.text, data.body), id = recordId ?? body.blocks[0]?.id
@@ -323,7 +324,7 @@ export function insertPdfTextBox(page: StructuredPage, options: PdfTextBoxInsert
 }
 
 export function getPdfTextBoxes(page: StructuredPage): readonly FPdfTextBox[] {
-  return page.getContentObjects().filter(object => object.kind === 'text' && !object.wordArt).map(object => new FPdfTextBox(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.TEXT && !object.wordArt).map(object => new FPdfTextBox(page, object.id))
 }
 
 /** Story-backed editable PDF paragraph frame. */
@@ -579,11 +580,11 @@ export function insertPdfTable(page: StructuredPage, options: PdfTableInsertOpti
     ...(defaultCellStyle ? { defaultCellStyle } : {}), theme }, { kind: 'table', rows: rowCount, columns: columnCount }, options))
 }
 export function getPdfParagraphs(page: StructuredPage): readonly FPdfParagraph[] {
-  return page.getContentObjects().filter(object => object.kind === 'paragraph').map(object => new FPdfParagraph(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.PARAGRAPH).map(object => new FPdfParagraph(page, object.id))
 }
 export function getPdfLists(page: StructuredPage): readonly FPdfList[] {
-  return page.getContentObjects().filter(object => object.kind === 'list').map(object => new FPdfList(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.LIST).map(object => new FPdfList(page, object.id))
 }
 export function getPdfTables(page: StructuredPage): readonly FPdfTable[] {
-  return page.getContentObjects().filter(object => object.kind === 'table').map(object => new FPdfTable(page, object.id))
+  return page.getContentObjects().filter(object => object.kind === PdfObjectKind.TABLE).map(object => new FPdfTable(page, object.id))
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocRevisionKind } from '../../domain/document-kinds'
 import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Select, Popover, Modal, Menu } from 'antdv-next'
 import { CalendarClock, ChevronDown, Hash } from 'lucide-vue-next'
 import { computed, inject, ref, watch } from 'vue'
@@ -126,7 +127,7 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
 
 <template>
   <div class="header-footer-ribbon-control" :class="{ 'is-classic': classic }" :data-control-kind="kind" :style="[themeStyle, controlStyle]">
-    <div v-if="kind === 'insertion'" class="header-footer-ribbon-control__fields">
+    <div v-if="kind === DocRevisionKind.Insertion" class="header-footer-ribbon-control__fields">
       <Popover v-model:open="pageOpen" placement="bottomLeft" trigger="click">
         <Button type="text" size="small" :styles="{ root: { border: 0 } }" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>{{ fieldLabel('pageNumber', '页码') }}</span><ChevronDown :size="12" /></span></Button>
         <template #content><Menu class="office-command-menu" :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>

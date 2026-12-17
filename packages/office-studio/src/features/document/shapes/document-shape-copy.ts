@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import { createBlankDocument, type DocumentBlock, type DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingHost, DocumentDrawingRef, DocumentDrawingShapeDTO,DocumentDrawingGroup } from '../../../domain/document-shapes'
 import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
@@ -30,8 +31,8 @@ export function documentShapeClipboardProjection(model:DocumentModel,blocks:Docu
   const carrierSources = documentDrawingCarrierClipboardSources(model, blocks, [...shapes, ...charts])
   const resources = Object.keys(carrierSources).length ? { drawingCarrierSources: carrierSources } : {}
   if(!raw)return {version:1,shapes,charts,...resources}
-  const index=indexDrawingState(raw),groups=(model.drawingState?.groups??[]).filter(group=>drawingDescendants(index,[{kind:'group',id:group.id}]).filter(ref=>ref.kind!=='group').every(ref=>leaves.has(drawingRefKey(ref)))),
-    groupIds=new Set(groups.map(group=>group.id)),nested=new Set(groups.flatMap(group=>group.members.map(drawingRefKey))),rootOrder=drawingDescendants(index,raw.rootOrder).filter(ref=>(ref.kind==='group'?groupIds.has(ref.id):leaves.has(drawingRefKey(ref)))&&!nested.has(drawingRefKey(ref)))
+  const index=indexDrawingState(raw),groups=(model.drawingState?.groups??[]).filter(group=>drawingDescendants(index,[{kind:'group',id:group.id}]).filter(ref=>ref.kind!==DocDrawingKind.Group).every(ref=>leaves.has(drawingRefKey(ref)))),
+    groupIds=new Set(groups.map(group=>group.id)),nested=new Set(groups.flatMap(group=>group.members.map(drawingRefKey))),rootOrder=drawingDescendants(index,raw.rootOrder).filter(ref=>(ref.kind===DocDrawingKind.Group?groupIds.has(ref.id):leaves.has(drawingRefKey(ref)))&&!nested.has(drawingRefKey(ref)))
   return {version:1,shapes,charts,drawingState:{version:1,revision:0,groups,rootOrder},...resources}
 }
 export function documentShapeClipboardSource(value:unknown,base:DocumentModel):DocumentModel{
@@ -72,9 +73,9 @@ export function copyDocumentShapeAuthors(context:DocumentShapeCopyContext,blocks
   for(const original of normalizeDocumentCharts(context.source.charts))if(chartIds.has(original.id)){const id=chartIds.get(original.id)!,point=chartPoints.get(id);if(!point)throw new RangeError('复制图表缺少真实引用。');const {host:_host,...placement}=original.placement;chartCopies.push(withDocumentChartResourceIds({...cloneModel(original),id,placement:{...placement,anchor:{paragraphId:point.paragraph.id,runId:point.run.id},...(host?{host}:{})}},{chartId:`chart-${id}`,dataSourceId:`data-${id}`}));refs.set('chart:'+original.id,{kind:'chart',id})}
   if(chartCopies.length!==chartIds.size)throw new RangeError('复制图表缺少真实作者数据。')
   const sourceState=context.source.drawingState&&normalizeDocumentDrawingState(context.source.drawingState),sourceIndex=sourceState&&indexDrawingState(sourceState),groups:DocumentDrawingGroup[]=[]
-  if(sourceState&&sourceIndex)for(const group of sourceState.groups){const leaves=drawingDescendants(sourceIndex,[{kind:'group',id:group.id}]).filter(ref=>ref.kind!=='group')
+  if(sourceState&&sourceIndex)for(const group of sourceState.groups){const leaves=drawingDescendants(sourceIndex,[{kind:'group',id:group.id}]).filter(ref=>ref.kind!==DocDrawingKind.Group)
     if(leaves.length&&leaves.every(ref=>refs.has(drawingRefKey(ref))))refs.set('group:'+group.id,{kind:'group',id:documentId('drawing-group')})}
-  if(sourceState)for(const group of sourceState.groups){const mapped=refs.get('group:'+group.id);if(mapped?.kind!=='group')continue
+  if(sourceState)for(const group of sourceState.groups){const mapped=refs.get('group:'+group.id);if(mapped?.kind!==DocDrawingKind.Group)continue
     const {host:_oldHost,...old}=group,copied=cloneModel(old)
     if(copied.placement){const oldRun=group.placement!.anchor.runId,shape=source.find(shape=>shape.placement.anchor.runId===oldRun),chart=(context.source.charts??[]).find(chart=>chart.placement.anchor.runId===oldRun),sourceImage=[...documentImageEntries(context.source),...documentStoredBlockHosts(context.source).flatMap(host=>documentImageEntries({blocks:host.blocks}))].find(image=>(image.inline?.run.id??`block:${image.block.id}`)===oldRun),
       nextShape=shape&&copies.find(copy=>copy.id===shapeIds.get(shape.id)),nextChart=chart&&chartCopies.find(copy=>copy.id===chartIds.get(chart.id)),nextImage=sourceImage&&documentImageEntries({blocks}).find(image=>image.imageId===imageIds.get(sourceImage.imageId)),anchor=nextShape?.placement.anchor??nextChart?.placement.anchor??(nextImage?{paragraphId:nextImage.block.id,runId:nextImage.inline?.run.id??`block:${nextImage.block.id}`}:undefined)

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import definitions from '../../../domain/document-list-presets.json'
 import { documentBlockChildContainers } from './document-structural-blocks'
@@ -17,12 +18,12 @@ export const listPickerPresets: Readonly<Record<ListKind, readonly ListPreset[]>
 export const isListPreset = (value: unknown): value is ListPreset => typeof value === 'string' && Object.hasOwn(definitions, value)
 export const listKind = (preset: ListPreset): ListKind => preset.startsWith('BULLET_') ? 'bullet' : 'numbered'
 export function blockListPreset(block: DocumentBlock): ListPreset | undefined {
-  if (!blockHasNumbering(block) || block.type === 'checklist') return
+  if (!blockHasNumbering(block) || block.type === DocBlockType.Checklist) return
   const preset = block.list?.preset
   if (isListPreset(preset) && (!['bullet', 'numbered'].includes(block.type) || listKind(preset) === block.type)) return preset
   if (blockNumberingDefinition(block)) return
-  if (block.type !== 'bullet' && block.type !== 'numbered') return
-  return block.type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST'
+  if (block.type !== DocBlockType.Bullet && block.type !== DocBlockType.Numbered) return
+  return block.type === DocBlockType.Bullet ? 'BULLET_LIST' : 'ORDER_LIST'
 }
 export function listLevelSpec(preset: ListPreset, level: number) {
   const def: Definition = definitions[preset]
@@ -133,7 +134,7 @@ export function paragraphListMarkers(blocks: readonly DocumentBlock[]): Map<stri
         for (const content of children) visit(content)
         continue
       }
-      if (!blockHasNumbering(block) || block.type === 'checklist') { previous = undefined; continue }
+      if (!blockHasNumbering(block) || block.type === DocBlockType.Checklist) { previous = undefined; continue }
       const imported = blockNumberingDefinition(block), preset = blockListPreset(block)
       const definition = imported ?? (preset ? presetNumberingDefinition(preset) : undefined)
       const { index, level } = blockListLevel(block)

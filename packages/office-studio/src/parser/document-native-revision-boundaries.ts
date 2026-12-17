@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock } from '../domain/model'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceBoundaryRanks,
   documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from '../features/document/model/document-note-boundary'
@@ -25,7 +26,7 @@ export function nativeDocumentRevisionBoundaries(block: DocumentBlock, revision:
     literal += inline.text
     const note = record(inline.noteReference)
     if (note.kind !== undefined) {
-      if (note.kind !== 'footnote' && note.kind !== 'endnote') { complete = false; break }
+      if (!isDocumentNoteKind(note.kind)) { complete = false; break }
       sourceNotes.push({ runId: `source-${index}`, startOffset, endOffset: literal.length }); count++
     }
     offsets.push(literal.length); ranks.push(count)

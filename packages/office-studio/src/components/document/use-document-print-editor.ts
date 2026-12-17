@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../domain/document-kinds'
 import type { DocumentDrawingRef } from '../../domain/document-shapes'
 import { documentPrintSelectionPlan } from '../../features/document/printing/document-print-selection'
 import { captureDocumentPrintDialogInstances, documentPrintDrawings } from '../../features/document/printing/document-print-drawings'
@@ -58,7 +59,7 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; listSe
       try {
         const instances = captureDocumentPrintDialogInstances(objects, context.drawingInstances?.(objects), pageCount)
         const occurrence = instances?.values().next().value
-        const targetPage = occurrence && selected?.host && selected.host.kind !== 'note' ? occurrence.page + 1 : currentPage
+        const targetPage = occurrence && selected?.host && selected.host.kind !== DocHostKind.Note ? occurrence.page + 1 : currentPage
         documentPrintDrawings(source, objects, selected?.host, instances, targetPage)
         currentPage = targetPage
         drawingInstances = instances

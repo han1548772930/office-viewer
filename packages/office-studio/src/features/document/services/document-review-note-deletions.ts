@@ -1,3 +1,4 @@
+import { DocNoteKind, DocRevisionKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -24,7 +25,7 @@ import { isDocumentTextBoundary } from '../model/document-story'
 import { compareDocumentBodyMarkerAnchors } from '../model/document-body-marker-revisions'
 
 export function documentNoteDeletionAsAnchor(model: DocumentModel, change: DocumentNoteDeletionRevision): DocumentTrackedRevision {
-  if (change.kind !== 'deletion' || !change.id || !['footnote', 'endnote'].includes(change.noteKind)) throw new TypeError('注释删除修订类型或身份无效。')
+  if (change.kind !== DocRevisionKind.Deletion || !change.id || !isDocumentNoteKind(change.noteKind)) throw new TypeError('注释删除修订类型或身份无效。')
   documentNoteDeletionText(change)
   const target = documentRevisionTargets(model).get(change.anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
   if (!block || !sameDocumentBlockHost(target?.host, change.host) || !isDocumentTextBoundary(runText(block.runs), change.anchor.offset)) {
@@ -52,7 +53,7 @@ function restoreResources(model: DocumentModel, change: DocumentNoteDeletionRevi
   const archive = change.archive, live = documentRevisionTargets(model)
   if (archive.blockIds.some(id => live.has(id))) throw new RangeError('恢复注释的块身份已被其他正文使用。')
   for (const entry of archive.notes) {
-    const property = entry.kind === 'footnote' ? 'footnotes' : 'endnotes'
+    const property = entry.kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
     if (model[property]?.[entry.note.id]) throw new RangeError('恢复注释的身份已被使用。')
     model[property] = { ...model[property], [entry.note.id]: cloneModel(entry.note) }
   }
@@ -131,7 +132,7 @@ export function resolveDocumentNoteDeletions(model: DocumentModel, ids: Readonly
       { sourceNoteRanks: { start: change.anchor.noteReferenceCount, end: change.anchor.noteReferenceCount },
         ...(hasMarkers ? { sourceBodyMarkerCounts: { start: change.anchor.bodyMarkerCount, end: change.anchor.bodyMarkerCount } } : {}) }, [reference])
     if (target.host) applyDocumentBlockHostModel(model, target.host, scoped, { stored: true })
-    const root = model[change.noteKind === 'footnote' ? 'footnotes' : 'endnotes']![change.noteId]!
+    const root = model[change.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes']![change.noteId]!
     root.referenceBlockId = anchor.blockId; root.referenceRunId = reference.id
     renumberDocumentNotes(model)
     reconcileDocumentRevisionsAfterEdit(before, model, { userId: change.authorId ?? change.author, trackingOverride: false })
@@ -191,14 +192,14 @@ export function withRestoredDocumentNoteRevisionArchives(model: DocumentModel, s
     // Rejected moves can change parentage. Seal children before their current
     // parents, rather than assuming the old restore order is still correct.
     const index = restore.findIndex(original => {
-      const property = original.noteKind === 'footnote' ? 'footnotes' : 'endnotes'
+      const property = original.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
       if (!model[property]?.[original.noteId]) return true
       const graph = documentNoteOwnedGraph(model, original.noteKind, original.noteId)
       return !restore.some(other => other.id !== original.id && graph.notes.has(JSON.stringify([other.noteKind, other.noteId])))
     })
     if (index < 0) throw new RangeError('单条修订的删除归档无法按当前注释归属重新封装。')
     const original = restore.splice(index, 1)[0]!
-    const property = original.noteKind === 'footnote' ? 'footnotes' : 'endnotes'
+    const property = original.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
     // Rejecting a retained insertion cancels its entity and the deletion that
     // only wrapped it. Outer owners are still resealed with their own content.
     if (!model[property]?.[original.noteId]) continue

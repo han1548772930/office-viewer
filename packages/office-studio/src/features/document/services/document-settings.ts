@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocBlockType, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentSectionSetup } from '../../../domain/model.ts'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from './section-header-footer.ts'
 import { validateDocumentNoteSettings } from '../notes/document-note-settings'
@@ -68,7 +69,7 @@ export function prepareDocumentPageSetup(model: DocumentModel, request: Document
   candidate.metadata = { ...candidate.metadata, documentPageOrientation: orientation }
   if (!modern) {
     candidate.sectionSetup = { ...candidate.sectionSetup, ...page, orientation }
-    for (const block of candidate.blocks) if (block.type === 'sectionBreak') block.sectionBreak = {
+    for (const block of candidate.blocks) if (block.type === DocBlockType.SectionBreak) block.sectionBreak = {
       ...block.sectionBreak!, setup: { ...block.sectionBreak?.setup, ...page, orientation },
     }
   }
@@ -194,8 +195,8 @@ export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPat
   if (patch.suppressEndnotes !== undefined && typeof patch.suppressEndnotes !== 'boolean') throw new TypeError('Section endnote suppression must be boolean')
   if (patch.noteProperties !== undefined) {
     if (!patch.noteProperties || typeof patch.noteProperties !== 'object' || Array.isArray(patch.noteProperties)) throw new TypeError('Section note properties must be an object')
-    for (const key of Object.keys(patch.noteProperties)) if (key !== 'footnote' && key !== 'endnote') throw new TypeError('Unsupported section note property: ' + key)
-    for (const kind of ['footnote', 'endnote'] as const) if (patch.noteProperties[kind] !== undefined) validateDocumentNoteSettings(patch.noteProperties[kind]!, kind, 'section-validation')
+    for (const key of Object.keys(patch.noteProperties)) if (!isDocumentNoteKind(key)) throw new TypeError('Unsupported section note property: ' + key)
+    for (const kind of DOCUMENT_NOTE_KINDS) if (patch.noteProperties[kind] !== undefined) validateDocumentNoteSettings(patch.noteProperties[kind]!, kind, 'section-validation')
   }
 }
 

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { DocumentModel, DocumentPermissionAction } from '../domain/model.ts'
 import type { DocumentEditorCommandRequest } from './document-editor-commands.ts'
 import { assertDocumentSelectionCoordinates, resolveDocumentEditorSelection } from './document-editor-commands.ts'
@@ -75,7 +76,7 @@ export function prepareCollapsedDocumentInputFormat(model: DocumentModel, reques
   const scoped = command.host ? documentModelForBlockHost(model, command.host, true) : model
   let patch: RunPatch
   if (command.id === 'doc.command.change-font-size') {
-    if (resolved.location.kind === 'story') {
+    if (resolved.location.kind === DocInputKind.Story) {
       const range = documentFontSizeStoryRange(model, resolved.location.range)
       if (range.start !== range.end) return undefined
       const style = documentStorySelectionFormatting(model, range, pending).styles[0]!
@@ -86,7 +87,7 @@ export function prepareCollapsedDocumentInputFormat(model: DocumentModel, reques
     }
   } else patch = documentRunFormatPatch(command.patch, command.clearFields)
   validateDocumentRunPatch(patch)
-  if (resolved.location.kind === 'story') {
+  if (resolved.location.kind === DocInputKind.Story) {
     const plan = prepareDocumentStoryTextFormatting(model, resolved.location.range, patch, context)
     return { ...resolved, patch: plan.typingPatch }
   }
@@ -103,7 +104,7 @@ export function prepareDocumentClearFormattingInput(model: DocumentModel, reques
   const command = request.command, resolved = resolveDocumentInputLocation(model, request.selection, command.story, context, 'edit', command.host)
   if (!documentInputLocationCollapsed(resolved.location)) return undefined
   const scoped = command.host ? documentModelForBlockHost(model, command.host, true) : model
-  if (resolved.location.kind === 'story') {
+  if (resolved.location.kind === DocInputKind.Story) {
     const range = resolved.location.range, buffer = storyBuffer(resolveSectionHeaderFooter(model, range.sectionId), range.story)
     if (documentFormattingWordRange(buffer.value, range.start)) return undefined
     prepareDocumentStoryClearFormatting(model, range, context)
@@ -111,7 +112,7 @@ export function prepareDocumentClearFormattingInput(model: DocumentModel, reques
     if (documentPainterTarget(scoped, resolved.selection)) return undefined
     prepareDocumentClearFormatting(scoped, resolved.selection, context)
   }
-  const defaults = (resolved.location.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(scoped)).text
+  const defaults = (resolved.location.kind === DocInputKind.Story ? documentStoryDefaultStyle(model) : documentDefaultStyle(scoped)).text
   // Include explicit highlight clearing and baseline so previous pending marks
   // cannot leak back into later input. Existing link/entity semantics survive.
   const patch: RunPatch = { ...defaults, highlight: defaults.highlight, verticalAlign: defaults.verticalAlign ?? 'baseline' }
@@ -135,7 +136,7 @@ export function prepareDocumentStoryInputAdvance(before: DocumentModel, after: D
     || input.generation !== session.generation || !sameDocumentInputLocation(session.location, location)) {
     throw new Error('页眉页脚输入会话已更改，请重新输入。')
   }
-  if (location.kind !== 'story' || location.range.sectionId !== sectionId) throw new RangeError('页眉页脚输入目标与命令不一致。')
+  if (location.kind !== DocInputKind.Story || location.range.sectionId !== sectionId) throw new RangeError('页眉页脚输入目标与命令不一致。')
   const previous = storyBuffer(resolveSectionHeaderFooter(before, sectionId), location.range.story)
   const next = storyBuffer(resolveSectionHeaderFooter(after, sectionId), location.range.story)
   assertDocumentStoryInputSplice(previous.value, next.value, location.range, input.caret)

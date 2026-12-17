@@ -1,10 +1,11 @@
+import type { DocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentDefaultStyle, DocumentStoryContent } from '../../../domain/model'
 import type { DocumentSelection } from '../model/document-model'
 import type { DocumentNoteSettingsValue } from './document-note-settings'
 import type { DocumentBodyMarkerAnchor } from '../model/document-body-marker-revisions'
 import type { DocumentNoteMoveDestination } from '../model/document-note-movements'
 
-export type DocumentNoteKind = 'footnote' | 'endnote'
+export type { DocumentNoteKind } from '../../../domain/document-kinds'
 export type DocumentNoteDecorationControls = Partial<Record<'separator' | 'continuationSeparator' | 'continuationNotice', DocumentContentControl[]>>
 
 export interface DocumentNoteInsertOptions {

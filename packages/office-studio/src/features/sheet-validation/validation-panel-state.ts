@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, SheetDataValidationOperator, SheetDataValidationRule, SheetDataValidationType } from '../../domain/model.ts'
 import { parseSheetAddress } from '../sheet-workbench/sheet-workbench.ts'
 import { createSheetDataValidationRule, parseValidationListCsv, parseValidationListItems, serializeValidationListItems } from './validation-engine.ts'
@@ -66,11 +67,11 @@ export function validationUsesTwoFormulas(type: SheetDataValidationType, operato
 export function validationPanelSettings(rule?: SheetDataValidationRule | null, initialType?: SheetDataValidationType): ValidationPanelSettings {
   const type = rule?.type ?? initialType ?? 'whole'
   const reference = rule?.formula1?.trim().startsWith('=') ?? false
-  const labels = !reference && (type === 'list' || type === 'listMultiple') ? parseValidationListItems(rule?.formula1 ?? '') : []
+  const labels = !reference && isSheetListValidation(type) ? parseValidationListItems(rule?.formula1 ?? '') : []
   const colors = rule?.formula2?.split(',') ?? []
   return {
     type,
-    operator: rule ? rule.operator ?? '' : validationUsesOperator(type) ? type === 'date' ? '' : 'between' : '',
+    operator: rule ? rule.operator ?? '' : validationUsesOperator(type) ? type === SheetDataValidationTypes.Date ? '' : 'between' : '',
     formula1: rule?.formula1 ?? '',
     formula2: rule?.formula2 ?? '',
     allowBlank: rule?.allowBlank ?? true,
@@ -83,7 +84,7 @@ export function validationPanelSettings(rule?: SheetDataValidationRule | null, i
     ...(rule?.prompt === undefined ? {} : { prompt: rule.prompt }),
     ...(rule?.promptTitle === undefined ? {} : { promptTitle: rule.promptTitle }),
     ...(rule?.renderMode === undefined ? {} : { renderMode: rule.renderMode }),
-    checkboxCustomValues: type === 'checkbox' && (rule?.formula1 !== undefined || rule?.formula2 !== undefined),
+    checkboxCustomValues: type === SheetDataValidationTypes.Checkbox && (rule?.formula1 !== undefined || rule?.formula2 !== undefined),
     listMode: reference ? 'reference' : 'custom',
     listItems: labels.map((label, index) => ({ id: crypto.randomUUID(), label, color: colors[index] ?? '' })),
     listReference: reference ? rule?.formula1 ?? '=' : '=',
@@ -124,7 +125,7 @@ export function validationRuleFromPanel(
     formula2: undefined,
     formulaAnchor: undefined,
   }
-  if (settings.type === 'list' || settings.type === 'listMultiple') {
+  if (isSheetListValidation(settings.type)) {
     if (settings.listMode === 'reference') {
       draft.formula1 = settings.listReference.trim()
       draft.formula2 = settings.formula2 || (previous?.formula2 === '' ? '' : undefined)
@@ -134,7 +135,7 @@ export function validationRuleFromPanel(
         const key = item.label.trim().toLocaleLowerCase()
         if (key && !unique.has(key)) unique.set(key, item)
       }
-      const previousList = previous && (previous.type === 'list' || previous.type === 'listMultiple') ? previous : undefined
+      const previousList = previous && isSheetListValidation(previous.type) ? previous : undefined
       const items = [...unique.values()], originalLabels = previousList && !previousList.formula1?.trim().startsWith('=') ? parseValidationListItems(previousList.formula1 ?? '') : []
       if (!items.length) throw new TypeError('请输入至少一个下拉选项。')
       const originalColors = previous?.formula2?.split(',') ?? []
@@ -149,12 +150,12 @@ export function validationRuleFromPanel(
       draft.formula2 = sameColors && previousList ? previousList.formula2 : items.some(item => item.color) || previousList?.formula2 !== undefined
         ? items.map(item => item.color).join(',') : undefined
     }
-  } else if (settings.type === 'checkbox') {
+  } else if (settings.type === SheetDataValidationTypes.Checkbox) {
     if (settings.checkboxCustomValues) {
       draft.formula1 = settings.formula1
       draft.formula2 = settings.formula2
     }
-  } else if (settings.type === 'custom') {
+  } else if (settings.type === SheetDataValidationTypes.Custom) {
     draft.formula1 = settings.formula1.trim()
   } else if (validationUsesOperator(settings.type) && settings.operator) {
     draft.operator = settings.operator

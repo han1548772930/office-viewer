@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import { pdfCssPxToPoints } from './pdf-unit-controls.ts'
 import type { PdfAnnotationBounds, PdfPoint } from './pdf-annotation-model.ts'
@@ -11,7 +12,7 @@ export interface PdfObjectClipboardData {
 export function normalizePdfObjectClipboard(data: PdfObjectClipboardData): PdfObjectClipboardData {
   const object = normalizeContentObject(data?.object)
   const image = data.image
-  if (object.kind === 'image') {
+  if (object.kind === PdfObjectKind.IMAGE) {
     if (!(image instanceof Blob) || image.size === 0 || image.size > MAX_PDF_IMAGE_BYTES) {
       throw new TypeError('PDF clipboard image data is missing or exceeds the image budget.')
     }
@@ -47,9 +48,9 @@ export function pdfClipboardObjectBounds(bounds: PdfAnnotationBounds, x: number,
 
 export function pdfClipboardObjectText(object: Readonly<PdfContentObjectInput>): string {
   const body = object.body
-  if (body?.kind === 'paragraph') return body.blocks.map(block => block.text).join('\n')
-  if (body?.kind === 'list') return body.items.map(block => block.text).join('\n')
-  if (body?.kind === 'table') {
+  if (body?.kind === PdfObjectKind.PARAGRAPH) return body.blocks.map(block => block.text).join('\n')
+  if (body?.kind === PdfObjectKind.LIST) return body.items.map(block => block.text).join('\n')
+  if (body?.kind === PdfObjectKind.TABLE) {
     // Merged cells retain their old text for unmerge. Only the anchor is displayed.
     const visible = body.cells.map(cell => cell.text)
     for (const { top, bottom, left, right } of body.merges) {

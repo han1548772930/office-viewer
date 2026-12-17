@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocRevisionKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { documentBlockHostId, documentStoredBlockHosts } from '../features/document/model/document-block-host'
 import { documentTableDescendantIds } from '../features/document/model/document-table-selection'
@@ -26,7 +27,7 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
   for (const revision of documentRevisionState(model).paragraphs ?? []) {
     for (const target of permissionTargetsForParagraphRevision(model, revision)) add(target)
   }
-  for (const revision of documentRevisionState(model).tableRows ?? []) if (revision.kind === 'deletion') {
+  for (const revision of documentRevisionState(model).tableRows ?? []) if (revision.kind === DocRevisionKind.Deletion) {
     for (const target of permissionTargetsForTableRowRevision(model, revision)) add(target)
   }
   for (const revision of documentRevisionState(model).tableDeletions ?? []) {
@@ -44,12 +45,12 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
       for (const id of documentTableDescendantIds(scoped.blocks)) for (const target of permissionTargetsForBlock(scoped, id)) add(target)
     }
   }
-  for (const kind of ['footnote', 'endnote'] as const) {
-    for (const id of Object.keys((kind === 'footnote' ? model.footnotes : model.endnotes) ?? {})) {
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    for (const id of Object.keys((documentNotesByKind(model, kind)) ?? {})) {
       for (const target of documentNotePermissionTargets(model, kind, id)) add(target)
     }
   }
-  for (const { host } of hosts) if (host.kind === 'noteDecoration') {
+  for (const { host } of hosts) if (host.kind === DocHostKind.NoteDecoration) {
     const scoped = documentModelForBlockHost(model, host)
     add({ scope: 'entity', id: documentBlockHostId(host) })
     for (const id of documentTableDescendantIds(scoped.blocks)) for (const target of permissionTargetsForBlock(scoped, id)) add(target)

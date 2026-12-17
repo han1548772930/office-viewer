@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentCalloutConfig, DocumentCodeConfig } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument, FDocumentParagraph } from './facade'
@@ -56,7 +57,7 @@ export function documentStructuredHost(document: FDocument, block: DocumentBlock
 export function documentStructuredSelection(document: FDocument, block?: DocumentBlock, segmentId = ''): DocumentSelection {
   const model = document.getSegmentModel(segmentId), targets = textTargets(model), state = document.getInputState()
   const host = block ? documentStructuredHost(document, block) : segmentId && model.blocks[0] ? documentStructuredHost(document, model.blocks[0]) : undefined
-  if (state?.valid && state.location.kind === 'body' && sameDocumentBlockHost(state.location.host, host)) {
+  if (state?.valid && state.location.kind === DocInputKind.Body && sameDocumentBlockHost(state.location.host, host)) {
     const { selection } = state.location
     const exists = (point: DocumentSelection['focus']) => targets.some(target => (target.cellBlockId ?? target.blockId) === (point.cellBlockId ?? point.blockId))
     if (exists(selection.anchor) && exists(selection.focus)) return cloneModel(selection)

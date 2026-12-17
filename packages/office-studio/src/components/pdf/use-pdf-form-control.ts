@@ -1,3 +1,4 @@
+import { PdfFieldKind } from '../../features/pdf/pdf-kinds.ts'
 import { nextTick, onScopeDispose, ref, watch } from 'vue'
 import type { PdfFormField } from '../../api/pdf-facade.ts'
 import { bindPdfPointerLifetime } from './pdf-pointer-lifetime.ts'
@@ -84,7 +85,7 @@ export function usePdfFormControl(options: {
     const field = options.field()
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); options.cancel() }
     else if (event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); options.navigate(event.shiftKey ? -1 : 1) }
-    else if (event.key === 'Enter' && field.kind === 'text' && !field.multiline) {
+    else if (event.key === 'Enter' && field.kind === PdfFieldKind.TEXT && !field.multiline) {
       event.preventDefault(); event.stopPropagation(); options.commit()
     }
   }

@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { DEFAULT_SHEET_COLUMN_COUNT, DEFAULT_SHEET_ROW_COUNT } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -103,7 +104,7 @@ function sourceSnapshot(workbook: WorkbookModel, sheet: SpreadsheetSheet, source
     cells[`${row}:${col}`] = { ...cloneModel(cell), id: `${row}:${col}`, row, col,
       style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook) }
   }
-  return { version: 1, id: 'auto-fill-source', copyType: 'copy', formulaOnly: false, rows, columns, cells, merges,
+  return { version: 1, id: 'auto-fill-source', copyType: SheetCopyTypes.Copy, formulaOnly: false, rows, columns, cells, merges,
     styleRegion: captureSheetStyleRegion(sheet, rows, columns, workbook),
     columnWidths: [], conditionalFormats: sheet.conditionalFormats ? cloneModel(sheet.conditionalFormats) : undefined,
     dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined }

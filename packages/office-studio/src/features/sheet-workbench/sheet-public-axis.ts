@@ -1,7 +1,7 @@
 import type { SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { canonicalSheetAxisSpans, type SheetAxisSpan } from '../../domain/sheet-axis.ts'
-import { mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds, type SheetAxis, mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { normalizeSheetStyleInput, type SheetStyleInput } from './sheet-style-inheritance.ts'
 import { normalizeSheetCustomMetadataField } from './sheet-custom-metadata.ts'
 
@@ -29,7 +29,7 @@ function flag(value: unknown): boolean {
 }
 
 /** Public h/ah/ia/w/hd are CSS-pixel geometry and author states, not passive metadata. */
-export function normalizeSheetPublicAxisData(input: unknown, axis: 'row' | 'column'): SheetPublicAxisData {
+export function normalizeSheetPublicAxisData(input: unknown, axis: SheetAxis): SheetPublicAxisData {
   const result: SheetPublicAxisData = { sources: {}, sizes: {}, styles: {}, autoHeights: {}, autoHeightSpans: [], hiddenSpans: [] }
   if (input === undefined) return result
   if (!object(input)) throw new TypeError('公开行列数据必须是索引对象。')
@@ -39,11 +39,11 @@ export function normalizeSheetPublicAxisData(input: unknown, axis: 'row' | 'colu
     const custom = normalizeSheetCustomMetadataField(raw)
     result.sources[index] = cloneModel(raw)
     if (custom !== undefined) result.sources[index]!.custom = custom
-    const dimension = axis === 'row' ? raw.h : raw.w
+    const dimension = axis === SheetAxes.Row ? raw.h : raw.w
     if (dimension !== undefined) result.sizes[index] = size(dimension)
     if (Object.hasOwn(raw, 's') && raw.s !== undefined) result.styles[index] = normalizeSheetStyleInput(raw.s as SheetStyleInput)
     if (raw.hd !== undefined) result.hiddenSpans.push({ start: index, end: index, value: flag(raw.hd) })
-    if (axis !== 'row') continue
+    if (axis !== SheetAxes.Row) continue
     const automatic = raw.ia === undefined ? undefined : flag(raw.ia)
     const measured = raw.ah === undefined ? undefined : size(raw.ah)
     if (measured !== undefined && measured > 0) result.autoHeights[index] = measured
@@ -119,13 +119,13 @@ export function applySheetPublicAxisInput(sheet: SpreadsheetSheet, input: SheetA
 export function transformSheetPublicAxisSources(sheet: SpreadsheetSheet, edit: SheetAxisEdit): void {
   const archive = sheet.metadata?.publicAxisData
   if (!object(archive)) return
-  const key = edit.axis === 'row' ? 'rowData' : 'columnData', input = archive[key]
+  const key = edit.axis === SheetAxes.Row ? 'rowData' : 'columnData', input = archive[key]
   if (!object(input)) return
   const result: Record<number, unknown> = {}, maximum = sheetAxisMaximum(edit.axis)
   for (const [key, value] of Object.entries(input)) {
     const index = axisIndex(key, maximum), moved = mapSheetAxisIndex(index, edit)
     if (moved !== undefined && moved < maximum) result[moved] = cloneModel(value)
-    if (edit.kind === 'copy' && index >= edit.start && index < edit.start + edit.count && edit.destination + index - edit.start < maximum) {
+    if (edit.kind === SheetAxisEditKinds.Copy && index >= edit.start && index < edit.start + edit.count && edit.destination + index - edit.start < maximum) {
       result[edit.destination + index - edit.start] = cloneModel(value)
     }
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, watchPostEffect } from 'vue'
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
@@ -76,8 +77,8 @@ const items = computed(() => {
   }
   return source.map(configure).filter(item => !item.hidden)
 })
-const extensionGroups = computed(() => extensions?.value?.contextGroups(props.hit?.kind === 'row' ? 'contextMenu.rowHeader'
-  : props.hit?.kind === 'column' ? 'contextMenu.colHeader' : 'contextMenu.mainArea') ?? [])
+const extensionGroups = computed(() => extensions?.value?.contextGroups(props.hit?.kind === SheetAxes.Row ? 'contextMenu.rowHeader'
+  : props.hit?.kind === SheetAxes.Column ? 'contextMenu.colHeader' : 'contextMenu.mainArea') ?? [])
 const extensionMenu = computed(() => createRibbonMenuModel(extensionGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
 const itemById = computed(() => {
   const entries = new Map<string, (typeof items.value)[number]>()

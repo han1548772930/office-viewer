@@ -1,3 +1,4 @@
+import { isSheetDataValidationType, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, SheetDataValidationRule, SheetDataValidationType, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { assertSheetCommandRanges, normalizeSheetCommandRange, sheetRangesIntersect, type SheetCommandRange } from '../sheet-workbench/sheet-range-command.ts'
@@ -29,7 +30,6 @@ export type SheetDataValidationCommandInput = SheetDataValidationCommandTarget &
   | { action: 'clear'; ranges: CellRange[] } | { action: 'clearTypes'; ranges: CellRange[]; types: SheetDataValidationType[] })
 export interface SheetDataValidationRulesPlan { rules: SheetDataValidationRule[]; ranges: CellRange[]; changed: boolean }
 export type SheetDataValidationSubmitResult = { accepted: true; changed: boolean } | { accepted: false; error: string }
-const TYPES: readonly SheetDataValidationType[] = ['any', 'whole', 'decimal', 'textLength', 'date', 'time', 'checkbox', 'list', 'listMultiple', 'custom']
 
 export function sheetDataValidationCommandRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('数据验证命令参数必须是对象。')
@@ -74,7 +74,7 @@ export function sheetDataValidationCommandPayload(action: SheetDataValidationAct
   if (!ranges.length) throw new RangeError('请选择至少一个数据验证区域。')
   if (action === 'clear') return { ...target, action, ranges }
   const rawTypes = source.types
-  if (!Array.isArray(rawTypes) || !rawTypes.length || rawTypes.some(type => !TYPES.includes(type))) throw new TypeError('要清除的数据验证类型无效。')
+  if (!Array.isArray(rawTypes) || !rawTypes.length || rawTypes.some(type => !isSheetDataValidationType(type))) throw new TypeError('要清除的数据验证类型无效。')
   return { ...target, action, ranges, types: [...new Set(rawTypes)] }
 }
 export function sheetDataValidationCommandInput(action: SheetDataValidationAction, value: unknown): SheetDataValidationCommandInput {
@@ -91,7 +91,7 @@ function completeRuleRanges(sheet: SpreadsheetSheet, ranges: readonly CellRange[
   return [...new Map(complete.map(range => [JSON.stringify(range), { ...range }])).values()]
 }
 function assertListSourceOutsideTarget(sheet: SpreadsheetSheet, rule: SheetDataValidationRule, previous?: SheetDataValidationRule): void {
-  if (rule.type !== 'list' && rule.type !== 'listMultiple') return
+  if (!isSheetListValidation(rule.type)) return
   // Imported definitions remain lossless when an unrelated display setting is
   // updated; a new source or target must meet the fixed upstream list contract.
   if (previous && previous.formula1 === rule.formula1 && signature(previous.ranges) === signature(rule.ranges)) return

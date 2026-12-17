@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { runText } from '../features/document/model/document-model'
@@ -201,7 +202,7 @@ export function projectParsedDocumentFieldRanges(blocks: readonly DocumentBlock[
   for (const block of paragraphs.values()) {
     const markerCollection = record(record(record(block.metadata.source).details).noteBodyMarkers)
     if (Object.keys(markerCollection).length) {
-      if (markerCollection.version !== 1 || markerCollection.kind !== 'footnote' && markerCollection.kind !== 'endnote'
+      if (markerCollection.version !== 1 || !isDocumentNoteKind(markerCollection.kind)
         || !Array.isArray(markerCollection.markers) || markerCollection.markers.length > 4096) throw new TypeError('原生注释正文标记投影的集合无效。')
       const projection = projections.get(block.id)!, references = documentNoteReferenceOffsets(block.runs)
       const current = array(record(block.metadata.officeNoteBodyMarkers).markers).map(record)

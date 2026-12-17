@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
@@ -86,7 +87,7 @@ export function resolveDocumentChartUiTarget(source: DocumentModel, kind: 'inser
     const host = resolveDocumentSegmentHost(source, range.segmentId ?? ''),
       index = !host && bodyIndex?.model === source ? bodyIndex : documentPublicBodyIndex(source, host),
       selection = documentSelectionAtPublicBodyIndexRange(index, range.startOffset, range.endOffset)
-    if (session?.valid && (session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host))) return undefined
+    if (session?.valid && (session.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(session.location.host, host))) return undefined
     if (!legacy) {
       const body = index.data.body, offset = range.startOffset
       if (body.tables?.some(table => table.startIndex <= offset && offset < table.endIndex)
@@ -112,7 +113,7 @@ export function resolveDocumentChartUiTarget(source: DocumentModel, kind: 'inser
     return { kind, host, selection }
   }
   if (session?.valid) {
-    if (session.location.kind !== 'body') return undefined
+    if (session.location.kind !== DocInputKind.Body) return undefined
     const { host, selection } = session.location
     if (selection.tableSelection || !sameTarget(selection.anchor, selection.focus)
       || selection.anchor.offset !== selection.focus.offset) return undefined

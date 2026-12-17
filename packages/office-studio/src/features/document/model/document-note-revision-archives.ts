@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from './document-block-host'
 import type { DocumentNoteDeletionRevision } from './document-note-deletions'
@@ -65,7 +66,7 @@ export function documentNoteRevisionArchiveOwnerForRevision(model: DocumentModel
     const saved = owner.deletion.archive.revisions
     const matches = [saved.changes, saved.paragraphs, saved.paragraphFormats, saved.notes, saved.noteMoves, saved.bodyMarkers, saved.noteDeletions]
       .some(items => items?.some(change => change.id === id))
-      || saved.paragraphs?.some(change => change.kind === 'deletion' && change.children?.some(child => child.id === id))
+      || saved.paragraphs?.some(change => change.kind === DocRevisionKind.Deletion && change.children?.some(child => child.id === id))
     if (!matches) continue
     if (found) throw new RangeError('归档修订身份被多个删除内容区使用。')
     found = owner

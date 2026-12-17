@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig, DocumentModel } from '../../../domain/model'
 import { codeBlockData } from '../code-blocks/code-blocks'
 import { documentCodeNativeDirection, documentCodeNativeTabSource, documentCodeTabFont, documentCodeTabRun, documentCodeTabRunFonts, documentCodeTabTextIdentity, type DocumentCodeTabMetric, type DocumentCodeTabMetrics } from '../code-blocks/document-code-tabs'
@@ -53,8 +54,8 @@ export async function prepareDocumentCodeTabExport(model: DocumentModel, options
       if (seen.has(block)) continue
       seen.add(block)
       if (++visited > 100_000) throw new DocumentCodeTabExportError('WASM_MEMORY_LIMIT', '代码字体准备超过文档块预算。')
-      const legacy = block.type === 'code' ? undefined : codeBlockData(block)
-      const code = block.type === 'code' ? block.code : parentCode ?? (legacy ? { language: legacy.language,
+      const legacy = block.type === DocBlockType.Code ? undefined : codeBlockData(block)
+      const code = block.type === DocBlockType.Code ? block.code : parentCode ?? (legacy ? { language: legacy.language,
         showLineNumbers: legacy.lineNumbers, tabSize: legacy.tabSize ?? 4, wrap: legacy.wrap ?? true } : undefined)
       if (code && isDocumentTextBlock(block) && documentCodeNativeDirection(block) !== 'rtl' && block.runs.some(run => run.text.includes('\t')) && !documentCodeNativeTabSource(block, code.tabSize)) {
         const previous = ids.get(block.id)
@@ -72,9 +73,9 @@ export async function prepareDocumentCodeTabExport(model: DocumentModel, options
     }
   }
   visit(model.blocks)
-  const sections = new Map(['first', ...model.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)].map((id, index) => [id, index]))
+  const sections = new Map(['first', ...model.blocks.filter(block => block.type === DocBlockType.SectionBreak).map(block => block.id)].map((id, index) => [id, index]))
   for (const { host, blocks } of documentStoredBlockHosts(model)) {
-    if (host.kind === 'story') {
+    if (host.kind === DocHostKind.Story) {
       const index = sections.get(host.sectionId), section = model.sectionHeaderFooters?.[host.sectionId]
       const linked = !section || section.linkToPrevious === true
       if (index === undefined || index > 0 && (section?.storyLinkToPrevious?.[host.story] ?? linked)) continue

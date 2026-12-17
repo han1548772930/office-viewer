@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
@@ -46,10 +47,10 @@ export function applyWorkbookTableConfigResources(candidate: WorkbookModel, orig
       if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule =>
         mapConditionalFormatFormulas(rule, formula => rewrite(formula, sheet.id, ownsRanges(rule.ranges))))
       if (sheet.dataValidations) sheet.dataValidations = sheet.dataValidations.map(rule => {
-        if (rule.type === 'checkbox') return rule
+        if (rule.type === SheetDataValidationTypes.Checkbox) return rule
         const implicit = ownsRanges(rule.ranges)
         return { ...rule,
-          ...(rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.trimStart().startsWith('='))
+          ...(rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.trimStart().startsWith('='))
             ? { formula1: rewrite(rule.formula1, sheet.id, implicit) } : {}),
           ...(rule.formula2 ? { formula2: rewrite(rule.formula2, sheet.id, implicit) } : {}),
         }

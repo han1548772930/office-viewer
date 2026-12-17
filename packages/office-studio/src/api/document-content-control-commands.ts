@@ -1,3 +1,4 @@
+import { DocControlType, DocInputKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { assertNativeDocumentProtectionAllows, effectiveNativeDocumentProtectionMode } from '../features/document/model/document-review-protection'
 import { assertDocumentProtectedFormControl, documentProtectedFormPicture, finishDocumentProtectedFormEdit } from '../features/document/services/document-protected-form'
@@ -52,7 +53,7 @@ function assertExecutionContext(api: OfficeStudio, input: DocumentContentControl
     const control = getDocumentContentControl(model, controlId)
     if (!control || !sameDocumentBlockHost(documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId), input.host)
       || !sameDocumentBlockHost(documentBlockHostForId(model, control.blockId), input.host)) throw new Error('内容控件已删除或已切换内容区。')
-    if (Object.hasOwn(input, 'inputGeneration') && (session?.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, input.host))) {
+    if (Object.hasOwn(input, 'inputGeneration') && (session?.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(session.location.host, input.host))) {
       throw new Error('内容控件命令与当前输入内容区不一致。')
     }
   }
@@ -157,11 +158,11 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     const source = assertExecutionContext(api, input)
     const session = api.getDocumentInputState(input.unitId)
     const host = Object.hasOwn(input, 'host') ? input.host : session?.valid && session.modelRevision === api.getDocumentRevision(input.unitId)
-      && session.location.kind === 'body' && (session.location.selection.anchor.cellBlockId ?? session.location.selection.anchor.blockId) === input.control.blockId
+      && session.location.kind === DocInputKind.Body && (session.location.selection.anchor.cellBlockId ?? session.location.selection.anchor.blockId) === input.control.blockId
       ? session.location.host : documentBlockHostForId(source, input.control.blockRange?.blockIds[0] ?? input.control.tableRowRange?.tableId ?? input.control.blockId)
     if (!sameDocumentBlockHost(documentBlockHostForId(source, input.control.blockRange?.blockIds[0] ?? input.control.tableRowRange?.tableId ?? input.control.blockId), host)
       || !sameDocumentBlockHost(documentBlockHostForId(source, input.control.blockId), host)) throw new Error('内容控件插入范围已切换内容区。')
-    if (Object.hasOwn(input, 'inputGeneration') && (session?.location.kind !== 'body'
+    if (Object.hasOwn(input, 'inputGeneration') && (session?.location.kind !== DocInputKind.Body
       || !sameDocumentBlockHost(session.location.host, host))) throw new Error('内容控件命令与当前输入内容区不一致。')
     return api.commitDocument(input.unitId, 'Add content control', model => {
       assertNativeDocumentProtectionAllows(model, 'edit')
@@ -172,7 +173,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         : input.control.blockRange ? [...documentContentControlOwnedBlockIds(resolveDocumentContentControlBlocks(scoped, input.control.blockRange))] : [input.control.blockId]
       assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', blockIds.flatMap(id => permissionTargetsForBlock(model, id)))
       const created = createDocumentContentControl(model, input.control, input.control.id, host)
-      if (created.type === 'repeatingSection') createDocumentContentControl(model, { type: 'repeatingSectionItem', blockId: created.blockId,
+      if (created.type === DocControlType.RepeatingSection) createDocumentContentControl(model, { type: 'repeatingSectionItem', blockId: created.blockId,
         startOffset: created.startOffset, endOffset: created.endOffset, placement: created.placement, parentId: created.id,
         ...(created.tableRowRange ? { tableRowRange: cloneModel(created.tableRowRange) } : {}),
         ...(created.blockRange ? { blockRange: cloneModel(created.blockRange) } : {}) }, undefined, host)

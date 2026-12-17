@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : []
@@ -9,7 +10,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
  * headers, columns, notes and grids onto the previous owner's block. */
 export function parsedSectionMarkers(data: Record<string, unknown>, blocks: DocumentBlock[], legacy?: DocumentModel) {
   const layout = array(data.sectionLayout), documentId = text(data.documentId)
-  const markers = blocks.filter(block => block.type === 'sectionBreak')
+  const markers = blocks.filter(block => block.type === DocBlockType.SectionBreak)
   const bySource = new Map<string, DocumentBlock | undefined>(), byId = new Map<string, DocumentBlock | undefined>()
   for (const marker of markers) {
     const sourceId = text(record(marker.metadata.source).id) || marker.id

@@ -1,3 +1,4 @@
+import { SheetCopyTypes, type SheetCopyType } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetFloatingImage } from '../../domain/sheet-images.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -11,7 +12,7 @@ export interface SheetImageObjectClipboard {
   version: 1
   id: string
   source: { unitId: string; sheetId: string; userId: string }
-  copyType: 'copy' | 'cut'
+  copyType: SheetCopyType
   origin: { left: number; top: number }
   entries: SheetImageClipboardEntry[]
 }
@@ -22,7 +23,7 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, character => htmlE
 
 export function assertSheetImageObjectClipboard(value: unknown): asserts value is SheetImageObjectClipboard {
   const input = sheetImageRecord(value, '图片对象剪贴板'), source = sheetImageRecord(input.source, '图片剪贴板来源'), origin = sheetImageRecord(input.origin, '图片剪贴板原点')
-  if (input.version !== 1 || input.copyType !== 'copy' && input.copyType !== 'cut') throw new TypeError('图片剪贴板版本或类型无效。')
+  if (input.version !== 1 || input.copyType !== SheetCopyTypes.Copy && input.copyType !== SheetCopyTypes.Cut) throw new TypeError('图片剪贴板版本或类型无效。')
   sheetImageId(input.id); sheetImageId(source.unitId); sheetImageId(source.sheetId); sheetImageId(source.userId)
   sheetImageNumber(origin.left, '图片剪贴板水平原点', -Number.MAX_SAFE_INTEGER); sheetImageNumber(origin.top, '图片剪贴板垂直原点', -Number.MAX_SAFE_INTEGER)
   if (!Array.isArray(input.entries) || !input.entries.length || input.entries.length > SHEET_IMAGE_MAX_COUNT) throw new RangeError('图片对象剪贴板批次数量无效。')
@@ -39,7 +40,7 @@ export function assertSheetImageObjectClipboard(value: unknown): asserts value i
   assertSheetClipboardBytes(JSON.stringify(input))
 }
 
-export function captureSheetImageObjects(workbook: WorkbookModel, sheet: SpreadsheetSheet, imageIds: readonly string[], userId: string, copyType: 'copy' | 'cut' = 'copy'): SheetImageObjectClipboard {
+export function captureSheetImageObjects(workbook: WorkbookModel, sheet: SpreadsheetSheet, imageIds: readonly string[], userId: string, copyType: SheetCopyType = SheetCopyTypes.Copy): SheetImageObjectClipboard {
   if (!imageIds.length || imageIds.length > SHEET_IMAGE_MAX_COUNT || new Set(imageIds).size !== imageIds.length) throw new RangeError('图片对象选区无效。')
   const entries = imageIds.map(id => {
     const image = sheet.images?.find(image => image.id === id)

@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellScalar, SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { sheetOpaqueColorHex } from '../sheet-workbench/sheet-colors.ts'
 import type { SheetCellInputDefaults, SheetCellInputPlan } from '../sheet-workbench/sheet-cell-input-command.ts'
@@ -41,8 +42,8 @@ export function planSheetValidationListInput(workbook: WorkbookModel, input: She
   defaults: SheetCellInputDefaults): SheetCellInputPlan {
   const target = resolveSheetValidationWidgetTarget(workbook, input, defaults)
   if ('result' in target) return target
-  if (target.rule.type !== 'list' && target.rule.type !== 'listMultiple') throw new TypeError('此规则没有列表选择控件。')
-  const multiple = target.rule.type === 'listMultiple', options = sheetValidationListOptions(target.rule, workbook, target.sheet.id, defaults.userId, target.region)
+  if (!isSheetListValidation(target.rule.type)) throw new TypeError('此规则没有列表选择控件。')
+  const multiple = target.rule.type === SheetDataValidationTypes.ListMultiple, options = sheetValidationListOptions(target.rule, workbook, target.sheet.id, defaults.userId, target.region)
   const selected = new Set(input.values.map(key)), allowed = new Set(options.map(option => key(option.value)))
   if ([...selected].some(item => !allowed.has(item))) throw new TypeError('列表候选已更改，所选项不在当前列表中。')
   if (!multiple && selected.size > 1) throw new TypeError('单选列表只能选择一个值。')

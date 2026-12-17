@@ -1,3 +1,4 @@
+import { SheetAxes, isSheetAxis, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { assertSheetCommandRanges } from './sheet-range-command.ts'
@@ -6,7 +7,7 @@ import type { SheetDataQueryAccess } from './sheet-data-region.ts'
 
 export type SheetCustomMetadataValue = null | string | number | boolean | SheetCustomMetadataValue[] | { [key: string]: SheetCustomMetadataValue }
 export type SheetCustomMetadata = Record<string, SheetCustomMetadataValue> | null
-export type SheetCustomMetadataAxis = 'row' | 'column'
+export type SheetCustomMetadataAxis = SheetAxis
 type MetadataSheet = Pick<SpreadsheetSheet, 'rowCount' | 'columnCount' | 'metadata'>
 type MetadataCellSheet = MetadataSheet & Pick<SpreadsheetSheet, 'cells'>
 const MAX_METADATA_BYTES = 64 * 1024 * 1024
@@ -83,9 +84,9 @@ function checkedRange(sheet: MetadataSheet, range: CellRange): CellRange {
 export function sheetCustomMetadataScope(sheet: MetadataSheet, axis?: SheetCustomMetadataAxis, index?: number): CellRange {
   assertExtent(sheet)
   if (axis === undefined) return { startRow: 0, endRow: sheet.rowCount - 1, startCol: 0, endCol: sheet.columnCount - 1 }
-  if ((axis !== 'row' && axis !== 'column') || !Number.isSafeInteger(index) || index! < 0
-    || index! >= (axis === 'row' ? sheet.rowCount : sheet.columnCount)) throw new RangeError('自定义元数据的行列索引无效。')
-  return axis === 'row' ? { startRow: index!, endRow: index!, startCol: 0, endCol: sheet.columnCount - 1 }
+  if (!isSheetAxis(axis) || !Number.isSafeInteger(index) || index! < 0
+    || index! >= (axis === SheetAxes.Row ? sheet.rowCount : sheet.columnCount)) throw new RangeError('自定义元数据的行列索引无效。')
+  return axis === SheetAxes.Row ? { startRow: index!, endRow: index!, startCol: 0, endCol: sheet.columnCount - 1 }
     : { startRow: 0, endRow: sheet.rowCount - 1, startCol: index!, endCol: index! }
 }
 function current(access: SheetDataQueryAccess): void { access.signal?.throwIfAborted(); access.assertCurrent?.() }
@@ -108,7 +109,7 @@ export function sheetCustomMetadata(sheet: MetadataSheet, access: SheetDataQuery
 export function sheetAxisCustomMetadata(sheet: MetadataSheet, axis: SheetCustomMetadataAxis, index: number,
   access: SheetDataQueryAccess = {}): SheetCustomMetadata | undefined {
   readable(access, sheetCustomMetadataScope(sheet, axis, index))
-  const archive = sheet.metadata?.publicAxisData, sources = object(archive) ? archive[axis === 'row' ? 'rowData' : 'columnData'] : undefined
+  const archive = sheet.metadata?.publicAxisData, sources = object(archive) ? archive[axis === SheetAxes.Row ? 'rowData' : 'columnData'] : undefined
   const entry = object(sources) ? sources[index] : undefined
   const result = normalizeSheetCustomMetadataField(object(entry) ? entry : undefined)
   current(access)
@@ -116,13 +117,13 @@ export function sheetAxisCustomMetadata(sheet: MetadataSheet, axis: SheetCustomM
 }
 /** Custom fields project independently of canonical sizes/styles, so stale imported geometry cannot override current axes. */
 export function sheetPublicAxisCustomMetadata(sheet: MetadataSheet, axis: SheetCustomMetadataAxis): Record<string, { custom: SheetCustomMetadata }> {
-  if (axis !== 'row' && axis !== 'column') throw new TypeError('自定义元数据的行列方向无效。')
-  const archive = sheet.metadata?.publicAxisData, sources = object(archive) ? archive[axis === 'row' ? 'rowData' : 'columnData'] : undefined
+  if (!isSheetAxis(axis)) throw new TypeError('自定义元数据的行列方向无效。')
+  const archive = sheet.metadata?.publicAxisData, sources = object(archive) ? archive[axis === SheetAxes.Row ? 'rowData' : 'columnData'] : undefined
   const result: Record<string, { custom: SheetCustomMetadata }> = {}
   if (!object(sources)) return result
   for (const [key, value] of Object.entries(sources)) {
     const index = Number(key)
-    if (key !== `${index}` || !Number.isSafeInteger(index) || index < 0 || index >= (axis === 'row' ? 1_048_576 : 16_384)) throw new RangeError('公开自定义元数据行列坐标无效。')
+    if (key !== `${index}` || !Number.isSafeInteger(index) || index < 0 || index >= (axis === SheetAxes.Row ? 1_048_576 : 16_384)) throw new RangeError('公开自定义元数据行列坐标无效。')
     if (!object(value)) throw invalid()
     const custom = normalizeSheetCustomMetadataField(value)
     if (custom !== undefined) result[key] = { custom }
@@ -169,7 +170,7 @@ export function applySheetCustomMetadata(sheet: MetadataSheet, value: unknown): 
 export function normalizeSheetAxisCustomMetadata(sheet: MetadataSheet, axis: SheetCustomMetadataAxis,
   customs: unknown): Array<{ index: number; custom: SheetCustomMetadata | undefined }> {
   assertExtent(sheet)
-  if (axis !== 'row' && axis !== 'column') throw new TypeError('自定义元数据的行列方向无效。')
+  if (!isSheetAxis(axis)) throw new TypeError('自定义元数据的行列方向无效。')
   if (!object(customs) || ![Object.prototype, null].includes(Object.getPrototypeOf(customs)) || Object.getOwnPropertySymbols(customs).length) throw invalid()
   const result: Array<{ index: number; custom: SheetCustomMetadata | undefined }> = []
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(customs))) {
@@ -183,7 +184,7 @@ export function normalizeSheetAxisCustomMetadata(sheet: MetadataSheet, axis: She
 export function applySheetAxisCustomMetadata(sheet: MetadataSheet, axis: SheetCustomMetadataAxis, customs: unknown): boolean {
   const entries = normalizeSheetAxisCustomMetadata(sheet, axis, customs)
   const archive = sheet.metadata?.publicAxisData, existing = object(archive) ? archive : {}
-  const key = axis === 'row' ? 'rowData' : 'columnData', sources = existing[key], next: Record<string, unknown> = object(sources) ? { ...sources } : {}
+  const key = axis === SheetAxes.Row ? 'rowData' : 'columnData', sources = existing[key], next: Record<string, unknown> = object(sources) ? { ...sources } : {}
   let changed = false
   for (const { index, custom } of entries) {
     const source = next[index], entry = object(source) ? source : {}

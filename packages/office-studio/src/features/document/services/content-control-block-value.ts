@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { createParagraph, documentBlockAncestry, findDocumentBlock, type DocumentImage, type RunPatch } from '../model/document-model'
@@ -116,18 +117,18 @@ export function replaceDocumentBlockContentControlText(model: DocumentModel, con
 
 /** The persisted picture ID must name an image physically owned by this complete block wrapper. */
 export function replaceDocumentBlockContentControlImage(model: DocumentModel, control: DocumentContentControl, image: DocumentImage): string {
-  if (!control.blockRange || control.tableRowRange || control.type !== 'picture') throw new TypeError('图片替换需要完整块图片内容控件。')
+  if (!control.blockRange || control.tableRowRange || control.type !== DocControlType.Picture) throw new TypeError('图片替换需要完整块图片内容控件。')
   if (['contentLocked', 'sdtContentLocked'].includes(control.lock ?? '')) throw new RangeError('完整块图片内容控件已锁定：' + control.id)
   const range = resolveDocumentContentControlBlocks(model, control.blockRange), owned = documentContentControlOwnedBlockIds(range)
   const pointer = control.metadata?.pictureBlockId
   if (pointer !== undefined && (typeof pointer !== 'string' || !pointer)) throw new TypeError('图片内容控件的对象身份无效：' + control.id)
   const pictureId = typeof pointer === 'string' ? pointer : undefined
   const existing = pictureId ? findDocumentBlock(model, pictureId) : undefined
-  if (pictureId && (!existing || existing.type !== 'image')) throw new RangeError('图片内容控件的对象不是实际图片：' + control.id)
+  if (pictureId && (!existing || existing.type !== DocBlockType.Image)) throw new RangeError('图片内容控件的对象不是实际图片：' + control.id)
   if (existing && !owned.has(existing.id)) throw new RangeError('图片内容控件指向范围之外的对象：' + control.id)
-  if (existing?.type === 'image') {
+  if (existing?.type === DocBlockType.Image) {
     for (const other of model.contentControls ?? []) {
-      if (other.id === control.id || other.type !== 'picture' || other.metadata?.pictureBlockId !== existing.id) continue
+      if (other.id === control.id || other.type !== DocControlType.Picture || other.metadata?.pictureBlockId !== existing.id) continue
       if (['contentLocked', 'sdtContentLocked'].includes(other.lock ?? '')) throw new RangeError('图片替换不能改变锁定子控件所引用的图片：' + other.id)
       throw new RangeError('图片对象不能被多个图片内容控件同时拥有：' + existing.id)
     }

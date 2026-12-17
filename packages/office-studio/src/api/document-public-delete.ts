@@ -1,3 +1,4 @@
+import { DocBlockType, isDocumentNoteKind } from '../domain/document-kinds'
 import type { FDocument } from './facade'
 import { bodyRecord } from './document-body-style'
 import { DOCUMENT_BODY_TOKENS as T, documentBodyLocalOffset } from './document-body-types'
@@ -28,7 +29,7 @@ export function documentPublicRangeDeletePlan(index: DocumentPublicBodyIndex, st
     && start <= entry.start && end >= entry.end).map(entry => entry.block.id))
   const protectedOffsets = new Set<number>(), rawSelected = (at: number) => start <= at && end > at
   const fullStructures = structures.filter(entry => complete.has(entry.block.id)
-    && (isDocumentStructuredBlock(entry.block) || entry.block.type === 'table'))
+    && (isDocumentStructuredBlock(entry.block) || entry.block.type === DocBlockType.Table))
   const structuralTokens = new Set<string>([T.blockStart, T.blockEnd, T.groupStart, T.groupEnd, T.columnStart, T.columnEnd,
     T.tableStart, T.tableEnd, T.rowStart, T.rowEnd, T.cellStart, T.cellEnd])
   for (let at = start; at < end; at++) if (structuralTokens.has(index.data.body.dataStream[at]!)
@@ -69,7 +70,7 @@ export function documentPublicRangeDeletePlan(index: DocumentPublicBodyIndex, st
       const run = reference && position.block.runs.find(run => run.id === reference.runId)
       const raw = bodyRecord(run?.metadata?.note ?? run?.metadata?.noteReference), id = raw.noteId ?? raw.id ?? raw.footnoteId ?? raw.endnoteId
       const kind = raw.kind ?? raw.type ?? raw.noteType ?? (raw.footnoteId !== undefined ? 'footnote' : raw.endnoteId !== undefined ? 'endnote' : undefined)
-      if (run && (typeof id === 'string' || typeof id === 'number') && (kind === 'footnote' || kind === 'endnote')) {
+      if (run && (typeof id === 'string' || typeof id === 'number') && isDocumentNoteKind(kind)) {
         used.add(run.id); plan.emptyNotes.push({ runId: run.id, kind, noteId: String(id) })
       }
     }

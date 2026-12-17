@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { FDocument } from './facade'
 import { insertDocumentLatexAtRange, type DocumentLatexCreateOptions, type DocumentLatexRange } from './document-latex'
@@ -71,7 +72,7 @@ export function registerDocumentLatexCommands(api: OfficeStudio): void {
     if (start === undefined && end !== undefined) throw new RangeError('公式命令的结束位置缺少起始位置。')
     if (start === undefined && (input.segmentId !== undefined || input.selection?.segmentId !== undefined)) {
       const state = document.getInputState()
-      const activeSegment = state?.valid && state.location.kind === 'body'
+      const activeSegment = state?.valid && state.location.kind === DocInputKind.Body
         ? state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '' : undefined
       if (activeSegment !== segmentId) throw new RangeError('公式命令的指定内容区与当前输入选区不一致。')
     }

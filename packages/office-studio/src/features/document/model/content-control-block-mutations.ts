@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { collapsedSelection, runText, runsForTarget, tableForBlock, textTargets, type DocumentSelection } from './document-model'
 import { documentTableCellContentContainers } from './document-table-continuations'
@@ -86,7 +87,7 @@ export function documentContentControlBlocksMutationSelection(before: DocumentMo
   if (before.id !== after.id) return undefined
   try {
     const item = before.contentControls?.find(control => control.id === id)
-    if (item?.type !== 'repeatingSectionItem' || item.placement !== 'block' || !item.blockRange || item.tableRowRange) return undefined
+    if (item?.type !== DocControlType.RepeatingSectionItem || item.placement !== 'block' || !item.blockRange || item.tableRowRange) return undefined
     const source = resolveDocumentContentControlBlocks(before, item.blockRange), path = containerPath(before.blocks, source.container)
     const container = path && containerAtPath(after.blocks, path)
     if (!container) return undefined

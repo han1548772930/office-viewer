@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import { codeBlockData } from '../code-blocks/code-blocks'
@@ -33,7 +34,7 @@ function applyQuickList(model: DocumentModel, block: DocumentBlock, preset: List
   const neighbor = index < 0 ? undefined : [siblings?.[index - 1], siblings?.[index + 1]].find(candidate => candidate
     && blockListPreset(candidate) === preset && (preset !== 'ORDER_LIST_QUICK_6' || blockNumberingDefinition(candidate)?.levels.find(level => level.ilvl === 0)?.format === 'upperLetter'))
   const style = DOCUMENT_NAMED_PARAGRAPH_STYLES[block.metadata.namedStyleType as DocumentNamedParagraphStyle]
-  const heading = block.type === 'heading' || !!style?.level
+  const heading = block.type === DocBlockType.Heading || !!style?.level
   clearBlockNumbering(block)
   delete block.checklist
   block.type = heading ? 'heading' : listKind(preset)
@@ -65,7 +66,7 @@ export function applyDocumentInputAutoFormat(model: DocumentModel, selection: Do
     || readOfficeEmbeddedDocBlock(block.metadata) || block.metadata.officeNumberingMarker
     || block.runs.some(documentRunHasNoteReference)) return
   const text = runText(block.runs), depth = blockHasNumbering(block) ? blockListLevel(block).index : 0
-  const withinCode = () => documentBlockAncestry(model, block.id)?.some(candidate => candidate.type === 'code' || !!codeBlockData(candidate))
+  const withinCode = () => documentBlockAncestry(model, block.id)?.some(candidate => candidate.type === DocBlockType.Code || !!codeBlockData(candidate))
   if (!controlEdit.activeControlId && !controlEdit.cacheUpdate) {
     const settings = documentAutoCorrectSettings(model)
     const fieldAt = (start: number, end: number) => documentTextFields(block).some(field => documentTextFieldIntersects(field, start, end)

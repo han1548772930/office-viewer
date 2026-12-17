@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import { documentControlBlockOwner } from '../model/content-control-owner'
 import { documentContentControlPicture } from '../services/content-control-picture'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
@@ -33,11 +34,11 @@ function commandTarget(model: DocumentModel, id: string, host?: DocumentAuxiliar
 export function contentControlValueCommandState(model: DocumentModel, command: DocumentContentControlValueCommand,
   options: ContentControlCommandOptions = {}): ContentControlCommandState {
   return contentControlEditCommandState(model, command.params.controlId, options, control => {
-    if (command.id === 'doc.command.set-content-control-checked' && control.type !== 'checkbox'
+    if (command.id === 'doc.command.set-content-control-checked' && control.type !== DocControlType.Checkbox
       || command.id === 'doc.command.select-content-control-item' && !['dropDownList', 'comboBox'].includes(control.type)
       || command.id === 'doc.command.set-content-control-value' && !['text', 'richText', 'date', 'dropDownList', 'comboBox'].includes(control.type)) return { available: false, reason: '此控件不支持该值操作。' }
     if (command.id === 'doc.command.set-content-control-checked' && command.params.checked && control.checkbox?.groupKey) {
-      for (const peer of model.contentControls ?? []) if (peer.id !== control.id && peer.type === 'checkbox'
+      for (const peer of model.contentControls ?? []) if (peer.id !== control.id && peer.type === DocControlType.Checkbox
         && peer.checkbox?.groupKey === control.checkbox.groupKey && (peer.checked ?? peer.checkbox.checked)) {
         const peerState = contentControlEditCommandState(model, peer.id,
           { ...options, host: documentBlockHostForId(model, peer.blockId) }, () => undefined)
@@ -47,7 +48,7 @@ export function contentControlValueCommandState(model: DocumentModel, command: D
     if (command.id === 'doc.command.reset-content-control-placeholder') {
       if (!['text', 'richText', 'date', 'dropDownList', 'comboBox', 'picture'].includes(control.type)
         || !control.placeholder) return { available: false, reason: '此控件没有可恢复的占位文字。' }
-      if (control.type === 'picture' && effectiveNativeDocumentProtectionMode(model) === 'forms') {
+      if (control.type === DocControlType.Picture && effectiveNativeDocumentProtectionMode(model) === 'forms') {
         return { available: false, reason: '清除受保护的图框需要先解除表单保护。' }
       }
       if (control.showingPlaceholder) return { available: false, reason: '此控件已经显示占位文字。' }
@@ -58,7 +59,7 @@ export function contentControlValueCommandState(model: DocumentModel, command: D
 
 export function contentControlPictureCommandState(model: DocumentModel, controlId: string,
   options: ContentControlCommandOptions = {}): ContentControlCommandState {
-  return contentControlEditCommandState(model, controlId, options, control => control.type === 'picture' && !isDocumentNativeSignatureField(control)
+  return contentControlEditCommandState(model, controlId, options, control => control.type === DocControlType.Picture && !isDocumentNativeSignatureField(control)
     ? undefined : { available: false, reason: '此控件需要签名填写操作或不支持图片替换。' }, 'picture')
 }
 
@@ -112,7 +113,7 @@ function contentControlEditCommandState(model: DocumentModel, controlId: string,
         ? { available: false, reason: '此表单图片控件没有可替换的图片或独立值范围。' } : { available: true }
     }
     const targets = documentContentControlPermissionTargets(scoped, control, model)
-    if (control.type === 'picture') {
+    if (control.type === DocControlType.Picture) {
       const image = documentContentControlPicture(scoped, control)
       if (image) targets.push(...permissionTargetsForImage(scoped, image.imageId))
     }

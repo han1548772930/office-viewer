@@ -1,28 +1,32 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingHost } from '../../../domain/document-shapes'
 import { documentBlockAncestry } from './document-model'
 import type { DocumentStoryKey } from './document-story'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from './document-note-decoration-host'
 
-export interface DocumentNoteDecorationHost {
-  kind: 'noteDecoration'; noteKind: 'footnote' | 'endnote'
-  decoration: typeof DOCUMENT_NOTE_DECORATION_HOST_KEYS[number]
-  dormantIndex?: number
-}
+export interface DocumentNoteDecorationHost extends Extract<DocumentDrawingHost, { kind: typeof DocHostKind.NoteDecoration }> {}
 
 /** A transient editing address, never an alternate persisted document body. */
 export type DocumentAuxiliaryBlockHost = DocumentDrawingHost
 
 export function documentBlockHostId(host: DocumentAuxiliaryBlockHost): string {
-  return host.kind === 'story' ? `${host.sectionId}:${host.story}` : host.kind === 'note' ? `${host.noteKind}:${host.noteId}`
-    : `noteDecoration:${host.noteKind}:${host.decoration}:${host.dormantIndex ?? 'active'}`
+  if (host.kind === DocHostKind.Story) return `${host.sectionId}:${host.story}`
+  if (host.kind === DocHostKind.Note) return `${host.noteKind}:${host.noteId}`
+  return `${DocHostKind.NoteDecoration}:${host.noteKind}:${host.decoration}:${host.dormantIndex ?? 'active'}`
 }
 
 export function sameDocumentBlockHost(left?: DocumentAuxiliaryBlockHost, right?: DocumentAuxiliaryBlockHost): boolean {
   if (!left || !right) return left === right
-  return left.kind === 'story' ? right.kind === 'story' && left.sectionId === right.sectionId && left.story === right.story
-    : left.kind === 'note' ? right.kind === 'note' && left.noteKind === right.noteKind && left.noteId === right.noteId
-      : right.kind === 'noteDecoration' && left.noteKind === right.noteKind && left.decoration === right.decoration && left.dormantIndex === right.dormantIndex
+  switch (left.kind) {
+    case DocHostKind.Story:
+      return right.kind === left.kind && left.sectionId === right.sectionId && left.story === right.story
+    case DocHostKind.Note:
+      return right.kind === left.kind && left.noteKind === right.noteKind && left.noteId === right.noteId
+    case DocHostKind.NoteDecoration:
+      return right.kind === left.kind && left.noteKind === right.noteKind
+        && left.decoration === right.decoration && left.dormantIndex === right.dormantIndex
+  }
 }
 
 /** Stored hosts only. Resolved linked stories use their source IDs and never duplicate block ownership. */
@@ -33,8 +37,8 @@ export function documentStoredBlockHosts(model: DocumentModel): Array<{ host: Do
       if (content?.blocks) result.push({ host: { kind: 'story', sectionId, story: story as DocumentStoryKey }, blocks: content.blocks })
     }
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
+    const notes = documentNotesByKind(model, noteKind)
     for (const [noteId, note] of Object.entries(notes ?? {})) {
       if (note.content?.blocks) result.push({ host: { kind: 'note', noteKind, noteId }, blocks: note.content.blocks })
     }
@@ -58,10 +62,13 @@ export function documentBlockHostForId(model: DocumentModel, blockId: string): D
 export function documentEditingBlockHost(model: DocumentModel): DocumentAuxiliaryBlockHost | undefined {
   const value = model.metadata?.documentEditingBlockHost
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  if (Reflect.get(value, 'kind') === 'story' && typeof Reflect.get(value, 'sectionId') === 'string' && typeof Reflect.get(value, 'story') === 'string') return value as DocumentAuxiliaryBlockHost
-  if (Reflect.get(value, 'kind') === 'note' && ['footnote', 'endnote'].includes(Reflect.get(value, 'noteKind')) && typeof Reflect.get(value, 'noteId') === 'string') return value as DocumentAuxiliaryBlockHost
-  if (Reflect.get(value, 'kind') === 'noteDecoration' && ['footnote', 'endnote'].includes(Reflect.get(value, 'noteKind'))
-    && DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(Reflect.get(value, 'decoration')) && (Reflect.get(value, 'dormantIndex') === undefined
-      || Number.isSafeInteger(Reflect.get(value, 'dormantIndex')) && Reflect.get(value, 'dormantIndex') >= 0)) return value as DocumentAuxiliaryBlockHost
-  return undefined
+  const host = value as DocumentAuxiliaryBlockHost
+  if (host.kind === DocHostKind.Story) {
+    return typeof host.sectionId === 'string' && typeof host.story === 'string' ? host : undefined
+  }
+  if (!isDocumentNoteKind(host.noteKind)) return undefined
+  if (host.kind === DocHostKind.Note) return typeof host.noteId === 'string' ? host : undefined
+  if (host.kind !== DocHostKind.NoteDecoration || !DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(host.decoration)) return undefined
+  const index = host.dormantIndex
+  return index === undefined || Number.isSafeInteger(index) && index >= 0 ? host : undefined
 }

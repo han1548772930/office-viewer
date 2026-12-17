@@ -1,3 +1,4 @@
+import { SheetAxes, isSheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { CellRange, OutlineAxis, SheetOutlineGroup, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
 import { DimensionOutlineErrorReason, MAX_SHEET_OUTLINE_DEPTH, SheetOutlineError, type SheetOutlineExtent,
@@ -91,7 +92,7 @@ export function setSheetOutlineSummaryPosition(state: SheetOutlineState, axis: O
   assertOutlineAxis(axis)
   validateSheetOutlineState(state)
   if (typeof atStart !== 'boolean') throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Outline summary direction must be boolean')
-  const key = axis === 'row' ? 'summaryAbove' : 'summaryLeft'
+  const key = axis === SheetAxes.Row ? 'summaryAbove' : 'summaryLeft'
   return state[key] === atStart ? state : { ...state, [key]: atStart }
 }
 
@@ -147,13 +148,13 @@ export function getSheetOutlineUpdate(sheet: OutlineWorksheet, action: SheetOutl
   if (action.kind === 'summary-settings') {
     const after = setSheetOutlineSummaryPosition(setSheetOutlineSummaryPosition(before, 'row', action.summaryAbove), 'column', action.summaryLeft)
     if (after === before) return undefined
-    const affected = before.groups.filter(group => group.axis === 'row' ? action.summaryAbove !== before.summaryAbove : action.summaryLeft !== before.summaryLeft)
+    const affected = before.groups.filter(group => group.axis === SheetAxes.Row ? action.summaryAbove !== before.summaryAbove : action.summaryLeft !== before.summaryLeft)
     assertOutlineRangesEditable(sheet, affected, userId)
     return after
   }
   const { axis } = action
   assertOutlineAxis(axis)
-  const count = axis === 'row' ? sheet.rowCount ?? 1_048_576 : sheet.columnCount ?? 16_384
+  const count = axis === SheetAxes.Row ? sheet.rowCount ?? 1_048_576 : sheet.columnCount ?? 16_384
   let after: SheetOutlineState
   let selection: OutlineRange[] = []
   switch (action.kind) {
@@ -256,7 +257,7 @@ export function outlineGroupDepths(groups: readonly SheetOutlineGroup[]): Map<st
   for (const group of groups) {
     if (!group || typeof group.id !== 'string' || !group.id.trim()) throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Outline identity is invalid')
     assertOutlineAxis(group.axis)
-    validateRange(group.start, group.end, group.axis === 'row' ? 1_048_576 : 16_384)
+    validateRange(group.start, group.end, group.axis === SheetAxes.Row ? 1_048_576 : 16_384)
   }
   const depths = new Map<string, number>()
   const parentsByAxis = new Map<OutlineAxis, SheetOutlineGroup[]>()
@@ -287,8 +288,8 @@ export function validateSheetOutlineState(state: SheetOutlineState, extent?: She
       throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Outline identity or collapsed state is invalid', group?.id)
     }
     assertOutlineAxis(group.axis)
-    validateRange(group.start, group.end, extent ? group.axis === 'row' ? extent.rowCount ?? 1_048_576 : extent.columnCount ?? 16_384
-      : group.axis === 'row' ? 1_048_576 : 16_384)
+    validateRange(group.start, group.end, extent ? group.axis === SheetAxes.Row ? extent.rowCount ?? 1_048_576 : extent.columnCount ?? 16_384
+      : group.axis === SheetAxes.Row ? 1_048_576 : 16_384)
     ids.add(group.id)
   }
   for (const [id, depth] of outlineGroupDepths(state.groups)) if (depth >= MAX_SHEET_OUTLINE_DEPTH) {
@@ -314,7 +315,7 @@ export function buildSheetOutlineTree(state: SheetOutlineState, axis?: OutlineAx
 }
 
 export function assertOutlineAxis(axis: unknown): asserts axis is OutlineAxis {
-  if (axis !== 'row' && axis !== 'column') throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Invalid outline axis')
+  if (!isSheetAxis(axis)) throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Invalid outline axis')
 }
 
 function validateOutlineAxisState(state: OutlineAxisState): void {
@@ -335,7 +336,7 @@ function assertOutlineRangesEditable(sheet: OutlineWorksheet, ranges: readonly O
 }
 
 function outlineCellRange(sheet: OutlineWorksheet, range: OutlineRange): CellRange {
-  return range.axis === 'row'
+  return range.axis === SheetAxes.Row
     ? { startRow: range.start, endRow: range.end, startCol: 0, endCol: (sheet.columnCount ?? 16_384) - 1 }
     : { startRow: 0, endRow: (sheet.rowCount ?? 1_048_576) - 1, startCol: range.start, endCol: range.end }
 }

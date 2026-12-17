@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetDropdownValidation } from '../../domain/sheet-validation-types.ts'
 import { computed, nextTick, onScopeDispose, ref, shallowReactive, shallowRef, toRaw, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { Disposable } from '../../api/events.ts'
@@ -86,10 +87,10 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     const row = merge?.startRow ?? position.row, column = merge?.startCol ?? position.col
     const range: CellRange = merge ?? { startRow: row, endRow: row, startCol: column, endCol: column }
     if (!canViewWorksheetProtection(sheet, state.userId) || !canViewProtectedRanges(sheet, [range], state.userId)) return undefined
-    const rule = dataValidationsAt(sheet, row, column).find(candidate => ['date', 'time', 'list', 'listMultiple'].includes(candidate.type)
+    const rule = dataValidationsAt(sheet, row, column).find(candidate => isSheetDropdownValidation(candidate.type)
       && (force || candidate.showDropDown !== false && candidate.renderMode !== 'text'))
     if (!rule) return undefined
-    const key = cellKey(row, column), kind = rule.type === 'date' || rule.type === 'time' ? 'date' as const : 'list' as const
+    const key = cellKey(row, column), kind = rule.type === SheetDataValidationTypes.Date || rule.type === SheetDataValidationTypes.Time ? 'date' as const : 'list' as const
     const hostKey = JSON.stringify([state.model.id, sheet.id, key, rule.id])
     const source = toRaw(workbook)
     if (!sourceTokens.has(source)) sourceTokens.set(source, ++sourceSequence)
@@ -280,7 +281,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     // within the same query must compare the same candidate ownership.
     const listOptions = computed(readListOptions)
     const readSelected = () => sheetValidationListSelected(listOptions.value,
-      sourceModel.value?.sheets.find(candidate => candidate.id === sheet.id)?.cells[`${current.row}:${current.column}`]?.value, rule.type === 'listMultiple')
+      sourceModel.value?.sheets.find(candidate => candidate.id === sheet.id)?.cells[`${current.row}:${current.column}`]?.value, rule.type === SheetDataValidationTypes.ListMultiple)
     const owner: ValidationCellOwner = shallowReactive({ ownerKey: baseSequence + 1, hostKey, key, kind, visible: true, inputOwner: state.inputOwner,
       studio: state.studio, unitId: state.model.id, sheetId: sheet.id, userId: state.userId, ruleId: rule.id, ruleSignature: JSON.stringify(rule),
       inputSessionId: state.inputSession?.sessionId, session, source: workbook, viewSource: toRaw(state.model),
@@ -292,7 +293,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       get options() { if (!popupCurrent(owner)) return noListOptions
         const values = listOptions.value; return popupCurrent(owner) ? values : noListOptions },
       get selected() { if (!popupCurrent(owner)) return noSelection
-        const values = readSelected(); return popupCurrent(owner) ? values : noSelection }, multiple: rule.type === 'listMultiple',
+        const values = readSelected(); return popupCurrent(owner) ? values : noSelection }, multiple: rule.type === SheetDataValidationTypes.ListMultiple,
       region: session.region, currentYear: session.currentYear, hostRegion: state.region,
       current: () => popupCurrent(owner),
       queryContext: () => { if (!popupCurrent(owner)) return undefined

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import type { DocumentCommand } from '../features/document/commands/document-commands'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
@@ -86,7 +87,7 @@ export function mapDocumentApiInputLocation(before: DocumentModel, after: Docume
   command: DocumentCommand): DocumentInputLocation | undefined {
   try {
     const editedHost = sourceHost(before, command.host)
-    if (location.kind === 'body') {
+    if (location.kind === DocInputKind.Body) {
       const originalHost = sourceHost(before, location.host, location.stored), currentHost = sourceHost(after, location.host, location.stored)
       if (!sameDocumentBlockHost(originalHost, currentHost)) return undefined
       const previous = location.host ? location.stored ? documentModelForStoredBlockHost(before, location.host) : documentModelForBlockHost(before, location.host) : before

@@ -1,3 +1,4 @@
+import { DocBlockType, isDocumentTableColumnType } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentDefaultStyle } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { createParagraph, documentId, runText, type DocumentCell, type DocumentTable, type DocumentTableBorder, type DocumentTableCellMargin, type DocumentTableCellStyle, type DocumentTableColumnTypeConfig } from '../features/document/model/document-model'
@@ -49,7 +50,7 @@ function cellStyle(raw: UniverBodyRecord, defaults: DocumentDefaultStyle): Docum
 
 function columnType(value: unknown): DocumentTableColumnTypeConfig {
   const raw = documentBodySourceMetadata(value, '表格列类型'), type = raw.type
-  if (type !== 'text' && type !== 'number' && type !== 'date' && type !== 'checkbox' && type !== 'dropdown') throw new TypeError('表格列类型无效。')
+  if (!isDocumentTableColumnType(type)) throw new TypeError('表格列类型无效。')
   const config: DocumentTableColumnTypeConfig = { type }
   if (raw.dropdownOptions !== undefined) config.dropdownOptions = documentBodyArray(raw.dropdownOptions, '表格下拉选项').map(option => {
     if (typeof option.label !== 'string' || option.color !== undefined && typeof option.color !== 'string') throw new TypeError('表格下拉选项标签或颜色无效。')
@@ -115,7 +116,7 @@ export function documentTableFromBody(raw: UniverBodyRecord, contents: DocumentB
           map[sourceOffset] = { version: 1, ownerCellId: owner.cell.id, rowId: row.id, colSpan: owner.cell.colSpan,
             blocks, source: { ...documentBodySourceMetadata(documentBodyOfficeSource(source, '续格').continuationSource, '续格', ['univerBodyCellSource']),
               univerBodyCellSource: cloneModel(source) } }
-        } else if (blocks.some(block => runText(block.runs).length || block.type !== 'paragraph')) {
+        } else if (blocks.some(block => runText(block.runs).length || block.type !== DocBlockType.Paragraph)) {
           owner.cell.blocks.push(...blocks)
         }
         column++; return

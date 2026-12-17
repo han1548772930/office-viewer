@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -100,7 +101,7 @@ function parsedBranch(model: DocumentModel, state: DocumentRevisionState, combin
   const layout = documentParagraphRevisionLayout(model.blocks, pending)
   const owners = new Set(pending.map(paragraphRevisionBlockId))
   if (state.changes.some(change => owners.has(change.blockId))) throw ambiguous()
-  const baseline = combine ? layout.filter(row => row.revision?.kind !== 'insertion').map(row => row.block) : model.blocks
+  const baseline = combine ? layout.filter(row => row.revision?.kind !== DocRevisionKind.Insertion).map(row => row.block) : model.blocks
   return { layout, baseline, pending }
 }
 
@@ -138,7 +139,7 @@ export function planDocumentBodyParagraphComparison(original: DocumentModel, rev
       for (const { block, revision } of [...branch.layout].reverse()) {
         if (!revision) { next = map(block.id); continue }
         if (!next) throw ambiguous()
-        if (revision.kind === 'insertion') {
+        if (revision.kind === DocRevisionKind.Insertion) {
           const copy = origin ? block : copyParagraph(block)
           const group = own.get(next) ?? []
           group.push({ block: copy, revision: { ...revision, id: origin ? revision.id : documentId('revision'), blockId: copy.id } })
@@ -177,7 +178,7 @@ export function planDocumentBodyParagraphComparison(original: DocumentModel, rev
       }
       layout.push(...(inserts.get(row.left.id) ?? []))
       const deletion = oldDeletions.get(row.left.id)
-      layout.push({ block: row.left, revision: deletion?.kind === 'deletion' ? { ...deletion, block: row.left } : undefined })
+      layout.push({ block: row.left, revision: deletion?.kind === DocRevisionKind.Deletion ? { ...deletion, block: row.left } : undefined })
       previous = row.left
     } else if (row.left) {
       if (combine && leftLineEdits.has(row.left.id)) throw ambiguous()

@@ -1,3 +1,4 @@
+import { DocBlockType, DocColumnType, isDocumentTableColumnType } from '../domain/document-kinds'
 import { documentTableAppearanceSlots } from '../features/document/model/document-table-merge-origin'
 import { cellBaseline } from '../features/document/model/document-table-native-cell'
 import { isDocumentCellTextDirection } from '../features/document/model/document-model'
@@ -306,7 +307,7 @@ function authoredTypes(value: unknown, count: number): Record<number, DocumentTa
     const index = Number(column), raw = record(entry)
     if (!Number.isSafeInteger(index) || index < 0 || index >= count || String(index) !== column) throw new RangeError('文档表格列类型超出逻辑网格')
     const type = raw.type
-    if (type !== 'text' && type !== 'number' && type !== 'date' && type !== 'checkbox' && type !== 'dropdown') throw new TypeError('文档表格列类型无效')
+    if (!isDocumentTableColumnType(type)) throw new TypeError('文档表格列类型无效')
     const options = raw.dropdownOptions === undefined ? undefined : array(raw.dropdownOptions).map(value => {
       const raw = record(value)
       if (typeof raw.id !== 'string' || typeof raw.label !== 'string' || raw.color !== undefined && typeof raw.color !== 'string') throw new TypeError('文档表格下拉选项无效')
@@ -323,9 +324,9 @@ function cellBlocks(source: Record<string, unknown>, cellId: string, property: R
   normalizeBlock: NormalizeBlock): DocumentBlock[] {
   let blocks = normalizeParsedDocumentBlockGroup(array(source.children), `${cellId}-block`, normalizeBlock)
   const lastSource = record(array(source.children).at(-1)), lastBlock = blocks.at(-1)
-  if (property?.syntheticTail === true && lastBlock?.type === 'paragraph' && lastBlock.runs.every(run => !run.text)
+  if (property?.syntheticTail === true && lastBlock?.type === DocBlockType.Paragraph && lastBlock.runs.every(run => !run.text)
     && record(lastSource.details).nativeContentControlAnchor !== true
-    && !array(lastSource.children).length && array(record(lastSource.details).inlines).every(inline => record(inline).type === 'text' && !text(record(inline).text))) blocks = blocks.slice(0, -1)
+    && !array(lastSource.children).length && array(record(lastSource.details).inlines).every(inline => record(inline).type === DocColumnType.Text && !text(record(inline).text))) blocks = blocks.slice(0, -1)
   if (!blocks.length && source.children === undefined && text(source.content)) blocks = [normalizeBlock({ type: 'text', content: source.content }, `${cellId}-text`)]
   return blocks
 }

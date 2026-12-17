@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 
 type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 async function setup(page: Page): Promise<void> {
@@ -105,15 +106,9 @@ test('row and column summary settings publish atomically and survive undo, redo 
   expect(after.revision).toBe(before.revision + 1); expect(after.history).toBe(before.history + 1)
   const resource = after.snapshot.resources!.find(item => item.name === 'SHEET_OUTLINE_PLUGIN')!
   expect(JSON.parse(resource.data)[sheet.id].officeStudio).toMatchObject({ schemaVersion: 1, summaryAbove: true, summaryLeft: true })
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule; officeAPI.getActiveWorkbook()!.undo()
-  })
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
   expect((await read(page)).workbook.sheets[0].outline).toMatchObject({ summaryAbove: false, summaryLeft: false })
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule; officeAPI.getActiveWorkbook()!.redo()
-  })
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.redo() })
   expect((await read(page)).workbook.sheets[0].outline).toMatchObject({ summaryAbove: true, summaryLeft: true })
 })
 

@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocHostKind, DocNoteKind, DocWrapStyle } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import type { DocumentDrawingChartDTO } from '../domain/document-charts'
 import type { DocumentDrawingHost } from '../domain/document-shapes'
@@ -26,19 +27,19 @@ function canonical(value: unknown): string {
 function bodyForHost(snapshot: UniverBodyRecord, model: DocumentModel, host?: DocumentDrawingHost): UniverBodyRecord | undefined {
   if (!host) return snapshot
   const segment = documentSegmentIdForHost(model, host)
-  const collections = host.kind === 'story' ? [host.story.toLowerCase().includes('header') ? 'headers' : 'footers']
-    : host.kind === 'note' ? [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes', 'notes'] : [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes']
+  const collections = host.kind === DocHostKind.Story ? [host.story.toLowerCase().includes('header') ? 'headers' : 'footers']
+    : host.kind === DocHostKind.Note ? [host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes', 'notes'] : [host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes']
   for (const key of collections) { const value = bodyRecord(snapshot[key])[segment]; if (value && typeof value === 'object' && !Array.isArray(value)) return value as UniverBodyRecord }
   return undefined
 }
 function publicDrawing(chart: DocumentDrawingChartDTO): UniverBodyRecord {
   const frame = drawingAffineFrame(chart.geometry), placement = chart.placement, layout = { inline: 0, behindText: 1, inFrontOfText: 1, wrapSquare: 3, wrapTopAndBottom: 6 }
   return compact({ drawingId: chart.id, drawingType: 2, chartId: documentChartResourceIds(chart).chartId, name: chart.name, title: chart.name ?? '', description: chart.description ?? '',
-    hidden: chart.visible === false, selectable: chart.selectable !== false, behindDoc: Number(placement.wrappingStyle === 'behindText'), layoutType: layout[placement.wrappingStyle],
+    hidden: chart.visible === false, selectable: chart.selectable !== false, behindDoc: Number(placement.wrappingStyle === DocWrapStyle.BehindText), layoutType: layout[placement.wrappingStyle],
     wrapText: ['both', 'left', 'right', 'largest'].indexOf(placement.wrapSide ?? 'both'), distT: placement.distances?.top ?? 0, distR: placement.distances?.right ?? 0, distB: placement.distances?.bottom ?? 0, distL: placement.distances?.left ?? 0,
     allowOverlap: placement.allowOverlap ?? true, layoutInCell: placement.layoutInCell ?? true, locked: placement.lockAnchor ?? false,
     docTransform: { size: { width: frame.width, height: frame.height }, angle: Math.atan2(chart.geometry.matrix.b, chart.geometry.matrix.a) * 180 / Math.PI,
-      ...(placement.wrappingStyle === 'inline' ? {} : { positionH: placement.positionH ?? { relativeFrom: 0, posOffset: 0 }, positionV: placement.positionV ?? { relativeFrom: 1, posOffset: 0 } }) } })
+      ...(placement.wrappingStyle === DocWrapStyle.Inline ? {} : { positionH: placement.positionH ?? { relativeFrom: 0, posOffset: 0 }, positionV: placement.positionV ?? { relativeFrom: 1, posOffset: 0 } }) } })
 }
 function projection(resource: UniverBodyRecord, source: UniverBodyRecord, drawing: UniverBodyRecord, paragraphId: string, runId: string, host: DocumentDrawingHost | undefined, order: number): string {
   const { officeStudioChart: _extension, ...fixed } = drawing
@@ -60,7 +61,7 @@ export function writeDocumentChartPublicSnapshot(model: DocumentModel, snapshot:
   const priorIds = bodyRecord(model.metadata?.documentChartModeledResourceIds)
   for (const key of Array.isArray(priorIds.charts) ? priorIds.charts : []) if (typeof key === 'string') delete plugin.charts[key]
   for (const key of Array.isArray(priorIds.dataSources) ? priorIds.dataSources : []) if (typeof key === 'string') delete plugin.dataSources[key]
-  const state = model.drawingState && readDrawingState(model.drawingState), paintOrder = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind !== 'group').map(ref => ref.id) : [...(model.shapes ?? []), ...charts].map(chart => chart.id), outputs = new Set<UniverBodyRecord>()
+  const state = model.drawingState && readDrawingState(model.drawingState), paintOrder = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind !== DocDrawingKind.Group).map(ref => ref.id) : [...(model.shapes ?? []), ...charts].map(chart => chart.id), outputs = new Set<UniverBodyRecord>()
   for (const chart of charts) {
     const output = bodyForHost(snapshot, model, chart.placement.host)
     if (!output || outputs.has(output)) continue
@@ -114,7 +115,7 @@ export function readDocumentChartPublicSnapshot(candidate: DocumentModel, input:
         chart = normalizeDocumentCharts([compact({ ...presentation, id, data, geometry: drawingAffineFromFrame({ left: 0, top: 0, width: image.width, height: image.height }, image.angle ?? 0),
           name: drawing.name, description: drawing.description, visible: drawing.hidden !== true, selectable: drawing.selectable !== false,
           placement: { anchor: { paragraphId: paragraph.id, runId: run.id }, ...(host ? { host } : {}), wrappingStyle: image.wrappingStyle,
-            ...(image.wrappingStyle === 'inline' ? {} : { positionH: image.positionH, positionV: image.positionV }), distances: image.distances, wrapSide: image.wrapSide, allowOverlap: drawing.allowOverlap, layoutInCell: drawing.layoutInCell, lockAnchor: drawing.locked },
+            ...(image.wrappingStyle === DocWrapStyle.Inline ? {} : { positionH: image.positionH, positionV: image.positionV }), distances: image.distances, wrapSide: image.wrapSide, allowOverlap: drawing.allowOverlap, layoutInCell: drawing.layoutInCell, lockAnchor: drawing.locked },
           metadata: { publicChartIds: { chartId: resource.id, dataSourceId: source.id }, publicChartSource: resource, publicChartDataSource: source, publicDrawingSource: fixedDrawing } })])[0]!
         if (extension.version === 1) retained.push({ drawingId: id, canonical: extension.canonical, reason: 'current-fixed-projection-changed' })
         changedProjection = true

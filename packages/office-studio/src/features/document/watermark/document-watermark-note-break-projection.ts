@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutAuxiliaryContent, LayoutSourceBreak } from '../layout/document-layout-types'
 import { findDocumentBlock } from '../model/document-model'
@@ -21,10 +22,10 @@ function invalid(reason: string): never {
 export function documentHasAuthoredNotePageBreaks(model: DocumentModel): boolean {
   const visit = (blocks: readonly DocumentBlock[], depth: number): boolean => {
     if (depth > 64) invalid('作者内容嵌套')
-    return blocks.some(block => block.type === 'pageBreak'
+    return blocks.some(block => block.type === DocBlockType.PageBreak
       || documentBlockChildContainers(block).some(children => visit(children, depth + 1)))
   }
-  return documentStoredBlockHosts(model).some(content => content.host.kind === 'note' && visit(content.blocks, 0))
+  return documentStoredBlockHosts(model).some(content => content.host.kind === DocHostKind.Note && visit(content.blocks, 0))
 }
 
 /** Native note stories treat page-break runs as flow content. Publish the
@@ -32,18 +33,18 @@ export function documentHasAuthoredNotePageBreaks(model: DocumentModel): boolean
 export function documentWatermarkNoteBreakProjections(model: DocumentModel,
   layout: DocumentLayout): DocumentWatermarkNoteBreakProjection[] {
   if (layout.inspectionHost) invalid('独立检查页')
-  const sources = (layout.auxiliaryContent ?? []).filter(content => content.host.kind === 'note')
+  const sources = (layout.auxiliaryContent ?? []).filter(content => content.host.kind === DocHostKind.Note)
   const result: DocumentWatermarkNoteBreakProjection[] = [], seen = new Set<string>()
   for (const content of sources) {
     const host = content.host
-    if (host.kind !== 'note') continue
+    if (host.kind !== DocHostKind.Note) continue
     for (const before of content.sourceBreaks ?? []) {
       if (before.kind !== 'pageBreak' || before.side !== 'before' || before.transition !== 'page') continue
       const key = `${host.noteKind}/${host.noteId}/${before.blockId}`
       if (seen.has(key)) invalid('重复的作者分页符')
       seen.add(key)
       const scoped = documentModelForBlockHost(model, host)
-      if (findDocumentBlock(scoped, before.blockId)?.type !== 'pageBreak') invalid('作者节点已变化')
+      if (findDocumentBlock(scoped, before.blockId)?.type !== DocBlockType.PageBreak) invalid('作者节点已变化')
       const afters: Array<{ source: LayoutSourceBreak; content: LayoutAuxiliaryContent }> = []
       for (const target of sources) if (sameDocumentBlockHost(target.host, host)) {
         for (const source of target.sourceBreaks ?? []) if (source.blockId === before.blockId && source.side === 'after') {

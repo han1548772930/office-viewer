@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentGlossaryEntry, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { executeDocumentCommand } from '../commands/document-commands'
@@ -51,7 +52,7 @@ function assertGlossaryNameAvailable(entries: readonly DocumentGlossaryEntry[], 
 export function editDocumentGlossary(model: DocumentModel, controlId: string, edit: DocumentGlossaryEdit,
   permission: DocumentPermissionContext): void {
   const control = getDocumentContentControl(model, controlId)
-  if (control?.type !== 'docPartObj') throw new RangeError('文档部件控件已失效。')
+  if (control?.type !== DocControlType.DocPartObj) throw new RangeError('文档部件控件已失效。')
   const entries = [...documentGlossaryEntries(model)]
   if (edit.kind === 'capture') {
     const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.blockId)
@@ -122,7 +123,7 @@ export function documentGlossaryChoices(entries: readonly DocumentGlossaryEntry[
 export function insertDocumentGlossaryEntry(model: DocumentModel, controlId: string, entryId: string,
   properties: ContentControlPatch, permission: DocumentPermissionContext): void {
   const control = getDocumentContentControl(model, controlId)
-  if (!control || control.type !== 'docPartObj') throw new RangeError('文档部件控件已删除或类型已更改。')
+  if (!control || control.type !== DocControlType.DocPartObj) throw new RangeError('文档部件控件已删除或类型已更改。')
   assertDocumentContentControlValueEditable(model, controlId)
   const matches = documentGlossaryChoices(documentGlossaryEntries(model), properties.docPart ?? control.docPart)
     .filter(entry => entry.id === entryId)
@@ -139,7 +140,7 @@ export function insertDocumentGlossaryEntry(model: DocumentModel, controlId: str
   let selection = requireSelection()
 
   const [first] = entry.blocks
-  const inline = entry.blocks.length === 1 && first?.type === 'paragraph' && !blockHasNumbering(first)
+  const inline = entry.blocks.length === 1 && first?.type === DocBlockType.Paragraph && !blockHasNumbering(first)
     && !/[\r\n]/.test(runText(first.runs))
   if (!inline && !control.blockRange) {
     if (control.tableRowRange) throw new RangeError('文档部件需要可用的段落容器。')

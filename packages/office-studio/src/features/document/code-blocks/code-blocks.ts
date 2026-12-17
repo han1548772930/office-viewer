@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model.ts'
 import { blockAtPoint, clampPoint, collapsedSelection, createParagraph, createRun, findDocumentBlock, findDocumentBlockContainer, orderedSelection,
   runText, sameTarget, selectionCollapsed, textTargets, type DocumentSelection, type RunPatch } from '../model/document-model.ts'
@@ -40,7 +41,7 @@ export function createCodeBlock(source = '', language = 'plain', lineNumbers = f
 }
 
 export function codeBlockData(block: DocumentBlock): DocumentCodeBlockData | undefined {
-  if (block.type === 'code' && block.code && block.children) return {
+  if (block.type === DocBlockType.Code && block.code && block.children) return {
     source: documentTextFieldParagraphs({ blocks: block.children }).map(paragraph => paragraph.text).join('\n'), language: block.code.language,
     lineNumbers: block.code.showLineNumbers, tabSize: block.code.tabSize, wrap: block.code.wrap, fontFamily: documentCodeFontFamily(block) }
   const value = block.metadata.codeBlock
@@ -72,7 +73,7 @@ export function indentCodeBlockWithSelection(model: DocumentModel, blockId: stri
   const block = findDocumentBlock(scoped, blockId), data = block && codeBlockData(block)
   if (!block || !data) throw new RangeError('代码块已不存在。')
   const { start, end } = orderedSelection(scoped, selection)
-  const paragraphs = block.type === 'code' ? documentTextFieldParagraphs({ blocks: block.children! }) : documentTextFieldParagraphs({ blocks: [block] })
+  const paragraphs = block.type === DocBlockType.Code ? documentTextFieldParagraphs({ blocks: block.children! }) : documentTextFieldParagraphs({ blocks: [block] })
   const sourceOffset = (point: DocumentSelection['focus']) => {
     const paragraph = paragraphs.find(value => value.block.id === (point.cellBlockId ?? point.blockId))
     if (!paragraph) throw new RangeError('代码缩进不能跨出当前代码块。')
@@ -91,7 +92,7 @@ export function indentCodeBlockWithSelection(model: DocumentModel, blockId: stri
     if (!currentBlock || codeBlockData(currentBlock)?.source !== source) throw new RangeError('内容绑定改变了代码源文本，请重新选择后缩进。')
   }
   const currentHost = host ? documentModelForBlockHost(candidate, host, true) : candidate, currentBlock = findDocumentBlock(currentHost, blockId)!
-  const currentParagraphs = documentTextFieldParagraphs({ blocks: currentBlock.type === 'code' ? currentBlock.children! : [currentBlock] })
+  const currentParagraphs = documentTextFieldParagraphs({ blocks: currentBlock.type === DocBlockType.Code ? currentBlock.children! : [currentBlock] })
   const mapPoint = (point: DocumentSelection['focus']) => {
     let offset = sourceOffset(point)
     for (const edit of edits) {
@@ -116,7 +117,7 @@ export function updateCodeBlockWithSelection(model: DocumentModel, blockId: stri
   if (!block) return { changed: false }
   const current = codeBlockData(block)
   if (!current) return { changed: false }
-  if (block.type === 'code') {
+  if (block.type === DocBlockType.Code) {
     const owned = new Set(documentTextFieldParagraphs({ blocks: block.children! }).map(paragraph => paragraph.block.id))
     const target = textTargets(source).find(target => owned.has(target.cellBlockId ?? target.blockId))
     if (!target) throw new RangeError('代码块缺少真实输入段落。')
@@ -254,7 +255,7 @@ export function cancelEmptyCodeParagraph(model: DocumentModel, blockId: string):
 }
 
 export function unwrapCodeBlock(block: DocumentBlock): boolean {
-  if (block.type === 'code') return false
+  if (block.type === DocBlockType.Code) return false
   const data = codeBlockData(block)
   if (!data) return false
   delete block.metadata.codeBlock

@@ -1,3 +1,4 @@
+import { PdfAnnotationType, isPdfMarker, type PdfMarkerKind } from '../features/pdf/pdf-kinds.ts'
 import { transformPdfAnnotation } from '../features/pdf/pdf-annotation-transform.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import { pdfElementPageSize, projectedPdfElementBounds, type PdfPageElementPlacement, type PdfElementTransformInput, type PdfElementTransform } from './pdf-structured-content.ts'
@@ -19,8 +20,8 @@ export interface PdfAnnotationMarkup {
 }
 export interface PdfAnnotationInk { paths: readonly (readonly PdfPoint[])[]; stroke?: PdfAnnotationStroke }
 export type PdfAnnotationInsertOptions = PdfPageElementPlacement & (
-  | { annotationType: 'highlight' | 'underline' | 'strikeout' | 'squiggly'; markup?: PdfAnnotationMarkup; ink?: never }
-  | { annotationType: 'ink'; ink: PdfAnnotationInk; markup?: never }
+  | { annotationType: PdfMarkerKind; markup?: PdfAnnotationMarkup; ink?: never }
+  | { annotationType: typeof PdfAnnotationType.INK; ink: PdfAnnotationInk; markup?: never }
 )
 
 function projectQuad(quad: PdfAnnotationQuad, project: (point: PdfPoint) => PdfPoint): PdfAnnotationQuad {
@@ -35,12 +36,12 @@ function colorHex(color: PdfAnnotationColor): string {
 function appearance(kind: PdfAnnotation['kind'], style: PdfAnnotationStyle): Partial<PdfAnnotationInput> {
   const defaults = pdfDefaultAnnotationAppearance(kind), { fill, stroke } = style
   const patch: Partial<PdfAnnotationInput> = {}
-  if (fill && kind === 'ink') throw new TypeError('PDF ink does not support fill.')
+  if (fill && kind === PdfAnnotationType.INK) throw new TypeError('PDF ink does not support fill.')
   if (fill !== undefined) patch.color = fill === null ? defaults.color : pdfDividerStrokeColor(fill.color)
   if (stroke === null) {
     patch.paint = undefined
     patch.lineWidth = defaults.lineWidth
-    if (kind === 'ink') { patch.color = defaults.color; patch.opacity = defaults.opacity }
+    if (kind === PdfAnnotationType.INK) { patch.color = defaults.color; patch.opacity = defaults.opacity }
   } else if (stroke !== undefined) {
     if (!stroke || typeof stroke !== 'object' || Array.isArray(stroke) || Object.keys(stroke).some(key =>
       !['color', 'width', 'opacity', 'dash', 'dashPhase', 'lineCap', 'lineJoin', 'miterLimit'].includes(key))) {
@@ -48,15 +49,15 @@ function appearance(kind: PdfAnnotation['kind'], style: PdfAnnotationStyle): Par
     }
     if (stroke.width !== undefined) patch.lineWidth = stroke.width
     const color = stroke.color === undefined ? undefined : pdfDividerStrokeColor(stroke.color)
-    if (kind === 'ink' || kind === 'text' || kind === 'stamp') {
+    if (kind === PdfAnnotationType.INK || kind === PdfAnnotationType.TEXT || kind === PdfAnnotationType.STAMP) {
       if (color) patch.color = color
     }
-    if (kind !== 'text' && kind !== 'stamp') {
-      patch.paint = { ...(kind !== 'ink' && color ? { color } : {}), inheritOpacity: kind === 'ink' || stroke.opacity === undefined,
+    if (kind !== PdfAnnotationType.TEXT && kind !== PdfAnnotationType.STAMP) {
+      patch.paint = { ...(kind !== PdfAnnotationType.INK && color ? { color } : {}), inheritOpacity: kind === PdfAnnotationType.INK || stroke.opacity === undefined,
         style: normalizePdfDividerStyle({ lineCap: 'round', lineJoin: 'round', ...stroke }) }
     }
   }
-  const opacity = style.opacity === undefined && kind === 'ink' ? stroke?.opacity : style.opacity
+  const opacity = style.opacity === undefined && kind === PdfAnnotationType.INK ? stroke?.opacity : style.opacity
   if (opacity !== undefined) {
     if (opacity !== null && (!Number.isFinite(opacity) || opacity < 0 || opacity > 1)) throw new RangeError('Invalid PDF annotation opacity.')
     patch.opacity = opacity ?? defaults.opacity
@@ -65,16 +66,16 @@ function appearance(kind: PdfAnnotation['kind'], style: PdfAnnotationStyle): Par
 }
 
 function publicStroke(item: PdfAnnotation): PdfAnnotationStroke {
-  const paint = item.paint, color = item.kind === 'ink' ? item.color : paint?.color
+  const paint = item.paint, color = item.kind === PdfAnnotationType.INK ? item.color : paint?.color
   const { opacity, ...style } = paint?.style ?? {}
   return { ...style, width: item.lineWidth, ...(color && { color: colorHex(color) }),
-    ...(item.kind === 'ink' ? { opacity: item.opacity } : paint && !paint.inheritOpacity ? { opacity } : {}) }
+    ...(item.kind === PdfAnnotationType.INK ? { opacity: item.opacity } : paint && !paint.inheritOpacity ? { opacity } : {}) }
 }
 
 /** Point-based public geometry is converted once to the displayed-page fractions used by the writer. */
 export function insertPdfAnnotation(page: FPdfPage, options: PdfAnnotationInsertOptions): FPdfAnnotation {
   const kind = options.annotationType
-  if (!['highlight', 'underline', 'strikeout', 'squiggly', 'ink'].includes(kind)) throw new RangeError('Unsupported PDF annotation type.')
+  if (kind !== PdfAnnotationType.INK && !isPdfMarker(kind)) throw new RangeError('Unsupported PDF annotation type.')
   if (options.rotation !== undefined && !Number.isFinite(options.rotation)) throw new RangeError('Invalid PDF annotation rotation.')
   const bounds = projectedPdfElementBounds(page, { ...options, width: options.width ?? 144, height: options.height ?? 36 }, 36)
   const [width, height] = pdfElementPageSize(page)
@@ -83,7 +84,7 @@ export function insertPdfAnnotation(page: FPdfPage, options: PdfAnnotationInsert
     return [point[0] / width, point[1] / height]
   }
   let input: PdfAnnotationInput
-  if (options.annotationType === 'ink') {
+  if (options.annotationType === PdfAnnotationType.INK) {
     const paths = options.ink?.paths
     if (!Array.isArray(paths) || !paths.length || paths.length > 256 || options.markup !== undefined) throw new RangeError('Invalid PDF ink paths.')
     let count = 0
@@ -148,14 +149,14 @@ export class FPdfAnnotation {
   }
   getInk(): Readonly<PdfAnnotationInk> | null {
     const item = this.getData()
-    if (item.kind !== 'ink') return null
+    if (item.kind !== PdfAnnotationType.INK) return null
     const [w, h] = pdfElementPageSize(this.page)
     return { paths: item.strokes.map(path => path.map(([x, y]): PdfPoint => [x * w, y * h])),
       stroke: publicStroke(item) }
   }
   getStyle(): Readonly<PdfAnnotationStyle> {
     const item = this.getData(), color = colorHex(item.color)
-    return { ...(item.kind !== 'ink' && { fill: { color } }), opacity: item.opacity,
+    return { ...(item.kind !== PdfAnnotationType.INK && { fill: { color } }), opacity: item.opacity,
       stroke: publicStroke(item) }
   }
   setStyle(style: PdfAnnotationStyle): this {

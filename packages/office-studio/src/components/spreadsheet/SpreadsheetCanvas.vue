@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SheetAxes, isSheetAxis, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import SheetCellImageGallery from './SheetCellImageGallery.vue'
 import { hitSheetCellImage, type SheetCellImageHit } from '../../rendering/spreadsheet/cell-image-hit.ts'
 import { isSheetCellImageVisible, sheetCellBodyContent as cellGalleryBody } from '../../features/sheet-images/sheet-cell-body-content.ts' 
@@ -206,7 +207,7 @@ const forwardEvent = defineEmits<{
   (event: 'fill-selection', source: GridRange, target: { row: number; column: number }, applyType?: SheetFillApplyType): void
   (event: 'refill-selection', value: { sessionId: string; applyType: SheetFillApplyType }): void
   (event: 'select-header', hit: GridHit, pointer: PointerEvent): void
-  (event: 'extend-header-selection', axis: 'row' | 'column', index: number): void
+  (event: 'extend-header-selection', axis: SheetAxis, index: number): void
   (event: 'edit-cell', key: string): void
   (event: 'update:editValue', value: string): void
   (event: 'input-event', value: SheetCellNativeInputEvent): void
@@ -598,7 +599,7 @@ function showHiddenHeader(control: SheetHiddenHeaderControl): void {
   if (props.readOnly || props.editingKey || composing.value || !active || disposed
     || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
     || !canEditProtectedRanges(props.sheet, [control.range], props.currentUserId ?? 'local-user')) return
-  emit('context-command', control.axis === 'row' ? 'sheet.command.set-specific-rows-visible' : 'sheet.command.set-col-visible-on-cols', {
+  emit('context-command', control.axis === SheetAxes.Row ? 'sheet.command.set-specific-rows-visible' : 'sheet.command.set-col-visible-on-cols', {
     unitId: props.workbookId, subUnitId: props.sheet.id, index: control.start, count: control.end - control.start + 1, expectedRevision: props.workbookRevision,
   })
   void nextTick(() => root.value?.focus({ preventScroll: true }))
@@ -688,26 +689,26 @@ function outlineEditable(): boolean {
   return !props.readOnly && active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked
     && !props.formatPainter && canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
 }
-function outlineGroupEditable(group: { axis: 'row' | 'column'; start: number; end: number }): boolean {
-  return canEditProtectedRanges(props.sheet, [group.axis === 'row'
+function outlineGroupEditable(group: { axis: SheetAxis; start: number; end: number }): boolean {
+  return canEditProtectedRanges(props.sheet, [group.axis === SheetAxes.Row
     ? { startRow: group.start, endRow: group.end, startCol: 0, endCol: props.sheet.columnCount - 1 }
     : { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: group.start, endCol: group.end }], props.currentUserId ?? 'local-user')
 }
-function canChangeOutline(axis: 'row' | 'column', groupId: string): boolean {
+function canChangeOutline(axis: SheetAxis, groupId: string): boolean {
   const group = props.sheet.outline?.groups.find(group => group.axis === axis && group.id === groupId)
   return !!group && outlineEditable() && outlineGroupEditable(group)
 }
-function blockedOutlineDepth(axis: 'row' | 'column') {
+function blockedOutlineDepth(axis: SheetAxis) {
   return props.sheet.outline && outlineEditable() ? sheetOutlineBlockedDepth(props.sheet.outline, axis, outlineGroupEditable) : Infinity
 }
 const outlineBlocked = computed(() => ({ row: blockedOutlineDepth('row'), column: blockedOutlineDepth('column') }))
 const outlineToggleRects = computed(() => geometry.value.outlineToggleRects(viewport.value).map(control => ({
   ...control, owner: outlineOwner(), disabled: !canChangeOutline(control.axis, control.groupId),
-  label: `${control.axis === 'row' ? '行' : '列'}分组${control.collapsed ? '展开' : '折叠'}`,
+  label: `${control.axis === SheetAxes.Row ? '行' : '列'}分组${control.collapsed ? '展开' : '折叠'}`,
 })))
 const outlineLevelButtons = computed(() => geometry.value.outlineLevelRects().map(control => ({
   ...control, owner: outlineOwner(), disabled: control.level <= outlineBlocked.value[control.axis],
-  label: `${control.axis === 'row' ? '行' : '列'}大纲级别 ${control.level}`,
+  label: `${control.axis === SheetAxes.Row ? '行' : '列'}大纲级别 ${control.level}`,
 })))
 function changeOutlineControl(control: (typeof outlineToggleRects.value)[number]): void {
   if (control.disabled || !outlineOwnerCurrent(control.owner) || !canChangeOutline(control.axis, control.groupId)) return
@@ -1523,12 +1524,12 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const selectedRanges = props.selectedRanges ?? []
   const selection = contextSelection.value
   const inside = selectedRanges.some(range => hit.kind === 'cell' ? hit.row >= range.startRow && hit.row <= range.endRow && hit.column >= range.startColumn && hit.column <= range.endColumn
-    : hit.kind === 'row' ? range.startColumn === 0 && range.endColumn === props.sheet.columnCount - 1 && hit.row >= range.startRow && hit.row <= range.endRow
-      : hit.kind === 'column' && range.startRow === 0 && range.endRow === props.sheet.rowCount - 1 && hit.column >= range.startColumn && hit.column <= range.endColumn)
+    : hit.kind === SheetAxes.Row ? range.startColumn === 0 && range.endColumn === props.sheet.columnCount - 1 && hit.row >= range.startRow && hit.row <= range.endRow
+      : hit.kind === SheetAxes.Column && range.startRow === 0 && range.endRow === props.sheet.rowCount - 1 && hit.column >= range.startColumn && hit.column <= range.endColumn)
   const ranges: CellRange[] = inside ? selectedRanges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
     : [hit.kind === 'cell' ? { startRow: hit.row, endRow: hit.row, startCol: hit.column, endCol: hit.column }
-      : hit.kind === 'row' ? { startRow: hit.row, endRow: hit.row, startCol: 0, endCol: props.sheet.columnCount - 1 }
-        : hit.kind === 'column' ? { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: hit.column, endCol: hit.column }
+      : hit.kind === SheetAxes.Row ? { startRow: hit.row, endRow: hit.row, startCol: 0, endCol: props.sheet.columnCount - 1 }
+        : hit.kind === SheetAxes.Column ? { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: hit.column, endCol: hit.column }
           : { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: 0, endCol: props.sheet.columnCount - 1 }]
   const merge = hit.kind === 'cell' ? geometry.value.mergeAt(hit.row, hit.column) : undefined
   const imagePosition = hit.kind === 'cell' ? { row: merge?.startRow ?? hit.row, column: merge?.startColumn ?? hit.column } : undefined
@@ -1559,7 +1560,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const canEditSheet = !props.readOnly && canEditWorksheetProtection(props.sheet, userId)
   const pivotSource = inside ? ranges.at(-1)! : merge ? { startRow: merge.startRow, endRow: merge.endRow,
     startCol: merge.startColumn, endCol: merge.endColumn } : ranges[0]!
-  const pivotTableInsert = props.pivotTableSelectorAvailable === undefined || !props.workbookId || hit.kind !== 'cell' && hit.kind !== 'column' ? undefined : {
+  const pivotTableInsert = props.pivotTableSelectorAvailable === undefined || !props.workbookId || hit.kind !== 'cell' && hit.kind !== SheetAxes.Column ? undefined : {
     disabled: !props.pivotTableSelectorAvailable || !canEditSheet || !!props.editingKey || composing.value
       || !canViewWorksheetProtection(props.sheet, userId) || !canViewProtectedRanges(props.sheet, [pivotSource], userId),
     input: { unitId: props.workbookId, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
@@ -1572,13 +1573,13 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     && tableRange.startCol >= table.range.startCol && tableRange.endCol <= table.range.endCol) : undefined
   const tableEditable = !!table && canEditSheet && !props.filterHeaderBlocked && !composing.value
     && canViewWorksheetProtection(props.sheet, userId) && canViewProtectedRanges(props.sheet, [table.range], userId) && canEditProtectedRanges(props.sheet, [table.range], userId)
-  function canStructureAxis(axis: 'row' | 'column'): boolean {
-    const first = (axis === 'row' ? rowRanges : columnRanges)[0]
+  function canStructureAxis(axis: SheetAxis): boolean {
+    const first = (axis === SheetAxes.Row ? rowRanges : columnRanges)[0]
     if (!first || !canEditSheet) return false
-    return canEditProtectedRanges(props.sheet, [axis === 'row' ? { ...first, endRow: MAX_SHEET_ROWS - 1 } : { ...first, endCol: MAX_SHEET_COLUMNS - 1 }], userId)
+    return canEditProtectedRanges(props.sheet, [axis === SheetAxes.Row ? { ...first, endRow: MAX_SHEET_ROWS - 1 } : { ...first, endCol: MAX_SHEET_COLUMNS - 1 }], userId)
   }
   const primary = hit.kind === 'cell' ? hit.key : props.selectedKey
-  const sparkline = hit.kind === 'cell' || hit.kind === 'row' || hit.kind === 'column'
+  const sparkline = hit.kind === 'cell' || hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column
     ? sparklineContextCapability(props.sheet, ranges, primary, userId, props.sparklineSheets) : undefined
   const canConvertText = Object.entries(props.sheet.cells).some(([key, cell]) => {
     const address = parseAddress(key)
@@ -1590,11 +1591,11 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   })
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     sort: props.sort, pivotTableInsert,
-    axisDimension: hit.kind === 'row' || hit.kind === 'column' ? {
-      size: hit.kind === 'row' ? menuRowHeight(props.sheet, inside ? parseAddress(props.selectedKey)?.row ?? hit.row : hit.row)
+    axisDimension: hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column ? {
+      size: hit.kind === SheetAxes.Row ? menuRowHeight(props.sheet, inside ? parseAddress(props.selectedKey)?.row ?? hit.row : hit.row)
         : menuColumnWidth(props.sheet, inside ? parseAddress(props.selectedKey)?.column ?? hit.column : hit.column),
       disabled: !canEditSheet || !!props.editingKey || composing.value || !!props.sheet.chartSheet
-        || !canEditProtectedRanges(props.sheet, hit.kind === 'row' ? rowRanges : columnRanges, userId),
+        || !canEditProtectedRanges(props.sheet, hit.kind === SheetAxes.Row ? rowRanges : columnRanges, userId),
       params: { unitId: props.workbookId, expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration,
         expectedUserId: userId, host: 'workbench', ranges },
     } : undefined,
@@ -1639,9 +1640,9 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     sparkline: sparkline?.visible ? { ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
       startColumn: range.startCol, endColumn: range.endCol, sheetId: props.sheet.id })), primary, canEdit: sparkline.canEdit,
       canDelete: sparkline.canDelete, canDeleteGroup: sparkline.canDeleteGroup, expectedRevision: props.workbookRevision } : undefined,
-    outline: hit.kind === 'row' || hit.kind === 'column' ? { context: { unitId: props.workbookId ?? 'standalone-workbook',
-      sheetId: props.sheet.id, sheet: props.sheet, userId, selections: (hit.kind === 'row' ? rowRanges : columnRanges).map(range => ({
-        ...range, rangeType: hit.kind === 'row' ? 1 as const : 2 as const })) }, owner: outlineOwner() } : undefined,
+    outline: hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column ? { context: { unitId: props.workbookId ?? 'standalone-workbook',
+      sheetId: props.sheet.id, sheet: props.sheet, userId, selections: (hit.kind === SheetAxes.Row ? rowRanges : columnRanges).map(range => ({
+        ...range, rangeType: hit.kind === SheetAxes.Row ? 1 as const : 2 as const })) }, owner: outlineOwner() } : undefined,
   }
 }
 function openTableSettings(params: unknown): boolean {
@@ -1679,7 +1680,7 @@ let dragScrollState: SheetDragScrollState | undefined
 type FormulaReferenceHit = Extract<GridHit, { kind: 'row' | 'column' | 'cell' }>
 let formulaReferencePress: { owner: string; start: FormulaReferenceHit; append: boolean } | undefined
 let lastReferencePickAt = -Infinity
-let headerSelectionDrag: { axis: 'row' | 'column' } | undefined
+let headerSelectionDrag: { axis: SheetAxis } | undefined
 let gesturePointerId: number | undefined
 let richTextPress: { pointerId: number; sessionId?: string; sheetId: string; key: string; value: string; anchor: number } | undefined
 let richTextPointer: { x: number; y: number } | undefined
@@ -1726,11 +1727,11 @@ function draw() {
   if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag || formulaReferencePress) && lastPointer && scroller.value) {
     const referenceAxis = formulaReferencePress?.start.kind
     const fillAxis = fillPreview.value && fillDrag ? fillPreview.value.startRow !== fillDrag.source.startRow || fillPreview.value.endRow !== fillDrag.source.endRow
-      ? 'row' : 'column' : undefined
-    const axis = referenceAxis === 'row' || referenceAxis === 'column' ? referenceAxis : headerDrag.value?.axis ?? headerSelectionDrag?.axis ?? fillAxis
+      ? SheetAxes.Row : SheetAxes.Column : undefined
+    const axis = referenceAxis === SheetAxes.Row || referenceAxis === SheetAxes.Column ? referenceAxis : headerDrag.value?.axis ?? headerSelectionDrag?.axis ?? fillAxis
     const scroll = stepSheetDragScroll(geometry.value, viewport.value, lastPointer,
       dragScrollState ?? createSheetDragScrollState(geometry.value, viewport.value, lastPointer), {
-        mode: headerDrag.value ? 'header-move' : headerSelectionDrag || referenceAxis === 'row' || referenceAxis === 'column'
+        mode: headerDrag.value ? 'header-move' : headerSelectionDrag || referenceAxis === SheetAxes.Row || referenceAxis === SheetAxes.Column
           ? 'header-selection' : fillDrag ? 'fill' : 'selection', axis,
       })
     dragScrollState = scroll.state
@@ -2482,16 +2483,16 @@ function onEditorPointerDownCapture(event: PointerEvent): void {
 }
 function selectedAxisMoveSource(hit: GridHit): SheetAxisHeaderMoveSource | undefined {
   if (props.readOnly || props.editingKey || props.formatPainter || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')) return undefined
-  const axis = hit.kind === 'row' ? 'row' : hit.kind === 'column' ? 'column' : undefined
+  const axis = isSheetAxis(hit.kind) ? hit.kind : undefined
   if (!axis) return undefined
   const ranges = (props.selectedRanges ?? []).map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
-  const source = sheetAxisHeaderMoveSource(props.sheet, ranges, axis, hit.kind === 'row' ? hit.row : hit.kind === 'column' ? hit.column : -1)
+  const source = sheetAxisHeaderMoveSource(props.sheet, ranges, axis, hit.kind === SheetAxes.Row ? hit.row : hit.kind === SheetAxes.Column ? hit.column : -1)
   return source && canEditProtectedRanges(props.sheet, [source.range], props.currentUserId ?? 'local-user') ? source : undefined
 }
 function updateHeaderGesture(position: { x: number; y: number }, copy?: boolean): void {
   const drag = headerDrag.value, axis = drag?.axis ?? headerSelectionDrag?.axis
   if (!axis) return
-  const coordinate = axis === 'row' ? position.y : position.x
+  const coordinate = axis === SheetAxes.Row ? position.y : position.x
   const index = sheetHeaderAxisIndexAt(geometry.value, viewport.value, axis, coordinate)
   if (drag) {
     const moved = drag.moved || Math.abs(coordinate - drag.pointerStart) >= 3
@@ -2581,7 +2582,7 @@ function onEditorFillPointerDown(event: PointerEvent): void {
 }
 function formulaReferenceHitAt(position: { x: number; y: number }): FormulaReferenceHit | undefined {
   const hit = geometry.value.hitTest(position.x, position.y, viewport.value)
-  if (hit?.kind === 'cell' || hit?.kind === 'row' || hit?.kind === 'column') return hit
+  if (hit?.kind === 'cell' || hit?.kind === SheetAxes.Row || hit?.kind === SheetAxes.Column) return hit
   if (hit?.kind === 'resize-row') return { kind: 'row', row: hit.row }
   if (hit?.kind === 'resize-column') return { kind: 'column', column: hit.column }
   return undefined
@@ -2590,13 +2591,13 @@ function updateFormulaReferenceDrag(position: { x: number; y: number }): void {
   const press = formulaReferencePress, pick = props.formulaReferencePick
   if (!press || !pick || pick.owner !== press.owner) { formulaReferencePreview.value = undefined; return }
   const layout = geometry.value, view = viewport.value, start = press.start
-  const x = Math.max(start.kind === 'row' ? 1 : layout.headerWidth + 1, Math.min(view.width - 1, position.x))
-  const y = Math.max(start.kind === 'column' ? 1 : layout.headerHeight + 1, Math.min(view.height - 1, position.y))
+  const x = Math.max(start.kind === SheetAxes.Row ? 1 : layout.headerWidth + 1, Math.min(view.width - 1, position.x))
+  const y = Math.max(start.kind === SheetAxes.Column ? 1 : layout.headerHeight + 1, Math.min(view.height - 1, position.y))
   const end = formulaReferenceHitAt({ x, y })
   let range: GridRange | undefined
-  if (start.kind === 'row' && end && 'row' in end) {
+  if (start.kind === SheetAxes.Row && end && 'row' in end) {
     range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row), startColumn: 0, endColumn: props.sheet.columnCount - 1, rangeType: 1 }
-  } else if (start.kind === 'column' && end && 'column' in end) {
+  } else if (start.kind === SheetAxes.Column && end && 'column' in end) {
     range = { startRow: 0, endRow: props.sheet.rowCount - 1, startColumn: Math.min(start.column, end.column), endColumn: Math.max(start.column, end.column), rangeType: 2 }
   } else if (start.kind === 'cell' && end?.kind === 'cell') {
     range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row), startColumn: Math.min(start.column, end.column), endColumn: Math.max(start.column, end.column) }
@@ -2651,7 +2652,7 @@ function onPointerDown(event: PointerEvent) {
   const frozenAxis = event.button === 0 && canUseAxisGesture() ? freezeGuideAt(position) : undefined
   if (frozenAxis) {
     event.preventDefault(); root.value?.focus({ preventScroll: true })
-    freezeDrag.value = { axis: frozenAxis, origin: frozenAxis === 'row' ? position.y : position.x, moved: false,
+    freezeDrag.value = { axis: frozenAxis, origin: frozenAxis === SheetAxes.Row ? position.y : position.x, moved: false,
       target: sheetFreezeDragTarget(geometry.value, viewport.value, frozenAxis, position), context: captureAxisGesture() }
     resizeHover.value = undefined; freezeHover.value = frozenAxis
     if (root.value) root.value.style.cursor = 'grabbing'
@@ -2714,7 +2715,7 @@ function onPointerDown(event: PointerEvent) {
   event.preventDefault(); root.value?.focus({ preventScroll: true })
   const headerSource = event.button === 0 && !event.shiftKey ? selectedAxisMoveSource(hit) : undefined
   if (headerSource) {
-    headerDrag.value = { ...headerSource, pointerStart: headerSource.axis === 'row' ? position.y : position.x,
+    headerDrag.value = { ...headerSource, pointerStart: headerSource.axis === SheetAxes.Row ? position.y : position.x,
       moved: false, copy: event.ctrlKey || event.metaKey, allowed: true, revision: props.workbookRevision }
     lastPointer = position
     dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
@@ -2739,10 +2740,10 @@ function onPointerDown(event: PointerEvent) {
     if (control) changeOutlineLevel(control)
   } else if (hit.kind === 'resize-column' || hit.kind === 'resize-row') {
     if (!canUseAxisGesture()) return
-    const axis = hit.kind === 'resize-column' ? 'column' : 'row', index = hit.kind === 'resize-column' ? hit.column : hit.row
-    const rect = geometry.value.cellRect(axis === 'row' ? index : 0, axis === 'column' ? index : 0, viewport.value, false)
-    const start = axis === 'row' ? rect.y : rect.x, size = axis === 'row' ? rect.height : rect.width
-    const origin = axis === 'row' ? position.y : position.x
+    const axis = hit.kind === 'resize-column' ? SheetAxes.Column : SheetAxes.Row, index = hit.kind === 'resize-column' ? hit.column : hit.row
+    const rect = geometry.value.cellRect(axis === SheetAxes.Row ? index : 0, axis === SheetAxes.Column ? index : 0, viewport.value, false)
+    const start = axis === SheetAxes.Row ? rect.y : rect.x, size = axis === SheetAxes.Row ? rect.height : rect.width
+    const origin = axis === SheetAxes.Row ? position.y : position.x
     resizeDrag.value = { axis, index, size: hit.size, origin, start, boundary: start + size, context: captureAxisGesture() }
     resizeCoordinate.value = origin; freezeHover.value = undefined; resizeHover.value = { axis, index }
   } else if (hit.kind === 'cell') {
@@ -2756,15 +2757,15 @@ function onPointerDown(event: PointerEvent) {
     dragging = event.button === 0; lastPointer = position; lastSelectionDragKey = hit.key
     emit('select-cell', hit.key, event)
   } else {
-    if (event.button === 0 && (hit.kind === 'row' || hit.kind === 'column')) {
-      headerSelectionDrag = { axis: hit.kind === 'row' ? 'row' : 'column' }; lastPointer = position
+    if (event.button === 0 && (hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column)) {
+      headerSelectionDrag = { axis: hit.kind }; lastPointer = position
     }
     emit('select-header', hit, event)
   }
-  if (event.button === 0 && (hit.kind === 'cell' || hit.kind === 'row' || hit.kind === 'column' || hit.kind === 'all')) {
+  if (event.button === 0 && (hit.kind === 'cell' || hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column || hit.kind === 'all')) {
     selectionPress = { pointerId: event.pointerId, sheetId: props.sheet.id, painter: Boolean(props.formatPainter), picture: pressedPicture }
   }
-  if (event.button === 0 && (hit.kind === 'cell' || hit.kind === 'row' || hit.kind === 'column' || hit.kind === 'fill-handle')) {
+  if (event.button === 0 && (hit.kind === 'cell' || hit.kind === SheetAxes.Row || hit.kind === SheetAxes.Column || hit.kind === 'fill-handle')) {
     dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
   }
   gesturePointerId = event.pointerId
@@ -2798,11 +2799,11 @@ function onPointerMove(event: PointerEvent) {
   if (axisDrag) {
     if (gesturePointerId !== event.pointerId) return
     if (!axisGestureCurrent(axisDrag.context)) { clearPointerGesture(); return }
-    const position = point(event), coordinate = axisDrag.axis === 'row' ? position.y : position.x
+    const position = point(event), coordinate = axisDrag.axis === SheetAxes.Row ? position.y : position.x
     if (resizeDrag.value) resizeCoordinate.value = coordinate
     else if (freezeDrag.value) freezeDrag.value = { ...freezeDrag.value, moved: Math.abs(coordinate - freezeDrag.value.origin) >= 2,
       target: sheetFreezeDragTarget(geometry.value, viewport.value, axisDrag.axis, position) }
-    if (root.value) root.value.style.cursor = freezeDrag.value ? 'grabbing' : axisDrag.axis === 'row' ? 'row-resize' : 'col-resize'
+    if (root.value) root.value.style.cursor = freezeDrag.value ? 'grabbing' : axisDrag.axis === SheetAxes.Row ? 'row-resize' : 'col-resize'
     return
   }
   resizeHover.value = undefined; freezeHover.value = undefined
@@ -2887,7 +2888,7 @@ function onPointerMove(event: PointerEvent) {
     if (link && !contextMenuOpen.value) scheduleHyperlinkPopup(link)
     else hideHyperlinkPopupSoon()
     const hasHyperlink = Boolean(link)
-    root.value.style.cursor = picture ? 'zoom-in' : props.readOnly ? hasHyperlink || hover?.kind === 'outline-line' ? 'pointer' : 'cell' : freezeHover.value ? 'grab' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
+    root.value.style.cursor = picture ? 'zoom-in' : props.readOnly ? hasHyperlink || hover?.kind === 'outline-line' ? 'pointer' : 'cell' : freezeHover.value ? 'grab' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === SheetAxes.Column ? 'col-resize' : resizeHover.value?.axis === SheetAxes.Row ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -2923,12 +2924,12 @@ function onPointerUp(event: PointerEvent) {
     clearPointerGesture()
     if (!current) return
     if (resize) {
-      const result = sheetAxisResizePreview(resize, context.viewport, resize.axis === 'row' ? position.y : position.x)
-      if (result.moved && result.size !== resize.size) emit('context-command', resize.axis === 'row'
+      const result = sheetAxisResizePreview(resize, context.viewport, resize.axis === SheetAxes.Row ? position.y : position.x)
+      if (result.moved && result.size !== resize.size) emit('context-command', resize.axis === SheetAxes.Row
         ? SHEET_AXIS_DIMENSION_COMMANDS.deltaRowHeight : SHEET_AXIS_DIMENSION_COMMANDS.deltaColumnWidth,
-      { ...context.owner, ranges: context.ranges, ...(resize.axis === 'row'
+      { ...context.owner, ranges: context.ranges, ...(resize.axis === SheetAxes.Row
         ? { anchorRow: resize.index, deltaY: result.size - resize.size } : { anchorCol: resize.index, deltaX: result.size - resize.size }) })
-    } else if (freeze && Math.abs((freeze.axis === 'row' ? position.y : position.x) - freeze.origin) >= 2) {
+    } else if (freeze && Math.abs((freeze.axis === SheetAxes.Row ? position.y : position.x) - freeze.origin) >= 2) {
       const target = sheetFreezeDragTarget(geometry.value, context.viewport, freeze.axis, position)
       emit('context-command', SET_SHEET_FREEZE_COMMAND, { ...context.owner, ...toSheetFreeze(target.freeze) })
     }
@@ -2949,7 +2950,7 @@ function onPointerUp(event: PointerEvent) {
     if (root.value?.hasPointerCapture(event.pointerId)) root.value.releasePointerCapture(event.pointerId)
     queueRender()
     if (!canceled && drag.moved && drag.allowed && drag.destination !== undefined && !props.editingKey) {
-      emit('context-command', `sheet.command.${drag.copy ? 'copy' : 'move'}-${drag.axis === 'row' ? 'rows' : 'cols'}`, {
+      emit('context-command', `sheet.command.${drag.copy ? 'copy' : 'move'}-${drag.axis === SheetAxes.Row ? 'rows' : 'cols'}`, {
         sheetId: props.sheet.id, fromRange: drag.range, destinationIndex: drag.destination, expectedRevision: drag.revision,
       })
     }
@@ -4058,12 +4059,12 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       </Button>
     </Tooltip>
     <Tooltip v-for="control in hiddenHeaderControls" :key="`unhide-${control.axis}-${control.start}-${control.end}`"
-      :title="control.axis === 'row' ? '显示隐藏行' : '显示隐藏列'">
+      :title="control.axis === SheetAxes.Row ? '显示隐藏行' : '显示隐藏列'">
       <Button class="sheet-header-unhide" type="text" size="small" :disabled="control.disabled"
-        :aria-label="control.axis === 'row' ? `显示第 ${control.start + 1} 到 ${control.end + 1} 行` : `显示第 ${control.start + 1} 到 ${control.end + 1} 列`"
+        :aria-label="control.axis === SheetAxes.Row ? `显示第 ${control.start + 1} 到 ${control.end + 1} 行` : `显示第 ${control.start + 1} 到 ${control.end + 1} 列`"
         :style="{ left: `${control.x}px`, top: `${control.y}px`, width: `${control.width}px`, height: `${control.height}px`, clipPath: control.clipPath }"
         @pointerdown.stop @keydown.stop @dblclick.stop @click.stop="showHiddenHeader(control)">
-        <component :is="control.axis === 'row' ? ChevronsUpDown : ChevronsLeftRight" :size="10" aria-hidden="true" />
+        <component :is="control.axis === SheetAxes.Row ? ChevronsUpDown : ChevronsLeftRight" :size="10" aria-hidden="true" />
       </Button>
     </Tooltip>
     <Tooltip v-for="control in pivotTableControls" :key="`pivot-${control.key}`" :title="pivotControlLabel(control)">

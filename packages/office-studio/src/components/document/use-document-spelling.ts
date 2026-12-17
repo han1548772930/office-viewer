@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../domain/document-kinds'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { FDocument } from '../../api/facade'
 import type { DocumentModel } from '../../domain/model'
@@ -40,7 +41,7 @@ export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
   const issue = computed(() => matches.value.find(word => word.id === selectedId.value))
   function issueAt(point: DocumentPoint, scope = host()): DocumentSpellingIssue | undefined {
     // The panel scans each linked story's authored owner once; context hits on a linked page still find that word.
-    try { return documentSpellingWordAt(matches.value, point, scope?.kind === 'story' ? resolveDocumentBlockHost(options.model(), scope).sourceHost : scope) }
+    try { return documentSpellingWordAt(matches.value, point, scope?.kind === DocHostKind.Story ? resolveDocumentBlockHost(options.model(), scope).sourceHost : scope) }
     catch { return undefined }
   }
   function message(cause: unknown): string { return cause instanceof Error ? cause.message : '文档校对未完成。' }

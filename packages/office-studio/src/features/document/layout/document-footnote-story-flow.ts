@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
@@ -109,7 +110,7 @@ export function publishDocumentFootnoteStoryPages(stream: FootnoteStoryPublicati
     const used = Math.max(0, ...local.sections.map(section => section.y + section.usedHeight - prepared.frame.content.y))
     const reservation = Math.max(0, Math.min(page.content.height - prepared.minimumBody, used))
     output.reservations.set(pageIndex, reservation)
-    const first = content[0], position = first?.host.kind === 'note'
+    const first = content[0], position = first?.host.kind === DocHostKind.Note
       ? labels.get(`footnote:${first.host.noteId}`)?.settings.position ?? stream.first.settings.position : stream.first.settings.position
     const bodyBottom = Math.max(page.content.y, ...page.sections.map(section => section.y + section.usedHeight))
     const bottomTop = page.content.y + page.content.height - reservation
@@ -121,7 +122,7 @@ export function publishDocumentFootnoteStoryPages(stream: FootnoteStoryPublicati
       line.y + line.height > prepared.frame.content.y + prepared.frame.content.height + 1e-6))) {
       result.diagnostics ??= []
       result.diagnostics.push({ code: 'DOCUMENT_NOTE_OVERSIZE', message: '注释故事中有单个不可拆内容超过物理页可用高度；源数据和完整排版对象已保留。', noteKind: 'footnote',
-        noteId: first?.host.kind === 'note' ? first.host.noteId : undefined })
+        noteId: first?.host.kind === DocHostKind.Note ? first.host.noteId : undefined })
     }
   }
   for (const page of stream.pagination.noticePages) output.noticePages.add(page)

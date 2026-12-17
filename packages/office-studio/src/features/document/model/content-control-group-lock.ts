@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { createParagraph, findDocumentBlock, runText, tableForBlock, type DocumentSelection } from './document-model'
@@ -154,14 +155,14 @@ function isWithinActiveChain(model: DocumentModel, child: DocumentContentControl
 
 /** Preflight only: the completed candidate must still preserve the group's entire outside signature. */
 export function documentContentControlGroupOwnsInput(model: DocumentModel, group: DocumentContentControl, activeId: string): boolean {
-  return group.type === 'group' && (model.contentControls ?? []).some(child => child.parentId === group.id
+  return group.type === DocControlType.Group && (model.contentControls ?? []).some(child => child.parentId === group.id
     && documentContentControlContains(model, group, child) && isWithinActiveChain(model, child, activeId))
 }
 
 /** A group lock allows a child's contents only when the complete outside structure is unchanged. */
 export function documentContentControlGroupEditAllowed(before: DocumentModel, after: DocumentModel, group: DocumentContentControl,
   context: DocumentContentControlGroupEditContext = {}): boolean {
-  if (group.type !== 'group') return false
+  if (group.type !== DocControlType.Group) return false
   const current = after.contentControls?.find(control => control.id === group.id)
   if (!current || current.type !== group.type) return false
   const children = (before.contentControls ?? []).filter(child => child.parentId === group.id

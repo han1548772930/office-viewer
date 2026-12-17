@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentDefaultStyle, DocumentModel, DocumentSectionSetup } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
@@ -80,7 +81,7 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   const documentSetup: DocumentSectionSetup = { ...candidate.page, ...documentSectionSetupFromBody(style) }
   // Later sections inherit document defaults, rather than explicit overrides
   // belonging only to the first outgoing public section.
-  for (const block of candidate.blocks) if (block.type === 'sectionBreak') {
+  for (const block of candidate.blocks) if (block.type === DocBlockType.SectionBreak) {
     const local = block.sectionBreak?.setup, setup = { ...documentSetup, ...local }
     if (local?.columnCount !== undefined && local.columnProperties === undefined) {
       delete setup.columnProperties

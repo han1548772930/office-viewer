@@ -1,3 +1,4 @@
+import { DocBlockType, DocControlType, DocDrawingKind, DocHostKind, DocNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../domain/model'
 import type { DocumentDrawingState } from '../domain/document-shapes'
 import { cloneModel } from '../domain/serialization'
@@ -81,11 +82,11 @@ function resolveAddress(index: Map<string, BlockAddress[]>, id: string, dto: Nat
     if (dto.story === 'body' && candidate.host) return false
     if (dto.noteId !== undefined) {
       const host = candidate.host
-      if (!host || host.kind === 'story' || host.noteKind !== dto.story) return false
-      if (host.kind === 'note' && host.noteId !== String(dto.noteId)) {
-        const note = (host.noteKind === 'footnote' ? candidate.scoped.footnotes : candidate.scoped.endnotes)?.[host.noteId]
+      if (!host || host.kind === DocHostKind.Story || host.noteKind !== dto.story) return false
+      if (host.kind === DocHostKind.Note && host.noteId !== String(dto.noteId)) {
+        const note = (host.noteKind === DocNoteKind.Footnote ? candidate.scoped.footnotes : candidate.scoped.endnotes)?.[host.noteId]
         if (record(note?.metadata?.officeNoteSource).nativeId !== dto.noteId) return false
-      } else if (host.kind === 'noteDecoration') {
+      } else if (host.kind === DocHostKind.NoteDecoration) {
         const settings = candidate.scoped.noteSettings?.[host.noteKind]
         const content = host.dormantIndex === undefined ? settings?.[host.decoration]
           : array(record(settings?.metadata?.officeDormantNoteDecorations).contents)[host.dormantIndex]
@@ -104,9 +105,9 @@ function resolveAddress(index: Map<string, BlockAddress[]>, id: string, dto: Nat
 
 function scalarValue(control: DocumentContentControl, text: string): string {
   if (control.showingPlaceholder) return ''
-  if (control.type === 'checkbox') return (control.checkbox?.checked ?? control.checked) ? 'true' : 'false'
-  if (control.type === 'date') return control.dateValue ?? text
-  if (control.type === 'dropDownList' || control.type === 'comboBox') return control.items?.find(item => item.displayText === text)?.value ?? text
+  if (control.type === DocControlType.Checkbox) return (control.checkbox?.checked ?? control.checked) ? 'true' : 'false'
+  if (control.type === DocControlType.Date) return control.dateValue ?? text
+  if (control.type === DocControlType.DropDownList || control.type === DocControlType.ComboBox) return control.items?.find(item => item.displayText === text)?.value ?? text
   return text
 }
 
@@ -126,8 +127,8 @@ function projectedObjectRoots(state?: DocumentDrawingState): Map<string, { key: 
   if (!state?.groups.length) return roots
   const index = indexDrawingState(state)
   for (const root of state.rootOrder) {
-    if (root.kind !== 'group') continue
-    const members = drawingDescendants(index, [root]).filter(ref => ref.kind !== 'group').map(drawingRefKey)
+    if (root.kind !== DocDrawingKind.Group) continue
+    const members = drawingDescendants(index, [root]).filter(ref => ref.kind !== DocDrawingKind.Group).map(drawingRefKey)
     const group = { key: drawingRefKey(root), members }
     for (const key of members) roots.set(key, group)
   }
@@ -138,7 +139,7 @@ function projectedControlObjects(blocks: readonly DocumentBlock[], drawings: Nat
   groups: ReturnType<typeof projectedObjectRoots>): { count: number; pictures: DocumentBlock[] } | undefined {
   const pictures: DocumentBlock[] = [], leaves = new Set<string>()
   for (const block of blocks) {
-    if (block.type === 'image') {
+    if (block.type === DocBlockType.Image) {
       if (!String(record(block.metadata.image).src ?? block.metadata.src ?? '')) return undefined
       pictures.push(block)
       leaves.add(drawingRefKey({ kind: 'image', id: block.id }))
@@ -248,7 +249,7 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
       } else reason = '原生控件文字宿主尚未映射为可输入段落。'
     } else reason = dto.textRanges.length ? '跨段或跨单元格的原生 SDT 结构范围仍需接入统一控件服务。' : '原生 SDT 尚无经过核实的文字或物理行范围。'
     let picture: DocumentBlock | undefined
-    if (!reason && address && range && (dto.hasObjectContent || Number(dto.objectContentCount ?? 0) > 0 || properties.type === 'picture' && properties.showingPlaceholder !== true)) {
+    if (!reason && address && range && (dto.hasObjectContent || Number(dto.objectContentCount ?? 0) > 0 || properties.type === DocControlType.Picture && properties.showingPlaceholder !== true)) {
       const owned = blockRange ? documentContentControlOwnedBlockIds(resolveDocumentContentControlBlocks(address.scoped, blockRange)) : rowRange
         ? documentContentControlOwnedRowBlockIds(resolveDocumentContentControlTableRows(address.scoped, rowRange)) : undefined
       const objectBlocks: DocumentBlock[] = []
@@ -258,9 +259,9 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
       }
       const objects = owned && projectedControlObjects(objectBlocks, drawings, objectRoots ??= projectedObjectRoots(drawings?.state))
       if (!objects?.count || dto.objectContentCount !== undefined && objects.count !== dto.objectContentCount
-        || properties.type === 'picture' && (objects.count !== 1 || objects.pictures.length !== 1)) {
+        || properties.type === DocControlType.Picture && (objects.count !== 1 || objects.pictures.length !== 1)) {
         reason = '原生对象 SDT 尚未映射到完整、唯一且真实的可编辑对象范围；完整来源保留。'
-      } else if (properties.type === 'picture') picture = objects.pictures[0]
+      } else if (properties.type === DocControlType.Picture) picture = objects.pictures[0]
     }
     if (reason || !address || !range) {
       pending.set(dto.id, reason ?? '原生 SDT 范围未映射。')
@@ -273,7 +274,7 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
       ...(typeof checked === 'boolean' ? { checked } : {}), ...(typeof dateValue === 'string' ? { dateValue } : {}),
       metadata: { ...properties.metadata, ...(picture ? { pictureBlockId: picture.id, pictureAnchorBlockId: range.blockId } : {}),
         nativeSdtSource: { version: 1, partName: dto.partName, story: dto.story, noteId: dto.noteId } } }
-    if (control.type === 'checkbox') { control.checked = control.checkbox?.checked ?? control.checked ?? false; control.checkbox = { ...control.checkbox, checked: control.checked } }
+    if (control.type === DocControlType.Checkbox) { control.checked = control.checkbox?.checked ?? control.checked ?? false; control.checkbox = { ...control.checkbox, checked: control.checked } }
     const block = address.scoped.blocks && (rowRange ? textTargets(address.scoped).find(target => (target.cellBlockId ?? target.blockId) === control.blockId) : undefined)
     const text = blockRange ? documentContentControlBlockTextTargets(address.scoped, blockRange).map(target => runText(runsForTarget(address.scoped, target))).join('\n')
       : rowRange && block ? runText(runsForTarget(address.scoped, block)) : runText(address.block.runs).slice(control.startOffset, control.endOffset)
@@ -309,7 +310,7 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
   // Decorate only fully hydrated, uniquely owned pictures. Structural wrapper
   // controls never replace the scalar picture association on a shared image.
   const pictureOwners = new Map<string, DocumentContentControl[]>()
-  for (const control of model.contentControls) if (control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string') {
+  for (const control of model.contentControls) if (control.type === DocControlType.Picture && typeof control.metadata?.pictureBlockId === 'string') {
     const owners = pictureOwners.get(control.metadata.pictureBlockId) ?? []
     owners.push(control); pictureOwners.set(control.metadata.pictureBlockId, owners)
   }

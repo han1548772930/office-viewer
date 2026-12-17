@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocControlType } from '../../domain/document-kinds'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { Alert, AutoComplete, Button, Checkbox, DatePicker, Form, FormItem, Input, Popover, Radio, Select, TextArea, Tooltip, theme } from 'antdv-next'
 import type { FormInstance } from 'antdv-next'
@@ -84,7 +85,7 @@ const selectedLabel = computed(() => {
   const fragment = fragments.find(fragment => fragment.page === props.selection.focus.pageAffinity) ?? fragments[0]
   return fragment && { geometry, fragment }
 })
-const textInput = (control: DocumentContentControl) => control.type === 'text' || control.type === 'richText'
+const textInput = (control: DocumentContentControl) => control.type === DocControlType.Text || control.type === DocControlType.RichText
 const valueAnchor = computed(() => {
   if (props.inactive || props.disabled || !props.valueTarget) return
   const anchor = documentContentControlValueAnchor(props.geometries, props.valueTarget,
@@ -95,7 +96,7 @@ const valueAnchor = computed(() => {
   return { ...anchor, key: JSON.stringify([anchor.geometry.control.id, anchor.fragment.page]) }
 })
 type ValueAnchor = NonNullable<typeof valueAnchor.value>
-const checkboxes = computed(() => props.inactive ? [] : props.geometries.filter(geometry => geometry.control.type === 'checkbox')
+const checkboxes = computed(() => props.inactive ? [] : props.geometries.filter(geometry => geometry.control.type === DocControlType.Checkbox)
   .flatMap(geometry => geometry.fragments.filter(visible).map(fragment => ({ geometry, fragment, key: keyFor(geometry, fragment) }))))
 
 function rectStyle(fragment: LayoutContentControlFragment) {
@@ -112,9 +113,9 @@ function valueButtonStyle({ button, geometry }: { button: LayoutRect; geometry: 
     '--sdt-value-color': contentControlDisplayColor(geometry.control, token.value.colorPrimary) }
 }
 function commandFor(control: DocumentContentControl, value: string | boolean): DocumentContentControlValueCommand {
-  return control.type === 'checkbox'
+  return control.type === DocControlType.Checkbox
     ? { id: 'doc.command.set-content-control-checked', params: { controlId: control.id, checked: control.checkbox?.groupKey ? true : Boolean(value) } }
-    : control.type === 'dropDownList' || control.type === 'comboBox'
+    : control.type === DocControlType.DropDownList || control.type === DocControlType.ComboBox
       ? { id: 'doc.command.select-content-control-item', params: { controlId: control.id, value: String(value) } }
       : { id: 'doc.command.set-content-control-value', params: { controlId: control.id, value: String(value) } }
 }
@@ -172,7 +173,7 @@ async function openEditor(anchor: ValueAnchor) {
   if (!requestCurrent(request)) return
   if (isDocumentNativeSignatureField(geometry.control)) { emit('signature', request); return }
   editor.value = { request, control: geometry.control, anchorKey: key }
-  draft.value = geometry.control.showingPlaceholder ? '' : geometry.control.type === 'date'
+  draft.value = geometry.control.showingPlaceholder ? '' : geometry.control.type === DocControlType.Date
     ? geometry.control.dateValue ?? geometry.control.value ?? '' : textInput(geometry.control)
       ? contentControlText(props.model, geometry.control) : geometry.control.value ?? ''
   validationError.value = ''
@@ -207,15 +208,15 @@ const comboOptions = computed(() => {
 })
 const datePreview = computed(() => {
   const control = editor.value?.control
-  if (control?.type !== 'date' || !draft.value) return ''
+  if (control?.type !== DocControlType.Date || !draft.value) return ''
   try { return formatContentControlDate(draft.value, control.dateFormat, control.dateLocale, control.dateCalendar) }
   catch { return draft.value }
 })
 const valueRules = computed(() => [{ validator: async (_rule: unknown, value: unknown) => {
   const control = editor.value?.control
   if (!control || typeof value !== 'string') throw new Error('控件值无效。')
-  if (control.type === 'date' && value && !validContentControlIsoDate(value)) throw new Error('请选择有效日期。')
-  if (control.type === 'dropDownList' && !control.items?.some(item => item.value === value)) throw new Error('请选择列表中的选项。')
+  if (control.type === DocControlType.Date && value && !validContentControlIsoDate(value)) throw new Error('请选择有效日期。')
+  if (control.type === DocControlType.DropDownList && !control.items?.some(item => item.value === value)) throw new Error('请选择列表中的选项。')
   if (textInput(control)) assertDocumentTextFormInput(control.textForm, value)
 } }])
 async function submitValue() {
@@ -274,14 +275,14 @@ defineExpose({ cancelInteraction, openSelectedValue })
       <template #content>
         <Form v-if="editor?.anchorKey === valueAnchor.key" :ref="setForm" :model="draft" class="content-control-editor" role="dialog" :aria-label="label(valueAnchor.geometry.control)" :style="themeStyle" layout="vertical"
           @finish="submitValue" @keydown.capture="editorKeys" @keydown.stop @pointerdown.stop @compositionstart="editorComposing = true" @compositionend="editorComposing = false">
-          <FormItem name="value" :label="valueAnchor.geometry.control.type === 'date' ? '选择日期' : valueAnchor.geometry.control.type === 'comboBox' ? '选择或输入内容' : textInput(valueAnchor.geometry.control) ? '文本内容' : '选择选项'" :rules="valueRules">
-            <DatePicker v-if="valueAnchor.geometry.control.type === 'date'" :ref="setEditorInput" :value="pickerDate" format="YYYY-MM-DD"
+          <FormItem name="value" :label="valueAnchor.geometry.control.type === DocControlType.Date ? '选择日期' : valueAnchor.geometry.control.type === DocControlType.ComboBox ? '选择或输入内容' : textInput(valueAnchor.geometry.control) ? '文本内容' : '选择选项'" :rules="valueRules">
+            <DatePicker v-if="valueAnchor.geometry.control.type === DocControlType.Date" :ref="setEditorInput" :value="pickerDate" format="YYYY-MM-DD"
               class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" @change="updateDate" />
-            <Select v-else-if="valueAnchor.geometry.control.type === 'dropDownList'" :ref="setEditorInput" :value="draft.value || undefined" :options="options" :show-search="true"
+            <Select v-else-if="valueAnchor.geometry.control.type === DocControlType.DropDownList" :ref="setEditorInput" :value="draft.value || undefined" :options="options" :show-search="true"
               option-filter-prop="label" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" @update:value="updateDraft" />
-            <AutoComplete v-else-if="valueAnchor.geometry.control.type === 'comboBox'" :ref="setEditorInput" :value="draft.value" :options="comboOptions" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)"
+            <AutoComplete v-else-if="valueAnchor.geometry.control.type === DocControlType.ComboBox" :ref="setEditorInput" :value="draft.value" :options="comboOptions" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)"
               @update:value="updateDraft" @select="updateDraft" />
-            <TextArea v-else-if="valueAnchor.geometry.control.multiLine || valueAnchor.geometry.control.type === 'richText'" :ref="setEditorInput"
+            <TextArea v-else-if="valueAnchor.geometry.control.multiLine || valueAnchor.geometry.control.type === DocControlType.RichText" :ref="setEditorInput"
               v-model:value="draft.value" :rows="3" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" />
             <Input v-else :ref="setEditorInput" v-model:value="draft.value" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" />
           </FormItem>
@@ -299,7 +300,7 @@ defineExpose({ cancelInteraction, openSelectedValue })
         :aria-label="`编辑${label(valueAnchor.geometry.control)}`" :aria-expanded="editor?.anchorKey === valueAnchor.key"
         aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowDown" @pointerdown.stop @dblclick.stop
         @pointerenter="emit('anchor-hover', true)" @pointerleave="emit('anchor-hover', false)">
-        <template #icon><CalendarDays v-if="valueAnchor.geometry.control.type === 'date'" :size="14" />
+        <template #icon><CalendarDays v-if="valueAnchor.geometry.control.type === DocControlType.Date" :size="14" />
           <Pencil v-else-if="textInput(valueAnchor.geometry.control)" :size="14" /><ChevronDown v-else :size="14" /></template>
       </Button>
     </Popover>

@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocRevisionKind, isDocumentRevisionKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { documentDeletedTableArchive, documentDeletedTableParagraphs, removeImportedDeletedTable, validateDocumentDeletedTableRevision,
@@ -28,14 +29,14 @@ export function importedWholeDocumentTables(model: DocumentModel, revisions: rea
   const deleted = new Map<string, unknown[]>()
   for (const native of revisions) {
     const revision = record(native), refs = list(revision.sourceRefs), ref = record(refs[0])
-    if (revision.scope !== 'table_row' || revision.kind !== 'deletion' || refs.length !== 1
+    if (revision.scope !== 'table_row' || revision.kind !== DocRevisionKind.Deletion || refs.length !== 1
       || typeof ref.nodeId !== 'string' || ref.offsetEncoding !== 'utf-16' || ref.start != null || ref.end != null) continue
     const owner = key(ref.partName, ref.story, ref.nodeId), previous = deleted.get(owner) ?? []
     previous.push(native); deleted.set(owner, previous)
   }
   const result: WholeTableImport[] = []
   for (const { blocks, host } of [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model)]) {
-    if (host && host.kind !== 'story') continue
+    if (host && host.kind !== DocHostKind.Story) continue
     const planned: Array<{ at: number; block: DocumentBlock; result: WholeTableImport }> = []
     for (const [at, block] of blocks.entries()) {
       const table = tableForBlock(block)
@@ -54,7 +55,7 @@ export function importedWholeDocumentTables(model: DocumentModel, revisions: rea
         const native = origins.get(index), revision = record(native), marker = record(row.marker)
         const original = record(list(revision.content)[0])
         if (!native || !string(revision.id) || row.sourceIndex !== index || !matchesMarker(marker, revision)
-          || original.type !== 'table' || original.blockId !== String(ref.nodeId) + '/removed-row/' + index
+          || original.type !== DocBlockType.Table || original.blockId !== String(ref.nodeId) + '/removed-row/' + index
           || list(original.rows).length !== 1 || !Array.isArray(row.cellTexts)) break
         records.push(native)
         rows.push({ id: string(revision.id)!, rowId: table.rows[index]!.id, author: string(marker.author) ?? '',
@@ -100,14 +101,14 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
   const sources = new Set<string>()
   const result = new Map<unknown, { change: DocumentTableRowRevision; host?: DocumentAuxiliaryBlockHost; ownerRefs: unknown[];
     sourceRow: number; cellTexts?: unknown[]; cellRevisions?: unknown[]; cellFormats?: unknown[]; structureXml?: string }>()
-  const scopes = [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model).filter(entry => entry.host.kind === 'story')]
+  const scopes = [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model).filter(entry => entry.host.kind === DocHostKind.Story)]
   for (const { blocks, host } of scopes) for (const block of documentRevisionTableBlocks(blocks)) {
     const ownerRefs = list(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs)
     for (const item of ownerRefs) {
       const ref = record(item), source = key(ref.partName, ref.story, ref.nodeId)
       if (sources.has(source)) owners.delete(source)
       else if (typeof ref.partName === 'string' && typeof ref.nodeId === 'string'
-        && (host?.kind === 'story' ? ref.story === (host.story.toLowerCase().endsWith('header') ? 'header' : 'footer') : ref.story === 'body')) {
+        && (host?.kind === DocHostKind.Story ? ref.story === (host.story.toLowerCase().endsWith('header') ? 'header' : 'footer') : ref.story === 'body')) {
         owners.set(source, { block, host, ownerRefs })
       }
       sources.add(source)
@@ -119,10 +120,10 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
     const revision = record(native)
     const id = string(revision.id), refs = list(revision.sourceRefs).map(record), first = refs[0]
     const kind = revision.kind
-    if (revision.scope !== 'table_row' || kind !== 'insertion' && kind !== 'deletion' || !id || !first) continue
+    if (revision.scope !== 'table_row' || !isDocumentRevisionKind(kind) || !id || !first) continue
     const path = string(first.nodeId), match = path && /^(.*)\/row\/(\d+)\/cell\/0$/u.exec(path)
     if (first.offsetEncoding !== 'utf-16' || first.start != null || first.end != null) continue
-    const tablePath = kind === 'deletion' ? path : match?.[1]
+    const tablePath = kind === DocRevisionKind.Deletion ? path : match?.[1]
     const owner = tablePath && owners.get(key(first.partName, first.story, tablePath))
     const table = owner && tableForBlock(owner.block)
     if (!owner || !table) continue
@@ -131,7 +132,7 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
     const common = { id, tableId: owner.block.id, author: string(revision.author) ?? '', ...(date === undefined ? {} : { date }) }
     let change: DocumentTableRowRevision, sourceRow: number, cellTexts: unknown[] | undefined, cellRevisions: unknown[] | undefined,
       cellFormats: unknown[] | undefined, structureXml: string | undefined
-    if (kind === 'insertion') {
+    if (kind === DocRevisionKind.Insertion) {
       sourceRow = Number(match?.[2])
       const row = table.rows[sourceRow], rowSource = record(list(nativeTable.rows)[sourceRow]), proof = record(rowSource.insertionRevision)
       if (!row || !Number.isSafeInteger(sourceRow) || !supportsDocumentTableRowInsertionRevision(owner.block, sourceRow)
@@ -147,7 +148,7 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
       sourceRow = revision.sourceIndex
       const archives = list(nativeTable.deletedRows).map(record).filter(row => row.sourceIndex === sourceRow)
       const archive = archives[0], content = list(revision.content), previous = record(content[0])
-      if (archives.length !== 1 || !archive || content.length !== 1 || previous.type !== 'table') continue
+      if (archives.length !== 1 || !archive || content.length !== 1 || previous.type !== DocBlockType.Table) continue
       const proof = record(archive.marker), rawTable = record(archive.table), at = archive.beforeIndex
       structureXml = string(archive.structureXml)
       cellTexts = list(archive.cellTexts)
@@ -245,7 +246,7 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
   for (const matches of pending.values()) if (matches.length !== 1) for (const native of matches) result.delete(native)
   for (const [native, { change }] of result) {
     // A group that refers to every live row needs whole-table ownership.
-    if (change.kind === 'insertion' && tableRows.get(change.tableId)?.size === rowCounts.get(change.tableId)) result.delete(native)
+    if (change.kind === DocRevisionKind.Insertion && tableRows.get(change.tableId)?.size === rowCounts.get(change.tableId)) result.delete(native)
   }
   return result
 }
@@ -300,9 +301,9 @@ function importedArchivedRowText(blocks: readonly DocumentBlock[], id: string,
       }
       const anchor = { id: childId, blockId: block.id, author: string(entry.author) ?? '',
         sourceAuthorId: string(entry.sourceAuthorId), date: string(entry.date), startOffset, endOffset }
-      if (entry.kind === 'insertion' && runText(block.runs).slice(startOffset, endOffset) === documentRevisionInlineText(text)) {
+      if (entry.kind === DocRevisionKind.Insertion && runText(block.runs).slice(startOffset, endOffset) === documentRevisionInlineText(text)) {
         result.push({ ...anchor, kind: 'insertion' })
-      } else if (entry.kind === 'deletion' && Array.isArray(entry.runs)) {
+      } else if (entry.kind === DocRevisionKind.Deletion && Array.isArray(entry.runs)) {
         const runs = entry.runs.map((run, index) => {
           const item = normalizeRun(run, childId + '-run-' + index)
           return { ...item, text: documentRevisionInlineText(item.text) }

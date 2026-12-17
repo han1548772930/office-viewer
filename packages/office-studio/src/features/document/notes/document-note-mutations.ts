@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { collapsedSelection, orderedSelection, runText, runsForTarget, type DocumentSelection } from '../model/document-model'
@@ -33,7 +34,7 @@ export interface DocumentNoteMutationPlan {
 export function prepareDocumentNoteMutation(before: DocumentModel, request: DocumentNoteMutationRequest,
   permission?: DocumentPermissionContext): DocumentNoteMutationPlan {
   assertDocumentNoteSerializable(request)
-  if (!request || typeof request !== 'object' || Array.isArray(request) || !['footnote', 'endnote'].includes(request.kind)) throw new TypeError('注释命令参数无效。')
+  if (!request || typeof request !== 'object' || Array.isArray(request) || !isDocumentNoteKind(request.kind)) throw new TypeError('注释命令参数无效。')
   if (!['insert', 'delete', 'move', 'edit-body-marker', 'update', 'update-text', 'settings'].includes(request.type)) throw new TypeError('未知的注释命令。')
   if (permission) {
     assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', request.type === 'insert'

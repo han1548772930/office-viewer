@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentColumnGroup } from '../../../domain/model'
 import { DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from './document-structural-blocks'
 
@@ -5,9 +6,9 @@ import { DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from '
 export function documentDecoratedBlockInsets(block: DocumentBlock) {
   const config = block.callout
   return { left: config ? config.paddingLeft + (config.showIcon ? config.iconSize + config.iconGap : 0)
-    : block.type === 'code' ? block.code?.showLineNumbers ? 44 : 12 : 18,
+    : block.type === DocBlockType.Code ? block.code?.showLineNumbers ? 44 : 12 : 18,
   right: config?.paddingRight ?? 12, top: config?.paddingTop ?? 8,
-  bottom: config?.paddingBottom ?? (block.type === 'code' && !block.code?.wrap ? 24 : 8) }
+  bottom: config?.paddingBottom ?? (block.type === DocBlockType.Code && !block.code?.wrap ? 24 : 8) }
 }
 
 export function documentColumnMetrics(group: DocumentColumnGroup) {

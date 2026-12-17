@@ -1,3 +1,4 @@
+import { SheetPasteModes, type SheetPasteMode } from '../../domain/sheet-clipboard-modes.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { translateFormulaReferenceAreas } from '../formula/formula-references.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
@@ -7,7 +8,7 @@ import { inferSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetCellNumberValue, sheetCellStoredValueType } from './sheet-number-presentation.ts'
 import { sheetCellWrapStrategy } from './sheet-cell-layout.ts'
 
-export type SheetPasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'columnWidths' | 'exceptBorders' | 'comments' | 'link'
+export type { SheetPasteMode } from '../../domain/sheet-clipboard-modes.ts'
 
 export interface SheetPasteCellPatch {
   rowOffset: number
@@ -45,9 +46,9 @@ const FORMAT_KEYS = [
 
 export function createSheetPastePlan(request: SheetPasteRequest): SheetPastePlan {
   const { mode, sourceCells } = request
-  if (mode === 'link') throw new TypeError('链接粘贴需要工作簿与来源身份；请使用工作簿剪贴板命令。')
-  if (mode === 'comments') return { cellPatches: [], columnWidthPatches: [] }
-  if (mode === 'columnWidths') {
+  if (mode === SheetPasteModes.Link) throw new TypeError('链接粘贴需要工作簿与来源身份；请使用工作簿剪贴板命令。')
+  if (mode === SheetPasteModes.Comments) return { cellPatches: [], columnWidthPatches: [] }
+  if (mode === SheetPasteModes.ColumnWidths) {
     const columnCount = sourceCells.reduce((count, row) => Math.max(count, row.length), 0)
     const widths = request.sourceColumnWidths ?? {}
     const defaultWidth = request.sourceDefaultColumnWidth ?? 96
@@ -67,7 +68,7 @@ export function createSheetPastePlan(request: SheetPasteRequest): SheetPastePlan
     const targetRow = request.targetCells[rowOffset] ?? []
     for (let columnOffset = 0; columnOffset < sourceRow.length; columnOffset += 1) {
       const source = sourceRow[columnOffset]
-      if (mode === 'formulas' && !source?.formula) continue
+      if (mode === SheetPasteModes.Formulas && !source?.formula) continue
       const target = targetRow[columnOffset] ?? { value: '' }
       cellPatches.push({
         rowOffset,
@@ -87,8 +88,8 @@ export function pasteSheetCell(
   rowDelta: number,
   columnDelta: number,
 ): ExcelCellView {
-  if (mode === 'comments') return target
-  if (mode === 'formulas') {
+  if (mode === SheetPasteModes.Comments) return target
+  if (mode === SheetPasteModes.Formulas) {
     if (!source?.formula) return target
     const pasted: ExcelCellView = {
       ...cloneModel(target),
@@ -106,8 +107,8 @@ export function pasteSheetCell(
     rewriteFormulaImportCell(pasted, translateFormulaReferenceAreas(source.formula, rowDelta, columnDelta))
     return pasted
   }
-  if (mode === 'values') return pasteValue(source, target)
-  if (mode === 'formats') return pasteFormat(source, target)
+  if (mode === SheetPasteModes.Values) return pasteValue(source, target)
+  if (mode === SheetPasteModes.Formats) return pasteFormat(source, target)
   const copied = source ? cloneModel(source) : clearSheetCellFormat({ value: '' })
   if (copied.formula) {
     rewriteFormulaImportCell(copied, translateFormulaReferenceAreas(copied.formula, rowDelta, columnDelta))
@@ -118,7 +119,7 @@ export function pasteSheetCell(
     copied.cachedDataType = null
     copied.displayValue = undefined
   }
-  if (mode === 'exceptBorders') copied.border = cloneBorder(target.border)
+  if (mode === SheetPasteModes.ExceptBorders) copied.border = cloneBorder(target.border)
   return copied
 }
 

@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -74,8 +75,8 @@ export function documentDeletedTableLocation(model: DocumentModel, table: Docume
 
 export function validateDocumentDeletedTableRevision(change: DocumentDeletedTableRevision): void {
   const table = change.block && tableForBlock(change.block)
-  if (!change?.id || change.kind !== 'deletion' || !table || !Array.isArray(change.rows) || !change.rows.length
-    || change.host && (change.host.kind !== 'story' || typeof change.host.sectionId !== 'string' || !change.host.sectionId
+  if (!change?.id || change.kind !== DocRevisionKind.Deletion || !table || !Array.isArray(change.rows) || !change.rows.length
+    || change.host && (change.host.kind !== DocHostKind.Story || typeof change.host.sectionId !== 'string' || !change.host.sectionId
       || !DOCUMENT_STORY_KEYS.includes(change.host.story))
     || [change.beforeBlockId, change.afterBlockId].some(id => id !== undefined && (typeof id !== 'string' || !id || id === change.block.id))
     || change.beforeBlockId && change.afterBlockId === change.beforeBlockId
@@ -159,11 +160,11 @@ export function captureTrackedDocumentDeletedTables(before: DocumentModel, after
   const retained = [...state.tableDeletions ?? []]
   const ownership = [{ blocks: before.blocks, host: documentEditingBlockHost(before) }, ...documentStoredBlockHosts(before)]
   for (const edit of edits) {
-    if (edit.kind !== 'deletion') continue
+    if (edit.kind !== DocRevisionKind.Deletion) continue
     const owner = ownership.find(entry => entry.blocks.some(block => block.id === edit.tableId))
     const block = owner?.blocks.find(block => block.id === edit.tableId)
     const table = block && tableForBlock(block)
-    if (!owner || !block || !table || owner.host && owner.host.kind !== 'story'
+    if (!owner || !block || !table || owner.host && owner.host.kind !== DocHostKind.Story
       || !equivalentModelData(table.rows.map(row => row.id), edit.rowIds)) continue
     const following = sameDocumentBlockHost(documentEditingBlockHost(after), owner.host) ? after.blocks
       : documentStoredBlockHosts(after).find(entry => sameDocumentBlockHost(entry.host, owner.host))?.blocks

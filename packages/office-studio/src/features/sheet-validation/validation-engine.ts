@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetDataValidationType, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type {
   CellRange,
   CellScalar,
@@ -51,9 +52,6 @@ export interface SheetDataValidationOptions {
 
 export type SheetDataValidationDraft = Omit<SheetDataValidationRule, 'id' | 'ranges'> & { id?: string }
 
-const DATA_VALIDATION_TYPES: readonly SheetDataValidationType[] = [
-  'any', 'whole', 'decimal', 'textLength', 'date', 'time', 'checkbox', 'list', 'listMultiple', 'custom',
-]
 const DATA_VALIDATION_OPERATORS: readonly SheetDataValidationOperator[] = [
   'between', 'equal', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'notBetween', 'notEqual',
 ]
@@ -63,11 +61,11 @@ export function createSheetDataValidationRule(
   ranges: readonly CellRange[],
   previous?: SheetDataValidationRule,
 ): SheetDataValidationRule {
-  if (!DATA_VALIDATION_TYPES.includes(draft.type)) throw new TypeError('数据验证类型无效。')
+  if (!isSheetDataValidationType(draft.type)) throw new TypeError('数据验证类型无效。')
   if (!ranges.length || ranges.some(range => !isValidRange(range))) throw new RangeError('请选择有效的数据验证区域。')
   if (draft.operator !== undefined && !DATA_VALIDATION_OPERATORS.includes(draft.operator)) throw new TypeError('数据验证条件无效。')
   if (requiresFormula1(draft.type, draft.operator) && !draft.formula1?.trim()) throw new TypeError('此数据验证类型需要规则值。')
-  if (draft.type !== 'any' && requiresFormula2(draft.operator) && !draft.formula2?.trim()) throw new TypeError('此比较条件需要第二个规则值。')
+  if (draft.type !== SheetDataValidationTypes.Any && requiresFormula2(draft.operator) && !draft.formula2?.trim()) throw new TypeError('此比较条件需要第二个规则值。')
   validateRuleSettings(draft, previous)
   return {
     ...cloneModel(draft),
@@ -152,7 +150,7 @@ export function validateSheetDataValidationChanges(
   const optionsForRule = (rule: SheetDataValidationRule): ReadonlySet<string> => {
     const cached = optionValues.get(rule)
     if (cached) return cached
-    const normalize = rule.type === 'checkbox' ? normalizeSheetCheckboxValue : normalizeListValue
+    const normalize = rule.type === SheetDataValidationTypes.Checkbox ? normalizeSheetCheckboxValue : normalizeListValue
     const values = new Set(sheetDataValidationOptions(rule, workbook, sheet.id, canReadSource, region).map(normalize))
     optionValues.set(rule, values)
     return values
@@ -173,12 +171,12 @@ export function sheetDataValidationOptions(
   canReadSource?: SheetValidationSourceReader,
   region = 'zh-CN',
 ): string[] {
-  if (rule.type === 'checkbox') {
+  if (rule.type === SheetDataValidationTypes.Checkbox) {
     const values = sheetCheckboxRuleValues(rule, (formula, anchor) =>
       sheetValidationFormulaValue(formula, workbook, sheetId, anchor, canReadSource))
     return values ? [String(values.checked), String(values.unchecked)] : []
   }
-  if (rule.type !== 'list' && rule.type !== 'listMultiple') return []
+  if (!isSheetListValidation(rule.type)) return []
   const inline = inlineListValues(rule.formula1 ?? '')
   if (inline) return inline
   const anchor = sheetValidationFormulaAnchor(rule)
@@ -209,23 +207,23 @@ function isValidValue(
   optionsForRule: (rule: SheetDataValidationRule) => ReadonlySet<string>,
   canReadSource?: SheetValidationSourceReader,
 ): boolean {
-  if (rule.type === 'any') return true
+  if (rule.type === SheetDataValidationTypes.Any) return true
   const actual = sheetValidationCellValue(workbook, sheet, row, column, canReadSource)
   if (isBlank(actual)) return rule.allowBlank !== false
   if (isFormulaError(actual)) return false
 
-  if (rule.type === 'checkbox') {
+  if (rule.type === SheetDataValidationTypes.Checkbox) {
     return optionsForRule(rule).has(normalizeSheetCheckboxValue(actual))
   }
-  if (rule.type === 'list' || rule.type === 'listMultiple') {
+  if (isSheetListValidation(rule.type)) {
     const text = String(actual)
     const options = optionsForRule(rule)
     const containsOption = (value: string) => options.has(normalizeListValue(value))
-    const selected = rule.type === 'listMultiple' ? parseValidationListCellItems(text, containsOption) : [text]
+    const selected = rule.type === SheetDataValidationTypes.ListMultiple ? parseValidationListCellItems(text, containsOption) : [text]
     if (!selected.length) return rule.allowBlank !== false && parseValidationListJson(text)?.length === 0
     return selected.every(containsOption)
   }
-  if (rule.type === 'custom') {
+  if (rule.type === SheetDataValidationTypes.Custom) {
     const formula = rule.formula1?.trim()
     if (!formula) return false
     const shifted = sheetValidationFormulaAt(formula, rule, row, column)
@@ -243,13 +241,13 @@ function isValidValue(
 }
 
 function validationValue(type: SheetDataValidationType, value: CellScalar, date1904: boolean): number | undefined {
-  if (type === 'textLength') return String(value).length
-  if (type === 'date') return parseTimelineDate(value, date1904)?.serial
-  if (type === 'time') return timeFraction(value)
-  if (type === 'whole' || type === 'decimal') {
+  if (type === SheetDataValidationTypes.TextLength) return String(value).length
+  if (type === SheetDataValidationTypes.Date) return parseTimelineDate(value, date1904)?.serial
+  if (type === SheetDataValidationTypes.Time) return timeFraction(value)
+  if (type === SheetDataValidationTypes.Whole || type === SheetDataValidationTypes.Decimal) {
     const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : undefined
     if (typeof number !== 'number' || !Number.isFinite(number)) return undefined
-    if (type === 'whole' && !Number.isInteger(number)) return undefined
+    if (type === SheetDataValidationTypes.Whole && !Number.isInteger(number)) return undefined
     return number
   }
   return undefined
@@ -261,12 +259,12 @@ function evaluateOperand(value: string | undefined, workbook: WorkbookModel, she
   const expression = value.trim()
   const evaluated = sheetValidationFormulaValue(expression.startsWith('=') ? expression : `=${expression}`, workbook, sheetId, position, canReadSource)
   if (isFormulaError(evaluated)) {
-    if (type === 'date') return parseTimelineDate(expression, workbook.date1904)?.serial
-    if (type === 'time') return timeFraction(expression)
+    if (type === SheetDataValidationTypes.Date) return parseTimelineDate(expression, workbook.date1904)?.serial
+    if (type === SheetDataValidationTypes.Time) return timeFraction(expression)
     return undefined
   }
-  if (type === 'date') return parseTimelineDate(evaluated, workbook.date1904)?.serial
-  if (type === 'time') return timeFraction(evaluated)
+  if (type === SheetDataValidationTypes.Date) return parseTimelineDate(evaluated, workbook.date1904)?.serial
+  if (type === SheetDataValidationTypes.Time) return timeFraction(evaluated)
   return typeof evaluated === 'number' && Number.isFinite(evaluated) ? evaluated : undefined
 }
 
@@ -312,7 +310,7 @@ function isValidRange(range: CellRange): boolean {
     && range.endRow < 1_048_576 && range.endCol < 16_384
 }
 function requiresFormula1(type: SheetDataValidationType, operator?: SheetDataValidationOperator): boolean {
-  return type === 'list' || type === 'listMultiple' || type === 'custom' || (type !== 'any' && type !== 'checkbox' && operator !== undefined)
+  return isSheetListValidation(type) || type === SheetDataValidationTypes.Custom || (type !== SheetDataValidationTypes.Any && type !== SheetDataValidationTypes.Checkbox && operator !== undefined)
 }
 function requiresFormula2(operator?: SheetDataValidationOperator): boolean { return operator === 'between' || operator === 'notBetween' }
 function contains(range: CellRange, row: number, column: number): boolean {
@@ -402,15 +400,15 @@ function validateRuleSettings(rule: SheetDataValidationDraft, previous?: SheetDa
   if (rule.formulaAnchor !== undefined && (!rule.formulaAnchor || !Number.isSafeInteger(rule.formulaAnchor.row)
     || !Number.isSafeInteger(rule.formulaAnchor.col) || rule.formulaAnchor.row < 0 || rule.formulaAnchor.row >= 1_048_576
     || rule.formulaAnchor.col < 0 || rule.formulaAnchor.col >= 16_384)) throw new TypeError('数据验证公式起点无效。')
-  if (rule.type === 'any') return
-  if (rule.type === 'checkbox' && rule.formula1 !== undefined && rule.formula2 !== undefined && rule.formula1 === rule.formula2) {
+  if (rule.type === SheetDataValidationTypes.Any) return
+  if (rule.type === SheetDataValidationTypes.Checkbox && rule.formula1 !== undefined && rule.formula2 !== undefined && rule.formula1 === rule.formula2) {
     throw new TypeError('复选框的勾选值和未勾选值必须不同。')
   }
   const retainedFormula = (field: 'formula1' | 'formula2') => previous !== undefined && (previous.type === rule.type || field === 'formula1'
     && previous.type.startsWith('list') && rule.type.startsWith('list'))
     && previous.operator === rule.operator && previous[field] === rule[field]
-  if (!retainedFormula('formula1') && (rule.type === 'custom' || ((rule.type === 'list' || rule.type === 'listMultiple') && rule.formula1?.trim().startsWith('=')))) {
-    validateFormula(rule.formula1!, rule.type === 'list' || rule.type === 'listMultiple')
+  if (!retainedFormula('formula1') && (rule.type === SheetDataValidationTypes.Custom || (isSheetListValidation(rule.type) && rule.formula1?.trim().startsWith('=')))) {
+    validateFormula(rule.formula1!, isSheetListValidation(rule.type))
   }
   for (const field of ['formula1', 'formula2'] as const) {
     const formula = field === 'formula1' || requiresFormula2(rule.operator) ? rule[field] : undefined

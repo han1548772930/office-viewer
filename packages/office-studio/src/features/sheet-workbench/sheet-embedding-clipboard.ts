@@ -1,3 +1,4 @@
+import { SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -94,7 +95,7 @@ export function assertSheetClipboardEmbeddings(snapshot: SheetClipboardSnapshot)
  * history. A cut moves the original relationship; a copy creates a new one. */
 export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: SheetClipboardLocation,
   snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove): void {
-  if ((mode !== 'all' && mode !== 'exceptBorders') || snapshot.formulaOnly || snapshot.externalFormat
+  if ((mode !== SheetPasteModes.All && mode !== SheetPasteModes.ExceptBorders) || snapshot.formulaOnly || snapshot.externalFormat
     || geometry.contentOnlyMerge || !snapshot.embeddings?.length) return
   assertSheetClipboardEmbeddings(snapshot)
   for (const entry of snapshot.embeddings!) if (entry.files) mergeOfficeOleFiles(candidate, entry.files)

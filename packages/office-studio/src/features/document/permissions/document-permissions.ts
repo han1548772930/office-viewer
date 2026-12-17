@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocBlockType, DocHostKind, DocNoteKind, DocRevisionKind, documentNotesByKind } from '../../../domain/document-kinds'
 import { documentChartAtom } from '../charts/document-chart-atom'
 import type { DocumentBlock, DocumentModel, DocumentPermissionAction, DocumentPermissionRule, DocumentPermissionScope } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -42,7 +43,7 @@ function addDrawingPermissionTarget(result: Map<string, DocumentPermissionTarget
   addHostEntityTarget(result, host, 'drawing', id)
   // A linked header/footer is displayed in a different section from the author.
   // Keep both scopes even in an isolated editor without the other stored hosts.
-  if (host?.kind !== 'story' || documentEditingBlockHost(model)?.kind !== 'story') return
+  if (host?.kind !== DocHostKind.Story || documentEditingBlockHost(model)?.kind !== DocHostKind.Story) return
   const source = model.metadata?.documentEditingBlockSourceHost
   if (!source || typeof source !== 'object' || Reflect.get(source, 'kind') !== 'story'
     || Reflect.get(source, 'story') !== host.story) return
@@ -239,7 +240,7 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
     ? model.metadata.documentEditingPublicSectionId : documentPublicSectionId(model, sectionId)
   const encodedSection = getDocumentSectionPermissionObjectId('', publicSectionId)
   result.set(`section:${encodedSection}`, { scope: 'section', id: encodedSection })
-  if (host?.kind === 'noteDecoration') {
+  if (host?.kind === DocHostKind.NoteDecoration) {
     const sourceIds = model.metadata?.documentEditingSectionIds
     const sections = Array.isArray(sourceIds) && sourceIds.every(id => typeof id === 'string') ? sourceIds as string[] : documentSectionIds(model)
     for (const id of sections) result.set(`section:${id}`, { scope: 'section', id })
@@ -247,7 +248,7 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
   if (host) {
     const id = documentBlockHostId(host)
     result.set(`entity:${id}`, { scope: 'entity', id })
-    if (host.kind === 'story') {
+    if (host.kind === DocHostKind.Story) {
       const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
       result.set(`entity:${host.sectionId}:${area}`, { scope: 'entity', id: `${host.sectionId}:${area}` })
     }
@@ -260,18 +261,18 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
     }
     if (isPermissionEntity(ancestor)) {
       result.set(`entity:${ancestor.id}`, { scope: 'entity', id: ancestor.id })
-      if (ancestor.type === 'image') addDrawingPermissionTarget(result, model, host, ancestor.id)
+      if (ancestor.type === DocBlockType.Image) addDrawingPermissionTarget(result, model, host, ancestor.id)
       else addHostEntityTarget(result, host, ancestor.type, ancestor.id)
     }
   }
 }
 
 function permissionSectionIdForHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): string {
-  if (host.kind === 'story') return host.sectionId
+  if (host.kind === DocHostKind.Story) return host.sectionId
   const scoped = model.metadata?.documentEditingSectionId
   if (typeof scoped === 'string') return scoped
-  if (host.kind === 'noteDecoration') return 'first'
-  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  if (host.kind === DocHostKind.NoteDecoration) return 'first'
+  const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
   const reference = note && documentBlockAncestry(model, note.referenceBlockId)
   return sectionIdForBlock(model, reference?.[0]?.id ?? note?.referenceBlockId ?? '')
 }
@@ -292,7 +293,7 @@ export function permissionTargetsForBlock(model: DocumentModel, blockId: string)
 /** Deleted paragraphs retain their original ACL identity at their live anchor. */
 export function permissionTargetsForParagraphRevision(model: DocumentModel, revision: DocumentParagraphRevision): DocumentPermissionTarget[] {
   const id = paragraphRevisionBlockId(revision)
-  return [{ scope: 'paragraph', id }, ...permissionTargetsForBlock(model, revision.kind === 'deletion' ? revision.beforeBlockId : id)]
+  return [{ scope: 'paragraph', id }, ...permissionTargetsForBlock(model, revision.kind === DocRevisionKind.Deletion ? revision.beforeBlockId : id)]
 }
 
 /** Metadata-only decisions and undo/redo still write the deleted owner's scope. */
@@ -314,7 +315,7 @@ export function permissionTargetsForTableRowRevision(model: DocumentModel, chang
   if (!owner) throw new RangeError('表格行修订的宿主已失效。')
   const row = Math.min(owner.row, owner.table.rows.length - 1)
   const grid = documentTableGrid(owner.table)
-  const affected = change.kind === 'insertion' ? grid.rows[row]!.flatMap(entry => entry.cell.blocks)
+  const affected = change.kind === DocRevisionKind.Insertion ? grid.rows[row]!.flatMap(entry => entry.cell.blocks)
     : grid.anchors.filter(entry => change.mergeRestarts?.includes(entry.cell.id)
       || change.continuations?.some(source => source.ownerCellId === entry.cell.id)).flatMap(entry => documentTableCellBlocks(entry.cell))
   const targets = new Map<string, DocumentPermissionTarget>()
@@ -324,7 +325,7 @@ export function permissionTargetsForTableRowRevision(model: DocumentModel, chang
     const block = findDocumentBlock({ blocks: [owner.block] }, id)
     if (block) addInlineDrawingPermissionTargets(model, block, 0, Number.POSITIVE_INFINITY, targets)
   }
-  if (change.kind === 'deletion') addArchivedTableBlockTargets(targets, owner.host, documentArchivedTableRowBlocks(change))
+  if (change.kind === DocRevisionKind.Deletion) addArchivedTableBlockTargets(targets, owner.host, documentArchivedTableRowBlocks(change))
   return [...targets.values()]
 }
 
@@ -342,7 +343,7 @@ function addArchivedTableBlockTarget(targets: Map<string, DocumentPermissionTarg
   }
   if (isPermissionEntity(block)) {
     targets.set('entity:' + block.id, { scope: 'entity', id: block.id })
-    addHostEntityTarget(targets, host, block.type === 'image' ? 'drawing' : block.type, block.id)
+    addHostEntityTarget(targets, host, block.type === DocBlockType.Image ? 'drawing' : block.type, block.id)
   }
 }
 
@@ -406,7 +407,7 @@ export function permissionTargetsForChangedTableFormatRevisions(before: Document
 export function permissionTargetsForImage(model: DocumentModel, imageId: string): DocumentPermissionTarget[] {
   const result = new Map<string, DocumentPermissionTarget>()
   for (const block of allPermissionBlocks(model).values()) {
-    if (block.type === 'image' && block.id === imageId || block.runs.some(run => documentImageAtom(run)?.imageId === imageId)) {
+    if (block.type === DocBlockType.Image && block.id === imageId || block.runs.some(run => documentImageAtom(run)?.imageId === imageId)) {
       addBlockPermissionTargets(model, block.id, result)
       addDrawingPermissionTarget(result, model, documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id), imageId)
     }
@@ -481,8 +482,8 @@ export function permissionTargetsForChangedBlocks(before: DocumentModel, after: 
     if (control.dataBinding?.storeItemID && changedStores.has(control.dataBinding.storeItemID.toLowerCase())) addBlockPermissionTargets(model, control.blockId, result)
   }
   for (const target of permissionTargetsForChangedStories(before, after)) result.set(`${target.scope}:${target.id}`, target)
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    const property = noteKind === 'footnote' ? 'footnotes' : 'endnotes'
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
+    const property = noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
     for (const id of new Set([...Object.keys(before[property] ?? {}), ...Object.keys(after[property] ?? {})])) {
       if (JSON.stringify(before[property]?.[id]) === JSON.stringify(after[property]?.[id])) continue
       const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind, noteId: id }, entityId = documentBlockHostId(host)
@@ -535,8 +536,8 @@ function samePoint(target: TextTarget, point: TextTarget): boolean {
 }
 
 function isPermissionEntity(block: DocumentBlock): boolean {
-  return isDocumentStructuredBlock(block) || block.type === 'table' || block.type === 'image' || block.type === 'divider'
-    || block.type === 'pageBreak' || block.type === 'columnBreak' || block.type === 'sectionBreak'
+  return isDocumentStructuredBlock(block) || block.type === DocBlockType.Table || block.type === DocBlockType.Image || block.type === DocBlockType.Divider
+    || block.type === DocBlockType.PageBreak || block.type === DocBlockType.ColumnBreak || block.type === DocBlockType.SectionBreak
 }
 
 function matchingRule(

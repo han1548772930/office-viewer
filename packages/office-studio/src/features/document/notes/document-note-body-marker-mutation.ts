@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentBodyMarkerRecords, type DocumentBodyMarkerAnchor } from '../model/document-body-marker-revisions'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers } from '../model/document-note-body-marker'
@@ -21,7 +22,7 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
   const targets = documentRevisionTargets(model)
   const location = (anchor: DocumentBodyMarkerAnchor) => {
     const target = targets.get(anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
-    if (!target || !block || target.host?.kind !== 'note'
+    if (!target || !block || target.host?.kind !== DocHostKind.Note
       || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
       throw new RangeError('正文标记需要位于注释正文中的有效文字边界。')
     }

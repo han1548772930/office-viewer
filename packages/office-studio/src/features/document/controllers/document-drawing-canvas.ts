@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocWrapStyle } from '../../../domain/document-kinds'
 import { documentDrawingEditInstance } from '../layout/document-drawing-affinity'
 import { documentImageInstanceKey } from '../layout/document-image-layout'
 import type {DocumentModel} from '../../../domain/model'
@@ -41,21 +42,21 @@ export function documentDrawingGestureGeometry(geometry:DrawingAffineGeometry,st
 export function documentDrawingTransformCommand(model:DocumentModel,layout:DocumentLayout,object:DocumentCanvasDrawing,geometry:DrawingAffineGeometry):DocumentCommand{
   const page=layout.pages[object.page],bounds=drawingAffineBounds(geometry),worldDelta=multiplyDrawingAffine(geometry.matrix,invertDrawingAffine(object.geometry.matrix))
   if(!page)throw new RangeError('绘图缺少当前真实物理页。')
-  if(object.ref.kind==='group'){
+  if(object.ref.kind===DocDrawingKind.Group){
     const group=model.drawingState?.groups.find(group=>group.id===object.ref.id);if(!group)throw new RangeError('组合已删除。')
     const projection=multiplyDrawingAffine(object.geometry.matrix,invertDrawingAffine(group.frame.matrix)),transform=multiplyDrawingAffine(multiplyDrawingAffine(invertDrawingAffine(projection),worldDelta),projection),placement=object.placement
     if(!placement)throw new RangeError('组合缺少真实排版位置。')
-    return {id:'doc.command.transform-drawings',selection:[object.ref],transform,groupPlacements:[{groupId:group.id,placement:{...placement,wrappingStyle:placement.wrappingStyle==='inline'?'inFrontOfText':placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}]}
+    return {id:'doc.command.transform-drawings',selection:[object.ref],transform,groupPlacements:[{groupId:group.id,placement:{...placement,wrappingStyle:placement.wrappingStyle===DocWrapStyle.Inline?'inFrontOfText':placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}]}
   }
-  if(object.ref.kind==='chart'){
+  if(object.ref.kind===DocDrawingKind.Chart){
     const chart=model.charts?.find(chart=>chart.id===object.ref.id);if(!chart)throw new RangeError('图表已删除。')
-    return {id:'doc.command.update-chart',chartId:chart.id,patch:{geometry,placement:{...chart.placement,wrappingStyle:chart.placement.wrappingStyle==='inline'?'inFrontOfText':chart.placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}}
+    return {id:'doc.command.update-chart',chartId:chart.id,patch:{geometry,placement:{...chart.placement,wrappingStyle:chart.placement.wrappingStyle===DocWrapStyle.Inline?'inFrontOfText':chart.placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}}
   }
-  if(object.ref.kind==='shape'){
+  if(object.ref.kind===DocDrawingKind.Shape){
     const shape=model.shapes?.find(shape=>shape.id===object.ref.id);if(!shape)throw new RangeError('形状已删除。')
-    return {id:'doc.command.update-shape-data',shapeId:shape.id,patch:{geometry},placement:{...shape.placement,wrappingStyle:shape.placement.wrappingStyle==='inline'?'inFrontOfText':shape.placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}
+    return {id:'doc.command.update-shape-data',shapeId:shape.id,patch:{geometry},placement:{...shape.placement,wrappingStyle:shape.placement.wrappingStyle===DocWrapStyle.Inline?'inFrontOfText':shape.placement.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}
   }
-  if(object.ref.kind==='image'){
+  if(object.ref.kind===DocDrawingKind.Image){
     const image=documentImageEntries(model).find(entry=>entry.imageId===object.ref.id);if(!image)throw new RangeError('图片已删除。')
     return {id:'doc.command.update-image',imageId:image.imageId,patch:{drawingGeometry:geometry,wrappingStyle:(image.image.wrappingStyle??'inline')==='inline'?'inFrontOfText':image.image.wrappingStyle,positionH:{relativeFrom:0,posOffset:bounds.left-page.x},positionV:{relativeFrom:0,posOffset:bounds.top-page.y}}}
   }
@@ -76,7 +77,7 @@ export function documentDrawingCanvasObjects(model:DocumentModel,layout:Document
 }
 export function documentDrawingAtPoint(objects:readonly DocumentCanvasDrawing[],x:number,y:number,includeBehind=false):DocumentCanvasDrawing|undefined{
   return [...objects].reverse().find(item=>{
-    if(item.groupId||item.selectable===false||!includeBehind&&item.placement?.wrappingStyle==='behindText'
+    if(item.groupId||item.selectable===false||!includeBehind&&item.placement?.wrappingStyle===DocWrapStyle.BehindText
       ||item.clip&&(x<item.clip.x||y<item.clip.y||x>=item.clip.x+item.clip.width||y>=item.clip.y+item.clip.height))return false
     if(item.inkPath)return documentFreehandTouches(item.inkPath,{x,y},{x,y},4)
     const point=drawingAffinePoint(invertDrawingAffine(item.geometry.matrix),x,y)
@@ -154,37 +155,37 @@ export function documentDrawingSelectedObjects(objects: readonly DocumentCanvasD
 function documentDrawingMemberGeometry(model:DocumentModel,objects:readonly DocumentCanvasDrawing[],ref:DocumentDrawingRef):DrawingAffineGeometry{
   const physical=objects.find(object=>drawingRefKey(object.ref)===drawingRefKey(ref));if(physical)return physical.geometry
   const state=model.drawingState&&readDrawingState(model.drawingState),graph=state&&indexDrawingState(state),
-    image=ref.kind==='image'?documentImageEntries(model).find(image=>image.imageId===ref.id):undefined,
-    author=ref.kind==='shape'?model.shapes?.find(shape=>shape.id===ref.id)?.geometry:ref.kind==='chart'?model.charts?.find(chart=>chart.id===ref.id)?.geometry:image?documentImageAuthorGeometry(image.image,documentImageEntryMetadata(image)):undefined
+    image=ref.kind===DocDrawingKind.Image?documentImageEntries(model).find(image=>image.imageId===ref.id):undefined,
+    author=ref.kind===DocDrawingKind.Shape?model.shapes?.find(shape=>shape.id===ref.id)?.geometry:ref.kind===DocDrawingKind.Chart?model.charts?.find(chart=>chart.id===ref.id)?.geometry:image?documentImageAuthorGeometry(image.image,documentImageEntryMetadata(image)):undefined
   let parent=graph?.parents.get(drawingRefKey(ref))
-  while(parent){const group=state?.groups.find(group=>group.id===parent),placed=objects.find(object=>object.ref.kind==='group'&&object.ref.id===parent)
+  while(parent){const group=state?.groups.find(group=>group.id===parent),placed=objects.find(object=>object.ref.kind===DocDrawingKind.Group&&object.ref.id===parent)
     if(group&&placed&&author)return {...author,matrix:multiplyDrawingAffine(multiplyDrawingAffine(placed.geometry.matrix,invertDrawingAffine(group.frame.matrix)),author.matrix)}
     parent=graph?.parents.get('group:'+parent)}
   throw new RangeError('绘图成员尚无当前真实物理排版。')
 }
 export function documentDrawingGroupCommand(model:DocumentModel,layout:DocumentLayout,objects:readonly DocumentCanvasDrawing[],selection:DocumentDrawingRef[]):DocumentDrawingCommand{
   const selected=documentDrawingSelectedObjects(objects,selection);if(selected.length!==selection.length||selected.length<2)throw new RangeError('组合需要当前真实对象选区。')
-  const state=model.drawingState&&readDrawingState(model.drawingState),leaves=state?drawingDescendants(indexDrawingState(state),selection).filter(ref=>ref.kind!=='group'):selection,
+  const state=model.drawingState&&readDrawingState(model.drawingState),leaves=state?drawingDescendants(indexDrawingState(state),selection).filter(ref=>ref.kind!==DocDrawingKind.Group):selection,
     members:DocumentDrawingGeometryInput[]=leaves.map(ref=>({ref:ref as DocumentDrawingRef,geometry:documentDrawingMemberGeometry(model,objects,ref as DocumentDrawingRef)}))
   const targetOrder=new Map(textTargets(model).map((target,index)=>[target.cellBlockId??target.blockId,index])),imageAnchors=new Map(documentImageEntries(model).map(entry=>[entry.imageId,{paragraphId:entry.block.id,runId:entry.inline?.run.id??`block:${entry.block.id}`}]))
-  const address=(object:DocumentCanvasDrawing)=>{const anchor=object.placement?.anchor??(object.ref.kind==='image'?imageAnchors.get(object.ref.id):undefined),block=anchor&&findDocumentBlock(model,anchor.paragraphId);let offset=0
+  const address=(object:DocumentCanvasDrawing)=>{const anchor=object.placement?.anchor??(object.ref.kind===DocDrawingKind.Image?imageAnchors.get(object.ref.id):undefined),block=anchor&&findDocumentBlock(model,anchor.paragraphId);let offset=0
     if(block&&anchor)for(const run of block.runs){if(run.id===anchor.runId)break;offset+=run.text.length}
     return {rank:anchor?targetOrder.get(anchor.paragraphId)??Infinity:Infinity,offset}}
   const primary=[...selected].sort((left,right)=>{const a=address(left),b=address(right);return a.rank-b.rank||a.offset-b.offset})[0]!,page=layout.pages[primary.page]!,bounds=members.map(member=>drawingAffineBounds(member.geometry)),left=Math.min(...bounds.map(rect=>rect.left)),top=Math.min(...bounds.map(rect=>rect.top)),
-    shape=primary.ref.kind==='shape'?model.shapes?.find(shape=>shape.id===primary.ref.id):undefined,chart=primary.ref.kind==='chart'?model.charts?.find(chart=>chart.id===primary.ref.id):undefined,image=primary.ref.kind==='image'?documentImageEntries(model).find(image=>image.imageId===primary.ref.id):undefined,
+    shape=primary.ref.kind===DocDrawingKind.Shape?model.shapes?.find(shape=>shape.id===primary.ref.id):undefined,chart=primary.ref.kind===DocDrawingKind.Chart?model.charts?.find(chart=>chart.id===primary.ref.id):undefined,image=primary.ref.kind===DocDrawingKind.Image?documentImageEntries(model).find(image=>image.imageId===primary.ref.id):undefined,
     anchor=primary.placement?.anchor??shape?.placement.anchor??chart?.placement.anchor??(image?{paragraphId:image.block.id,runId:image.inline?.run.id??`block:${image.block.id}`}:undefined)
   if(!anchor)throw new RangeError('组合缺少真实文字锚点。')
   return {id:'doc.command.group-drawings',selection,members,placement:{anchor,wrappingStyle:'wrapSquare',positionH:{relativeFrom:0,posOffset:left-page.x},positionV:{relativeFrom:0,posOffset:top-page.y},...(primary.host?{host:primary.host}:{})}}
 }
 export function documentDrawingUngroupCommand(model:DocumentModel,layout:DocumentLayout,objects:readonly DocumentCanvasDrawing[],selection:readonly DocumentDrawingRef[]):DocumentDrawingCommand{
-  const groups=selection.filter(ref=>ref.kind==='group');if(groups.length!==selection.length||!model.drawingState)throw new RangeError('取消组合需要真实组合选区。')
-  const graph=indexDrawingState(readDrawingState(model.drawingState)),members=drawingDescendants(graph,groups).filter(ref=>ref.kind!=='group').map(ref=>({ref:ref as DocumentDrawingRef,geometry:documentDrawingMemberGeometry(model,objects,ref as DocumentDrawingRef)})),first=objects.find(object=>drawingRefKey(object.ref)===drawingRefKey(groups[0]!)),page=first&&layout.pages[first.page]
+  const groups=selection.filter(ref=>ref.kind===DocDrawingKind.Group);if(groups.length!==selection.length||!model.drawingState)throw new RangeError('取消组合需要真实组合选区。')
+  const graph=indexDrawingState(readDrawingState(model.drawingState)),members=drawingDescendants(graph,groups).filter(ref=>ref.kind!==DocDrawingKind.Group).map(ref=>({ref:ref as DocumentDrawingRef,geometry:documentDrawingMemberGeometry(model,objects,ref as DocumentDrawingRef)})),first=objects.find(object=>drawingRefKey(object.ref)===drawingRefKey(groups[0]!)),page=first&&layout.pages[first.page]
   if(!page)throw new RangeError('组合尚无当前物理页。')
   const groupOrigins=groups.map(ref=>{const object=objects.find(object=>drawingRefKey(object.ref)===drawingRefKey(ref)),physical=object&&layout.pages[object.page];if(!physical)throw new RangeError('取消组合缺少各组合的真实物理页。');return {groupId:ref.id,x:physical.x,y:physical.y}})
   return {id:'doc.command.ungroup-drawings',groupIds:groups.map(group=>group.id),members,pageOrigin:{x:page.x,y:page.y},groupOrigins}
 }
 export function documentDrawingEditable(model:DocumentModel,refs:readonly DocumentDrawingRef[],permission:DocumentPermissionContext):boolean{
-  try{const graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),leaves=graph?drawingDescendants(graph,refs).filter(ref=>ref.kind!=='group'):refs
-    const targets=leaves.flatMap(ref=>ref.kind==='shape'?documentShapePermissionTargets(model,ref.id):ref.kind==='chart'?documentChartPermissionTargets(model,ref.id):ref.kind==='image'?permissionTargetsForImage(model,ref.id):[])
+  try{const graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),leaves=graph?drawingDescendants(graph,refs).filter(ref=>ref.kind!==DocDrawingKind.Group):refs
+    const targets=leaves.flatMap(ref=>ref.kind===DocDrawingKind.Shape?documentShapePermissionTargets(model,ref.id):ref.kind===DocDrawingKind.Chart?documentChartPermissionTargets(model,ref.id):ref.kind===DocDrawingKind.Image?permissionTargetsForImage(model,ref.id):[])
     return !!leaves.length&&resolveDocumentPermission(model.permissionRules??[],permission,'view',targets).allowed&&resolveDocumentPermission(model.permissionRules??[],permission,'edit',targets).allowed}catch{return false}
 }

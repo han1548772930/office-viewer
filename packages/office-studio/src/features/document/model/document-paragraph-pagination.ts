@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { isDocumentStructuredBlock, isDocumentTextBlock, visitDocumentBlocks } from './document-structural-blocks'
@@ -143,7 +144,7 @@ function applyQuoteGroup(quote: DocumentBlock, paragraphs: DocumentBlock[]): voi
 }
 
 export function initializeDocumentQuotePagination(quote: DocumentBlock): void {
-  if (quote.type !== 'quote' || !quote.children) return
+  if (quote.type !== DocBlockType.Quote || !quote.children) return
   quote.metadata.documentQuotePaginationManaged = 1
   for (const paragraphs of quoteParagraphGroups(quote)) applyQuoteGroup(quote, paragraphs)
 }
@@ -179,7 +180,7 @@ export function clearDocumentQuotePagination(quote: DocumentBlock): void {
 
 export function hasManagedDocumentQuotePagination(model: Pick<DocumentModel, 'blocks'>): boolean {
   let managed = false
-  visitDocumentBlocks(model.blocks, block => { if (block.type === 'quote' && block.metadata.documentQuotePaginationManaged === 1) managed = true })
+  visitDocumentBlocks(model.blocks, block => { if (block.type === DocBlockType.Quote && block.metadata.documentQuotePaginationManaged === 1) managed = true })
   return managed
 }
 
@@ -188,7 +189,7 @@ export function hasManagedDocumentQuotePagination(model: Pick<DocumentModel, 'bl
 export function reconcileDocumentQuotePagination(model: Pick<DocumentModel, 'blocks'>): void {
   const owners = new Map<string, { quote: DocumentBlock; groups: DocumentBlock[][]; paragraphs: Set<DocumentBlock> }>()
   visitDocumentBlocks(model.blocks, block => {
-    if (block.type === 'quote' && block.children && block.metadata.documentQuotePaginationManaged === 1) {
+    if (block.type === DocBlockType.Quote && block.children && block.metadata.documentQuotePaginationManaged === 1) {
       const groups = quoteParagraphGroups(block)
       owners.set(block.id, { quote: block, groups, paragraphs: new Set(groups.flat()) })
     }

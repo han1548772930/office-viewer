@@ -1,3 +1,4 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { sheetValidationListOptions, type SheetValidationListOption } from './validation-list-input.ts'
 
@@ -42,7 +43,7 @@ export class SheetValidationListReadCache {
     if (scope !== this.scope) { this.clear(); this.scope = scope }
     const generation = this.generation
     const formula = rule.formula1?.trim()
-    if ((rule.type !== 'list' && rule.type !== 'listMultiple') || !formula || formula.startsWith('=')) {
+    if (!isSheetListValidation(rule.type) || !formula || formula.startsWith('=')) {
       return immutableOptions(sheetValidationListOptions(rule, workbook, sheetId, userId, region))
     }
     const signature = () => JSON.stringify([rule.id, rule.type, rule.formula1, rule.formula2])

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Divider, Form, FormItem, Input, InputNumber, Select, Tooltip, theme } from 'antdv-next'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ImageUp, RotateCcw, Trash2, X } from 'lucide-vue-next'
@@ -70,7 +71,7 @@ function changeState(key: 'visible' | 'locked', value: boolean) {
   if (!item || stateDisabled.value || props.interactionCurrent && !props.interactionCurrent(props.interactionOwner, props.revision, props.page.id)) return
   emit('objectState', props.page.id, item.id, key === 'visible' ? value ? 'show' : 'hide' : value ? 'lock' : 'unlock')
 }
-const hasTextAndFill = computed(() => props.object?.kind === 'text' || props.object?.kind === 'rectangle' || props.object?.kind === 'ellipse')
+const hasTextAndFill = computed(() => props.object?.kind === PdfObjectKind.TEXT || props.object?.kind === PdfObjectKind.RECTANGLE || props.object?.kind === PdfObjectKind.ELLIPSE)
 const tableAxesSwapped = computed(() => props.object && (props.page.rotation - props.object.basisRotation) % 180 !== 0)
 const cropLabels = ['左侧裁剪', '顶部裁剪', '右侧裁剪', '底部裁剪']
 const alignmentOptions = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
@@ -168,7 +169,7 @@ watch([() => props.object, () => props.revision, () => props.page, () => props.i
 }, { immediate: true })
 
 watch(() => props.focusText, value => {
-  if (value && (props.object?.kind === 'text' || props.object?.body)) {
+  if (value && (props.object?.kind === PdfObjectKind.TEXT || props.object?.body)) {
     const value = context(), element = host.value, generation = ++focusGeneration
     void nextTick(() => {
       const target = host.value
@@ -181,7 +182,7 @@ watch(() => props.focusText, value => {
 
 function selectSavedTableCell(id: string): void {
   const table = props.object?.body
-  if (table?.kind !== 'table') return
+  if (table?.kind !== PdfObjectKind.TABLE) return
   const index = table.cells.findIndex(cell => cell.id === id)
   if (index < 0) return
   const row = Math.floor(index / table.columnCount), column = index % table.columnCount
@@ -226,7 +227,7 @@ function requestRemoveObject(): void {
 
 function requestDeleteTable(axis: 'row' | 'column'): void {
   const table = draft.value?.body
-  if (table?.kind !== 'table' || (axis === 'row' ? table.rowCount : table.columnCount) !== 1) return
+  if (table?.kind !== PdfObjectKind.TABLE || (axis === 'row' ? table.rowCount : table.columnCount) !== 1) return
   requestRemoveObject()
 }
 
@@ -248,9 +249,9 @@ function commitDraft(): boolean {
   const textColor = annotationRgb(value.textColor)
   if (x == null || y == null || width == null || height == null || angle == null || fontSize == null || lineWidth == null || horizontalScale == null || charSpacing == null
     || ![x, y, width, height, angle, fontSize, lineWidth, horizontalScale, charSpacing].every(Number.isFinite)
-    || (object.kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)
+    || (object.kind === PdfObjectKind.LINE ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)
     || (geometryChanged && (x < 0 || y < 0 || x + width > pageWidth + .001 || y + height > pageHeight + .001)) || fontSize < 1 || fontSize > 288
-    || lineWidth < 0 || lineWidth > 72 || object.kind === 'divider' && lineWidth === 0
+    || lineWidth < 0 || lineWidth > 72 || object.kind === PdfObjectKind.DIVIDER && lineWidth === 0
     || fill === undefined || stroke === undefined || !textColor || !value.fontName.trim()) {
     error.value = '请输入页面内的有效尺寸、位置及格式。'
     return false
@@ -323,7 +324,7 @@ function commitDraft(): boolean {
     if (!current(context, props.interactionCurrent ? acceptedRevision : context.revision)) return true
     value.body = patch.body ?? before.body
     baseline = { ...value, crop: [...value.crop] }
-    if (selectedCell && patch.body?.kind === 'table') void nextTick(() => {
+    if (selectedCell && patch.body?.kind === PdfObjectKind.TABLE) void nextTick(() => {
       if (current(context, acceptedRevision) && props.revision === acceptedRevision
         && props.editable && !composing.value) selectSavedTableCell(selectedCell)
     })
@@ -336,7 +337,7 @@ function hasPendingDraft(): boolean {
 defineExpose({ commitDraft, hasPendingDraft })
 
 function dividerDraft(): Draft | undefined {
-  return props.object?.kind === 'divider' && !applying && !composing.value && !conflicted.value && props.editable
+  return props.object?.kind === PdfObjectKind.DIVIDER && !applying && !composing.value && !conflicted.value && props.editable
     && !blocked(PDF_COMMANDS.updateContentObject) && owner && current(owner) && owner.revision === props.revision ? draft.value : undefined
 }
 
@@ -387,13 +388,13 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
-        <PdfTableContentFields v-if="draft.body.kind === 'table' && object.body?.kind === 'table'" :key="'table-' + object.id" ref="tableEditor" :body="draft.body"
+        <PdfTableContentFields v-if="draft.body.kind === PdfObjectKind.TABLE && object.body?.kind === PdfObjectKind.TABLE" :key="'table-' + object.id" ref="tableEditor" :body="draft.body"
           :font-list="fontList"
           :font-name="draft.fontName" :font-size="draft.fontSize" :bold="draft.bold" :italic="draft.italic" :horizontal-scale="draft.horizontalScale" :char-spacing="draft.charSpacing"
           :saved-body="object.body" :selection="tableCell" :composing="composing" :editable="editable && !conflicted && !blocked(PDF_COMMANDS.updateContentObject)" :width="tableAxesSwapped ? draft.height : draft.width"
           :height="tableAxesSwapped ? draft.width : draft.height" @update="updateBody" @resize="resizeTable"
           @select="selectSavedTableCell" @reject="error = $event" @request-delete-table="requestDeleteTable" />
-        <PdfStructuredContentFields v-else-if="draft.body.kind !== 'table'" :key="'text-' + object.id" :body="draft.body" :composing="composing"
+        <PdfStructuredContentFields v-else-if="draft.body.kind !== PdfObjectKind.TABLE" :key="'text-' + object.id" :body="draft.body" :composing="composing"
           :font-list="fontList" :font-name="draft.fontName" :font-size="draft.fontSize"
           :editable="editable && !conflicted && !blocked(PDF_COMMANDS.updateContentObject)" :bold="draft.bold" :italic="draft.italic" :horizontal-scale="draft.horizontalScale" :char-spacing="draft.charSpacing" @update="updateBody" @reject="error = $event" />
         <Divider />
@@ -401,33 +402,33 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
       <div class="pdf-object-number-grid">
         <FormItem v-for="entry in ([['x', '水平位置'], ['y', '垂直位置'], ['width', '宽度'], ['height', '高度']] as const)" :key="entry[0]" :label="entry[1]">
           <InputNumber :value="draft[entry[0]] == null ? null : pdfPointsToCssPx(draft[entry[0]]!)"
-            :min="(entry[0] === 'width' || entry[0] === 'height') && object.kind !== 'line' ? 1 : 0" :step="1" :precision="2" suffix="px"
+            :min="(entry[0] === 'width' || entry[0] === 'height') && object.kind !== PdfObjectKind.LINE ? 1 : 0" :step="1" :precision="2" suffix="px"
             :disabled="composing || conflicted || blocked(PDF_COMMANDS.updateContentObject)" :aria-label="entry[1]" size="small"
             @update:value="value => updatePointField(entry[0], value)" />
         </FormItem>
       </div>
       <FormItem label="旋转"><InputNumber v-model:value="draft.angle" :step="5" suffix="°" aria-label="对象旋转" size="small" /></FormItem>
       <div class="pdf-object-layer">
-        <FormItem><Checkbox v-model:checked="draft.flipX">{{ object.kind === 'line' ? '反向斜线' : '水平翻转' }}</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="draft.flipX">{{ object.kind === PdfObjectKind.LINE ? '反向斜线' : '水平翻转' }}</Checkbox></FormItem>
         <FormItem><Checkbox v-model:checked="draft.flipY">垂直翻转</Checkbox></FormItem>
       </div>
 
       <Divider />
-      <div v-if="hasTextAndFill || draft.body?.kind === 'paragraph' || draft.body?.kind === 'list'" class="pdf-object-color-row">
+      <div v-if="hasTextAndFill || draft.body?.kind === PdfObjectKind.PARAGRAPH || draft.body?.kind === PdfObjectKind.LIST" class="pdf-object-color-row">
         <FormItem><Checkbox v-model:checked="draft.fillEnabled">填充</Checkbox></FormItem>
         <FormItem><ColorPicker v-model:value="draft.fill" value-format="hex" disabled-alpha :disabled="!draft.fillEnabled" aria-label="对象填充色" size="small" /></FormItem>
       </div>
-      <div v-if="object.kind !== 'image'" class="pdf-object-color-row">
-        <FormItem v-if="object.kind !== 'divider'"><Checkbox v-model:checked="draft.strokeEnabled">描边</Checkbox></FormItem>
-        <FormItem><ColorPicker v-if="object.kind === 'divider'" :value="draft.stroke" value-format="hex" disabled-alpha
+      <div v-if="object.kind !== PdfObjectKind.IMAGE" class="pdf-object-color-row">
+        <FormItem v-if="object.kind !== PdfObjectKind.DIVIDER"><Checkbox v-model:checked="draft.strokeEnabled">描边</Checkbox></FormItem>
+        <FormItem><ColorPicker v-if="object.kind === PdfObjectKind.DIVIDER" :value="draft.stroke" value-format="hex" disabled-alpha
           :disabled="composing || conflicted || blocked(PDF_COMMANDS.updateContentObject)" aria-label="对象描边色" size="small"
           @update:value="updateDividerColor" @changeComplete="commitDraft" />
           <ColorPicker v-else v-model:value="draft.stroke" value-format="hex" disabled-alpha :disabled="!draft.strokeEnabled" aria-label="对象描边色" size="small" /></FormItem>
       </div>
-      <FormItem v-if="object.kind === 'divider'" label="描边" :html-for="`${fieldsId}-divider-width`"><Select :id="`${fieldsId}-divider-width`"
+      <FormItem v-if="object.kind === PdfObjectKind.DIVIDER" label="描边" :html-for="`${fieldsId}-divider-width`"><Select :id="`${fieldsId}-divider-width`"
         :value="dividerWidthValue" :options="dividerWidthOptions" :virtual="false" size="small" aria-label="分割线描边"
         :disabled="composing || conflicted || blocked(PDF_COMMANDS.updateContentObject)" @change="updateDividerWidth" /></FormItem>
-      <FormItem v-if="object.kind !== 'image'" label="描边宽度"><InputNumber :value="draft.lineWidth == null ? null : pdfPointsToCssPx(draft.lineWidth)"
+      <FormItem v-if="object.kind !== PdfObjectKind.IMAGE" label="描边宽度"><InputNumber :value="draft.lineWidth == null ? null : pdfPointsToCssPx(draft.lineWidth)"
         :min="0" :max="96" :precision="2" :step="0.5" suffix="px" :disabled="!draft.strokeEnabled || composing || conflicted || blocked(PDF_COMMANDS.updateContentObject)"
         aria-label="对象描边宽度" size="small" @update:value="value => updatePointField('lineWidth', value)" /></FormItem>
 
@@ -457,16 +458,16 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
         </AutoComplete></FormItem>
         <FormItem label="字号"><PdfFontSizeField v-model:value="draft.fontSize" label="对象字号"
           :disabled="composing || conflicted || !editable || blocked(PDF_COMMANDS.updateContentObject)" /></FormItem>
-        <FormItem v-if="draft.body?.kind !== 'table'" label="文字颜色"><ColorPicker v-model:value="draft.textColor" value-format="hex" disabled-alpha aria-label="对象文字颜色" size="small" /></FormItem>
+        <FormItem v-if="draft.body?.kind !== PdfObjectKind.TABLE" label="文字颜色"><ColorPicker v-model:value="draft.textColor" value-format="hex" disabled-alpha aria-label="对象文字颜色" size="small" /></FormItem>
         <PdfTextSpacingFields v-if="!draft.wordArt" v-model:horizontal-scale="draft.horizontalScale" v-model:char-spacing="draft.charSpacing"
           :disabled="composing || conflicted || !editable || blocked(PDF_COMMANDS.updateContentObject)" />
         <div class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.bold">粗体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.italic">斜体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.wrap">自动换行</Checkbox></FormItem></div>
         <div v-if="!draft.wordArt" class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.underline">下划线</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.strikeout">删除线</Checkbox></FormItem></div>
         <FormItem label="对齐" :html-for="`${fieldsId}-alignment`"><Select :id="`${fieldsId}-alignment`" v-model:value="draft.alignment" :options="alignmentOptions" :virtual="false" size="small" /></FormItem>
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
-        <FormItem v-if="draft.body?.kind === 'paragraph' || draft.body?.kind === 'list'" label="文字适配" :html-for="`${fieldsId}-auto-fit`">
+        <FormItem v-if="draft.body?.kind === PdfObjectKind.PARAGRAPH || draft.body?.kind === PdfObjectKind.LIST" label="文字适配" :html-for="`${fieldsId}-auto-fit`">
           <Select :id="`${fieldsId}-auto-fit`" v-model:value="draft.autoFit" aria-label="文字适配"
-            :options="draft.body.kind === 'paragraph' ? paragraphFitOptions : fixedFrameOptions" :virtual="false" size="small" />
+            :options="draft.body.kind === PdfObjectKind.PARAGRAPH ? paragraphFitOptions : fixedFrameOptions" :virtual="false" size="small" />
         </FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Checkbox, Collapse, ColorPicker, Form, FormItem, Input, Progress, Select, Spin, theme } from 'antdv-next'
 import { ArrowDown, ArrowUp, GripVertical, MousePointer2, Plus, Trash2, X } from 'lucide-vue-next'
@@ -74,9 +75,9 @@ const busy = ref(false)
 const composing = ref(false)
 const disabled = computed(() => busy.value || props.context.disabled)
 const message = ref('')
-const needsFormula = computed(() => type.value === 'list' || type.value === 'listMultiple' || type.value === 'custom' || validationUsesOperator(type.value) && operator.value !== '')
+const needsFormula = computed(() => isSheetListValidation(type.value) || type.value === SheetDataValidationTypes.Custom || validationUsesOperator(type.value) && operator.value !== '')
 const needsSecondFormula = computed(() => validationUsesTwoFormulas(type.value, operator.value))
-const isList = computed(() => type.value === 'list' || type.value === 'listMultiple')
+const isList = computed(() => isSheetListValidation(type.value))
 const title = computed(() => detailOpen.value
   ? t(rule.value ? 'sheet.validation.edit-title' : 'sheet.validation.title', rule.value ? '编辑数据验证' : '数据验证')
   : t('sheet.validation.title', '数据验证'))
@@ -141,16 +142,16 @@ function loadRule(current: DataValidationRule | null, initialType?: SheetDataVal
   rule.value = current ? cloneModel(current) : null
   rangeValue.value = current ? rangeLabel(current) : props.sourceRange
   type.value = current?.type ?? initialType ?? 'whole'
-  operator.value = current ? current.operator ?? '' : validationUsesOperator(type.value) && type.value !== 'date' ? 'between' : ''
-  formula1.value = current?.formula1 ?? (type.value === 'checkbox' ? 'TRUE' : '1')
-  formula2.value = current?.formula2 ?? (type.value === 'checkbox' ? 'FALSE' : type.value === 'list' || type.value === 'listMultiple' ? '' : '10')
+  operator.value = current ? current.operator ?? '' : validationUsesOperator(type.value) && type.value !== SheetDataValidationTypes.Date ? 'between' : ''
+  formula1.value = current?.formula1 ?? (type.value === SheetDataValidationTypes.Checkbox ? 'TRUE' : '1')
+  formula2.value = current?.formula2 ?? (type.value === SheetDataValidationTypes.Checkbox ? 'FALSE' : isSheetListValidation(type.value) ? '' : '10')
   const settings = validationPanelSettings(current, initialType)
   listItems.value = settings.listItems
   listMode.value = settings.listMode === 'reference' ? 'reference' : 'inline'
   listValues.value = listMode.value === 'reference' ? settings.listReference : serializeValidationListCsv(settings.listItems.map(item => item.label))
   inlineDraft = listMode.value === 'inline' ? listValues.value : ''
   referenceDraft = listMode.value === 'reference' ? listValues.value : '='
-  checkboxCustomValues.value = current?.type === 'checkbox' && (current.formula1 !== undefined || current.formula2 !== undefined)
+  checkboxCustomValues.value = current?.type === SheetDataValidationTypes.Checkbox && (current.formula1 !== undefined || current.formula2 !== undefined)
   allowBlank.value = current?.allowBlank ?? true
   showDropDown.value = current?.showDropDown ?? true
   showDateTime.value = current?.metadata?.showTime === true
@@ -209,9 +210,9 @@ watch(listMode, (value, previous) => {
   finally { syncingList = false }
 }, { flush: 'sync' })
 watch(type, (value, previous) => {
-  if (loading || value === previous || (value === 'list' || value === 'listMultiple') && (previous === 'list' || previous === 'listMultiple')) return
+  if (loading || value === previous || isSheetListValidation(value) && isSheetListValidation(previous)) return
   operator.value = validationUsesOperator(value) && value !== 'date' ? 'between' : ''
-  formula1.value = value === 'checkbox' ? 'TRUE' : '1'; formula2.value = value === 'checkbox' ? 'FALSE' : value === 'list' || value === 'listMultiple' ? '' : '10'
+  formula1.value = value === SheetDataValidationTypes.Checkbox ? 'TRUE' : '1'; formula2.value = value === SheetDataValidationTypes.Checkbox ? 'FALSE' : isSheetListValidation(value) ? '' : '10'
   checkboxCustomValues.value = false; listValues.value = ''; listItems.value = []; listMode.value = 'inline'
   inlineDraft = ''; referenceDraft = '='
 }, { flush: 'sync' })
@@ -291,7 +292,7 @@ async function apply(): Promise<void> {
       showInputMessage: showInputMessage.value, promptTitle: promptTitle.value, prompt: prompt.value,
       renderMode: ruleRenderMode.value, checkboxCustomValues: checkboxCustomValues.value, listMode: listMode.value === 'inline' ? 'custom' : 'reference',
       listItems: listItems.value, listReference: listValues.value.trim().startsWith('=') ? listValues.value.trim() : `=${listValues.value.trim()}` }, ranges,
-      rule.value?.metadata || type.value === 'date' ? { metadata: { ...cloneModel(rule.value?.metadata ?? {}), ...(type.value === 'date' ? { showTime: showDateTime.value } : {}) } } : {}, rule.value)
+      rule.value?.metadata || type.value === SheetDataValidationTypes.Date ? { metadata: { ...cloneModel(rule.value?.metadata ?? {}), ...(type.value === SheetDataValidationTypes.Date ? { showTime: showDateTime.value } : {}) } } : {}, rule.value)
     const result = await owner.submitAsync({ action: selectedRuleId.value ? 'replace' : 'set', rule: updatedRule,
       ...(applyToMatching.value && matchingSourceId.value ? { applyToMatchingRuleId: matchingSourceId.value } : {}) })
     if (props.context !== owner) return
@@ -371,8 +372,8 @@ function rangeLabel(current: DataValidationRule): string {
 
 function ruleLabel(current: DataValidationRule): string {
   const typeLabel = types.value.find(option => option.value === current.type)?.label ?? current.type
-  if (current.type === 'list' || current.type === 'listMultiple' || current.type === 'checkbox') return typeLabel
-  if (current.type === 'custom') return `${typeLabel} ${current.formula1 ?? ''}`.trim()
+  if (isSheetListValidation(current.type) || current.type === SheetDataValidationTypes.Checkbox) return typeLabel
+  if (current.type === SheetDataValidationTypes.Custom) return `${typeLabel} ${current.formula1 ?? ''}`.trim()
   if (!current.operator) return `${typeLabel} ${t('sheet.validation.legal', '有效值')}`
   const operatorLabel = operators.value.find(option => option.value === current.operator)?.label ?? current.operator
   const formulas = [current.formula1, needsSecondFormulaFor(current.operator) ? current.formula2 : undefined].filter(Boolean)
@@ -461,10 +462,10 @@ function columnLabel(index: number): string {
       <FormItem :label="t('sheet.validation.type', '验证类型')">
         <Select id="sheet-validation-type" v-model:value="type" :options="types" :get-popup-container="getPopupContainer" :aria-label="t('sheet.validation.type', '数据验证类型')" />
       </FormItem>
-      <FormItem v-if="type === 'date'">
+      <FormItem v-if="type === SheetDataValidationTypes.Date">
         <Checkbox v-model:checked="showDateTime">{{ t('sheet.validation.date.show-time', '显示时间') }}</Checkbox>
       </FormItem>
-      <FormItem v-if="type !== 'checkbox' && !isList && type !== 'custom'" :label="t('sheet.validation.condition', '条件')">
+      <FormItem v-if="type !== SheetDataValidationTypes.Checkbox && !isList && type !== SheetDataValidationTypes.Custom" :label="t('sheet.validation.condition', '条件')">
         <Select id="sheet-validation-operator" v-model:value="operator" :options="[{ value: '', label: t('sheet.validation.legal', '有效值') }, ...operators]" :get-popup-container="getPopupContainer" :aria-label="t('sheet.validation.condition', '数据验证条件')" />
       </FormItem>
       <FormItem v-if="isList" :label="t('sheet.validation.options', '选项')">
@@ -512,7 +513,7 @@ function columnLabel(index: number): string {
           <Button data-pick-target="formula1" :type="rangeSelectionTarget === 'formula1' ? 'primary' : 'text'" size="small" :aria-label="t('sheet.validation.select-range', '从画布选择区域')" :aria-pressed="rangeSelectionTarget === 'formula1'" @click="requestRangeSelection('formula1')"><MousePointer2 :size="15" /></Button>
         </div>
       </FormItem>
-      <template v-if="type === 'checkbox'">
+      <template v-if="type === SheetDataValidationTypes.Checkbox">
         <Checkbox v-model:checked="checkboxCustomValues">{{ t('sheet.validation.checkbox-custom-values', '自定义复选框值') }}</Checkbox>
         <template v-if="checkboxCustomValues">
           <FormItem :label="t('sheet.validation.checked-value', '选中值')"><Input v-model:value="formula1" /></FormItem>

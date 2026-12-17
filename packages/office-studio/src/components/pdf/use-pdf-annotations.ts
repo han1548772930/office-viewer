@@ -1,3 +1,4 @@
+import { PdfAnnotationType } from '../../features/pdf/pdf-kinds.ts'
 import { pdfReplyPrefix, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
@@ -148,7 +149,7 @@ export function usePdfAnnotations(options: {
 
   function finishInk(points: readonly PdfPoint[]): void {
     const page = options.page()
-    if (!page || mode.value !== 'ink') return
+    if (!page || mode.value !== PdfAnnotationType.INK) return
     const input = pdfInkAnnotation(points, style.value, page)
     if (input) create(input)
   }
@@ -163,7 +164,7 @@ export function usePdfAnnotations(options: {
 
   function placeNote(point: PdfPoint): void {
     const owner = capture()
-    if (!owner || mode.value !== 'text') return
+    if (!owner || mode.value !== PdfAnnotationType.TEXT) return
     const input: PdfAnnotationInput = { kind: 'text', bounds: pdfNoteBounds(point, owner.page), ...style.value, author: owner.userId }
     mode.value = null
     open(owner, { kind: 'text', style: style.value, input })
@@ -238,7 +239,7 @@ export function usePdfAnnotations(options: {
 
   function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): boolean {
     const owner = capture(), stamp = selected.value
-    if (!owner || revision !== owner.revision || !owns(owner) || stamp?.id !== id || stamp.kind !== 'stamp'
+    if (!owner || revision !== owner.revision || !owns(owner) || stamp?.id !== id || stamp.kind !== PdfAnnotationType.STAMP
       || bounds.every((v, i) => v === (stamp.frame?.bounds ?? stamp.bounds)[i])) return false
     try {
       const { width, height, rotation } = owner.page
@@ -257,11 +258,11 @@ export function usePdfAnnotations(options: {
 
   function setInkColor(value: string): boolean {
     const owner = capture(), color = annotationRgb(value)
-    if (!color || !owner || !owns(owner) || mode.value !== 'ink'
+    if (!color || !owner || !owns(owner) || mode.value !== PdfAnnotationType.INK
       || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
     const appearance = { ...(styles.value.ink ?? pdfAnnotationStyle('ink')), color }
     styles.value = { ...styles.value, ink: appearance }
-    return sameView(owner) && mode.value === 'ink' && styles.value.ink === appearance
+    return sameView(owner) && mode.value === PdfAnnotationType.INK && styles.value.ink === appearance
   }
 
   function edit(annotation: PdfAnnotation): boolean {
@@ -276,9 +277,9 @@ export function usePdfAnnotations(options: {
 
   function reply(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) return false
+    if (!owner || annotation.kind !== PdfAnnotationType.TEXT || !annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) return false
     const current = annotations.value.find(item => item.id === annotation.id)
-    if (!current || current.kind !== 'text' || request.value) return false
+    if (!current || current.kind !== PdfAnnotationType.TEXT || request.value) return false
     mode.value = null
     return open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds: current.bounds,
       parentId: current.id, author: owner.userId, ...pdfReplyPrefix(current.author) } })
@@ -314,7 +315,7 @@ export function usePdfAnnotations(options: {
     const stylePatch = source?.stampName === PDF_CUSTOM_IMAGE_STAMP
       ? source.stampImageAssetId ? { opacity: appearance.opacity } : {}
       : appearance
-    const patch = { ...stylePatch, content, ...(value.kind === 'text' && (mentions || source?.mentions) && { mentions }) }
+    const patch = { ...stylePatch, content, ...(value.kind === PdfAnnotationType.TEXT && (mentions || source?.mentions) && { mentions }) }
     try {
       if (value.annotation) {
         const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, patch)

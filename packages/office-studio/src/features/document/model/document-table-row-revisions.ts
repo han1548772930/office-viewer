@@ -1,3 +1,4 @@
+import { DocBlockType, DocDrawingKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { documentImageAtom } from '../images/document-image-atom'
 import { normalizeDocumentImage } from '../images/document-image-model'
@@ -46,7 +47,7 @@ export function documentTableRowRevisionOwner(model: DocumentModel, change: Docu
   for (const { host, blocks } of owners) {
     const block = findDocumentBlock({ blocks }, change.tableId), table = block && tableForBlock(block)
     if (!block || !table) continue
-    const anchor = change.kind === 'deletion' ? change.beforeRowId : change.rowId
+    const anchor = change.kind === DocRevisionKind.Deletion ? change.beforeRowId : change.rowId
     const row = anchor === null ? table.rows.length : table.rows.findIndex(row => row.id === anchor)
     if (row >= 0) return { block, table, row, host }
   }
@@ -59,7 +60,7 @@ export function documentArchivedTableRowBlocks(change: DocumentDeletedTableRowRe
 export function documentArchivedTableParagraphs(blocks: readonly DocumentBlock[]): DocumentBlock[] {
   const result: DocumentBlock[] = []
   visitDocumentBlocks(blocks, block => {
-    if (block.type !== 'table') result.push(block)
+    if (block.type !== DocBlockType.Table) result.push(block)
   })
   return result
 }
@@ -125,17 +126,17 @@ export function assertArchivedRowPictureOwners(model: DocumentModel, rows: reado
       }
     })
   }
-  for (const row of rows) if (row.kind === 'deletion') collect(documentArchivedTableRowBlocks(row))
+  for (const row of rows) if (row.kind === DocRevisionKind.Deletion) collect(documentArchivedTableRowBlocks(row))
   for (const table of tables) collect([table.block])
   if (!ids.size) return
   for (const blocks of [model.blocks, ...Array.from(documentStoredBlockHosts(model), owner => owner.blocks)]) {
     visitDocumentBlocks(blocks, block => {
-      if (block.type === 'image' && ids.has(block.id) || block.runs.some(run => runs.has(run.id) || ids.has(documentImageAtom(run)?.imageId ?? ''))) {
+      if (block.type === DocBlockType.Image && ids.has(block.id) || block.runs.some(run => runs.has(run.id) || ids.has(documentImageAtom(run)?.imageId ?? ''))) {
         throw new RangeError('归档图片与当前正文对象冲突。')
       }
     })
   }
-  if (model.drawingState?.groups?.some(group => group.members.some(item => item.kind === 'image' && ids.has(item.id)))) {
+  if (model.drawingState?.groups?.some(group => group.members.some(item => item.kind === DocDrawingKind.Image && ids.has(item.id)))) {
     throw new RangeError('请先解除行内图片的绘图组合。')
   }
 }
@@ -323,7 +324,7 @@ export function supportsDocumentTableRowInsertionRevision(block: DocumentBlock, 
 
 export function* documentRevisionTableBlocks(blocks: readonly DocumentBlock[]): Generator<DocumentBlock> {
   for (const block of blocks) {
-    if (block.type === 'table') yield block
+    if (block.type === DocBlockType.Table) yield block
     for (const children of documentBlockChildContainers(block)) yield* documentRevisionTableBlocks(children)
   }
 }

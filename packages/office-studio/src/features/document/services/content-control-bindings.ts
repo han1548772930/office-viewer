@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import { documentTableSplitContents } from '../model/document-table-merge-origin'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -98,7 +99,7 @@ function formBindingKey(control: DocumentContentControl): string | undefined {
     ? 'form:' + JSON.stringify([control.type, control.form.key]) : undefined
 }
 function radioBindingKey(control: DocumentContentControl): string | undefined {
-  return control.type === 'checkbox' && control.checkbox?.groupKey ? 'radio:' + JSON.stringify(control.checkbox.groupKey) : undefined
+  return control.type === DocControlType.Checkbox && control.checkbox?.groupKey ? 'radio:' + JSON.stringify(control.checkbox.groupKey) : undefined
 }
 function bindingKeys(control: DocumentContentControl): string[] {
   return [...new Set([documentContentControlBindingKey(control), formBindingKey(control), radioBindingKey(control)].filter((key): key is string => key !== undefined))]
@@ -111,10 +112,10 @@ const isPeerBinding = (key: string) => isFormBinding(key) || isRadioBinding(key)
 export function documentContentControlBindingValue(model: DocumentModel, control: DocumentContentControl): string | undefined {
   if (!scalarTypes.has(control.type) || control.metadata?.officeStoryLockSource) return undefined
   if (control.showingPlaceholder) return ''
-  if (control.type === 'checkbox') return (control.checked ?? control.checkbox?.checked) ? 'true' : 'false'
+  if (control.type === DocControlType.Checkbox) return (control.checked ?? control.checkbox?.checked) ? 'true' : 'false'
   const text = contentControlText(model, control)
-  if (control.type === 'date') return control.dateValue ?? text
-  if (control.type === 'dropDownList' || control.type === 'comboBox') return control.value ?? text
+  if (control.type === DocControlType.Date) return control.dateValue ?? text
+  if (control.type === DocControlType.DropDownList || control.type === DocControlType.ComboBox) return control.value ?? text
   return text
 }
 
@@ -250,7 +251,7 @@ function removedSourceValue(before: DocumentModel, after: DocumentModel, control
   options: DocumentContentControlBindingOptions, originEdits: () => OriginTextEdit[] | undefined): string | undefined {
   const captured = options.editResult?.removedTemporaryControls?.find(candidate => candidate.id === control.id)
   if (captured) return documentContentControlBindingValue(after, captured)
-  if (options.sourceControlId === control.id && options.sourceValue !== undefined) return control.type === 'text' || control.type === 'richText'
+  if (options.sourceControlId === control.id && options.sourceValue !== undefined) return control.type === DocControlType.Text || control.type === DocControlType.RichText
     ? options.sourceValue.replace(/\r\n?/g, '\n') : options.sourceValue
   const active = inActiveChain(before, control, options.activeControlId)
   if (!active && !options.originTextEdits) return undefined
@@ -299,9 +300,9 @@ function removedSourceValue(before: DocumentModel, after: DocumentModel, control
 
 /** The originating planner supplies actual input, independent of structural paragraph delimiters. */
 function removedInputScalar(control: DocumentContentControl, text: string): string {
-  if (control.type === 'text' && control.multiLine !== true && /[\r\n]/.test(text)) throw new RangeError('此纯文本控件未启用多行输入：' + control.id)
-  if (control.type === 'comboBox' && /[\r\n]/.test(text)) throw new RangeError('组合框内容不能包含段落换行：' + control.id)
-  if (control.type === 'checkbox') {
+  if (control.type === DocControlType.Text && control.multiLine !== true && /[\r\n]/.test(text)) throw new RangeError('此纯文本控件未启用多行输入：' + control.id)
+  if (control.type === DocControlType.ComboBox && /[\r\n]/.test(text)) throw new RangeError('组合框内容不能包含段落换行：' + control.id)
+  if (control.type === DocControlType.Checkbox) {
     if (!text) return ''
     const checked = contentControlCheckboxGlyph(control, true).text, unchecked = contentControlCheckboxGlyph(control, false).text
     if (text === checked && text === unchecked) return (control.checked ?? control.checkbox?.checked) ? 'true' : 'false'
@@ -309,8 +310,8 @@ function removedInputScalar(control: DocumentContentControl, text: string): stri
     if (text === unchecked) return 'false'
     throw new RangeError('复选框只能包含配置的选中或未选中符号：' + control.id)
   }
-  if (control.type === 'dropDownList' && text) throw new Error('下拉列表内容不能直接输入，请选择列表项：' + control.id)
-  if (control.type === 'date') return parseContentControlDateText(text, control.dateFormat, control.dateLocale, control.dateCalendar) ?? text
+  if (control.type === DocControlType.DropDownList && text) throw new Error('下拉列表内容不能直接输入，请选择列表项：' + control.id)
+  if (control.type === DocControlType.Date) return parseContentControlDateText(text, control.dateFormat, control.dateLocale, control.dateCalendar) ?? text
   return text
 }
 
@@ -370,16 +371,16 @@ function checkedScalar(value: string): boolean {
 }
 
 function equivalentScalar(control: DocumentContentControl, actual: string | undefined, value: string): boolean {
-  return actual === (control.type === 'checkbox' ? checkedScalar(value) ? 'true' : 'false' : value)
+  return actual === (control.type === DocControlType.Checkbox ? checkedScalar(value) ? 'true' : 'false' : value)
 }
 
 function peerNeedsUpdate(model: DocumentModel, control: DocumentContentControl, value: string): boolean {
   return !equivalentScalar(control, documentContentControlBindingValue(model, control), value)
-    || control.type !== 'checkbox' && (value === '' ? control.showingPlaceholder !== true : control.showingPlaceholder === true)
+    || control.type !== DocControlType.Checkbox && (value === '' ? control.showingPlaceholder !== true : control.showingPlaceholder === true)
 }
 
 function setBindingScalar(model: DocumentModel, control: DocumentContentControl, value: string): void {
-  if (control.type === 'checkbox') setDocumentContentControlChecked(model, control.id, checkedScalar(value))
+  if (control.type === DocControlType.Checkbox) setDocumentContentControlChecked(model, control.id, checkedScalar(value))
   else if (value === '') resetDocumentContentControlPlaceholder(model, control.id, true)
   else setDocumentContentControlValue(model, control.id, value)
 }
@@ -568,10 +569,10 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
 }
 
 function scalarDisplay(control: DocumentContentControl, value: string, peer: boolean): string {
-  if (control.type === 'checkbox') return contentControlCheckboxGlyph(control, checkedScalar(value)).text
+  if (control.type === DocControlType.Checkbox) return contentControlCheckboxGlyph(control, checkedScalar(value)).text
   if (peer && value === '') return documentContentControlPlaceholderText(control)
-  if (control.type === 'date') return formatContentControlDate(value, control.dateFormat, control.dateLocale, control.dateCalendar)
-  if (control.type === 'comboBox' || control.type === 'dropDownList') return control.items?.find(item => item.value === value)?.displayText ?? value
+  if (control.type === DocControlType.Date) return formatContentControlDate(value, control.dateFormat, control.dateLocale, control.dateCalendar)
+  if (control.type === DocControlType.ComboBox || control.type === DocControlType.DropDownList) return control.items?.find(item => item.value === value)?.displayText ?? value
   return value.replace(/\r\n?/g, '\n')
 }
 

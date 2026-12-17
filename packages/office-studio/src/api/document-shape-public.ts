@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocHostKind, DocNoteKind, DocWrapStyle } from '../domain/document-kinds'
 import { createBlankDocument, type DocumentModel } from '../domain/model'
 import type { DocumentDrawingHost, DocumentDrawingShapeDTO } from '../domain/document-shapes'
 import { cloneModel } from '../domain/serialization'
@@ -49,22 +50,22 @@ function publicContent(shape: DocumentDrawingShapeDTO): UniverBodyRecord {
 function publicDrawing(shape: DocumentDrawingShapeDTO): UniverBodyRecord {
   const frame = drawingAffineFrame(shape.geometry), placement = shape.placement, angle = Math.atan2(shape.geometry.matrix.b, shape.geometry.matrix.a) * 180 / Math.PI
   return compact({ drawingId: shape.id, drawingType: 1, name: shape.name, title: shape.name ?? '', description: shape.description ?? '',
-    hidden: shape.visible === false, selectable: shape.selectable !== false, behindDoc: Number(placement.wrappingStyle === 'behindText'),
+    hidden: shape.visible === false, selectable: shape.selectable !== false, behindDoc: Number(placement.wrappingStyle === DocWrapStyle.BehindText),
     layoutType: wrapping[placement.wrappingStyle], wrapText: ['both','left','right','largest'].indexOf(placement.wrapSide ?? 'both'),
     distT: placement.distances?.top ?? 0, distR: placement.distances?.right ?? 0, distB: placement.distances?.bottom ?? 0, distL: placement.distances?.left ?? 0,
     allowOverlap: placement.allowOverlap ?? true, layoutInCell: placement.layoutInCell ?? true, locked: placement.lockAnchor ?? false,
     docTransform: { size: { width: frame.width, height: frame.height }, angle,
-      ...(placement.wrappingStyle === 'inline' ? {} : { positionH: placement.positionH ?? { relativeFrom: 0, posOffset: 0 }, positionV: placement.positionV ?? { relativeFrom: 1, posOffset: 0 } }) } })
+      ...(placement.wrappingStyle === DocWrapStyle.Inline ? {} : { positionH: placement.positionH ?? { relativeFrom: 0, posOffset: 0 }, positionV: placement.positionV ?? { relativeFrom: 1, posOffset: 0 } }) } })
 }
 function bodyForHost(snapshot: UniverBodyRecord, model: DocumentModel, host?: DocumentDrawingHost): UniverBodyRecord | undefined {
   if (!host) return snapshot
   const segment = documentSegmentIdForHost(model, host)
-  if (host.kind === 'story') return bodyRecord(bodyRecord(snapshot[host.story.toLowerCase().includes('header') ? 'headers' : 'footers'])[segment])
-  if (host.kind === 'noteDecoration') {
+  if (host.kind === DocHostKind.Story) return bodyRecord(bodyRecord(snapshot[host.story.toLowerCase().includes('header') ? 'headers' : 'footers'])[segment])
+  if (host.kind === DocHostKind.NoteDecoration) {
     const direct = bodyRecord(bodyRecord(snapshot.noteSettings)[host.noteKind])[host.decoration]
     if (host.dormantIndex === undefined && direct && typeof direct === 'object' && !Array.isArray(direct)) return decorationBodyView(direct)
   }
-  for (const key of host.kind === 'note' ? ['notes',host.noteKind === 'footnote' ? 'footnotes' : 'endnotes'] : [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes']) {
+  for (const key of host.kind === DocHostKind.Note ? ['notes',host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'] : [host.noteKind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes']) {
     const value = bodyRecord(snapshot[key])[segment]
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as UniverBodyRecord
   }
@@ -80,7 +81,7 @@ function projection(resource: UniverBodyRecord, drawing: UniverBodyRecord, parag
 export function writeDocumentShapePublicSnapshot(model: DocumentModel, snapshot: UniverBodyRecord): void {
   const shapes = normalizeDocumentShapes(model.shapes, model), placeholders = documentShapePlaceholderIndex(model), resources: UniverBodyRecord[] = []
   const state = model.drawingState && readDrawingState(model.drawingState)
-  const paintOrder = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind !== 'group').map(ref => ref.id) : shapes.map(shape => shape.id)
+  const paintOrder = state ? drawingDescendants(indexDrawingState(state), state.rootOrder).filter(ref => ref.kind !== DocDrawingKind.Group).map(ref => ref.id) : shapes.map(shape => shape.id)
   const outputs = new Set<UniverBodyRecord>()
   for (const shape of shapes) {
     const output = bodyForHost(snapshot, model, shape.placement.host)
@@ -173,7 +174,7 @@ export function readDocumentShapePublicSnapshot(candidate: DocumentModel, input:
         shape = normalizeDocumentShape(compact({ id, name: drawing.name ?? resource.name, description: drawing.description, visible: drawing.hidden !== true, selectable: drawing.selectable !== false,
           source: data.isCustom === true && data.customGeometry ? { kind: 'custom', geometry: sheetShapeGeometryFromPublic(data.customGeometry), adjustments: data.adjustValues } : { kind: 'preset', preset, adjustments: data.adjustValues },
           geometry, shapeData: sheetShapeDataFromPublic(data, { decodeDocument: snapshot => documentFromPublicInput(snapshot, createBlankDocument()) }), placement: { anchor: { paragraphId: paragraph.id, runId: run.id }, ...(host ? { host } : {}), wrappingStyle: image.wrappingStyle,
-            ...(image.wrappingStyle === 'inline' ? {} : { positionH: image.positionH, positionV: image.positionV }), distances: image.distances, wrapSide: image.wrapSide,
+            ...(image.wrappingStyle === DocWrapStyle.Inline ? {} : { positionH: image.positionH, positionV: image.positionV }), distances: image.distances, wrapSide: image.wrapSide,
             allowOverlap: drawing.allowOverlap, layoutInCell: drawing.layoutInCell, lockAnchor: drawing.locked },
           metadata: { publicShapeSource: resource, publicDrawingSource: drawing } }))
         if (extension.version === 1) retained.push({ shapeId: id, canonical: extension.canonical, reason: 'current-fixed-projection-changed' })

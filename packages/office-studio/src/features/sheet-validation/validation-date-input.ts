@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import type { CellScalar, SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { classifySheetNumberFormat } from '../sheet-workbench/sheet-number-format.ts'
 import { sheetCellNumberPattern, sheetCellNumberValue } from '../sheet-workbench/sheet-number-presentation.ts'
@@ -32,8 +33,8 @@ export function sheetDateInputSerial(value: CellScalar | undefined): number | nu
   return serial !== null && Number.isFinite(serial) ? serial : null
 }
 export function sheetDateInputMode(rule: SheetDataValidationRule, pattern: string): SheetDateInputMode {
-  if (rule.type === 'date') return rule.metadata?.showTime === true ? 'datetime' : 'date'
-  if (rule.type === 'time') return classifySheetNumberFormat(pattern) === 'duration' ? 'duration' : 'time'
+  if (rule.type === SheetDataValidationTypes.Date) return rule.metadata?.showTime === true ? 'datetime' : 'date'
+  if (rule.type === SheetDataValidationTypes.Time) return classifySheetNumberFormat(pattern) === 'duration' ? 'duration' : 'time'
   throw new TypeError('此数据验证规则没有日期或时间选择控件。')
 }
 export function sheetDateInputState(rule: SheetDataValidationRule, value: CellScalar | undefined,

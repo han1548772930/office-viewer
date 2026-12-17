@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCalloutConfig, DocumentCodeConfig, DocumentColumnGroup } from '../../../domain/model'
 import type { DocumentTable } from './document-model'
 import { documentTableCellContentContainers } from './document-table-continuations'
@@ -27,7 +28,7 @@ export function defaultDocumentCodeConfig(): DocumentCodeConfig {
 
 /** These arrays own their blocks; traversal never introduces a second tree. */
 export function documentStructuredChildContainers(block: DocumentBlock): DocumentBlock[][] {
-  if (block.type === 'columns') return block.columns?.columns.map(column => column.blocks) ?? []
+  if (block.type === DocBlockType.Columns) return block.columns?.columns.map(column => column.blocks) ?? []
   return block.children === undefined ? [] : [block.children]
 }
 
@@ -41,7 +42,7 @@ export function documentBlockChildContainers(block: DocumentBlock): DocumentBloc
 }
 
 export function isDocumentStructuredBlock(block: DocumentBlock): boolean {
-  return block.type === 'columns' || block.type === 'callout' || block.type === 'code' || block.type === 'quote' && block.children !== undefined
+  return block.type === DocBlockType.Columns || block.type === DocBlockType.Callout || block.type === DocBlockType.Code || block.type === DocBlockType.Quote && block.children !== undefined
 }
 
 export function isDocumentTextBlock(block: DocumentBlock): boolean {
@@ -103,12 +104,12 @@ export function validateDocumentColumnGroup(config: DocumentColumnGroup): void {
 export function validateDocumentStructuredBlock(block: DocumentBlock): void {
   const decorated = DOCUMENT_DECORATED_BLOCK_TYPES.some(type => type === block.type)
   if (block.children !== undefined && (!decorated || !Array.isArray(block.children))) throw new TypeError('高级块的子内容与块类型不匹配。')
-  if ((block.type === 'callout' || block.type === 'code') && block.children === undefined) throw new TypeError('高级块缺少真实的子内容。')
+  if ((block.type === DocBlockType.Callout || block.type === DocBlockType.Code) && block.children === undefined) throw new TypeError('高级块缺少真实的子内容。')
   if (isDocumentStructuredBlock(block) && block.runs.length) throw new TypeError('结构容器不能同时持有段落文本。')
-  if (block.type === 'callout') validateDocumentCalloutConfig(block.callout!)
+  if (block.type === DocBlockType.Callout) validateDocumentCalloutConfig(block.callout!)
   else if (block.callout !== undefined) throw new TypeError('Callout 属性与块类型不匹配。')
-  if (block.type === 'code') validateDocumentCodeConfig(block.code!)
+  if (block.type === DocBlockType.Code) validateDocumentCodeConfig(block.code!)
   else if (block.code !== undefined) throw new TypeError('代码属性与块类型不匹配。')
-  if (block.type === 'columns') validateDocumentColumnGroup(block.columns!)
+  if (block.type === DocBlockType.Columns) validateDocumentColumnGroup(block.columns!)
   else if (block.columns !== undefined) throw new TypeError('多栏属性与块类型不匹配。')
 }

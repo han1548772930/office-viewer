@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentCustomXmlPart, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { DocumentCustomXmlError, normalizeDocumentCustomXmlParts } from '../../../domain/document-custom-xml'
@@ -48,7 +49,7 @@ function owningSection(controls: ReadonlyMap<string, DocumentContentControl>, it
   while (parent) {
     if (visited.has(parent.id)) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', '重复节的控件父关系循环。')
     visited.add(parent.id)
-    if (parent.type === 'repeatingSection') return parent
+    if (parent.type === DocControlType.RepeatingSection) return parent
     if (parent.parentId && !controls.has(parent.parentId)) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', '重复节的父控件不存在。')
     parent = parent.parentId ? controls.get(parent.parentId) : undefined
   }
@@ -60,7 +61,7 @@ function orderedItems(model: DocumentModel, controls: ReadonlyMap<string, Docume
   const sectionHost = documentBlockHostForId(model, section.blockId) ?? editingHost
   const scoped = sectionHost && !sameDocumentBlockHost(editingHost, sectionHost) ? documentModelForBlockHost(model, sectionHost) : model
   const order = new Map(textTargets(scoped).map((target, index) => [target.cellBlockId ?? target.blockId, index]))
-  return Array.from(controls.values()).filter(control => control.type === 'repeatingSectionItem' && owningSection(controls, control)?.id === section.id)
+  return Array.from(controls.values()).filter(control => control.type === DocControlType.RepeatingSectionItem && owningSection(controls, control)?.id === section.id)
     .map((control, index) => {
       const position = order.get(control.blockId)
       const itemHost = documentBlockHostForId(model, control.blockId) ?? editingHost
@@ -99,7 +100,7 @@ export function prepareRepeatingBindingStructure(before: DocumentModel, candidat
   if (before.id !== candidate.id) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', '重复节的 XML 候选不属于同一文档。')
   const controls = new Map((before.contentControls ?? []).map(control => [control.id, control]))
   const section = controls.get(request.sectionId), item = controls.get(request.sourceItemId)
-  if (!section || section.type !== 'repeatingSection' || !item || item.type !== 'repeatingSectionItem'
+  if (!section || section.type !== DocControlType.RepeatingSection || !item || item.type !== DocControlType.RepeatingSectionItem
     || owningSection(controls, item)?.id !== section.id) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复项目必须属于指定的真实重复节。')
   if (!['duplicate', 'delete'].includes(request.action)) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复节操作无效。')
   const seed = active(item.dataBinding) ? item.dataBinding : active(section.dataBinding) ? section.dataBinding : undefined
@@ -109,14 +110,14 @@ export function prepareRepeatingBindingStructure(before: DocumentModel, candidat
   const candidateControls = new Map((candidate.contentControls ?? []).map(control => [control.id, control]))
   if (request.action === 'duplicate') {
     if (!request.resultItemId || request.identityMap.control.get(item.id) !== request.resultItemId || controls.has(request.resultItemId)
-      || candidateControls.get(request.resultItemId)?.type !== 'repeatingSectionItem'
+      || candidateControls.get(request.resultItemId)?.type !== DocControlType.RepeatingSectionItem
       || owningSection(candidateControls, candidateControls.get(request.resultItemId)!)?.id !== section.id) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复项目的复制身份与候选不一致。')
   } else if (request.resultItemId || request.identityMap.control.size || candidateControls.has(item.id)) {
     fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复项目的删除计划与候选不一致。')
   }
   const candidateSection = candidateControls.get(section.id)
   const siblings = orderedItems(before, controls, section)
-  if (candidateSection && candidateSection.type !== 'repeatingSection') fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复节在候选中改变了控件类型。')
+  if (candidateSection && candidateSection.type !== DocControlType.RepeatingSection) fail('DOC_CUSTOM_XML_INVALID_STRUCTURE', 'XML 重复节在候选中改变了控件类型。')
   if (!candidateSection) {
     const removedIds = controlSubtreeIds(controls, section.id)
     if (request.action !== 'delete' || siblings.length !== 1 || siblings[0]!.id !== item.id
@@ -161,7 +162,7 @@ export function prepareRepeatingBindingStructure(before: DocumentModel, candidat
     const captures = new Map<string, CapturedBinding>()
     for (const control of controls.values()) {
       if (!active(control.dataBinding) || control.dataBinding.storeItemID.toLowerCase() !== store || control.metadata?.officeStoryLockSource) continue
-      const collection = control.type === 'repeatingSection'
+      const collection = control.type === DocControlType.RepeatingSection
       const keys = resolveKeys(document, structure, control.dataBinding, collection)
       if (keys.length) captures.set(control.id, { control, binding: { ...control.dataBinding }, keys, collection })
     }

@@ -1,10 +1,11 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, SheetDataValidationRule } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { formulaRelativeReferenceSignature } from '../formula/formula-references.ts'
 import { translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
 
 export function sheetValidationUsesRelativeAnchor(rule: Pick<SheetDataValidationRule, 'type'>): boolean {
-  return rule.type !== 'any' && rule.type !== 'list' && rule.type !== 'listMultiple' && rule.type !== 'checkbox'
+  return rule.type !== SheetDataValidationTypes.Any && !isSheetListValidation(rule.type) && rule.type !== SheetDataValidationTypes.Checkbox
 }
 
 export function sheetValidationFormulaAnchor(rule: Pick<SheetDataValidationRule, 'ranges' | 'formulaAnchor'>): { row: number; col: number } | undefined {

@@ -5,7 +5,7 @@ import { sheetStyleToPublicData } from './sheet-public-style.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { formatSheetValue } from './sheet-number-format.ts'
 import { assignSheetAxisSpan, canonicalSheetAxisSpans, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
-import { mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds, type SheetAxis, mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { transformSheetAxisSpans } from '../../domain/sheet-axis-transform.ts'
 import { normalizeSheetBorderColor, normalizeSheetBorderStyle } from './sheet-cell-border.ts'
 import { resolveSheetRangeThemeStyle, type SheetRangeThemeSheet } from './sheet-range-theme-resolver.ts'
@@ -113,9 +113,9 @@ export function sheetInheritedCellStyle(sheet: SheetStyleSheet, row: number, col
     resolveSheetStyleSource(themeStyle, context))
 }
 
-export function sheetAxisStyleSource(sheet: SheetStyleSheet, axis: 'row' | 'column', index: number): SheetStyleSource | undefined {
-  const points = axis === 'row' ? sheet.rowStyles : sheet.columnStyles
-  return points && index in points && own(points, index) ? points[index] : sheetAxisSpanAt(axis === 'row' ? sheet.rowStyleSpans : sheet.columnStyleSpans, index)?.value
+export function sheetAxisStyleSource(sheet: SheetStyleSheet, axis: SheetAxis, index: number): SheetStyleSource | undefined {
+  const points = axis === SheetAxes.Row ? sheet.rowStyles : sheet.columnStyles
+  return points && index in points && own(points, index) ? points[index] : sheetAxisSpanAt(axis === SheetAxes.Row ? sheet.rowStyleSpans : sheet.columnStyleSpans, index)?.value
 }
 
 export function hasInheritedSheetStyle(sheet: SheetStyleSheet, row: number, col: number, context: SheetStyleContext = {}, themeStyle?: SheetStyleSource): boolean {
@@ -276,19 +276,19 @@ export function initializeWorkbookCellStyles(workbook: WorkbookModel): void {
 
 /** Axis styles follow insert/delete/move/copy just like dimensions; inserted repeats use one compact span. */
 export function transformSheetDefaultStyles(sheet: SpreadsheetSheet, edit: SheetAxisEdit, inheritedIndex?: number): void {
-  const key = edit.axis === 'row' ? 'rowStyles' : 'columnStyles'
-  const spanKey = edit.axis === 'row' ? 'rowStyleSpans' : 'columnStyleSpans'
+  const key = edit.axis === SheetAxes.Row ? 'rowStyles' : 'columnStyles'
+  const spanKey = edit.axis === SheetAxes.Row ? 'rowStyleSpans' : 'columnStyleSpans'
   const sources = sheet[key], spans = sheet[spanKey]
   const inherited = inheritedIndex === undefined ? undefined : sheetAxisStyleSource(sheet, edit.axis, inheritedIndex)
   const result: Record<number, SheetStyleSource> = {}
   for (const [key, source] of Object.entries(sources ?? {})) {
     const index = Number(key), moved = mapSheetAxisIndex(index, edit)
     if (moved !== undefined && moved < sheetAxisMaximum(edit.axis)) result[moved] = cloneModel(source)
-    if (edit.kind === 'copy' && index >= edit.start && index < edit.start + edit.count) result[edit.destination + index - edit.start] = cloneModel(source)
+    if (edit.kind === SheetAxisEditKinds.Copy && index >= edit.start && index < edit.start + edit.count) result[edit.destination + index - edit.start] = cloneModel(source)
   }
   sheet[key] = Object.keys(result).length ? result : undefined
   const transformed = transformSheetAxisSpans(spans, edit)
-  sheet[spanKey] = edit.kind === 'insert' && inherited !== undefined
+  sheet[spanKey] = edit.kind === SheetAxisEditKinds.Insert && inherited !== undefined
     ? assignSheetAxisSpan(transformed, edit.start, edit.start + edit.count - 1, cloneModel(inherited)) : transformed
 }
 

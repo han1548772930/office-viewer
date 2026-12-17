@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
 import type { SheetTabUiCommandId, SheetTabUiInput } from '../../packages/office-studio/src/api/sheet-tab-ui-commands.ts'
 
@@ -567,9 +568,7 @@ test('keyboard activation rechecks the workbook after a candidate tab focus list
 
 test('secondary window sheet tabs commit the current draft and restore its own native selection without moving the main tab', async ({ page }) => {
   const ownerName = await addReferencePeer(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.getActiveWorkbook()!, first = book.getActiveSheet()!.getSheetId(), peer = book.getSheetByName("Peer's data")!.getSheetId()
     book.setNativeWorkbookWindows([{ ...book.getNativeWorkbookWindows()[0]!, activeSheetId: first }, { activeSheetId: first, visibility: 'visible', sheetViews: [
       { sheetId: first, activeCell: 'A1', ranges: ['A1'] }, { sheetId: peer, activeCell: 'C5', ranges: ['C5'], zoomPercent: 140 },

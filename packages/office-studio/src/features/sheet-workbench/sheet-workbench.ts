@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { containsCell } from '../../rendering/spreadsheet/selection.ts'
@@ -139,7 +140,7 @@ export function normalizeSheetViewState(sheet: SheetAddressBounds, state: Partia
   ranges = selection.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol,
     ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) }))
   const candidate = clampPoint(state.anchor, point)
-  const anchorHiddenByOutline = sheet.outline?.groups.some(group => group.collapsed && (group.axis === 'row'
+  const anchorHiddenByOutline = sheet.outline?.groups.some(group => group.collapsed && (group.axis === SheetAxes.Row
     ? candidate.row >= group.start && candidate.row <= group.end : candidate.column >= group.start && candidate.column <= group.end))
   const anchor = !anchorHiddenByOutline && containsCell(ranges, candidate.row, candidate.column)
     && isSheetRowVisible(sheet, candidate.row) && isSheetColumnVisible(sheet, candidate.column) ? candidate : point

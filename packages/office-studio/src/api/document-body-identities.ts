@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentStoryContent } from '../domain/model'
 import { tableForBlock } from '../features/document/model/document-model'
 import { documentTextFields } from '../features/document/model/document-text-fields'
@@ -12,7 +13,7 @@ export function documentBodyContentIdentities(blocks: readonly DocumentBlock[], 
   const visit = (blocks: readonly DocumentBlock[]) => {
     for (const block of blocks) {
       add('block', block.id)
-      if (block.type === 'image') add('drawing', block.id)
+      if (block.type === DocBlockType.Image) add('drawing', block.id)
       for (const run of block.runs) {
         add('run', run.id)
         const image = documentImageAtom(run)

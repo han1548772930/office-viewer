@@ -1,3 +1,4 @@
+import { DocBlockType, DocColumnType, DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentNoteTableEditResult } from '../model/document-input-session'
 import { documentNoteImageTarget } from '../services/document-note-image-target'
 import { isDocumentReviewOnly } from '../model/document-review-protection'
@@ -281,7 +282,7 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
       }
       if (parts) {
         const selected = original && parts[part]?.selectedDropdownOptionId, config = table.columnTypes?.[column]
-        if (selected !== undefined && config?.type === 'dropdown'
+        if (selected !== undefined && config?.type === DocColumnType.Dropdown
           && config.dropdownOptions?.some(option => option.id === selected && option.label === cellText(cell))) {
           cell.style.selectedDropdownOptionId = selected
         } else delete cell.style.selectedDropdownOptionId
@@ -738,11 +739,11 @@ function assertSortableTable(grid: DocumentTableGrid): void {
 
 function tableSortKey(text: string, type?: string): string | number {
   const value = text.trim()
-  if (type === 'number' || type === 'date') {
-    const number = type === 'number' ? Number(value) : Date.parse(value)
+  if (type === DocColumnType.Number || type === DocColumnType.Date) {
+    const number = type === DocColumnType.Number ? Number(value) : Date.parse(value)
     return Number.isFinite(number) ? number : Number.POSITIVE_INFINITY
   }
-  if (type === 'checkbox') return documentTableCheckboxChecked(value) ? 1 : 0
+  if (type === DocColumnType.Checkbox) return documentTableCheckboxChecked(value) ? 1 : 0
   return value
 }
 
@@ -949,7 +950,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
       const edit = tableCellTextEdit(grid, command), owner = edit.owner
       if (command.optionId !== undefined) {
         const config = table.columnTypes?.[edit.slot ? command.column : owner.column], option = config?.dropdownOptions?.find(option => option.id === command.optionId)
-        if (config?.type !== 'dropdown' || !option || option.label !== command.text) throw new RangeError('表格下拉选项与当前列类型不一致')
+        if (config?.type !== DocColumnType.Dropdown || !option || option.label !== command.text) throw new RangeError('表格下拉选项与当前列类型不一致')
       }
       assertCellTextEditable(model, owner, command.text)
       break
@@ -1005,7 +1006,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
       }
     }
     if (!_selection) {
-      if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === 'image' && ids.has(ref.id)))) {
+      if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === DocDrawingKind.Image && ids.has(ref.id)))) {
         throw new RangeError('删除行列前请先解除涉及的图片组合。')
       }
       if (allBlocks([block]).some(child => ids.has(child.id) && documentNoteBodyMarkerCollection(child)?.markers.length)) {
@@ -1242,7 +1243,7 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection | unde
       const column = index(command.column ?? range.startColumn, grid.columnCount, '类型列')
       assertDocumentTableColumnType(command.config)
       const config = cloneModel(command.config)
-      const labels = new Map(config.type === 'dropdown' ? config.dropdownOptions?.map(option => [option.id, option.label] as const) : [])
+      const labels = new Map(config.type === DocColumnType.Dropdown ? config.dropdownOptions?.map(option => [option.id, option.label] as const) : [])
       let occupied: Set<string> | undefined
       for (const owner of grid.anchors) {
         if (column < owner.column || column >= owner.column + owner.colSpan) continue
@@ -1413,7 +1414,7 @@ export function noteTableInsertCount(command: DocumentNoteTableCommand, range: D
 
 function remainingNoteTarget(model: DocumentModel, context: DocumentPermissionContext): DocumentNoteTableEditResult {
   for (const block of allBlocks(model.blocks)) {
-    const table = block.type === 'table' && tableForBlock(block)
+    const table = block.type === DocBlockType.Table && tableForBlock(block)
     if (!table) continue
     const tableSelection = { tableId: block.id, kind: 'table' as const, range: documentTableWholeRange(documentTableGrid(table)) }
     if (resolveDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForTableView(model, tableSelection)).allowed) {

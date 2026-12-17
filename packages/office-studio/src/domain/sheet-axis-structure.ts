@@ -1,33 +1,44 @@
 import type { CellRange } from './model.ts'
 
-export type SheetAxis = 'row' | 'column'
+export const SheetAxes = { Row: 'row', Column: 'column' } as const
+export type SheetAxis = typeof SheetAxes[keyof typeof SheetAxes]
+
+export function isSheetAxis(value: unknown): value is SheetAxis {
+  return value === SheetAxes.Row || value === SheetAxes.Column
+}
+
+export const SheetAxisEditKinds = { Insert: 'insert', Delete: 'delete', Move: 'move', Copy: 'copy' } as const
+const axisEditKinds = Object.values(SheetAxisEditKinds)
+export type SheetAxisResizeKind = typeof SheetAxisEditKinds.Insert | typeof SheetAxisEditKinds.Delete
+type SheetAxisTransferKind = typeof SheetAxisEditKinds.Move | typeof SheetAxisEditKinds.Copy
+
 export interface SheetAxisInterval { start: number; end: number }
 export type SheetAxisEdit =
-  | { axis: SheetAxis; kind: 'insert' | 'delete'; start: number; count: number }
-  | { axis: SheetAxis; kind: 'move' | 'copy'; start: number; count: number; destination: number }
+  | { axis: SheetAxis; kind: SheetAxisResizeKind; start: number; count: number }
+  | { axis: SheetAxis; kind: SheetAxisTransferKind; start: number; count: number; destination: number }
 
-export const sheetAxisMaximum = (axis: SheetAxis): number => axis === 'row' ? 1_048_576 : 16_384
-export const sheetRangeAxisInterval = (range: CellRange, axis: SheetAxis): SheetAxisInterval => axis === 'row'
+export const sheetAxisMaximum = (axis: SheetAxis): number => axis === SheetAxes.Row ? 1_048_576 : 16_384
+export const sheetRangeAxisInterval = (range: CellRange, axis: SheetAxis): SheetAxisInterval => axis === SheetAxes.Row
   ? { start: range.startRow, end: range.endRow } : { start: range.startCol, end: range.endCol }
-export const sheetRangeWithAxisInterval = (range: CellRange, axis: SheetAxis, interval: SheetAxisInterval): CellRange => axis === 'row'
+export const sheetRangeWithAxisInterval = (range: CellRange, axis: SheetAxis, interval: SheetAxisInterval): CellRange => axis === SheetAxes.Row
   ? { ...range, startRow: interval.start, endRow: interval.end } : { ...range, startCol: interval.start, endCol: interval.end }
 
 export function assertSheetAxisEdit(edit: SheetAxisEdit): void {
   const maximum = sheetAxisMaximum(edit.axis)
-  if (edit.axis !== 'row' && edit.axis !== 'column' || !['insert', 'delete', 'move', 'copy'].includes(edit.kind)
+  if (!isSheetAxis(edit.axis) || !axisEditKinds.includes(edit.kind)
     || !Number.isSafeInteger(edit.start) || edit.start < 0 || edit.start > maximum
     || !Number.isSafeInteger(edit.count) || edit.count <= 0 || edit.count > maximum
-    || edit.kind !== 'insert' && edit.start + edit.count > maximum) throw new RangeError('行列结构参数无效。')
-  if ((edit.kind === 'move' || edit.kind === 'copy') && (!Number.isSafeInteger(edit.destination)
+    || edit.kind !== SheetAxisEditKinds.Insert && edit.start + edit.count > maximum) throw new RangeError('行列结构参数无效。')
+  if ((edit.kind === SheetAxisEditKinds.Move || edit.kind === SheetAxisEditKinds.Copy) && (!Number.isSafeInteger(edit.destination)
     || edit.destination < 0 || edit.destination > maximum)) throw new RangeError('行列目标位置无效。')
-  if (edit.kind === 'move' && edit.destination > edit.start && edit.destination < edit.start + edit.count) {
+  if (edit.kind === SheetAxisEditKinds.Move && edit.destination > edit.start && edit.destination < edit.start + edit.count) {
     throw new RangeError('移动目标不能位于源行列内部。')
   }
 }
 
-export function sheetAxisInsertionEdit(edit: SheetAxisEdit): Extract<SheetAxisEdit, { kind: 'insert' | 'delete' }> | undefined {
-  return edit.kind === 'insert' || edit.kind === 'delete' ? edit : edit.kind === 'copy'
-    ? { axis: edit.axis, kind: 'insert', start: edit.destination, count: edit.count } : undefined
+export function sheetAxisInsertionEdit(edit: SheetAxisEdit): Extract<SheetAxisEdit, { kind: SheetAxisResizeKind }> | undefined {
+  return edit.kind === SheetAxisEditKinds.Insert || edit.kind === SheetAxisEditKinds.Delete ? edit : edit.kind === SheetAxisEditKinds.Copy
+    ? { axis: edit.axis, kind: SheetAxisEditKinds.Insert, start: edit.destination, count: edit.count } : undefined
 }
 
 interface AxisSegment extends SheetAxisInterval { offset: number }
@@ -36,16 +47,16 @@ export function sheetAxisEditSegments(edit: SheetAxisEdit): AxisSegment[] {
   assertSheetAxisEdit(edit)
   const end = sheetAxisMaximum(edit.axis) - 1, insertion = sheetAxisInsertionEdit(edit)
   let segments: AxisSegment[]
-  if (insertion) segments = insertion.kind === 'insert'
+  if (insertion) segments = insertion.kind === SheetAxisEditKinds.Insert
     ? [{ start: 0, end: insertion.start - 1, offset: 0 }, { start: insertion.start, end, offset: insertion.count }]
     : [{ start: 0, end: insertion.start - 1, offset: 0 }, { start: insertion.start + insertion.count, end, offset: -insertion.count }]
-  else if (edit.kind === 'move' && edit.destination < edit.start) segments = [
+  else if (edit.kind === SheetAxisEditKinds.Move && edit.destination < edit.start) segments = [
     { start: 0, end: edit.destination - 1, offset: 0 },
     { start: edit.destination, end: edit.start - 1, offset: edit.count },
     { start: edit.start, end: edit.start + edit.count - 1, offset: edit.destination - edit.start },
     { start: edit.start + edit.count, end, offset: 0 },
   ]
-  else if (edit.kind === 'move' && edit.destination > edit.start + edit.count) segments = [
+  else if (edit.kind === SheetAxisEditKinds.Move && edit.destination > edit.start + edit.count) segments = [
     { start: 0, end: edit.start - 1, offset: 0 },
     { start: edit.start, end: edit.start + edit.count - 1, offset: edit.destination - edit.start - edit.count },
     { start: edit.start + edit.count, end: edit.destination - 1, offset: -edit.count },
@@ -82,7 +93,7 @@ export function transformSheetAxisInterval(interval: SheetAxisInterval, edit: Sh
     if (start <= end && start + segment.offset < maximum) result.push({ start: start + segment.offset, end: Math.min(maximum - 1, end + segment.offset) })
   }
   const insertion = sheetAxisInsertionEdit(edit)
-  if (expandInsertion && insertion?.kind === 'insert' && interval.start < insertion.start && interval.end >= insertion.start) {
+  if (expandInsertion && insertion?.kind === SheetAxisEditKinds.Insert && interval.start < insertion.start && interval.end >= insertion.start) {
     result.push({ start: insertion.start, end: Math.min(maximum - 1, insertion.start + insertion.count - 1) })
   }
   return mergeSheetAxisIntervals(result)
@@ -106,11 +117,11 @@ export function transformSheetAxisReferenceInterval(interval: SheetAxisInterval,
   if (insertion) {
     const transformed = transformSheetAxisInterval(interval, insertion)
     if (!transformed.length) return undefined
-    if (insertion.kind === 'insert' && interval.end + insertion.count >= sheetAxisMaximum(edit.axis)
+    if (insertion.kind === SheetAxisEditKinds.Insert && interval.end + insertion.count >= sheetAxisMaximum(edit.axis)
       && interval.end >= insertion.start && !(interval.start === 0 && interval.end === sheetAxisMaximum(edit.axis) - 1)) return undefined
     return { start: transformed[0]!.start, end: transformed.at(-1)!.end }
   }
-  if (edit.kind !== 'move' || edit.destination === edit.start || edit.destination === edit.start + edit.count) return { ...interval }
+  if (edit.kind !== SheetAxisEditKinds.Move || edit.destination === edit.start || edit.destination === edit.start + edit.count) return { ...interval }
   const fromEnd = edit.start + edit.count - 1, forward = edit.destination > edit.start
   const targetStart = edit.destination - (forward ? edit.count : 0), targetEnd = targetStart + edit.count - 1
   const intersectionStart = Math.max(edit.start, interval.start), intersectionEnd = Math.min(fromEnd, interval.end)

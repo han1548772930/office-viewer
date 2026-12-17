@@ -3,7 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import { mapSheetCellShiftPosition, sheetCellShiftAffectedRange, sheetCellShiftContainsBand, transformSheetCellShiftRange,
   type SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
-import { sheetRangeAxisInterval } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds, sheetRangeAxisInterval } from '../../domain/sheet-axis-structure.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, normalizeSheetCommandRange, sheetRangeCommandInputRanges, sheetRangeContainsCell, sheetRangesIntersect,
   type SheetRangeCommandInput } from './sheet-range-command.ts'
 import { planSheetRangeThemeCellShift } from './sheet-range-theme-structure.ts'
@@ -84,13 +84,13 @@ export function sheetCellShiftEdit(range: CellRange, direction: SheetCellShiftDi
   assertSheetCommandRanges([range])
   if (!(direction in SHEET_CELL_SHIFT_COMMANDS)) throw new TypeError('单元格移位方向无效。')
   const vertical = direction === 'down' || direction === 'up'
-  return { axis: vertical ? 'row' : 'column', kind: direction === 'down' || direction === 'right' ? 'insert' : 'delete',
+  return { axis: vertical ? SheetAxes.Row : SheetAxes.Column, kind: direction === 'down' || direction === 'right' ? SheetAxisEditKinds.Insert : SheetAxisEditKinds.Delete,
     start: vertical ? range.startRow : range.startCol, count: vertical ? range.endRow - range.startRow + 1 : range.endCol - range.startCol + 1,
     bandStart: vertical ? range.startCol : range.startRow, bandEnd: vertical ? range.endCol : range.endRow }
 }
 /** Fixed UI confirm commands reject vertical shifts through filtered rows, including the affected tail. */
 export function assertSheetCellShiftConfirmationAllowed(model: WorkbookModel, sheetId: string, edit: SheetCellShiftEdit): void {
-  if (edit.axis !== 'row') return
+  if (edit.axis !== SheetAxes.Row) return
   const sheet = model.sheets.find(item => item.id === sheetId)
   if (!sheet) throw new Error('找不到移位目标工作表。')
   const end = sheet.rowCount ?? 1_048_576
@@ -113,8 +113,8 @@ function shiftedMerges(sheet: SpreadsheetSheet, edit: SheetCellShiftEdit): { ran
   for (const merge of sheet.mergedRanges) {
     if (!sheetRangesIntersect(merge, affected)) { ranges.push({ ...merge }); continue }
     const axis = sheetRangeAxisInterval(merge, edit.axis)
-    if (sheetCellShiftContainsBand(merge, edit) && (axis.start >= edit.start + (edit.kind === 'delete' ? edit.count : 0)
-      || edit.kind === 'delete' && axis.start >= edit.start && axis.end < edit.start + edit.count)) {
+    if (sheetCellShiftContainsBand(merge, edit) && (axis.start >= edit.start + (edit.kind === SheetAxisEditKinds.Delete ? edit.count : 0)
+      || edit.kind === SheetAxisEditKinds.Delete && axis.start >= edit.start && axis.end < edit.start + edit.count)) {
       ranges.push(...transformSheetCellShiftRange(merge, edit, false))
     } else dismantled.push({ ...merge })
   }
@@ -136,7 +136,7 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
     || !Number.isSafeInteger(sheet.columnCount ?? 16_384) || (sheet.columnCount ?? 16_384) < 1 || (sheet.columnCount ?? 16_384) > 16_384) throw new RangeError('移位工作表行列容量无效。')
   if (range.endRow >= (sheet.rowCount ?? 1_048_576) && !(tableRowTarget !== undefined && direction === 'down') || range.endCol >= (sheet.columnCount ?? 16_384)
     && !(tableColumnTarget !== undefined && direction === 'right')) throw new RangeError('移位选区超出工作表。')
-  if (edit.kind === 'insert' && selections.some((first, index) => selections.slice(index + 1).some(second => sheetRangesIntersect(first, second)))) {
+  if (edit.kind === SheetAxisEditKinds.Insert && selections.some((first, index) => selections.slice(index + 1).some(second => sheetRangesIntersect(first, second)))) {
     throw new RangeError('选区相互重叠，无法插入并移动单元格。')
   }
   const scope = sheetCellShiftAffectedRange(edit)
@@ -161,7 +161,7 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
       }
       cells[key] = cell
     }
-    if (edit.kind === 'insert' && sheetRangeContainsCell(range, source.row, source.col)) {
+    if (edit.kind === SheetAxisEditKinds.Insert && sheetRangeContainsCell(range, source.row, source.col)) {
       const blank = styleOnlyCell(source)
       if (blank) cells[blank.id] = blank
     }

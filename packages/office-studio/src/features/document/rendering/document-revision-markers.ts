@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { runText } from '../model/document-model'
@@ -29,12 +30,12 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
   }
   for (const change of paragraphs ?? []) {
     const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForParagraphRevision(model, change)).allowed
-    const blockId = change.kind === 'insertion' ? change.blockId : change.beforeBlockId
+    const blockId = change.kind === DocRevisionKind.Insertion ? change.blockId : change.beforeBlockId
     const target = allowed && targets.get(blockId), block = target && documentRevisionTargetBlock(model, target)
     if (!block) continue
     const length = runText(block.runs).length
     const row = marks.get(blockId) ?? { length, intervals: [] }
-    row.intervals.push({ start: 0, end: change.kind === 'insertion' ? length : 0 }); marks.set(blockId, row)
+    row.intervals.push({ start: 0, end: change.kind === DocRevisionKind.Insertion ? length : 0 }); marks.set(blockId, row)
   }
   for (const change of paragraphFormats ?? []) {
     const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(model, change.blockId)).allowed
@@ -49,9 +50,9 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     if (!owner || !resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForTableRowRevision(model, change)).allowed) continue
     const atEnd = owner.row === owner.table.rows.length
     const blocks = documentArchivedTableParagraphs(documentTableRowRevisionBlocks(owner.block, Math.min(owner.row, owner.table.rows.length - 1)))
-    for (const block of change.kind === 'deletion' ? blocks.slice(atEnd ? -1 : 0, atEnd ? undefined : 1) : blocks) {
+    for (const block of change.kind === DocRevisionKind.Deletion ? blocks.slice(atEnd ? -1 : 0, atEnd ? undefined : 1) : blocks) {
       const length = runText(block.runs).length, row = marks.get(block.id) ?? { length, intervals: [] }
-      row.intervals.push(change.kind === 'deletion' ? { start: atEnd ? length : 0, end: atEnd ? length : 0 } : { start: 0, end: length })
+      row.intervals.push(change.kind === DocRevisionKind.Deletion ? { start: atEnd ? length : 0, end: atEnd ? length : 0 } : { start: 0, end: length })
       marks.set(block.id, row)
     }
   }

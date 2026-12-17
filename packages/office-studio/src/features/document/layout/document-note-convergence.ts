@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentNoteCapacityState } from './document-note-capacity'
 
@@ -16,7 +17,7 @@ function reachableDependencies(labels: ReadonlyMap<string, DocumentNoteLabel>): 
   for (const [key, label] of labels) {
     if (label.reference.linked) continue
     const host = label.reference.host
-    if (host?.kind !== 'note') queue.push({ key })
+    if (host?.kind !== DocHostKind.Note) queue.push({ key })
     else {
       const parent = `${host.noteKind}:${host.noteId}`, siblings = children.get(parent) ?? []
       siblings.push(key); children.set(parent, siblings)

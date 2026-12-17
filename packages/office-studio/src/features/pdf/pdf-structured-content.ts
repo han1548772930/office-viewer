@@ -1,8 +1,10 @@
+import { PdfStructuredType } from './pdf-kinds.ts'
 import type { PdfAnnotationColor } from './pdf-annotation-model.ts'
 import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, PDF_TABLE_THEME_REGIONS, type PdfTableThemeSnapshot } from './pdf-table-theme.ts'
 import { assertPdfControlData } from './pdf-control-data.ts'
 
-export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
+export type PdfStructuredKind = typeof PdfStructuredType[keyof typeof PdfStructuredType]
+const structuredKinds: readonly string[] = Object.values(PdfStructuredType)
 export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfParagraphLineHeightMode = 'multiple' | 'exact'
 export type PdfTextFill = string | readonly number[]
@@ -64,7 +66,7 @@ export interface PdfParagraphBlock extends PdfParagraphBlockInput {
 }
 
 export interface PdfParagraphContent {
-  readonly kind: 'paragraph'
+  readonly kind: typeof PdfStructuredType.PARAGRAPH
   readonly blocks: readonly PdfParagraphBlock[]
 }
 
@@ -95,7 +97,7 @@ export interface PdfListItem extends PdfParagraphBlock {
   readonly paragraph?: boolean
 }
 export interface PdfListContent {
-  readonly kind: 'list'
+  readonly kind: typeof PdfStructuredType.LIST
   readonly listKind: PdfListKind
   readonly preset: PdfListPreset
   readonly startNumber: number
@@ -140,7 +142,7 @@ export interface PdfTableTheme {
 }
 export interface PdfTableRange { readonly top: number; readonly left: number; readonly bottom: number; readonly right: number }
 export interface PdfTableContent {
-  readonly kind: 'table'
+  readonly kind: typeof PdfStructuredType.TABLE
   readonly rowCount: number
   readonly columnCount: number
   readonly cells: readonly PdfTableCell[]
@@ -162,7 +164,7 @@ const alignments = ['left', 'center', 'right', 'justify']
 let nextRecordId = 0
 
 export function pdfStructuredKind(kind: string): kind is PdfStructuredKind {
-  return kind === 'paragraph' || kind === 'table' || kind === 'list'
+  return structuredKinds.includes(kind)
 }
 
 function number(value: number, min: number, max = MAX_POINTS): boolean {
@@ -347,7 +349,7 @@ function normalizeTable(body: PdfTableContent, ids: Set<string>): PdfTableConten
     }
     return Object.freeze({ top, left, bottom, right })
   })
-  return Object.freeze({ kind: 'table', rowCount, columnCount, cells: Object.freeze(cells), rowSizes: Object.freeze([...rowSizes]),
+  return Object.freeze({ kind: PdfStructuredType.TABLE, rowCount, columnCount, cells: Object.freeze(cells), rowSizes: Object.freeze([...rowSizes]),
     columnSizes: Object.freeze([...columnSizes]), merges: Object.freeze(merges),
     ...(body.defaultCellStyle === undefined ? {} : { defaultCellStyle: normalizeCellStyle(body.defaultCellStyle) }),
     theme: body.theme === undefined ? undefined : normalizePdfTableTheme(body.theme) })
@@ -357,10 +359,10 @@ export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfSt
   if (!body || typeof body !== 'object') throw new TypeError('Invalid PDF structured content.')
   const ids = new Set<string>()
   let result: PdfStructuredContent
-  if (body.kind === 'paragraph') {
+  if (body.kind === PdfStructuredType.PARAGRAPH) {
     if (!Array.isArray(body.blocks) || body.blocks.length > MAX_PDF_PARAGRAPH_BLOCKS) throw new RangeError('PDF paragraph block limit exceeded.')
-    result = Object.freeze({ kind: 'paragraph', blocks: Object.freeze(Array.from(body.blocks, block => normalizeBlock(block, ids))) })
-  } else if (body.kind === 'list') {
+    result = Object.freeze({ kind: PdfStructuredType.PARAGRAPH, blocks: Object.freeze(Array.from(body.blocks, block => normalizeBlock(block, ids))) })
+  } else if (body.kind === PdfStructuredType.LIST) {
     if (!Array.isArray(body.items) || body.items.length > MAX_PDF_PARAGRAPH_BLOCKS || !PDF_LIST_PRESETS.includes(body.preset)
       || !['ordered', 'unordered'].includes(body.listKind) || body.listKind !== (body.preset.startsWith('ordered') ? 'ordered' : 'unordered')
       || !Number.isSafeInteger(body.startNumber) || body.startNumber < 1 || body.startNumber > 1_000_000 || body.listKind === 'unordered' && body.startNumber !== 1) {
@@ -375,8 +377,8 @@ export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfSt
       previous = item.paragraph ? -1 : level
       return Object.freeze({ ...normalizeBlock(item, ids), level, ...(item.paragraph ? { paragraph: true } : {}) })
     })
-    result = Object.freeze({ kind: 'list', listKind: body.listKind, preset: body.preset, startNumber: body.startNumber, items: Object.freeze(items) })
-  } else if (body.kind === 'table') result = normalizeTable(body, ids)
+    result = Object.freeze({ kind: PdfStructuredType.LIST, listKind: body.listKind, preset: body.preset, startNumber: body.startNumber, items: Object.freeze(items) })
+  } else if (body.kind === PdfStructuredType.TABLE) result = normalizeTable(body, ids)
   else throw new TypeError('Unknown PDF structured content kind.')
   if (pdfStructuredBytes(result) > MAX_PDF_STRUCTURED_BYTES) throw new RangeError('PDF structured content budget exceeded.')
   return result
@@ -392,15 +394,15 @@ export function newPdfTableCellStyle(style?: PdfTableCellStyle): PdfTableCellSty
 export function newPdfTable(rowCount: number, columnCount: number, texts: readonly string[] = [], style?: PdfTableCellStyle): PdfTableContent {
   const count = pdfTableSize(rowCount, columnCount)
   if (!Array.isArray(texts) || texts.length > count) throw new RangeError('Invalid PDF table cell text count.')
-  return { kind: 'table', rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style: newPdfTableCellStyle(style) })),
+  return { kind: PdfStructuredType.TABLE, rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style: newPdfTableCellStyle(style) })),
     rowSizes: Array.from({ length: rowCount }, () => 1), columnSizes: Array.from({ length: columnCount }, () => 1), merges: [],
     theme: { styleId: DEFAULT_PDF_TABLE_STYLE_ID, options: { ...DEFAULT_PDF_TABLE_STYLE_OPTIONS } } }
 }
 
 export function defaultPdfStructuredContent(kind: PdfStructuredKind): PdfStructuredContent {
-  if (kind === 'table') return newPdfTable(2, 2)
-  if (kind === 'list') return { kind: 'list', listKind: 'unordered', preset: 'unorderedDisc', startNumber: 1, items: [{ id: 'item-1', text: '', level: 0 }] }
-  return { kind: 'paragraph', blocks: [{ id: 'paragraph-1', text: '' }] }
+  if (kind === PdfStructuredType.TABLE) return newPdfTable(2, 2)
+  if (kind === PdfStructuredType.LIST) return { kind: PdfStructuredType.LIST, listKind: 'unordered', preset: 'unorderedDisc', startNumber: 1, items: [{ id: 'item-1', text: '', level: 0 }] }
+  return { kind: PdfStructuredType.PARAGRAPH, blocks: [{ id: 'paragraph-1', text: '' }] }
 }
 
 export function nextPdfRecordId(prefix: string, records: readonly { id: string }[]): string {

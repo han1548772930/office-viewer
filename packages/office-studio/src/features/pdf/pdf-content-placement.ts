@@ -1,3 +1,4 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import { rotateContentBounds } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
@@ -15,7 +16,7 @@ export function pdfDefaultElementInsertionFrame(width: number, height: number, p
   if (![width, height].every(value => Number.isFinite(value) && value > 0 && Number.isSafeInteger(point(value)))) {
     throw new RangeError('Invalid PDF insertion page size.')
   }
-  if (preset.kind === 'table' && (![preset.rows, preset.columns].every(value => Number.isSafeInteger(value) && value > 0))) {
+  if (preset.kind === PdfObjectKind.TABLE && (![preset.rows, preset.columns].every(value => Number.isSafeInteger(value) && value > 0))) {
     throw new RangeError('Invalid PDF insertion table size.')
   }
   const pageWidth = Math.max(1, point(width)), pageHeight = Math.max(1, point(height))
@@ -23,14 +24,14 @@ export function pdfDefaultElementInsertionFrame(width: number, height: number, p
   const marginX = inset(pageWidth), marginY = inset(pageHeight)
   const availableWidth = Math.max(1, pageWidth - marginX * 2)
   let w: number, h: number, y: number
-  if (preset.kind === 'table') {
+  if (preset.kind === PdfObjectKind.TABLE) {
     y = clamp(Math.round(pageHeight * .28), marginY, pageHeight - marginY - 1)
     w = Math.min(preset.columns * point(72), availableWidth)
     h = Math.min(preset.rows * point(27), Math.max(1, pageHeight - marginY - y))
   } else {
-    const requestedWidth = preset.kind === 'text' ? 132 : preset.kind === 'list' ? 270 : Infinity
-    const requestedHeight = preset.kind === 'text' ? 33 : preset.kind === 'paragraph' ? 54 : preset.kind === 'list' ? 135 : 9
-    const position = preset.kind === 'paragraph' ? .32 : preset.kind === 'divider' ? .42 : .24
+    const requestedWidth = preset.kind === PdfObjectKind.TEXT ? 132 : preset.kind === PdfObjectKind.LIST ? 270 : Infinity
+    const requestedHeight = preset.kind === PdfObjectKind.TEXT ? 33 : preset.kind === PdfObjectKind.PARAGRAPH ? 54 : preset.kind === PdfObjectKind.LIST ? 135 : 9
+    const position = preset.kind === PdfObjectKind.PARAGRAPH ? .32 : preset.kind === PdfObjectKind.DIVIDER ? .42 : .24
     w = Math.min(point(requestedWidth), availableWidth)
     h = Math.min(point(requestedHeight), Math.max(1, pageHeight - marginY * 2))
     y = clamp(Math.round(pageHeight * position), marginY, pageHeight - marginY - h)

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import { cloneModel } from '../domain/serialization'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 import type { UniverDocumentBodyData, UniverDocumentBodyResources } from './document-body-types'
@@ -51,11 +52,11 @@ export function writeDocumentPluginResources(source: UniverBodyRecord, bodies: r
   }
   for (const value of sourceBodies) for (const item of Array.isArray(bodyRecord(value.body).blockRanges) ? bodyRecord(value.body).blockRanges as unknown[] : []) {
     const raw = bodyRecord(item)
-    if (typeof raw.blockId === 'string' && (raw.blockType === 'callout' || raw.blockType === 'code')) modeled[raw.blockType === 'callout' ? 'callouts' : 'codes'].add(raw.blockId)
+    if (typeof raw.blockId === 'string' && (raw.blockType === DocBlockType.Callout || raw.blockType === DocBlockType.Code)) modeled[raw.blockType === DocBlockType.Callout ? 'callouts' : 'codes'].add(raw.blockId)
   }
   for (const [, key] of PLUGINS) for (const id of modeled[key]) delete configs[key][id]
   for (const data of bodies) for (const range of data.body.blockRanges ?? []) {
-    const key = range.blockType === 'callout' ? 'callouts' : range.blockType === 'code' ? 'codes' : undefined
+    const key = range.blockType === DocBlockType.Callout ? 'callouts' : range.blockType === DocBlockType.Code ? 'codes' : undefined
     if (!key) continue
     const config = data[key]?.[range.blockId]
     if (!config) throw new RangeError('高级块缺少要保存的插件配置：' + range.blockId)

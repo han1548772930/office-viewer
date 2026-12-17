@@ -1,3 +1,4 @@
+import { DocBlockType, DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock } from '../model/document-model'
 import { documentTableCellTarget, documentTableGrid, type DocumentTableGridCell } from '../model/document-table-grid'
@@ -89,7 +90,7 @@ function verticalBlock(block: DocumentBlock, depth = 0): boolean {
 
 function verticalCellHeight(part: DocumentBlockContentMeasurement, inline: number): number | undefined {
   if (part.tables.length || part.pageBreaks?.length || part.images.some(image =>
-    !image.listMarkerTarget && !image.anchor && !(image.objectImage && image.wrappingStyle === 'inline'))
+    !image.listMarkerTarget && !image.anchor && !(image.objectImage && image.wrappingStyle === DocWrapStyle.Inline))
     || part.containers.some(frame => frame.kind === 'columns')) return
   // Frames and rules span the logical measure, even when their text is
   // shorter. Unwrapped code scrolls inside that measure.
@@ -157,7 +158,7 @@ function singleCellTerminator(containers: DocumentBlock[][], content: DocumentBl
   const paragraph = containers[0]![0]!, line = content.lines[0]!
   const { spacingRule, lineHeight } = paragraph.style
   if ((spacingRule === 'exact' || spacingRule === 'atLeast') && lineHeight > 0) return false
-  return paragraph.type === 'paragraph' && !paragraph.runs.some(run => run.text.length > 0)
+  return paragraph.type === DocBlockType.Paragraph && !paragraph.runs.some(run => run.text.length > 0)
     && line.start === line.end && !line.glyphs.length
 }
 
@@ -196,12 +197,12 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const direction = owner.cell.style.textDirection
     const groups = documentTableCellContentContainers(owner.cell)
     const containers = direction === 'tbRl' ? groups.map(group => group.map(child => {
-      if (child.type !== 'paragraph' || child.style.direction === 'ltr' || child.style.direction === 'rtl') return child
+      if (child.type !== DocBlockType.Paragraph || child.style.direction === 'ltr' || child.style.direction === 'rtl') return child
       return { ...child, style: { ...child.style, direction: 'rtl' as const } }
     })) : groups
     const rotated = direction === 'tbRlV' || direction === 'tbLrV' || direction === 'btLr'
     const only = containers.length === 1 && containers[0]?.length === 1 ? containers[0]?.[0] : undefined
-    const singleEditor = only?.type === 'paragraph' && !!only.metadata?.[OFFICE_EMBEDDED_DOC_BLOCK]
+    const singleEditor = only?.type === DocBlockType.Paragraph && !!only.metadata?.[OFFICE_EMBEDDED_DOC_BLOCK]
     const vertical = rotated && (singleEditor || containers.every(group => group.every(block => verticalBlock(block))))
     const rowsInCell = rotated ? properties.slice(resumed ? firstRow : owner.row, owner.row + owner.rowSpan) : []
     const rowExtent = rowsInCell.reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0)

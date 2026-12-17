@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import type { HistorySavepoint } from '../platform/history/history-types'
@@ -57,7 +58,7 @@ export function registerDocumentTocActionCommands(api: OfficeStudio,
       if (!source) return false
       const revision = api.getDocumentRevision(unitId), savepoint = api.editor.history.captureSavepoint(unitId)
       const session = api.getDocumentInputState(unitId)
-      const bodySelection = session?.valid && session.modelRevision === revision && session.location.kind === 'body' && !session.location.host
+      const bodySelection = session?.valid && session.modelRevision === revision && session.location.kind === DocInputKind.Body && !session.location.host
         ? session.location.selection : undefined
       const tocId = resolveTocId(source, input.rangeId, bodySelection)
       const block = tocId && documentTocBlocks(source, tocId)[0]

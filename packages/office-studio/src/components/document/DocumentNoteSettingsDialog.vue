@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocBlockType, DocNoteKind } from '../../domain/document-kinds'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select, Tooltip, theme } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
@@ -21,17 +22,17 @@ const scope = ref<'document' | 'section'>('document'), source = shallowRef<Docum
 const scopeControlVersion = ref(0)
 const form = reactive<DocumentNoteSettingsForm>({}), customMark = ref(''), useCustomMark = ref(false), suppressEndnotes = ref(false)
 const draftError = ref(''), markComposing = ref(false), markInput = ref<{ blur: () => void }>()
-const title = computed(() => props.kind === 'footnote' ? '脚注设置' : '尾注设置')
+const title = computed(() => props.kind === DocNoteKind.Footnote ? '脚注设置' : '尾注设置')
 const effective = computed(() => effectiveDocumentNoteSettings(source.value ?? props.model, props.kind, props.sectionId))
 const inherited = computed(() => scope.value === 'section'
   ? effectiveDocumentNoteSettings({ ...(source.value ?? props.model), sectionSetup: undefined,
-    blocks: (source.value ?? props.model).blocks.map(block => block.type === 'sectionBreak' ? { ...block, sectionBreak: { ...block.sectionBreak!, setup: undefined } } : block) }, props.kind, props.sectionId)
+    blocks: (source.value ?? props.model).blocks.map(block => block.type === DocBlockType.SectionBreak ? { ...block, sectionBreak: { ...block.sectionBreak!, setup: undefined } } : block) }, props.kind, props.sectionId)
   : effectiveDocumentNoteSettings({ ...(source.value ?? props.model), noteSettings: undefined, sectionSetup: undefined,
-    blocks: (source.value ?? props.model).blocks.map(block => block.type === 'sectionBreak' ? { ...block, sectionBreak: { ...block.sectionBreak!, setup: undefined } } : block) }, props.kind, props.sectionId))
+    blocks: (source.value ?? props.model).blocks.map(block => block.type === DocBlockType.SectionBreak ? { ...block, sectionBreak: { ...block.sectionBreak!, setup: undefined } } : block) }, props.kind, props.sectionId))
 const settingsState = computed(() => documentNoteSettingsState(props.model, { permission: props.permission, disabled: props.disabled }, scope.value === 'section' ? props.sectionId : undefined))
 const insertState = computed(() => documentNoteInsertState(props.model, props.selection, { permission: props.permission, disabled: props.disabled || props.insertDisabled }))
-const positionOptions = computed(() => (props.kind === 'footnote' ? [['pageBottom', '页底'], ['beneathText', '正文下方']] : [['docEnd', '文档末尾'], ['sectEnd', '节末尾']]).map(([value, label]) => ({ value, label })))
-const restartOptions = computed(() => [['continuous', '连续编号'], ['eachSect', '每节重新编号'], ...(props.kind === 'footnote' ? [['eachPage', '每页重新编号']] : [])].map(([value, label]) => ({ value, label })))
+const positionOptions = computed(() => (props.kind === DocNoteKind.Footnote ? [['pageBottom', '页底'], ['beneathText', '正文下方']] : [['docEnd', '文档末尾'], ['sectEnd', '节末尾']]).map(([value, label]) => ({ value, label })))
+const restartOptions = computed(() => [['continuous', '连续编号'], ['eachSect', '每节重新编号'], ...(props.kind === DocNoteKind.Footnote ? [['eachPage', '每页重新编号']] : [])].map(([value, label]) => ({ value, label })))
 const numberOptions = computed(() => [...DOCUMENT_NOTE_NUMBER_FORMATS.map(([value, label]) => ({ value: String(value), label: String(label) })),
   { value: 'none', label: '无标记' }, ...(form.numberFormat && !DOCUMENT_NOTE_NUMBER_FORMATS.some(([value]) => value === form.numberFormat) && form.numberFormat !== 'none'
     ? [{ value: form.numberFormat, label: form.numberFormat + '（导入格式）' }] : [])])
@@ -44,7 +45,7 @@ const settingsChanged = computed(() => {
     const sectionId = scope.value === 'section' ? props.sectionId : undefined
     const settings = documentNoteSettingsFromForm(base.value, form, props.kind, sectionId)
     return JSON.stringify(settings) !== JSON.stringify(getDocumentNoteSettings(source.value, props.kind, sectionId) ?? {})
-      || props.kind === 'endnote' && sectionId !== undefined && suppressEndnotes.value !== documentSectionSuppressesEndnotes(source.value, sectionId)
+      || props.kind === DocNoteKind.Endnote && sectionId !== undefined && suppressEndnotes.value !== documentSectionSuppressesEndnotes(source.value, sectionId)
   } catch { return true }
 })
 const decorations = computed(() => {
@@ -88,13 +89,13 @@ function request(action: 'apply' | 'reset' | 'insert') {
     if (action !== 'insert') {
       if (!settingsState.value.available) return
       emit('submit', source.value, { type: 'settings', kind: props.kind, settings, ...(sectionId === undefined ? {} : { sectionId }),
-        ...(props.kind === 'endnote' && sectionId !== undefined ? { suppressEndnotes: suppressEndnotes.value } : {}) })
+        ...(props.kind === DocNoteKind.Endnote && sectionId !== undefined ? { suppressEndnotes: suppressEndnotes.value } : {}) })
     } else {
       if (!insertState.value.available) return
       if (settingsChanged.value && !settingsState.value.available) { draftError.value = settingsState.value.reason ?? '此作用域不能修改设置。'; return }
       emit('submit', source.value, { type: 'insert', kind: props.kind, selection: props.selection, options: {
         ...(useCustomMark.value ? { customMark: customMark.value } : {}),
-        ...(settingsChanged.value ? { settings, ...(sectionId === undefined ? {} : { sectionId }), ...(props.kind === 'endnote' && sectionId !== undefined ? { suppressEndnotes: suppressEndnotes.value } : {}) } : {}) } })
+        ...(settingsChanged.value ? { settings, ...(sectionId === undefined ? {} : { sectionId }), ...(props.kind === DocNoteKind.Endnote && sectionId !== undefined ? { suppressEndnotes: suppressEndnotes.value } : {}) } : {}) } })
     }
   } catch (error) { draftError.value = error instanceof Error ? error.message : String(error) }
 }
@@ -123,8 +124,8 @@ function resetDecoration(host: DocumentNoteDecorationHost) {
       <FormItem label="编号格式"><Select v-model:value="form.numberFormat" allow-clear :options="numberOptions" :placeholder="'继承：' + (numberOptions.find(option => option.value === inherited.numberFormat)?.label ?? inherited.numberFormat)" /></FormItem>
       <FormItem label="编号方式"><Select v-model:value="form.restart" allow-clear :options="restartOptions" :placeholder="'继承：' + restartOptions.find(option => option.value === inherited.restart)?.label" /></FormItem>
       <FormItem label="起始编号"><InputNumber v-model:value="form.startNumber" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :placeholder="'继承：' + inherited.startNumber" /></FormItem>
-      <FormItem v-if="kind === 'footnote'" label="脚注列数"><Select v-model:value="form.columnCount" allow-clear :options="[0, 1, 2, 3, 4].map(value => ({ value, label: value === 0 ? '跟随正文列数' : value + ' 列' }))" :placeholder="inherited.columnCount === 0 ? '继承：跟随正文列数' : '继承：' + inherited.columnCount + ' 列'" /></FormItem>
-      <FormItem v-if="kind === 'endnote' && scope === 'section'" label="节末尾注"><Checkbox v-model:checked="suppressEndnotes">延后到后续允许显示尾注的节</Checkbox></FormItem>
+      <FormItem v-if="kind === DocNoteKind.Footnote" label="脚注列数"><Select v-model:value="form.columnCount" allow-clear :options="[0, 1, 2, 3, 4].map(value => ({ value, label: value === 0 ? '跟随正文列数' : value + ' 列' }))" :placeholder="inherited.columnCount === 0 ? '继承：跟随正文列数' : '继承：' + inherited.columnCount + ' 列'" /></FormItem>
+      <FormItem v-if="kind === DocNoteKind.Endnote && scope === 'section'" label="节末尾注"><Checkbox v-model:checked="suppressEndnotes">延后到后续允许显示尾注的节</Checkbox></FormItem>
     </Form>
     <p class="note-settings-effective" :style="{ color: token.colorTextSecondary }">当前有效设置：{{ effective.numberFormat }}；起始 {{ effective.startNumber }}。</p>
     <Form layout="vertical" class="note-mark-form" :disabled="!insertState.available || stale || disabled">
@@ -142,7 +143,7 @@ function resetDecoration(host: DocumentNoteDecorationHost) {
       <Button :disabled="markComposing" @click="emit('update:open', false)">关闭</Button>
       <Button v-if="settingsChanged" :disabled="actionBlocked" @click="restoreSettingsDraft">还原设置草稿</Button>
       <Button :disabled="!settingsState.available || actionBlocked" @click="request('reset')">重置此范围</Button>
-      <Button :disabled="!insertState.available || actionBlocked" @click="request('insert')">插入{{ kind === 'footnote' ? '脚注' : '尾注' }}</Button>
+      <Button :disabled="!insertState.available || actionBlocked" @click="request('insert')">插入{{ kind === DocNoteKind.Footnote ? '脚注' : '尾注' }}</Button>
       <Button type="primary" :disabled="!settingsState.available || actionBlocked" @click="request('apply')">应用</Button>
     </template>
   </Modal>

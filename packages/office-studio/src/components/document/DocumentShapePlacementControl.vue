@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocWrapStyle } from '../../domain/document-kinds'
 import { Checkbox, FormItem, InputNumber, Select, Space } from 'antdv-next'
 import type { DocumentShapePlacement, DocumentDrawingPosition } from '../../domain/document-shapes'
 const props=defineProps<{placement:DocumentShapePlacement;disabled?:boolean}>()
@@ -12,7 +13,7 @@ function mode(axis:'positionH'|'positionV',key:'posOffset'|'align'|'percent'){ch
 </script>
 <template>
   <FormItem label="文字环绕"><Select :disabled="disabled" :value="placement.wrappingStyle" :options="wrapping" @change="wrap" /></FormItem>
-  <template v-if="placement.wrappingStyle!=='inline'">
+  <template v-if="placement.wrappingStyle!==DocWrapStyle.Inline">
     <template v-for="axis in ['positionH','positionV'] as const" :key="axis">
       <FormItem :label="axis==='positionH'?'水平基准':'垂直基准'"><Select :disabled="disabled" :value="placement[axis]?.relativeFrom??(axis==='positionH'?0:1)" :options="(axis==='positionH'?horizontal:vertical).map((label,value)=>({label,value}))" @change="value=>position(axis,{relativeFrom:value})" /></FormItem>
       <FormItem label="定位方式"><Select :disabled="disabled" :value="placement[axis]?.align!==undefined?'align':placement[axis]?.percent!==undefined?'percent':'posOffset'" :options="[{value:'posOffset',label:'偏移（像素）'},{value:'align',label:'对齐'},{value:'percent',label:'相对比例（%）'}]" @change="value=>mode(axis,value)" /></FormItem>

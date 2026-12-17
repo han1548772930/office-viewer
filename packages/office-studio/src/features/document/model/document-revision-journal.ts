@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -117,7 +118,7 @@ export function replayDocumentRevisionBoundaryJournal(sources: ReadonlyMap<strin
     if (!source || !paragraph) throw invalid()
     return splitDocumentRevisionsAtBodyMarkers(source.block, [change]).map(piece => withAnchors(piece,
       documentRevisionParagraphBoundary(paragraph, piece.startOffset, piece.startNoteReferenceCount, piece.startBodyMarkerCount, true),
-      documentRevisionParagraphBoundary(paragraph, piece.endOffset, piece.endNoteReferenceCount, piece.endBodyMarkerCount, piece.kind === 'deletion')))
+      documentRevisionParagraphBoundary(paragraph, piece.endOffset, piece.endNoteReferenceCount, piece.endBodyMarkerCount, piece.kind === DocRevisionKind.Deletion)))
   })
   for (const entry of entries) {
     if (entry.kind === 'text') {
@@ -156,7 +157,7 @@ export function replayDocumentRevisionBoundaryJournal(sources: ReadonlyMap<strin
     }
     pending = pending.flatMap(change => {
       if (!sourceIds.has(change.blockId)) return [change]
-      if (change.kind === 'deletion') return [withAnchors(change, mapDocumentRevisionBlockBoundary(anchor(change), edit)!)]
+      if (change.kind === DocRevisionKind.Deletion) return [withAnchors(change, mapDocumentRevisionBlockBoundary(anchor(change), edit)!)]
       const pieces = mapDocumentRevisionBlockRange(anchor(change), anchor(change, true), edit)!
       return pieces.map((piece, index) => withAnchors({ ...change, id: index ? documentId('revision') : change.id }, piece.start, piece.end))
     })

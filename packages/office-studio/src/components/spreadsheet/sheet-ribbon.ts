@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../../api/sheet-legacy-query-commands.ts'
 import { createFreehandRibbon, type FreehandRibbonState } from '../../platform/ribbon/freehand-ribbon.ts'
 import { WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
@@ -295,12 +296,12 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
   const outlineContext = state.hasSheet ? state.outlineContext : undefined
   const rowOutlineMenu = createSheetOutlineContextMenuItem(outlineContext, 'row')
   const columnOutlineMenu = createSheetOutlineContextMenuItem(outlineContext, 'column')
-  const outlineActionState = (axis: 'row' | 'column', kind: 'toggle' | 'collapse' | 'expand' | 'summary-position', atStart = false) => {
+  const outlineActionState = (axis: SheetAxis, kind: 'toggle' | 'collapse' | 'expand' | 'summary-position', atStart = false) => {
     const selection = outlineContext?.selections?.length === 1 ? outlineContext.selections[0] : undefined
     if (!outlineContext || kind !== 'summary-position' && !selection) return { disabled: true }
     const action: SheetOutlineAction = kind === 'summary-position' ? { kind, axis, atStart } : {
-      kind, axis, start: axis === 'row' ? selection!.startRow : selection!.startCol,
-      end: axis === 'row' ? selection!.endRow : selection!.endCol,
+      kind, axis, start: axis === SheetAxes.Row ? selection!.startRow : selection!.startCol,
+      end: axis === SheetAxes.Row ? selection!.endRow : selection!.endCol,
     }
     try {
       return { disabled: !getSheetOutlineUpdate(outlineContext.sheet, action, outlineContext.userId) }

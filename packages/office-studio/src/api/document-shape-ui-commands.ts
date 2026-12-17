@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import type { Disposable } from './events'
 import type { DocumentModel } from '../domain/model'
@@ -54,10 +55,10 @@ export function resolveDocumentShapeUiTarget(api: OfficeStudio, raw: unknown): {
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration) throw new RangeError('文档形状界面版本已变化。')
   const shape = input.shapeId === undefined ? undefined : source.shapes?.find(shape => shape.id === input.shapeId)
   if (input.shapeId !== undefined && !shape) throw new RangeError('文档形状界面目标已删除。')
-  const host = shape ? shape.placement.host : session?.valid && session.location.kind === 'body' ? session.location.host : undefined
+  const host = shape ? shape.placement.host : session?.valid && session.location.kind === DocInputKind.Body ? session.location.host : undefined
   const scoped = host ? documentModelForBlockHost(source,host) : source, first = textTargets(scoped)[0]
   if (!first) throw new RangeError('文档形状界面没有真实文字宿主。')
-  const selection = session?.valid && session.location.kind === 'body' && sameDocumentBlockHost(session.location.host,host)
+  const selection = session?.valid && session.location.kind === DocInputKind.Body && sameDocumentBlockHost(session.location.host,host)
     ? cloneModel(session.location.selection) : collapsedSelection({...first,offset:0})
   const target: DocumentShapeUiRequest = {kind:'format',unitId:id,source,revision,historyGeneration,selection,
     ...(host?{host:cloneModel(host)}:{}),...(shape?{shapeId:shape.id}:{}),...(session?{inputSession:cloneModel(session)}:{})}

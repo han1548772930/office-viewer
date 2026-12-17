@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentCustomXmlPart, DocumentModel } from '../../../domain/model'
 import { browserDocumentCustomXmlRuntime, type DocumentCustomXmlRuntime, type DocumentCustomXmlRuntimeDocument } from '../../../platform/dom/custom-xml-runtime'
 import { DocumentCustomXmlError, normalizeDocumentCustomXmlParts } from '../../../domain/document-custom-xml'
@@ -27,7 +28,7 @@ interface OpenStore { part: DocumentCustomXmlPart; document: DocumentCustomXmlRu
 interface PendingSource { source: DocumentContentControlBindingSource; store?: string; node?: string; entry?: OpenStore }
 
 function booleanEcho(source: DocumentContentControlBindingSource, previous: string): boolean {
-  if (source.control.type !== 'checkbox') return false
+  if (source.control.type !== DocControlType.Checkbox) return false
   const boolean = (value: string): boolean | undefined => value === 'true' || value === '1' ? true : value === 'false' || value === '0' || value === '' ? false : undefined
   const value = boolean(previous)
   return value !== undefined && value === boolean(source.value)

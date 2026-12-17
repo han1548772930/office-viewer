@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocNoteKind, documentNotesByKind, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentEndnoteSettings, DocumentFootnoteSettings, DocumentModel, DocumentStoryContent } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { tableForBlock } from '../features/document/model/document-model'
@@ -38,8 +39,8 @@ function samePublicBody(first: unknown, second: unknown): boolean {
 export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBodyRecord, resources: UniverDocumentBodyResources,
   options: DocumentBodyDecodeOptions, claimed: Set<string>): void {
   const normal: Record<NoteKind, Map<string, UniverBodyRecord>> = { footnote: new Map(), endnote: new Map() }, special: SpecialNoteInput[] = []
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const property = kind === 'footnote' ? 'footnotes' : 'endnotes'
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const property = kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'
     const entries = input[property] === undefined ? {} : publicDocumentRecord(input[property], property)
     for (const [key, value] of Object.entries(entries)) {
       const raw = publicDocumentRecord(value, `${property}.${key}`), id = documentBodyIdentity(raw.noteId ?? key, '注释')
@@ -54,12 +55,12 @@ export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBody
   const notes = input.notes === undefined ? {} : publicDocumentRecord(input.notes, 'notes')
   for (const [key, value] of Object.entries(notes)) {
     const raw = publicDocumentRecord(value, `notes.${key}`), id = documentBodyIdentity(raw.noteId ?? key, '注释')
-    if (id !== key || raw.type !== 'footnote' && raw.type !== 'endnote') throw new TypeError(`可编辑注释身份或类型无效：${key}`)
+    if (id !== key || !isDocumentNoteKind(raw.type)) throw new TypeError(`可编辑注释身份或类型无效：${key}`)
     publicDocumentRecord(raw.body, `notes.${key}.body`)
     normal[raw.type].set(id, { ...normal[raw.type].get(id), ...raw })
   }
   const normalizedInput: UniverBodyRecord = {}
-  for (const kind of ['footnote', 'endnote'] as const) {
+  for (const kind of DOCUMENT_NOTE_KINDS) {
     const values: Record<string, UniverBodyRecord> = {}
     for (const [id, raw] of normal[kind]) {
       const properties = documentNoteInputFromPublic(model, { ...raw, ...publicDocumentResources(raw, resources) } as DocumentNoteContentInput, { kind, id }, options)
@@ -67,13 +68,13 @@ export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBody
       const content = prepareBody(model, kind, id, { content: properties.content, contentControls: properties.contentControls ?? [], diagnostics: [] }, claimed)
       values[id] = { ...properties, noteId: id, type: kind, content }
     }
-    normalizedInput[kind === 'footnote' ? 'footnotes' : 'endnotes'] = values
+    normalizedInput[kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'] = values
   }
   Object.assign(model, normalizeDocumentNotes(normalizedInput, cloneModel(referenceBlocks(model))))
 
   const rawSettings = input.noteSettings === undefined ? {} : publicDocumentRecord(input.noteSettings, 'noteSettings')
-  if (Object.keys(rawSettings).some(key => key !== 'footnote' && key !== 'endnote')) throw new TypeError('文档注释设置包含未知类型。')
-  for (const kind of ['footnote', 'endnote'] as const) {
+  if (Object.keys(rawSettings).some(key => !isDocumentNoteKind(key))) throw new TypeError('文档注释设置包含未知类型。')
+  for (const kind of DOCUMENT_NOTE_KINDS) {
     const raw = rawSettings[kind] === undefined ? {} : publicDocumentRecord(rawSettings[kind], `noteSettings.${kind}`)
     const adapted = documentNoteSettingsFromPublic(model, raw as DocumentNoteSettingsInput, options), settings: DocumentNoteSettingsValue = adapted.settings ?? {}
     const explicit = new Set<DecorationKind>()
@@ -102,7 +103,7 @@ export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBody
       model.noteSettings ??= {}
       // The kind-specific validator above rejects the other kind's position,
       // restart and column properties before narrowing the stored payload.
-      if (kind === 'footnote') model.noteSettings.footnote = settings as DocumentFootnoteSettings
+      if (kind === DocNoteKind.Footnote) model.noteSettings.footnote = settings as DocumentFootnoteSettings
       else model.noteSettings.endnote = settings as DocumentEndnoteSettings
     }
   }
@@ -110,7 +111,7 @@ export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBody
     for (const block of blocks) {
       for (const run of block.runs) {
         const marker = bodyRecord(run.metadata?.noteReference ?? run.metadata?.note), kind = marker.kind ?? marker.type, id = marker.noteId
-        if ((kind === 'footnote' || kind === 'endnote') && typeof id === 'string' && !(kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]) {
+        if (isDocumentNoteKind(kind) && typeof id === 'string' && !documentNotesByKind(model, kind)?.[id]) {
           throw new RangeError(`注释引用 ${kind}:${id} 缺少对应定义。`)
         }
       }

@@ -8,7 +8,7 @@ import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
 import { canNativeRangeSelect, nativeFormulaHidden, nativeRangeHasLocked } from './sheet-native-capabilities.ts'
 import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
-import { mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds, type SheetAxis, mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
 import { revisionStyleChanges, revisionStyleMatches, type RevisionStyleChange } from './workbook-revision-style.ts'
 import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
@@ -118,7 +118,7 @@ export function workbookRevisionTarget(entry: WorkbookRevisionEntry) {
 export function workbookRevisionAxisEdit(entry: WorkbookRevisionEntry): Extract<SheetAxisEdit, { kind: 'insert' | 'delete' }> | undefined {
   const change = entry.rowColumn
   if (entry.kind !== 'rrc' || !change || !['insertRow', 'deleteRow', 'insertCol', 'deleteCol'].includes(change.action)) return undefined
-  const axis = change.action.endsWith('Row') ? 'row' : 'column'
+  const axis = change.action.endsWith('Row') ? SheetAxes.Row : SheetAxes.Column
   if (!Number.isSafeInteger(change.start) || !Number.isSafeInteger(change.end) || change.start < 0 || change.end < change.start || change.end >= sheetAxisMaximum(axis)) return undefined
   return { axis, kind: change.action.startsWith('insert') ? 'delete' : 'insert', start: change.currentInterval?.start ?? change.start, count: change.end - change.start + 1 }
 }
@@ -130,13 +130,13 @@ const decisionKey = (entry: Pick<WorkbookRevisionEntry, 'logId' | 'revisionId'>)
  * infer an ordering between two missing bands at the same gap. */
 function projectedAxisEdit(entry: WorkbookRevisionEntry, changes: readonly ReviewAxisEdit[] = []): ReviewAxisEdit | undefined {
   const edit = workbookRevisionAxisEdit(entry), current = entry.rowColumn?.currentInterval
-  if (!edit || current === null || current && current.end !== edit.start + (edit.kind === 'delete' ? edit.count - 1 : 0)) return
+  if (!edit || current === null || current && current.end !== edit.start + (edit.kind === SheetAxisEditKinds.Delete ? edit.count - 1 : 0)) return
   const limit = sheetAxisMaximum(edit.axis)
   if (!Number.isSafeInteger(edit.start) || edit.start < 0 || edit.start + edit.count > limit) return
   for (const change of changes) {
-    if (change.axis !== edit.axis || edit.start + (edit.kind === 'delete' ? edit.count - 1 : 0) < change.start) continue
-    if (change.kind === 'insert') {
-      if (edit.start < change.start || edit.start === change.start && edit.kind === 'insert') return
+    if (change.axis !== edit.axis || edit.start + (edit.kind === SheetAxisEditKinds.Delete ? edit.count - 1 : 0) < change.start) continue
+    if (change.kind === SheetAxisEditKinds.Insert) {
+      if (edit.start < change.start || edit.start === change.start && edit.kind === SheetAxisEditKinds.Insert) return
       edit.start += change.count
     } else {
       if (edit.start < change.start + change.count) return
@@ -175,24 +175,24 @@ function currentCellRange(sheet: SpreadsheetSheet, range: CellRange): CellRange 
 function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>,
   current: WorkbookRevisionAxis['currentInterval'], location: boolean): CellRange | undefined {
   const rows = sheet.rowCount ?? sheetAxisMaximum('row'), columns = sheet.columnCount ?? sheetAxisMaximum('column')
-  const limit = edit.axis === 'row' ? rows : columns
+  const limit = edit.axis === SheetAxes.Row ? rows : columns
   if (current === null || current && (!Number.isSafeInteger(current.start) || !Number.isSafeInteger(current.end)
     || current.start < 0 || current.start > current.end || current.end >= sheetAxisMaximum(edit.axis))) return undefined
   // Older logs omit currentInterval. A deleted band still occupies only a gap
   // until restored; reserve its full width for permissions, not for navigation.
   const range = currentSheetAxisInterval(sheet, edit.axis, current ?? {
-    start: edit.start, end: edit.kind === 'insert' ? edit.start : edit.start + edit.count - 1,
+    start: edit.start, end: edit.kind === SheetAxisEditKinds.Insert ? edit.start : edit.start + edit.count - 1,
   })
   if (!range || location && range.start >= limit) return undefined
-  const end = location ? Math.min(edit.kind === 'insert' ? range.start : range.end, limit - 1) : Math.max(range.end, range.start + edit.count - 1)
-  return edit.axis === 'row' ? { startRow: range.start, endRow: end, startCol: 0, endCol: columns - 1 }
+  const end = location ? Math.min(edit.kind === SheetAxisEditKinds.Insert ? range.start : range.end, limit - 1) : Math.max(range.end, range.start + edit.count - 1)
+  return edit.axis === SheetAxes.Row ? { startRow: range.start, endRow: end, startCol: 0, endCol: columns - 1 }
     : { startRow: 0, endRow: rows - 1, startCol: range.start, endCol: end }
 }
 
 // Protect both the band removed by the inverse and authored state that
 // would fall off the last row/column when a deletion is undone.
-function occupiedRevisionBand(sheet: SpreadsheetSheet, axis: 'row' | 'column', start: number, end: number, tail: boolean) {
-  const row = axis === 'row'
+function occupiedRevisionBand(sheet: SpreadsheetSheet, axis: SheetAxis, start: number, end: number, tail: boolean) {
+  const row = axis === SheetAxes.Row
   const inside = (index: number) => start <= index && index <= end
   const intersects = (span: { start: number; end: number }) => span.start <= end && start <= span.end
   const overlaps = (range: CellRange) => row ? range.startRow <= end && range.endRow >= start : range.startCol <= end && range.endCol >= start
@@ -220,27 +220,27 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
   // A deleted band records a gap, an inserted band must retain its full width.
   const current = entry.rowColumn?.currentInterval
   if (current === null || current && (current.start !== edit.start
-    || current.end !== (edit.kind === 'delete' ? edit.start + edit.count - 1 : edit.start))) return false
-  const operation = edit.axis === 'row' ? edit.kind === 'insert' ? 'insertRows' : 'deleteRows'
-    : edit.kind === 'insert' ? 'insertColumns' : 'deleteColumns'
+    || current.end !== (edit.kind === SheetAxisEditKinds.Delete ? edit.start + edit.count - 1 : edit.start))) return false
+  const operation = edit.axis === SheetAxes.Row ? edit.kind === SheetAxisEditKinds.Insert ? 'insertRows' : 'deleteRows'
+    : edit.kind === SheetAxisEditKinds.Insert ? 'insertColumns' : 'deleteColumns'
   if (nativeSheetRestriction(sheet.nativeProtection, operation)) return false
-  const limit = (edit.axis === 'row' ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
-  if (edit.kind === 'insert') {
+  const limit = (edit.axis === SheetAxes.Row ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
+  if (edit.kind === SheetAxisEditKinds.Insert) {
     if (edit.start > limit || edit.start + edit.count > sheetAxisMaximum(edit.axis)) return false
     const maximum = sheetAxisMaximum(edit.axis)
     if (occupiedRevisionBand(sheet, edit.axis, maximum - edit.count, maximum - 1, true)) return false
     // Inserting inside a merge extends it over the restored coordinates.
     // Such cells would be covered and the historical values inaccessible.
-    const crossing = sheet.mergedRanges.filter(merge => edit.axis === 'row'
+    const crossing = sheet.mergedRanges.filter(merge => edit.axis === SheetAxes.Row
       ? merge.startRow < edit.start && edit.start <= merge.endRow
       : merge.startCol < edit.start && edit.start <= merge.endCol)
     const seen = new Set<number>()
-    const crossLimit = edit.axis === 'row' ? sheet.columnCount ?? sheetAxisMaximum('column') : sheet.rowCount ?? sheetAxisMaximum('row')
+    const crossLimit = edit.axis === SheetAxes.Row ? sheet.columnCount ?? sheetAxisMaximum('column') : sheet.rowCount ?? sheetAxisMaximum('row')
     for (const { row, column, cell, styleId } of entry.rowColumn?.removedCells ?? []) {
-      const axis = edit.axis === 'row' ? row : column, cross = edit.axis === 'row' ? column : row
+      const axis = edit.axis === SheetAxes.Row ? row : column, cross = edit.axis === SheetAxes.Row ? column : row
       if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || axis < edit.start || axis >= edit.start + edit.count
         || cross < 0 || cross >= crossLimit || row >= sheetAxisMaximum('row') || column >= sheetAxisMaximum('column')) return false
-      if (crossing.some(merge => edit.axis === 'row' ? column >= merge.startCol && column <= merge.endCol
+      if (crossing.some(merge => edit.axis === SheetAxes.Row ? column >= merge.startCol && column <= merge.endCol
         : row >= merge.startRow && row <= merge.endRow)) return false
       const key = row * sheetAxisMaximum('column') + column
       if (seen.has(key) || cell.formula && sheet.nativeProtection?.flags.sheet
@@ -251,7 +251,7 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
   }
   if (edit.count >= limit || edit.start + edit.count > limit) return false
   const last = edit.start + edit.count - 1
-  const removed = edit.axis === 'row'
+  const removed = edit.axis === SheetAxes.Row
     ? { startRow: edit.start, endRow: last, startCol: 0, endCol: sheetAxisMaximum('column') - 1 }
     : { startRow: 0, endRow: sheetAxisMaximum('row') - 1, startCol: edit.start, endCol: last }
   if (sheet.nativeProtection?.flags.sheet && nativeRangeHasLocked(workbook, sheet, removed)) return false
@@ -339,7 +339,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   // array can shift intact, but the cut may not split it or push its tail off-grid.
   function canInsertAxis(sheet: SpreadsheetSheet, edit: SheetAxisEdit) {
     const limit = sheetAxisMaximum(edit.axis)
-    const band = (start: number, end: number): CellRange => edit.axis === 'row'
+    const band = (start: number, end: number): CellRange => edit.axis === SheetAxes.Row
       ? { startRow: start, endRow: end, startCol: 0, endCol: sheetAxisMaximum('column') - 1 }
       : { startRow: 0, endRow: sheetAxisMaximum('row') - 1, startCol: start, endCol: end }
     return !overlapsArray(sheet, band(edit.start, edit.start), edit.axis)
@@ -430,12 +430,12 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const liveAxis = axis && entry.nativeSheetId !== undefined && !reviewed
       ? projectedAxisEdit(entry, returnedAxes.get(entry.nativeSheetId)) : undefined
     const currentInterval = liveAxis && liveAxis.start !== axis?.start
-      ? { start: liveAxis.start, end: liveAxis.start + (liveAxis.kind === 'delete' ? liveAxis.count - 1 : 0) }
+      ? { start: liveAxis.start, end: liveAxis.start + (liveAxis.kind === SheetAxisEditKinds.Delete ? liveAxis.count - 1 : 0) }
       : entry.rowColumn?.currentInterval
     const band = entry.rowColumn && { ...entry.rowColumn, currentInterval }
     const canReject = canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis
       ? stable.has(sheet) && !!scope && !!liveAxis && canRestoreAxis({ ...entry, rowColumn: band }, workbook, sheet, liveAxis, access)
-        && (liveAxis.kind === 'insert' ? canInsertAxis(sheet, liveAxis) : !overlapsArray(sheet, scope))
+        && (liveAxis.kind === SheetAxisEditKinds.Insert ? canInsertAxis(sheet, liveAxis) : !overlapsArray(sheet, scope))
       : stable.has(sheet) && !hideFormula && !!target && canRestoreCell(entry, workbook, sheet, target) && !overlapsArray(sheet, target.range, 'anchor')))
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       ...(adjusted ? { currentAddress: adjusted } : {}),
@@ -460,11 +460,11 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
  * its band. Translate both footprints into that space before moving operands. */
 function restoredRevisionMove(entry: WorkbookRevisionEntry, owner: string, move: SheetClipboardMove, changes?: readonly ReviewAxisEdit[]): SheetClipboardMove | undefined {
   const edit = projectedAxisEdit(entry, changes)
-  if (edit?.kind !== 'insert' || entry.rowColumn?.currentInterval === null) return undefined
+  if (edit?.kind !== SheetAxisEditKinds.Insert || entry.rowColumn?.currentInterval === null) return undefined
   const lift = (name: string, range: CellRange) => {
     if (name.toLowerCase() !== owner.toLowerCase()) return range
-    const start = edit.axis === 'row' ? 'startRow' : 'startCol'
-    const end = edit.axis === 'row' ? 'endRow' : 'endCol'
+    const start = edit.axis === SheetAxes.Row ? 'startRow' : 'startCol'
+    const end = edit.axis === SheetAxes.Row ? 'endRow' : 'endCol'
     if (range[end] < edit.start) return range
     if (range[start] < edit.start || range[end] + edit.count >= sheetAxisMaximum(edit.axis)) return undefined
     return { ...range, [start]: range[start] + edit.count, [end]: range[end] + edit.count }
@@ -589,7 +589,7 @@ function returnRevisionAxis(workbook: WorkbookModel, history: WorkbookRevisionSo
         if (operandEdit.start + edit.count > sheetAxisMaximum(edit.axis)) return { ...entry, canReject: false }
       }
     }
-    const key = edit.axis === 'row' ? 'row' : 'column'
+    const key = edit.axis === SheetAxes.Row ? SheetAxes.Row : SheetAxes.Column
     const removedCells = axis.removedCells.map(item => {
       const index = item[key]
       const coord = !local ? index : offset !== undefined ? index + offset

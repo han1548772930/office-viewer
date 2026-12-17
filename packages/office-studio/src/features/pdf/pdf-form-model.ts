@@ -1,11 +1,12 @@
+import { PdfFieldKind, PdfFieldValueKind, isPdfFormKind, pdfValueKindByField, type PdfFormKind } from './pdf-kinds.ts'
 import type { PdfAnnotationBounds, PdfPoint } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 
-export type PdfFormKind = 'text' | 'checkbox' | 'radio' | 'dropdown' | 'list'
+export type { PdfFormKind } from './pdf-kinds.ts'
 export type PdfFormValue =
-  | { readonly kind: 'text'; readonly text: string }
-  | { readonly kind: 'button'; readonly name: string | null }
-  | { readonly kind: 'choice'; readonly values: readonly string[] }
+  | { readonly kind: typeof PdfFieldValueKind.TEXT; readonly text: string }
+  | { readonly kind: typeof PdfFieldValueKind.BUTTON; readonly name: string | null }
+  | { readonly kind: typeof PdfFieldValueKind.CHOICE; readonly values: readonly string[] }
 
 export interface PdfFormField {
   readonly id: string
@@ -153,7 +154,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
   const result = Array.from(fields as readonly PdfFormDesignField[], field => {
     if (!field || !designName(field.id, 256) || ids.has(field.id) || !designName(field.name, 1024)
       || field.name.includes('.') || names.has(field.name)
-      || !['text', 'checkbox', 'radio', 'dropdown', 'list'].includes(field.kind)
+      || !isPdfFormKind(field.kind)
       || !Array.isArray(field.widgets) || !field.widgets.length || field.widgets.length > 1024) throw new TypeError('Invalid PDF form field design.')
     ids.add(field.id); names.add(field.name)
     widgets += field.widgets.length
@@ -178,9 +179,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       return { value: option.value, label: option.label }
     })
     const defaultValue = field.defaultValue === undefined ? undefined : normalizePdfFormValue(field.defaultValue)
-    if (defaultValue?.kind === 'text') charge(defaultValue.text)
-    else if (defaultValue?.kind === 'button' && defaultValue.name !== null) charge(defaultValue.name)
-    else if (defaultValue?.kind === 'choice') defaultValue.values.forEach(charge)
+    if (defaultValue?.kind === PdfFieldValueKind.TEXT) charge(defaultValue.text)
+    else if (defaultValue?.kind === PdfFieldValueKind.BUTTON && defaultValue.name !== null) charge(defaultValue.name)
+    else if (defaultValue?.kind === PdfFieldValueKind.CHOICE) defaultValue.values.forEach(charge)
     const placements = Array.from(field.widgets as readonly PdfFormDesignWidget[], widget => {
       const page = pageMap.get(widget?.pageId)
       const bounds = widget?.bounds
@@ -190,9 +191,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
         || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] || widget.onValue !== undefined && !validPdfFieldId(widget.onValue)) {
         throw new TypeError('Invalid PDF form field widget placement.')
       }
-      if (field.kind === 'checkbox' || field.kind === 'radio') {
-        const state = widget.onValue ?? (field.kind === 'checkbox' ? 'Yes' : undefined)
-        if (!designName(state, 1024) || state === 'Off' || (field.kind === 'radio' ? !field.radiosInUnison && onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
+      if (pdfValueKindByField[field.kind] === PdfFieldValueKind.BUTTON) {
+        const state = widget.onValue ?? (field.kind === PdfFieldKind.CHECKBOX ? 'Yes' : undefined)
+        if (!designName(state, 1024) || state === 'Off' || (field.kind === PdfFieldKind.RADIO ? !field.radiosInUnison && onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
           throw new TypeError('Invalid authored PDF button export state.')
         }
         if (widget.exportValue !== undefined) {
@@ -210,37 +211,38 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field
+    const valueKind = pdfValueKindByField[kind]
     const { password = false, commitOnSelection = false, doNotScroll = false, sortOptions = false } = field
     if (![password, commitOnSelection, required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
       || typeof sortOptions !== 'boolean' || typeof doNotScroll !== 'boolean' || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
-    if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
+    if (maxLength !== undefined && (kind !== PdfFieldKind.TEXT || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
       throw new TypeError('Invalid PDF text field character limit.')
     }
-    if (field.quadding !== undefined && (kind === 'checkbox' || kind === 'radio' || ![0, 1, 2].includes(field.quadding))) {
+    if (field.quadding !== undefined && (valueKind === PdfFieldValueKind.BUTTON || ![0, 1, 2].includes(field.quadding))) {
       throw new TypeError('Invalid PDF form field text alignment.')
     }
-    if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
-      || field.topIndex !== undefined && (kind !== 'list' || !Number.isSafeInteger(field.topIndex) || field.topIndex < 0 || field.topIndex >= choices.length)
-      || password && (kind !== 'text' || multiline || comb || defaultValue !== undefined)
-      || (commitOnSelection || sortOptions) && kind !== 'dropdown' && kind !== 'list'
-      || (noToggleToOff || radiosInUnison) && kind !== 'radio'
-      || doNotScroll && kind !== 'text'
-      || doNotSpellCheck && kind !== 'text' && !(kind === 'dropdown' && editable)
-      || choices.length && kind !== 'dropdown' && kind !== 'list') {
+    if (multiline && kind !== PdfFieldKind.TEXT || editable && kind !== PdfFieldKind.DROPDOWN || multiSelect && kind !== PdfFieldKind.LIST
+      || field.topIndex !== undefined && (kind !== PdfFieldKind.LIST || !Number.isSafeInteger(field.topIndex) || field.topIndex < 0 || field.topIndex >= choices.length)
+      || password && (kind !== PdfFieldKind.TEXT || multiline || comb || defaultValue !== undefined)
+      || (commitOnSelection || sortOptions) && valueKind !== PdfFieldValueKind.CHOICE
+      || (noToggleToOff || radiosInUnison) && kind !== PdfFieldKind.RADIO
+      || doNotScroll && kind !== PdfFieldKind.TEXT
+      || doNotSpellCheck && kind !== PdfFieldKind.TEXT && !(kind === PdfFieldKind.DROPDOWN && editable)
+      || choices.length && valueKind !== PdfFieldValueKind.CHOICE) {
       throw new TypeError('Invalid properties for this PDF field type.')
     }
-    if ((kind === 'radio' || kind === 'checkbox') && defaultValue && (defaultValue.kind !== 'button'
+    if (valueKind === PdfFieldValueKind.BUTTON && defaultValue && (defaultValue.kind !== PdfFieldValueKind.BUTTON
       || defaultValue.name !== null && !onValues.has(defaultValue.name))) throw new TypeError('Invalid PDF button default.')
-    if ((kind === 'list' || kind === 'dropdown') && defaultValue && (defaultValue.kind !== 'choice'
+    if (valueKind === PdfFieldValueKind.CHOICE && defaultValue && (defaultValue.kind !== PdfFieldValueKind.CHOICE
       || !multiSelect && defaultValue.values.length > 1 || defaultValue.values.some(value => hasControl(value)
         || !editable && !choiceValues.has(value)))) throw new TypeError('Invalid PDF choice default.')
-    if (kind === 'text' && defaultValue) {
-      if (defaultValue.kind !== 'text') throw new TypeError('Invalid PDF text field default.')
+    if (kind === PdfFieldKind.TEXT && defaultValue) {
+      if (defaultValue.kind !== PdfFieldValueKind.TEXT) throw new TypeError('Invalid PDF text field default.')
       validateTextInput(defaultValue.text, multiline, maxLength ?? null)
     }
-    if (comb && (kind !== 'text' || multiline || maxLength === undefined)) {
+    if (comb && (kind !== PdfFieldKind.TEXT || multiline || maxLength === undefined)) {
       throw new TypeError('PDF comb fields require single-line text and a character limit.')
     }
     return { id, name, label, ...(field.mappingName === undefined ? {} : { mappingName: field.mappingName }), kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
@@ -258,31 +260,34 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
 
 export function normalizePdfFormValue(value: PdfFormValue): PdfFormValue {
   if (!value || typeof value !== 'object') throw new TypeError('Invalid PDF field value.')
-  if (value.kind === 'text' && validText(value.text, MAX_VALUE_BYTES)) {
-    return Object.freeze({ kind: 'text', text: value.text })
+  if (value.kind === PdfFieldValueKind.TEXT && validText(value.text, MAX_VALUE_BYTES)) {
+    return Object.freeze({ kind: PdfFieldValueKind.TEXT, text: value.text })
   }
-  if (value.kind === 'button' && (value.name === null || validText(value.name, 1024) && value.name.length > 0)) {
-    return Object.freeze({ kind: 'button', name: value.name })
+  if (value.kind === PdfFieldValueKind.BUTTON && (value.name === null || validText(value.name, 1024) && value.name.length > 0)) {
+    return Object.freeze({ kind: PdfFieldValueKind.BUTTON, name: value.name })
   }
-  if (value.kind === 'choice' && Array.isArray(value.values) && value.values.length <= 1024
+  if (value.kind === PdfFieldValueKind.CHOICE && Array.isArray(value.values) && value.values.length <= 1024
     && value.values.every(text => validText(text, MAX_VALUE_BYTES)) && new Set(value.values).size === value.values.length
     && value.values.reduce((bytes, text) => bytes + encoder.encode(text).length, 0) <= MAX_VALUE_BYTES) {
-    return Object.freeze({ kind: 'choice', values: Object.freeze([...value.values]) })
+    return Object.freeze({ kind: PdfFieldValueKind.CHOICE, values: Object.freeze([...value.values]) })
   }
   throw new TypeError('Invalid PDF field value.')
 }
 
 export function samePdfFormValue(first: PdfFormValue, second: PdfFormValue): boolean {
-  return first.kind === 'text' ? second.kind === 'text' && first.text === second.text
-    : first.kind === 'button' ? second.kind === 'button' && first.name === second.name
-      : second.kind === 'choice' && first.values.length === second.values.length
+  return first.kind === PdfFieldValueKind.TEXT ? second.kind === PdfFieldValueKind.TEXT && first.text === second.text
+    : first.kind === PdfFieldValueKind.BUTTON ? second.kind === PdfFieldValueKind.BUTTON && first.name === second.name
+      : second.kind === PdfFieldValueKind.CHOICE && first.values.length === second.values.length
         && first.values.every((value, index) => value === second.values[index])
 }
 
 export function emptyPdfFormValue(kind: PdfFormKind): PdfFormValue {
-  if (kind === 'text') return { kind: 'text', text: '' }
-  if (kind === 'checkbox' || kind === 'radio') return { kind: 'button', name: null }
-  return { kind: 'choice', values: [] }
+  const valueKind = pdfValueKindByField[kind]
+  switch (valueKind) {
+    case PdfFieldValueKind.TEXT: return { kind: valueKind, text: '' }
+    case PdfFieldValueKind.BUTTON: return { kind: valueKind, name: null }
+    default: return { kind: PdfFieldValueKind.CHOICE, values: [] }
+  }
 }
 
 /** PDF /MaxLen counts characters, independently of the UTF-8 transport budget. */
@@ -297,7 +302,7 @@ function validateTextInput(text: string, multiline: boolean, max: number | null)
 
 /** Validate against the native field and every visible widget belonging to it. */
 export function pdfFieldResetValue(field: Omit<PdfFormField, 'pageId'>, mode: 'default' | 'empty'): PdfFormValue {
-  const useDefault = mode === 'default' || field.noToggleToOff && field.defaultValue?.kind === 'button' && field.defaultValue.name !== null
+  const useDefault = mode === 'default' || field.noToggleToOff && field.defaultValue?.kind === PdfFieldValueKind.BUTTON && field.defaultValue.name !== null
   return useDefault && field.defaultValue ? field.defaultValue : emptyPdfFormValue(field.kind)
 }
 
@@ -305,19 +310,19 @@ export function validatePdfFieldValue(fields: readonly Omit<PdfFormField, 'pageI
   const field = fields[0]
   if (!field || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
   const normalized = normalizePdfFormValue(value)
-  if (field.kind === 'text') {
-    if (normalized.kind !== 'text') throw new TypeError('Invalid PDF text field value.')
+  if (field.kind === PdfFieldKind.TEXT) {
+    if (normalized.kind !== PdfFieldValueKind.TEXT) throw new TypeError('Invalid PDF text field value.')
     validateTextInput(normalized.text, field.multiline, field.maxLength)
-  } else if (field.kind === 'checkbox' || field.kind === 'radio') {
-    if (normalized.kind !== 'button' || normalized.name !== null
+  } else if (pdfValueKindByField[field.kind] === PdfFieldValueKind.BUTTON) {
+    if (normalized.kind !== PdfFieldValueKind.BUTTON || normalized.name !== null
       && !fields.some(widget => widget.onValue === normalized.name)) throw new TypeError('Invalid PDF button state.')
     const previous = currentValue ?? field.value
-    if (field.kind === 'radio' && field.noToggleToOff && normalized.name === null && previous.kind === 'button' && previous.name !== null
-      && (!reset || (field.defaultValue?.kind === 'button' && field.defaultValue.name !== null))) {
+    if (field.kind === PdfFieldKind.RADIO && field.noToggleToOff && normalized.name === null && previous.kind === PdfFieldValueKind.BUTTON && previous.name !== null
+      && (!reset || (field.defaultValue?.kind === PdfFieldValueKind.BUTTON && field.defaultValue.name !== null))) {
       throw new TypeError('This PDF radio group requires a selection.')
     }
   } else {
-    if (normalized.kind !== 'choice' || normalized.values.some(hasControl) || !field.multiSelect && normalized.values.length > 1
+    if (normalized.kind !== PdfFieldValueKind.CHOICE || normalized.values.some(hasControl) || !field.multiSelect && normalized.values.length > 1
       || !field.editable && normalized.values.some(value => !field.options.some(option => option.value === value))) {
       throw new TypeError('Invalid PDF choice field value.')
     }

@@ -1,3 +1,5 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
+import { SheetAxes, SheetAxisEditKinds } from '../../domain/sheet-axis-structure.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, SheetTableModel, WorkbookModel } from '../../domain/model.ts'
@@ -15,7 +17,7 @@ const contains = (range: CellRange, row: number, col: number): boolean => row >=
  * in every modeled owner, with implicit references bound to the original cell. */
 export function rewriteWorkbookTableColumnReferences(workbook: WorkbookModel, original: WorkbookModel,
   table: SheetTableModel, edit: SheetCellShiftEdit): void {
-  const removed = new Set(edit.axis === 'column' && edit.kind === 'delete' ? table.columns.slice(edit.start - table.range.startCol,
+  const removed = new Set(edit.axis === SheetAxes.Column && edit.kind === SheetAxisEditKinds.Delete ? table.columns.slice(edit.start - table.range.startCol,
     edit.start - table.range.startCol + edit.count).map(column => column.name.toLowerCase()) : [])
   const current = workbook.tables!.find(candidate => candidate.id === table.id)!
   const hidden = new Set(Object.values(current.totalsRowSource?.columns ?? {}).map(source => source.cell))
@@ -34,10 +36,10 @@ export function rewriteWorkbookTableColumnReferences(workbook: WorkbookModel, or
     if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule =>
       mapConditionalFormatFormulas(rule, formula => rewrite(formula, ownsRanges(rule.ranges))))
     if (sheet.dataValidations) sheet.dataValidations = sheet.dataValidations.map(rule => {
-      if (rule.type === 'checkbox') return rule
+      if (rule.type === SheetDataValidationTypes.Checkbox) return rule
       const implicit = ownsRanges(rule.ranges)
       return { ...rule,
-        ...(rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.trimStart().startsWith('='))
+        ...(rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.trimStart().startsWith('='))
           ? { formula1: rewrite(rule.formula1, implicit) } : {}),
         ...(rule.formula2 ? { formula2: rewrite(rule.formula2, implicit) } : {}),
       }
@@ -52,7 +54,7 @@ export function rewriteWorkbookTableColumnReferences(workbook: WorkbookModel, or
       // The fixed table row operation retains its first-data-row template.
       // Existing cells move normally; newly inserted/appended rows are filled
       // from this definition at the new first-data anchor, not a moved cell.
-      if (edit.axis === 'row' && candidate.id === table.id && key === 'formula') continue
+      if (edit.axis === SheetAxes.Row && candidate.id === table.id && key === 'formula') continue
       if (typeof formula === 'string') column[key] = rewrite(transformFormulaReferenceAreasForCellShift(formula, edit, owner, targetName), implicit)
     }
   }

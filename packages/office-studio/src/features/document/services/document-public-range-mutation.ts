@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { blockAtPoint, clampPoint, collapsedSelection, createParagraph, createRun, documentBlockAncestry, findDocumentBlock,
@@ -142,7 +143,7 @@ export function deleteDocumentPublicRangePlan(model: DocumentModel, plan: Docume
     next = replaceSelectionText(model, selection, '', undefined, { preserveEndParagraph: true })
   }
   for (const note of plan.emptyNotes) {
-    if (!note || !['footnote', 'endnote'].includes(note.kind) || typeof note.noteId !== 'string' || typeof note.runId !== 'string') throw new TypeError('公开范围删除的注释引用无效。')
+    if (!note || !isDocumentNoteKind(note.kind) || typeof note.noteId !== 'string' || typeof note.runId !== 'string') throw new TypeError('公开范围删除的注释引用无效。')
     const target = textTargets(model).find(target => blockAtPoint(model, target)!.runs.some(run => run.id === note.runId))
     if (!target) continue
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', [

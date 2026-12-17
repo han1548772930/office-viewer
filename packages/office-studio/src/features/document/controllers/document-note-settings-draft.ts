@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../../../domain/document-kinds'
 import { cloneModel } from '../../../domain/serialization'
 import { DOCUMENT_NOTE_DECORATION_KEYS, validateDocumentNoteSettings, type DocumentNoteSettingsValue } from '../notes/document-note-settings'
 import type { DocumentNoteKind } from '../notes/document-note-types'
@@ -16,7 +17,7 @@ export function documentNoteSettingsFromForm(base: DocumentNoteSettingsValue | u
     if (value === undefined || value === null || value === '') Reflect.deleteProperty(settings, key)
     else Reflect.set(settings, key, value)
   }
-  if (kind === 'footnote') {
+  if (kind === DocNoteKind.Footnote) {
     if (form.columnCount == null) Reflect.deleteProperty(settings, 'columnCount')
     else Reflect.set(settings, 'columnCount', form.columnCount)
   }

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { captureDocumentTocLayoutOwner, documentTocLayoutSnapshotCurrent } from './document-toc-layout'
 import { documentTocIdForSelection, documentTocPageLocations, documentTocPageNumbers } from '../features/document/toc/document-toc'
@@ -38,7 +39,7 @@ export function registerDocumentTocDialogOperation(api: OfficeStudio): void {
     const model = api.getDocumentModel(unitId), session = api.getDocumentInputState(unitId)
     if (!owner || !model || api.editor.history.captureSavepoint(unitId).generation !== owner.generation
       || !session?.valid || session.modelRevision !== api.getDocumentRevision(unitId)
-      || session.location.kind !== 'body' || session.location.host) return false
+      || session.location.kind !== DocInputKind.Body || session.location.host) return false
     const tocId = documentTocIdForSelection(model, session.location.selection)
     const layoutOwner = captureDocumentTocLayoutOwner(api, unitId), snapshot = layoutOwner?.provider.read()
     if (!tocId || !layoutOwner || !snapshot || snapshot.source !== model || snapshot.modelRevision !== session.modelRevision

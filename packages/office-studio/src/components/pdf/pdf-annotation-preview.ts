@@ -1,3 +1,4 @@
+import { PdfAnnotationType } from '../../features/pdf/pdf-kinds.ts'
 import type { PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -137,15 +138,15 @@ export function appendPdfMarkerPreview(commands: DrawCommand[], kind: PdfMarkerK
   const pixel = ([x, y]: PdfPoint): PdfPoint => [x * width, y * height]
   const mid = (a: PdfPoint, b: PdfPoint): PdfPoint => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
   for (const [tl, tr, bl, br] of quads) {
-    if (kind === 'highlight') {
+    if (kind === PdfAnnotationType.HIGHLIGHT) {
       const corners = [tl, tr, br, bl].map(pixel)
       commands.push({ kind: 'polygon', points: corners.map(([x, y]) => ({ x, y })),
         fill: interactionTint(annotationHex(style.color), style.opacity), clip: { x: 0, y: 0, width, height } })
       if (style.paint) appendStroke(commands, corners, style, width, height, scale, sink, true)
       continue
     }
-    const start = pixel(kind === 'strikeout' ? mid(tl, bl) : bl), end = pixel(kind === 'strikeout' ? mid(tr, br) : br)
-    if (kind !== 'squiggly') {
+    const start = pixel(kind === PdfAnnotationType.STRIKEOUT ? mid(tl, bl) : bl), end = pixel(kind === PdfAnnotationType.STRIKEOUT ? mid(tr, br) : br)
+    if (kind !== PdfAnnotationType.SQUIGGLY) {
       appendStroke(commands, [start, end], style, width, height, scale, sink)
       continue
     }

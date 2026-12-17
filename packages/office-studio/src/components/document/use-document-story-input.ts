@@ -1,3 +1,4 @@
+import { DocInputKind } from '../../domain/document-kinds'
 import { nextTick, ref, watch } from 'vue'
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentLayout } from '../../features/document/layout/document-layout'
@@ -65,7 +66,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     const state = props.captureInputSession?.(props.model)
     const key = location?.area === 'header' ? page?.headerStory : page?.footerStory
     const range = storyRange()
-    if (state?.valid && state.location.kind === 'story' && page?.sectionId === state.location.range.sectionId && key === state.location.range.story
+    if (state?.valid && state.location.kind === DocInputKind.Story && page?.sectionId === state.location.range.sectionId && key === state.location.range.story
       && range.start === state.location.range.start && range.end === state.location.range.end) {
       return { marks: cloneDocumentInputMarks(state.marks), input: { range: { ...state.location.range }, modelRevision: state.modelRevision, generation: state.generation } }
     }
@@ -76,7 +77,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     const state = props.captureInputSession()
     if (!input) return state === undefined
     return state?.valid === true && state.modelRevision === input.modelRevision && state.generation === input.generation
-      && state.location.kind === 'story' && state.location.range.sectionId === input.range.sectionId && state.location.range.story === input.range.story
+      && state.location.kind === DocInputKind.Story && state.location.range.sectionId === input.range.sectionId && state.location.range.story === input.range.story
       && state.location.range.start === input.range.start && state.location.range.end === input.range.end
   }
   function storyEventIsCurrent(event?: Event): boolean {

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
 import { documentContentControlOwnedRowBlockIds, resolveDocumentContentControlTableRows } from '../model/content-control-table-rows'
@@ -29,7 +30,7 @@ export function documentWatermarkSingleOwnerBlocks(model: DocumentModel): Set<st
 export function documentWatermarkTableHasSingleOwner(model: DocumentModel, tableId: string,
   owners: ReadonlySet<string> = documentWatermarkSingleOwnerBlocks(model)): boolean {
   const table = findDocumentBlock(model, tableId)
-  if (!table || table.type !== 'table') throw new RangeError('水印续页表格的当前来源已不存在。')
+  if (!table || table.type !== DocBlockType.Table) throw new RangeError('水印续页表格的当前来源已不存在。')
   const contains = (block: DocumentBlock, depth: number): boolean => {
     if (depth > 64) throw new RangeError('水印表格控件来源超过64层。')
     return owners.has(block.id) || documentBlockChildContainers(block).some(children =>

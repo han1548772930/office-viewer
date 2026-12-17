@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfAnnotationType } from '../../features/pdf/pdf-kinds.ts'
 import type { OfficeDirectoryMember, OfficeDirectoryPage, OfficeDirectoryQuery } from '../../features/collaboration/office-external-access.ts'
 import { appendMentionMembers, pdfMentionQuery, insertPdfMention, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
@@ -15,7 +16,7 @@ const draft = ref({ color: '#ffcc00', opacity: 100 as number | null, lineWidth: 
 const stroke = ref({ enabled: false, color: '', inheritColor: true, inheritOpacity: true, opacity: 100 as number | null,
   dash: '', phase: 0 as number | null, miter: 10 as number | null, cap: 'round' as PdfDividerStrokeStyle['lineCap'], join: 'round' as PdfDividerStrokeStyle['lineJoin'] })
 const supportsStroke = computed(() => props.request && !['text', 'stamp'].includes(props.request.kind))
-const independent = computed(() => supportsStroke.value && props.request?.kind !== 'ink')
+const independent = computed(() => supportsStroke.value && props.request?.kind !== PdfAnnotationType.INK)
 const composing = ref(false)
 const mentions = ref<readonly PdfAnnotationMention[]>([])
 watch(() => draft.value.content, (content, previous) => {
@@ -56,7 +57,7 @@ const cursor = ref({ start: 0, end: 0 })
 const candidates = shallowRef<OfficeDirectoryMember[]>([])
 const nextCursor = ref<string>()
 const loading = ref(false), directoryError = ref('')
-const lookup = computed(() => props.request?.kind === 'text' && editableContent.value && !props.locked && props.directory)
+const lookup = computed(() => props.request?.kind === PdfAnnotationType.TEXT && editableContent.value && !props.locked && props.directory)
 const search = computed(() => cursor.value.start === cursor.value.end
   ? pdfMentionQuery(draft.value.content, cursor.value.start, mentions.value) : undefined)
 const options = computed(() => candidates.value.map(m => ({ label: `${m.displayName} (${m.userId})`, value: m.userId })))
@@ -130,7 +131,7 @@ function confirm(): void {
     validation.value = '请输入有效的批注颜色、透明度和线宽。'
     return
   }
-  if (props.request.kind === 'text' && editableContent.value && (!content.trim()
+  if (props.request.kind === PdfAnnotationType.TEXT && editableContent.value && (!content.trim()
     || props.request.input?.parentId && mentions.value.length === 1 && content.trim() === mentions.value[0]?.label)) {
     validation.value = '请输入便签内容。'
     return

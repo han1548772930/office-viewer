@@ -1,3 +1,4 @@
+import { SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import { createCell, defaultCellStyle, type CellScalar, type CellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
 import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -72,12 +73,12 @@ export function finalizeSheetClipboardFormulaContent(cell: SpreadsheetCell, sour
       ...(footprint ? { formulaSpill: { ...footprint } } : {}),
       ...(calculated ? { formulaPresentation: cloneModel(calculated) } : {}) }
   }
-  if (owner && mode !== 'values' && options.copiedSpillOwner) {
+  if (owner && mode !== SheetPasteModes.Values && options.copiedSpillOwner) {
     cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...options.copiedSpillOwner },
       ...(calculated ? { formulaPresentation: cloneModel(calculated) } : {}) }
     return cell
   }
-  if (owner && mode !== 'values' && options.sourceSpillAnchorIncluded) return clearFormulaSpillCell(cell)
+  if (owner && mode !== SheetPasteModes.Values && options.sourceSpillAnchorIncluded) return clearFormulaSpillCell(cell)
   if (calculated && !cell.formula) {
     if (calculated.kind === 'hyperlink') {
       cell.hyperlink = calculated.target
@@ -130,11 +131,11 @@ export function createSheetClipboardPastedCell(
   if (options.targetStyle) target.style = cloneModel(options.targetStyle)
   let source = originalSource && options.externalFormat ? externalCell(originalSource, target, options) : originalSource
   if (source && typeof source.value === 'number' && !options.externalFormat && options.sourceDate1904 !== undefined && options.sourceDate1904 !== options.date1904
-    && mode !== 'formats' && (mode === 'values' || !source.formula) && formulaCellUsesCalendar(source)) {
+    && mode !== SheetPasteModes.Formats && (mode === SheetPasteModes.Values || !source.formula) && formulaCellUsesCalendar(source)) {
     source = { ...source }
     remapChartSourceDateCell(source, chartSourceDateDelta(options.sourceDate1904, options.date1904), options.date1904, true)
   }
-  if (mode === 'formulas' && source?.formula) {
+  if (mode === SheetPasteModes.Formulas && source?.formula) {
     target.formula = source.formula
     const marker = source.metadata?.chartDependencyFormulaSource
     target.metadata = { ...target.metadata }
@@ -150,17 +151,17 @@ export function createSheetClipboardPastedCell(
     delete target.richText; delete target.sparkline; delete target.image; invalidateContentMetadata(target, true)
     return { ...finalizeSheetClipboardFormulaContent(target, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
-  if (mode === 'formulas' && options.externalFormat && !originalTarget?.formula) return originalTarget ? cloneModel(originalTarget) : undefined
-  if (mode === 'values' || mode === 'formulas') {
+  if (mode === SheetPasteModes.Formulas && options.externalFormat && !originalTarget?.formula) return originalTarget ? cloneModel(originalTarget) : undefined
+  if (mode === SheetPasteModes.Values || mode === SheetPasteModes.Formulas) {
     const value = source?.formula && options.externalFormat ? source.formula
-      : (mode === 'formulas' || originalTarget?.formula) && source?.richText && !source.formula
+      : (mode === SheetPasteModes.Formulas || originalTarget?.formula) && source?.richText && !source.formula
         ? source.richText.map(run => run.text).join('') || source.value : source?.value ?? null
     target.value = value; target.formula = null; target.cachedDataType = null
     target.dataType = source?.formula && !options.externalFormat ? source.cachedDataType ?? inferSheetCellValueType(value)
       : source?.formula ? 'text' : source?.dataType ?? inferSheetCellValueType(value)
     if (normalizeSheetCellValueType(target.dataType) === 'formula') target.dataType = inferSheetCellValueType(value)
     target.display = presentation(value, target, options)
-    if (mode === 'values' && source?.richText && !source.formula && !originalTarget?.formula
+    if (mode === SheetPasteModes.Values && source?.richText && !source.formula && !originalTarget?.formula
       && !hasUniformSheetClipboardRun(source)) target.richText = cloneModel(source.richText)
     else delete target.richText
     delete target.sparkline; invalidateContentMetadata(target)
@@ -168,7 +169,7 @@ export function createSheetClipboardPastedCell(
     if (target.metadata) {
       delete target.metadata.nativeFormula; delete target.metadata.unresolvedNativeFormula; delete target.metadata.tableCalculatedColumn
     }
-    if (mode === 'values' && source?.image && !source.formula && !originalTarget?.formula) {
+    if (mode === SheetPasteModes.Values && source?.image && !source.formula && !originalTarget?.formula) {
       target.image = cloneModel(source.image)
       if (source.metadata?.publicBody) target.metadata = { ...target.metadata, publicBody: cloneModel(source.metadata.publicBody),
         sheetImagePublicDrawingId: source.metadata.sheetImagePublicDrawingId ?? source.image.id }
@@ -181,7 +182,7 @@ export function createSheetClipboardPastedCell(
     return originalTarget || source && !options.sourceIsVirtual
       ? { ...finalizeSheetClipboardFormulaContent(target, source, mode, options), id: `${position.row}:${position.col}`, ...position } : undefined
   }
-  if (options.preserveRangeThemeSource && mode === 'all' && !options.externalFormat && !options.contentOnly) {
+  if (options.preserveRangeThemeSource && mode === SheetPasteModes.All && !options.externalFormat && !options.contentOnly) {
     if (!source || options.sourceIsVirtual) return undefined
     const cell = cloneModel(source)
     if (cell.image && !options.preserveFormulaReferences) {
@@ -191,8 +192,8 @@ export function createSheetClipboardPastedCell(
     return { ...finalizeSheetClipboardFormulaContent(cell, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
   if (options.sourceIsVirtual && source && !options.contentOnly && !options.targetHasInheritedStyle && isDefaultSheetCellStyle(source.style)
-    && (mode === 'all' || !originalTarget)) return undefined
-  if (mode === 'formats') {
+    && (mode === SheetPasteModes.All || !originalTarget)) return undefined
+  if (mode === SheetPasteModes.Formats) {
     if (!source && !originalTarget) return undefined
     target.style = explicitSheetCellStyle(source?.style ?? defaultCellStyle())
     target.authoredStyle = cloneModel(target.style)
@@ -212,7 +213,7 @@ export function createSheetClipboardPastedCell(
     }
     return content
   }
-  if (!source && (mode === 'all' || target.style.border === undefined)) return undefined
+  if (!source && (mode === SheetPasteModes.All || target.style.border === undefined)) return undefined
   const cell = source ? cloneModel(source) : createCell(position.row, position.col, null)
   if (cell.image && !options.preserveFormulaReferences) {
     if (cell.metadata?.publicBody) copySheetCellBodyImages(cell)
@@ -220,7 +221,7 @@ export function createSheetClipboardPastedCell(
   }
   if (options.externalFormat === 'text') cell.style = cloneModel(target.style)
   else cell.style = explicitSheetCellStyle(cell.style)
-  if (mode === 'exceptBorders') {
+  if (mode === SheetPasteModes.ExceptBorders) {
     cell.style.border = cloneModel(target.style.border ?? {})
   }
   // Pasted formatting keeps the source presentation even under different destination axis defaults.

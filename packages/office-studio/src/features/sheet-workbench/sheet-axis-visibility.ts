@@ -1,7 +1,7 @@
 import type { CellRange, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
 import { assignSheetAxisSpan, canonicalSheetAxisSpans, effectiveSheetRowSizes, sheetAxisSpanAt, SparseAxisIndex,
   type SheetAxisDimensions, type SheetAxisSpan } from '../../domain/sheet-axis.ts'
-import { mergeSheetAxisIntervals, type SheetAxis, type SheetAxisInterval } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, mergeSheetAxisIntervals, type SheetAxis, type SheetAxisInterval } from '../../domain/sheet-axis-structure.ts'
 import type { SheetAxisDimensionChanges } from '../../domain/sheet-axis-transform.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeCommandInputRanges, type SheetRangeCommandInput } from './sheet-range-command.ts'
 import { sheetAxisDimensionTargetRanges } from './sheet-axis-dimensions.ts'
@@ -27,12 +27,12 @@ export interface SheetAxisVisibilityPlan { changed: boolean; changes: SheetAxisV
 export class SheetAxisVisibilityError extends Error {
   readonly code = 'SHEET_AXIS_HIDE_ALL'
   readonly axis: SheetAxis
-  constructor(axis: SheetAxis) { super(axis === 'row' ? '不能隐藏全部可见行，请至少保留一行。' : '不能隐藏全部可见列，请至少保留一列。'); this.name = 'SheetAxisVisibilityError'; this.axis = axis }
+  constructor(axis: SheetAxis) { super(axis === SheetAxes.Row ? '不能隐藏全部可见行，请至少保留一行。' : '不能隐藏全部可见列，请至少保留一列。'); this.name = 'SheetAxisVisibilityError'; this.axis = axis }
 }
 
 export function sheetAxisVisibilityActionForCommand(id: string): SheetAxisVisibilityAction | undefined {
   if (!(SHEET_AXIS_VISIBILITY_COMMAND_IDS as readonly string[]).includes(id)) return undefined
-  return { axis: /(?:-row|-rows)(?:-|$)/.test(id) ? 'row' : 'column', visible: !id.includes('.hide-') && !id.endsWith('-hidden'),
+  return { axis: /(?:-row|-rows)(?:-|$)/.test(id) ? SheetAxes.Row : SheetAxes.Column, visible: !id.includes('.hide-') && !id.endsWith('-hidden'),
     selectedOnly: id === SHEET_AXIS_VISIBILITY_COMMANDS.showSelectedRows || id === SHEET_AXIS_VISIBILITY_COMMANDS.showSelectedColumns }
 }
 function assertVisibilityScope(input: SheetAxisVisibilityCommandInput): void {
@@ -59,14 +59,14 @@ function counts(sheet: SheetAxisVisibilityState): { rows: number; columns: numbe
 }
 function axisRange(sheet: SheetAxisVisibilityState, axis: SheetAxis, interval: SheetAxisInterval): CellRange {
   const { rows, columns } = counts(sheet)
-  return axis === 'row' ? { startRow: interval.start, endRow: interval.end, startCol: 0, endCol: columns - 1 }
+  return axis === SheetAxes.Row ? { startRow: interval.start, endRow: interval.end, startCol: 0, endCol: columns - 1 }
     : { startRow: 0, endRow: rows - 1, startCol: interval.start, endCol: interval.end }
 }
 function intervals(ranges: readonly CellRange[], axis: SheetAxis): SheetAxisInterval[] {
-  return mergeSheetAxisIntervals(ranges.map(range => axis === 'row' ? { start: range.startRow, end: range.endRow } : { start: range.startCol, end: range.endCol }))
+  return mergeSheetAxisIntervals(ranges.map(range => axis === SheetAxes.Row ? { start: range.startRow, end: range.endRow } : { start: range.startCol, end: range.endCol }))
 }
 export function sheetAxisVisibilityTargetRanges(sheet: SheetAxisVisibilityState, action: SheetAxisVisibilityAction, ranges: readonly CellRange[], input: SheetAxisVisibilityCommandInput = {}): CellRange[] {
-  const { rows, columns } = counts(sheet), count = action.axis === 'row' ? rows : columns
+  const { rows, columns } = counts(sheet), count = action.axis === SheetAxes.Row ? rows : columns
   assertSheetCommandRanges(ranges)
   if (input.index !== undefined && (!Number.isSafeInteger(input.index) || input.index < 0 || input.index >= count)
     || input.count !== undefined && (!Number.isSafeInteger(input.count) || input.count <= 0)) throw new RangeError('行列显示目标的索引或数量无效。')
@@ -76,27 +76,27 @@ export function sheetAxisVisibilityTargetRanges(sheet: SheetAxisVisibilityState,
     if (input.index + input.count > count) throw new RangeError('目标行列超出工作表。')
     return [axisRange(sheet, action.axis, { start: input.index, end: input.index + input.count - 1 })]
   }
-  const source = action.selectedOnly && input.index === undefined ? ranges.filter(range => action.axis === 'row'
+  const source = action.selectedOnly && input.index === undefined ? ranges.filter(range => action.axis === SheetAxes.Row
     ? range.startCol === 0 && range.endCol >= columns - 1 : range.startRow === 0 && range.endRow >= rows - 1) : ranges
   return intervals(sheetAxisDimensionTargetRanges(sheet, action.axis, source, input.index), action.axis).map(interval => axisRange(sheet, action.axis, interval))
 }
 function manualHidden(sheet: SheetAxisVisibilityState, axis: SheetAxis): SheetAxisSpan<boolean>[] {
-  const { rows, columns } = counts(sheet), count = axis === 'row' ? rows : columns
-  const spans = axis === 'row' ? sheet.rowHiddenSpans : sheet.columnHiddenSpans, points = axis === 'row' ? sheet.hiddenRows : sheet.hiddenColumns
+  const { rows, columns } = counts(sheet), count = axis === SheetAxes.Row ? rows : columns
+  const spans = axis === SheetAxes.Row ? sheet.rowHiddenSpans : sheet.columnHiddenSpans, points = axis === SheetAxes.Row ? sheet.hiddenRows : sheet.hiddenColumns
   if ((points ?? []).some(index => !Number.isSafeInteger(index) || index < 0 || index >= count)
     || (spans ?? []).some(span => span.end >= count || typeof span.value !== 'boolean')) throw new RangeError('工作表隐藏行列记录无效。')
   return canonicalSheetAxisSpans([...(spans ?? []), ...(points ?? []).map(index => ({ start: index, end: index, value: true }))]).filter(span => span.value)
 }
 function sizeState(sheet: SheetAxisVisibilityState, axis: SheetAxis) {
-  if (axis === 'row') return { ...effectiveSheetRowSizes(sheet), defaultSize: sheet.defaultRowHeight ?? 26 }
+  if (axis === SheetAxes.Row) return { ...effectiveSheetRowSizes(sheet), defaultSize: sheet.defaultRowHeight ?? 26 }
   const sizes = sheet.defaultColumnWidth === undefined && !sheetAxisSpanAt(sheet.columnWidthSpans, 0) ? { 0: 152, ...sheet.columnWidths } : sheet.columnWidths ?? {}
   return { sizes, spans: sheet.columnWidthSpans ?? [], defaultSize: sheet.defaultColumnWidth ?? 112 }
 }
 function axisIndex(sheet: SheetAxisVisibilityState, axis: SheetAxis, hidden: readonly SheetAxisSpan<boolean>[], filteredRows: readonly number[]) {
   const { rows, columns } = counts(sheet), size = sizeState(sheet, axis)
   const collapsed = sheetOutlineHiddenSpans(sheet, axis)
-  return new SparseAxisIndex(axis === 'row' ? rows : columns, size.defaultSize, size.sizes,
-    axis === 'row' ? [...(sheet.filteredRows ?? []), ...(sheet.autoFilter?.filteredRows ?? []), ...(sheet.outlineHiddenRows ?? []), ...filteredRows] : sheet.outlineHiddenColumns,
+  return new SparseAxisIndex(axis === SheetAxes.Row ? rows : columns, size.defaultSize, size.sizes,
+    axis === SheetAxes.Row ? [...(sheet.filteredRows ?? []), ...(sheet.autoFilter?.filteredRows ?? []), ...(sheet.outlineHiddenRows ?? []), ...filteredRows] : sheet.outlineHiddenColumns,
     size.spans, canonicalSheetAxisSpans([...hidden, ...collapsed]))
 }
 /** Recheck after recalculation/filter refresh, before publishing a hide transaction. */
@@ -129,7 +129,7 @@ function subtraction(source: readonly SheetAxisInterval[], removed: readonly She
 }
 function zeroSizeIntervals(sheet: SheetAxisVisibilityState, axis: SheetAxis): SheetAxisInterval[] {
   const { rows, columns } = counts(sheet), state = sizeState(sheet, axis)
-  return canonicalSheetAxisSpans([{ start: 0, end: (axis === 'row' ? rows : columns) - 1, value: state.defaultSize }, ...state.spans,
+  return canonicalSheetAxisSpans([{ start: 0, end: (axis === SheetAxes.Row ? rows : columns) - 1, value: state.defaultSize }, ...state.spans,
     ...Object.entries(state.sizes).map(([index, value]) => ({ start: Number(index), end: Number(index), value }))]).filter(span => span.value === 0)
 }
 export function sheetAxisVisibilityTargetHasHidden(sheet: SheetAxisVisibilityState, axis: SheetAxis, ranges: readonly CellRange[]): boolean {
@@ -143,7 +143,7 @@ function clearPoints(values: Readonly<Record<number, number>> | undefined, range
 }
 function restoreZeroSizes(sheet: SpreadsheetSheet, axis: SheetAxis, ranges: readonly SheetAxisInterval[], changes: SheetAxisVisibilityChanges): void {
   if (!ranges.length) return
-  if (axis === 'column') {
+  if (axis === SheetAxes.Column) {
     changes.columnWidths = clearPoints(sheet.columnWidths, ranges)
     let spans = sheet.columnWidthSpans
     for (const range of ranges) spans = assignSheetAxisSpan(spans, range.start, range.end, (sheet.defaultColumnWidth ?? 112) || 112)
@@ -171,7 +171,7 @@ export function planSheetAxisVisibilityCommand(sheet: SpreadsheetSheet, ranges: 
   for (const range of selected) next = assignSheetAxisSpan(next, range.start, range.end, action.visible ? undefined : true)
   const changes: SheetAxisVisibilityChanges = {}, hidesChanged = JSON.stringify(previous) !== JSON.stringify(next)
   if (hidesChanged) {
-    if (action.axis === 'row') { changes.hiddenRows = []; changes.rowHiddenSpans = next }
+    if (action.axis === SheetAxes.Row) { changes.hiddenRows = []; changes.rowHiddenSpans = next }
     else { changes.hiddenColumns = []; changes.columnHiddenSpans = next }
   }
   // A hidden flag and a zero size are separate source properties. Restore the

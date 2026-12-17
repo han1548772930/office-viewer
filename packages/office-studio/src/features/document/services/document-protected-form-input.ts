@@ -1,3 +1,4 @@
+import { DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostForId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -18,11 +19,11 @@ function inlineTextField(model: DocumentModel, selection: DocumentSelection, act
   explicitId?: string, host?: DocumentAuxiliaryBlockHost): { control: DocumentContentControl; scoped: DocumentModel } {
   if (actor.readOnly || effectiveNativeDocumentProtectionMode(model) !== 'forms' || selection.tableSelection
     || selection.focus.row !== undefined || !sameTarget(selection.anchor, selection.focus)) throw new Error('Protected form input must stay inside one inline text field.')
-  if (host?.kind === 'noteDecoration') throw new Error('Note separators cannot be filled as forms.')
+  if (host?.kind === DocHostKind.NoteDecoration) throw new Error('Note separators cannot be filled as forms.')
   const scoped = host ? documentModelForBlockHost(model, host, true) : model
   const id = resolveDocumentContentControlTextInputId(scoped, selection, explicitId)
   const control = scoped.contentControls?.find(item => item.id === id)
-  if (!control || control.type !== 'text' || control.blockId !== selection.focus.blockId || control.blockRange
+  if (!control || control.type !== DocControlType.Text || control.blockId !== selection.focus.blockId || control.blockRange
     || control.tableRowRange || control.dataBinding || (host && control.placement !== 'inline')
     || !sameDocumentBlockHost(documentBlockHostForId(model, control.blockId), host)) {
     throw new Error('Protected form input requires an eligible inline text field in the addressed story.')
@@ -73,7 +74,7 @@ export function applyDocumentProtectedFormTextInput(model: DocumentModel, select
         if (filled.has(id)) return
         const peer = draft.contentControls?.find(item => item.id === id)
         const peerHost = peer && documentBlockHostForId(draft, peer.blockId)
-        if (peerHost?.kind === 'noteDecoration') throw new Error('Note separators cannot be filled as forms.')
+        if (peerHost?.kind === DocHostKind.NoteDecoration) throw new Error('Note separators cannot be filled as forms.')
         if (peerHost && peer?.metadata?.nativeOformRole !== undefined) throw new Error('Auxiliary stories do not support OFORM role ownership.')
         assertDocumentProtectedFormControl(draft, id, actor)
         filled.add(id)

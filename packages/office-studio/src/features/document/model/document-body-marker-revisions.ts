@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind, isDocumentNoteKind, isDocumentRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -40,7 +41,7 @@ interface MarkerRecord extends DocumentBodyMarkerAnchor {
 export function documentBodyMarkerRecords(model: DocumentModel): Map<string, MarkerRecord> {
   const records = new Map<string, MarkerRecord>()
   for (const { host, blocks } of documentStoredBlockHosts(model)) {
-    if (host.kind !== 'note') continue
+    if (host.kind !== DocHostKind.Note) continue
     const visit = (items: DocumentBlock[]) => { for (const block of items) {
       const collection = documentNoteBodyMarkerCollection(block)
       if (collection && collection.kind !== host.noteKind) throw new RangeError('正文标记与注释宿主类型不同。')
@@ -58,13 +59,13 @@ export function documentBodyMarkerRecords(model: DocumentModel): Map<string, Mar
 
 export function documentBodyMarkerRevisionAnchor(model: DocumentModel, change: DocumentBodyMarkerRevision,
   records = documentBodyMarkerRecords(model)): DocumentBodyMarkerAnchor {
-  if (!change || !['insertion', 'deletion'].includes(change.kind) || !['footnote', 'endnote'].includes(change.noteKind)
+  if (!change || !isDocumentRevisionKind(change.kind) || !isDocumentNoteKind(change.noteKind)
     || [change.id, change.noteId, change.markerId].some(id => typeof id !== 'string' || !id.trim() || id.length > 4096)
     || typeof change.author !== 'string' || change.author.length > 1024 || /[\u0000-\u001f\u007f]/u.test(change.author)
     || change.date !== undefined && (typeof change.date !== 'string' || change.date.length > 64 || /[\u0000-\u001f\u007f]/u.test(change.date))) {
     throw new TypeError('正文标记修订的身份或类型无效。')
   }
-  if (change.kind === 'insertion') {
+  if (change.kind === DocRevisionKind.Insertion) {
     const marker = records.get(change.markerId)
     if (!marker || marker.blockId !== change.blockId || marker.noteId !== change.noteId || marker.noteKind !== change.noteKind) {
       throw new RangeError('正文标记插入修订已失去实际注释宿主。')
@@ -72,7 +73,7 @@ export function documentBodyMarkerRevisionAnchor(model: DocumentModel, change: D
     return { blockId: marker.blockId, offset: marker.offset, noteReferenceCount: marker.noteReferenceCount, bodyMarkerCount: marker.bodyMarkerCount }
   }
   validateDocumentNoteBodyMarkerSource(change.source)
-  const host = documentStoredBlockHosts(model).find(entry => entry.host.kind === 'note' && entry.host.noteKind === change.noteKind && entry.host.noteId === change.noteId)
+  const host = documentStoredBlockHosts(model).find(entry => entry.host.kind === DocHostKind.Note && entry.host.noteKind === change.noteKind && entry.host.noteId === change.noteId)
   let block: DocumentBlock | undefined
   const visit = (items: DocumentBlock[]) => { for (const item of items) {
     if (item.id === change.anchor.blockId) block = item
@@ -110,7 +111,7 @@ export function reconcileDocumentBodyMarkerRevisions(before: DocumentModel, afte
   const result: DocumentBodyMarkerRevision[] = [], owned = new Set<string>()
   for (const change of pending) {
     documentBodyMarkerRevisionAnchor(before, change, old)
-    if (change.kind === 'deletion') {
+    if (change.kind === DocRevisionKind.Deletion) {
       const next = { ...change, anchor: mapAnchor(change.anchor) }
       documentBodyMarkerRevisionAnchor(after, next, current); result.push(next); continue
     }

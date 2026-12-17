@@ -1,3 +1,4 @@
+import { SheetCopyTypes, SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { assignSheetAxisSpan, sheetColumnWidth } from '../../domain/sheet-axis.ts'
@@ -81,42 +82,42 @@ export function* iterateSheetClipboardPastePlan(
   assertSheetCommandRanges([target.range])
   const originalTarget = workbook.sheets.find(sheet => sheet.id === target.sheetId)
   if (!originalTarget) return failed('stale-target')
-  if (foreignCut && (incoming.copyType !== 'cut' || incoming.source?.unitId !== foreignCut.source.id
+  if (foreignCut && (incoming.copyType !== SheetCopyTypes.Cut || incoming.source?.unitId !== foreignCut.source.id
     || foreignCut.source.id === workbook.id || requestedMode !== 'all')) throw new TypeError('跨簿剪切候选的来源或模式无效。')
-  if (incoming.copyType === 'cut' && incoming.source?.unitId !== workbook.id && !foreignCut) return failed('cross-workbook-cut')
-  if (incoming.copyType === 'cut' && incoming.portable) return failed('stale-source')
-  const foreignLifetime = incoming.copyType === 'copy' && incoming.source?.unitId === workbook.id
+  if (incoming.copyType === SheetCopyTypes.Cut && incoming.source?.unitId !== workbook.id && !foreignCut) return failed('cross-workbook-cut')
+  if (incoming.copyType === SheetCopyTypes.Cut && incoming.portable) return failed('stale-source')
+  const foreignLifetime = incoming.copyType === SheetCopyTypes.Copy && incoming.source?.unitId === workbook.id
     && incoming.source.historyGeneration !== undefined && context.sourceHistoryGeneration !== undefined
     && incoming.source.historyGeneration !== context.sourceHistoryGeneration
   let snapshot = foreignLifetime ? { ...incoming, portable: true as const } : incoming
-  if (incoming.copyType === 'cut' && !foreignCut) {
+  if (incoming.copyType === SheetCopyTypes.Cut && !foreignCut) {
     const location = incoming.source!
     const source = workbook.sheets.find(sheet => sheet.id === location.sheetId)
     if (!source || location.historyGeneration !== undefined && context.sourceHistoryGeneration !== undefined
       && location.historyGeneration !== context.sourceHistoryGeneration
       || source && sheetClipboardSourceFingerprint(source, location.range, workbook) !== location.fingerprint) return failed('stale-source')
     // A caller cannot forge cells beside a valid fingerprint and then delete the real source.
-    snapshot = captureSheetClipboard(workbook, location, { id: incoming.id, copyType: 'cut', userId: context.userId,
+    snapshot = captureSheetClipboard(workbook, location, { id: incoming.id, copyType: SheetCopyTypes.Cut, userId: context.userId,
       revision: location.revision, historyGeneration: location.historyGeneration })
     if (JSON.stringify(snapshot.source!.range) !== JSON.stringify(location.range)) return failed('stale-source')
   }
-  const actualMode = snapshot.formulaOnly && mode === 'all' ? 'formulas' : mode
-  if (actualMode === 'comments' && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return failed('empty-clipboard')
-  if (snapshot.externalFormat === 'text' && (actualMode === 'formats' || actualMode === 'columnWidths')) {
+  const actualMode = snapshot.formulaOnly && mode === SheetPasteModes.All ? SheetPasteModes.Formulas : mode
+  if (actualMode === SheetPasteModes.Comments && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return failed('empty-clipboard')
+  if (snapshot.externalFormat === 'text' && (actualMode === SheetPasteModes.Formats || actualMode === SheetPasteModes.ColumnWidths)) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: false, changed: false, ranges: [], issues: [] } }
   }
   const geometry = createSheetClipboardTargetGeometry(workbook, originalTarget, target.range, snapshot)
   assertSheetClipboardArea(geometry.rows.length, geometry.columns.length)
   assertCompleteMerges(originalTarget, geometry.ranges)
-  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'formulas') assertFixedFormulaClipboardProjection(snapshot, geometry)
-  assertSheetRangesEditable(originalTarget, actualMode === 'columnWidths'
+  if (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.ExceptBorders || actualMode === SheetPasteModes.Formulas) assertFixedFormulaClipboardProjection(snapshot, geometry)
+  assertSheetRangesEditable(originalTarget, actualMode === SheetPasteModes.ColumnWidths
     ? [{ startRow: 0, endRow: Math.max(1, originalTarget.rowCount ?? 1_048_576) - 1, startCol: geometry.columns[0]!, endCol: geometry.columns.at(-1)! }]
     : geometry.ranges, context.userId)
-  const link = actualMode === 'link' ? planSheetClipboardPasteLink(workbook, snapshot, geometry, originalTarget.id, context.userId, context.linkSourceName) : undefined
+  const link = actualMode === SheetPasteModes.Link ? planSheetClipboardPasteLink(workbook, snapshot, geometry, originalTarget.id, context.userId, context.linkSourceName) : undefined
   const rebound = rebindCopiedExternalFormulas(workbook, snapshot, actualMode)
   snapshot = rebound.snapshot
   const externalLinks = link ? link.catalog : rebound.catalog
-  const move: SheetClipboardMove | undefined = snapshot.copyType === 'cut' && actualMode === 'all' && !foreignCut ? {
+  const move: SheetClipboardMove | undefined = snapshot.copyType === SheetCopyTypes.Cut && actualMode === SheetPasteModes.All && !foreignCut ? {
     sourceSheetId: snapshot.source!.sheetId, sourceSheetName: snapshot.source!.sheetName,
     targetSheetId: originalTarget.id, targetSheetName: originalTarget.name,
     sourceRange: { ...snapshot.source!.range }, targetRange: { ...geometry.ranges[0]! },
@@ -126,7 +127,7 @@ export function* iterateSheetClipboardPastePlan(
   if (move && move.sourceSheetId === move.targetSheetId && sheetRangesEqual(move.sourceRange, move.targetRange)) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: true, changed: false, ranges: geometry.ranges.map(range => ({ ...range })), issues: [] } }
   }
-  if (actualMode !== 'comments' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
+  if (actualMode !== SheetPasteModes.Comments && actualMode !== SheetPasteModes.Formats && actualMode !== SheetPasteModes.ColumnWidths) {
     assertFormulaSpillContentEdit(originalTarget, move?.sourceSheetId === originalTarget.id
       ? [...geometry.ranges, move.sourceRange] : geometry.ranges)
   }
@@ -184,8 +185,8 @@ export function* iterateSheetClipboardPastePlan(
       sourceDraft.rangeThemeRules = themes.sourceRules; targetDraft.rangeThemeRules = themes.targetRules
     }
   }
-  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry, !!move || !!foreignCut)
-  if (actualMode === 'columnWidths') {
+  if (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.ExceptBorders || actualMode === SheetPasteModes.Comments) pasteSheetClipboardCellComments(targetDraft, snapshot, geometry, !!move || !!foreignCut)
+  if (actualMode === SheetPasteModes.ColumnWidths) {
     const columnVisibility = { ...targetDraft, columnCount: Math.max(targetDraft.columnCount ?? 16_384, geometry.columns.at(-1)! + 1) }
     const hiddenColumns = hiddenSheetColumns(columnVisibility)
     for (let column = 0; column < geometry.columns.length; column++) {
@@ -196,7 +197,7 @@ export function* iterateSheetClipboardPastePlan(
         delete targetDraft.columnWidths[destination]
       }
     }
-  } else if (actualMode !== 'comments') {
+  } else if (actualMode !== SheetPasteModes.Comments) {
     const sparklineGroups = new Map<string, string>()
     for (const address of sheetRangePositions(geometry.rows, geometry.columns,
       { sourceRows: snapshot.rows.length, sourceColumns: snapshot.columns.length, direction: 'copy' })) {
@@ -204,11 +205,11 @@ export function* iterateSheetClipboardPastePlan(
       const position = { row: address.row, col: address.col }, key = `${position.row}:${position.col}`
       let sourceCell = link ? link.cell(sourceRow, sourceCol) : sheetClipboardCellAt(snapshot, sourceRow, sourceCol)
       if (sourceCell && move) sourceCell = moveSheetClipboardCellReferences(sourceCell, move.sourceSheetName, move.targetSheetName, workbook, move)
-      const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode === 'link' ? 'formulas' : actualMode, {
+      const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode === SheetPasteModes.Link ? 'formulas' : actualMode, {
         rowDelta: position.row - snapshot.rows[sourceRow]!, columnDelta: position.col - snapshot.columns[sourceCol]!,
         externalFormat: snapshot.externalFormat, date1904: workbook.date1904,
-        sourceDate1904: snapshot.copyType === 'copy' ? snapshot.source?.date1904 : undefined, region: context.region,
-        preserveFormulaReferences: !!link || snapshot.copyType === 'cut', contentOnly: !!geometry.contentOnlyMerge,
+        sourceDate1904: snapshot.copyType === SheetCopyTypes.Copy ? snapshot.source?.date1904 : undefined, region: context.region,
+        preserveFormulaReferences: !!link || snapshot.copyType === SheetCopyTypes.Cut, contentOnly: !!geometry.contentOnlyMerge,
         preserveRangeThemeSource: !!themeSource && !!sheetUsedRangeThemeRule(themeSource, {
           startRow: snapshot.rows[sourceRow]!, endRow: snapshot.rows[sourceRow]!, startCol: snapshot.columns[sourceCol]!, endCol: snapshot.columns[sourceCol]!,
         }),
@@ -217,8 +218,8 @@ export function* iterateSheetClipboardPastePlan(
         targetHasInheritedStyle: hasInheritedSheetStyle(targetDraft, position.row, position.col, workbook, targetDraft.cells[key]?.themeStyle),
         ...(!link && sheetClipboardSpillProjection(snapshot, geometry.rows, geometry.columns, row, column, targetDraft.id)),
       })
-      if (pasted?.sparkline?.groupId && (snapshot.copyType !== 'cut' || foreignCut)
-        && (actualMode === 'all' || actualMode === 'exceptBorders')) {
+      if (pasted?.sparkline?.groupId && (snapshot.copyType !== SheetCopyTypes.Cut || foreignCut)
+        && (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.ExceptBorders)) {
         const group = JSON.stringify([Math.floor(row / snapshot.rows.length), Math.floor(column / snapshot.columns.length), pasted.sparkline.groupId])
         let identity = sparklineGroups.get(group)
         if (!identity) { identity = `clipboard-sparkline-${crypto.randomUUID()}`; sparklineGroups.set(group, identity) }
@@ -226,10 +227,10 @@ export function* iterateSheetClipboardPastePlan(
       }
       if (pasted) targetDraft.cells[key] = pasted
       else delete targetDraft.cells[key]
-      if (actualMode !== 'formats') includePosition(targetDraft.id, position.row, position.col)
+      if (actualMode !== SheetPasteModes.Formats) includePosition(targetDraft.id, position.row, position.col)
       if (++processed % 1024 === 0) yield processed
     }
-    if (!geometry.contentOnlyMerge && (actualMode === 'all' || actualMode === 'formats' || actualMode === 'exceptBorders')) {
+    if (!geometry.contentOnlyMerge && (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.Formats || actualMode === SheetPasteModes.ExceptBorders)) {
       targetDraft.mergedRanges = [...targetDraft.mergedRanges.filter(merge => !geometry.ranges.some(range => sheetRangesIntersect(merge, range))),
         ...geometry.merges.map(merge => ({ ...merge }))]
     }
@@ -237,14 +238,14 @@ export function* iterateSheetClipboardPastePlan(
   }
   yield processed
   if (targetDraft.columnCount !== undefined) targetDraft.columnCount = Math.max(targetDraft.columnCount, geometry.columns.at(-1)! + 1)
-  if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
+  if (actualMode !== SheetPasteModes.ColumnWidths && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
   const sheets = workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet)
-  if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets, metadata?.nativeThreadPeople)
+  if (snapshot.cellThreads?.length && (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.ExceptBorders || actualMode === SheetPasteModes.Comments)) assertWorkbookCellThreadBudget(sheets, metadata?.nativeThreadPeople)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
   const carriesData = snapshot.objectData && (snapshot.portable || snapshot.source?.unitId !== workbook.id) && !geometry.contentOnlyMerge
-    && (actualMode === 'all' || actualMode === 'exceptBorders')
+    && (actualMode === SheetPasteModes.All || actualMode === SheetPasteModes.ExceptBorders)
   const objectData: { sheets: SpreadsheetSheet[]; bindings: Map<string, ClipboardDependencySource>; tables?: ClipboardSlicerTableMapping } | undefined = carriesData ? snapshot.objectFormulas ? yield* pasteClipboardObjectFormulas(candidate, snapshot, context.userId)
     : yield* materializeSheetClipboardObjectData(candidate, snapshot) : undefined
   if (objectData) candidate.sheets.push(...objectData.sheets)
@@ -254,7 +255,7 @@ export function* iterateSheetClipboardPastePlan(
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed
-  if (snapshot.copyType !== 'cut' && actualMode !== 'comments' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
+  if (snapshot.copyType !== SheetCopyTypes.Cut && actualMode !== SheetPasteModes.Comments && actualMode !== SheetPasteModes.Formats && actualMode !== SheetPasteModes.ColumnWidths) {
     // Geometry describes actual writes, including explicit empty cells and
     // filtered gaps. Diff-only discovery would allow formula fill to replace
     // a deliberately empty paste value.
@@ -262,7 +263,7 @@ export function* iterateSheetClipboardPastePlan(
       writtenCells: geometry.rows.flatMap(row => geometry.columns.map(column => ({ row, column }))) })
     for (const tableId of expansion.tableIds) applyWorkbookTableConfigResources(candidate, workbook, tableId)
   }
-  if (actualMode !== 'formats' && actualMode !== 'comments' && actualMode !== 'columnWidths') {
+  if (actualMode !== SheetPasteModes.Formats && actualMode !== SheetPasteModes.Comments && actualMode !== SheetPasteModes.ColumnWidths) {
     pasteNativeCellMetadataCatalog(candidate, snapshot.nativeCellMetadata, sheetClipboardNativeMetadataCells({
       cells: candidate.sheets.find(sheet => sheet.id === target.sheetId)!.cells,
       workbookResources: { tables: candidate.tables },
@@ -281,7 +282,7 @@ export function* iterateSheetClipboardPastePlan(
     for (const key of positions) if (JSON.stringify(before.cells[key]) !== JSON.stringify(after.cells[key])) {
       const cell = after.cells[key] ?? before.cells[key]!
       const content = (cell: typeof before.cells[string] | undefined) => [cell?.value ?? null, cell?.formula ?? null, cell?.richText ?? null]
-      if (actualMode !== 'formats' && JSON.stringify(content(after.cells[key])) !== JSON.stringify(content(before.cells[key]))) includePosition(after.id, cell.row, cell.col)
+      if (actualMode !== SheetPasteModes.Formats && JSON.stringify(content(after.cells[key])) !== JSON.stringify(content(before.cells[key]))) includePosition(after.id, cell.row, cell.col)
     }
   }
   const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId, new Set(addedSheets.map(sheet => sheet.id)))

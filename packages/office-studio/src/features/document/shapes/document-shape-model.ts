@@ -1,3 +1,4 @@
+import { DocHostKind, DocWrapStyle, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingHost, DocumentDrawingPosition, DocumentDrawingShapeDTO, DocumentShapePlacement } from '../../../domain/document-shapes'
 import { assertSheetShapeJson, normalizeShapeRenderInput, SHEET_SHAPE_MAX_OBJECTS } from '../../sheet-shapes/sheet-shape-model'
@@ -26,15 +27,15 @@ function finite(value: unknown, min = -1e9, max = 1e9): asserts value is number 
 export function normalizeDocumentDrawingHost(value: unknown): DocumentDrawingHost {
   assertSheetShapeJson(value)
   object(value)
-  if (value.kind === 'story') {
+  if (value.kind === DocHostKind.Story) {
     object(value, ['kind','sectionId','story']); identity(value.sectionId)
     if (!['header','footer','firstPageHeader','firstPageFooter','evenPageHeader','evenPageFooter'].includes(String(value.story))) invalid('文档形状页眉页脚类型无效。')
-  } else if (value.kind === 'note') {
+  } else if (value.kind === DocHostKind.Note) {
     object(value, ['kind','noteKind','noteId']); identity(value.noteId)
-    if (value.noteKind !== 'footnote' && value.noteKind !== 'endnote') invalid('文档形状注释类型无效。')
-  } else if (value.kind === 'noteDecoration') {
+    if (!isDocumentNoteKind(value.noteKind)) invalid('文档形状注释类型无效。')
+  } else if (value.kind === DocHostKind.NoteDecoration) {
     object(value, ['kind','noteKind','decoration','dormantIndex'])
-    if (value.noteKind !== 'footnote' && value.noteKind !== 'endnote'
+    if (!isDocumentNoteKind(value.noteKind)
       || !['separator','continuationSeparator','continuationNotice'].includes(String(value.decoration))) invalid('文档形状分隔内容区无效。')
     if (value.dormantIndex !== undefined && (!Number.isSafeInteger(value.dormantIndex) || Number(value.dormantIndex) < 0)) invalid('文档形状休眠内容区索引无效。')
   } else invalid('文档形状内容区不存在。')
@@ -54,7 +55,7 @@ export function normalizeDocumentShapePlacement(value: unknown): DocumentShapePl
   object(value, ['host','anchor','wrappingStyle','positionH','positionV','distances','wrapSide','layer','allowOverlap','layoutInCell','lockAnchor'])
   object(value.anchor, ['paragraphId','runId']); identity(value.anchor.paragraphId); identity(value.anchor.runId)
   if (!['inline','behindText','inFrontOfText','wrapSquare','wrapTopAndBottom'].includes(String(value.wrappingStyle))) invalid('文档形状环绕类型无效。')
-  if (value.wrappingStyle === 'inline' && (value.positionH !== undefined || value.positionV !== undefined)) invalid('行内形状不能指定浮动位置。')
+  if (value.wrappingStyle === DocWrapStyle.Inline && (value.positionH !== undefined || value.positionV !== undefined)) invalid('行内形状不能指定浮动位置。')
   if (value.host !== undefined) normalizeDocumentDrawingHost(value.host)
   if (value.positionH !== undefined) position(value.positionH, false)
   if (value.positionV !== undefined) position(value.positionV, true)

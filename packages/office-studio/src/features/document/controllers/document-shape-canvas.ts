@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine } from '../../../domain/drawing-affine'
@@ -147,9 +148,9 @@ export function documentShapeCanvasHandleAt(shape: Pick<DocumentLayoutShape, 'ge
 }
 export function documentShapeAtPoint(sources: DocumentShapeRasterSources, x: number, y: number, host?: DocumentAuxiliaryBlockHost, includeBehindText = false, includeUnselectable = false): DocumentLayoutShape | undefined {
   const candidates = [...sources.values()].filter(({shape}) => (includeUnselectable || shape.shape.selectable !== false) && sameDocumentBlockHost(shape.host, host)
-    && (includeBehindText || shape.shape.placement.wrappingStyle !== 'behindText') && x >= shape.x && x <= shape.x + shape.width && y >= shape.y && y <= shape.y + shape.height
+    && (includeBehindText || shape.shape.placement.wrappingStyle !== DocWrapStyle.BehindText) && x >= shape.x && x <= shape.x + shape.width && y >= shape.y && y <= shape.y + shape.height
     && (!shape.clip || x >= shape.clip.x && x <= shape.clip.x + shape.clip.width && y >= shape.clip.y && y <= shape.clip.y + shape.clip.height))
-    .sort((a,b) => Number(b.shape.shape.placement.wrappingStyle === 'inFrontOfText') - Number(a.shape.shape.placement.wrappingStyle === 'inFrontOfText')
+    .sort((a,b) => Number(b.shape.shape.placement.wrappingStyle === DocWrapStyle.InFrontOfText) - Number(a.shape.shape.placement.wrappingStyle === DocWrapStyle.InFrontOfText)
       || (a.rank!==undefined&&b.rank!==undefined?b.rank-a.rank:b.shape.layer-a.shape.layer))
   for (const {shape,raster} of candidates) {
     const point = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), x, y), context = raster.canvas.getContext('2d')
@@ -175,7 +176,7 @@ export function documentShapeAtPoint(sources: DocumentShapeRasterSources, x: num
   return undefined
 }
 export function documentShapeGestureGeometry(gesture: DocumentShapeGesture, point: {x:number;y:number}, snap = false): DrawingAffineGeometry {
-  if (!gesture.handle && gesture.shape.shape.placement.wrappingStyle === 'inline' && !gesture.shape.glyph.shapeAtom?.group) return gesture.shape.geometry
+  if (!gesture.handle && gesture.shape.shape.placement.wrappingStyle === DocWrapStyle.Inline && !gesture.shape.glyph.shapeAtom?.group) return gesture.shape.geometry
   return documentShapeTransformGeometry(gesture.shape.geometry, gesture.start, point, gesture.handle, snap)
 }
 /** Canvas policy from fixed Transformer._fixMoveLtRb/_fixMoveLbRt and MINI_*_LIMIT.

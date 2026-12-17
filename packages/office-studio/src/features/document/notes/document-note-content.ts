@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -55,7 +56,7 @@ export function validateDocumentNoteContent(content: DocumentStoryContent, kind:
   let count = 0, bytes = 0
   visitDocumentBlocks(prepared.blocks!, block => {
     if (++count > 250_000) throw new RangeError('注释内容超过块预算。')
-    if (block.type === 'sectionBreak' || block.sectionBreak !== undefined) throw new RangeError('注释内容不包含独立的分节或页面设置。')
+    if (block.type === DocBlockType.SectionBreak || block.sectionBreak !== undefined) throw new RangeError('注释内容不包含独立的分节或页面设置。')
     for (const run of block.runs) {
       bytes += run.text.length * 2
       if (bytes > 32 * 1024 * 1024) throw new RangeError('注释内容超过文本预算。')

@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocNoteKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentEditingBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentBlockAncestry, tableForBlock } from '../model/document-model'
@@ -42,8 +43,8 @@ export function documentStoryConsumerSections(model: DocumentModel, sectionId: s
 }
 function noteReferenceSections(model: DocumentModel, record: DocumentNoteReferenceRecord,
   records: readonly DocumentNoteReferenceRecord[], seen = new Set<string>()): string[] {
-  if (record.host?.kind === 'story') return documentStoryConsumerSections(model, record.host.sectionId, record.host.story)
-  if (record.host?.kind !== 'note') return [record.sectionId]
+  if (record.host?.kind === DocHostKind.Story) return documentStoryConsumerSections(model, record.host.sectionId, record.host.story)
+  if (record.host?.kind !== DocHostKind.Note) return [record.sectionId]
   const host = record.host, key = `${host.noteKind}:${host.noteId}`
   if (seen.has(key)) throw new RangeError('注释内容区几何形成循环引用。')
   seen.add(key)
@@ -62,16 +63,16 @@ function limitingGeometry(entries: readonly { sectionId: string; width: number }
  * auto table into a width that cannot fit the same source elsewhere. */
 export function documentHostContentGeometry(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentContentGeometry {
   const ids = documentSectionIds(model)
-  if (host.kind === 'story') return limitingGeometry(documentStoryConsumerSections(model, host.sectionId, host.story)
+  if (host.kind === DocHostKind.Story) return limitingGeometry(documentStoryConsumerSections(model, host.sectionId, host.story)
     .map(sectionId => ({ sectionId, width: contentWidth(model, sectionId) })))
-  if (host.kind === 'noteDecoration') return limitingGeometry(ids.map(sectionId => ({ sectionId, width: contentWidth(model, sectionId) })))
-  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  if (host.kind === DocHostKind.NoteDecoration) return limitingGeometry(ids.map(sectionId => ({ sectionId, width: contentWidth(model, sectionId) })))
+  const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
   if (!note) throw new RangeError('注释内容区几何没有对应的真实注释。')
   const records = documentNoteReferenceRecords(model), reference = records.find(item => item.kind === host.noteKind && item.note.id === host.noteId)
   const sections = reference ? noteReferenceSections(model, reference, records) : ['first']
   return limitingGeometry(sections.map(sectionId => {
     const settings = effectiveDocumentNoteSettings(model, host.noteKind, sectionId)
-    if (host.noteKind === 'footnote') {
+    if (host.noteKind === DocNoteKind.Footnote) {
       const section = documentEffectiveSectionSetup(model, sectionId), width = contentWidth(model, sectionId)
       if (!settings.columnCount) return { sectionId, width: bodyWidth(model, sectionId) }
       const count = settings.columnCount, gap = count === section.columnCount ? section.columnGap : Math.min(48, width / (Math.max(1, count) * 2))
@@ -103,7 +104,7 @@ export function documentBlockReferenceWidth(model: DocumentModel, blockId: strin
       const span = widths.slice(owner.column, owner.column + owner.colSpan).reduce((sum, width) => sum + width, 0)
       const { margin } = documentTableCellBox(grid, owner, span)
       available = documentInsetContentWidth(span, margin.left, margin.right)
-    } else if (parent.type === 'columns') {
+    } else if (parent.type === DocBlockType.Columns) {
       const index = parent.columns!.columns.findIndex(column => column.blocks.some(block => block.id === child.id))
       if (index < 0) throw new RangeError('独立栏的目标块归属不存在。')
       const dimensions = documentColumnWidths(parent.columns!, available), width = dimensions.widths[index]!, padding = documentColumnMetrics(parent.columns!).horizontalPadding

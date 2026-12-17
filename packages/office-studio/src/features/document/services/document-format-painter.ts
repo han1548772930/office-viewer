@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { blockAtPoint, marksAtPoint, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentSelection, type RunPatch } from '../model/document-model'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -67,6 +68,6 @@ export function applyPainterParagraph(block: DocumentBlock, format: ParagraphFor
   if (format.numberingId) block.metadata.numberingListId = format.numberingId
   if (format.namedStyle === undefined) delete block.metadata.namedStyleType
   else block.metadata.namedStyleType = format.namedStyle
-  if (format.type === 'checklist' && format.checklistId) block.checklist = { listId: format.checklistId, checked: block.checklist?.checked ?? false }
+  if (format.type === DocBlockType.Checklist && format.checklistId) block.checklist = { listId: format.checklistId, checked: block.checklist?.checked ?? false }
   else delete block.checklist
 }

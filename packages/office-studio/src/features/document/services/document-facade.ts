@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { transformContentControlsForBlockEdit, transformContentControlsForBodyRangeEdit } from './content-controls'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
@@ -483,7 +484,7 @@ function paragraphAfter(source: DocumentBlock, marks: ReturnType<typeof marksAtP
   if (['bullet', 'numbered', 'checklist', 'quote'].includes(source.type)) {
     block.type = source.type
     block.level = source.level
-    if (source.type === 'checklist') block.checklist = { listId: source.checklist?.listId ?? documentId('checklist'), checked: false }
+    if (source.type === DocBlockType.Checklist) block.checklist = { listId: source.checklist?.listId ?? documentId('checklist'), checked: false }
   }
   return block
 }

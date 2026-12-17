@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import type { PdfAnnotation, PdfContentObject, PdfLinkTransformPreview, PdfContentObjectTransformPreview, PdfAnnotationTransformPreview, PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfRenderedPage } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -33,7 +34,7 @@ export function translationTile(document: Document, page: PdfPage, target: DragT
   if (w <= 0 || h <= 0 || w * h > 3_000_000) return
   const ink = source.getContext('2d')?.getImageData(x, y, w, h)
   if (!ink) return
-  const color = object?.kind === 'text' && !object.wordArt && !object.body && !object.fill && !object.stroke && !object.textBackgroundColor
+  const color = object?.kind === PdfObjectKind.TEXT && !object.wordArt && !object.body && !object.fill && !object.stroke && !object.textBackgroundColor
     ? object.textColor.map(channel => Math.round(channel * 255)) : undefined
   let painted = false
   for (let row = 0; row < h; row++) {

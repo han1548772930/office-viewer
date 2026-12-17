@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfFieldKind, PdfFieldValueKind } from '../../features/pdf/pdf-kinds.ts'
 import { computed, ref, useId } from 'vue'
 import { AutoComplete, Checkbox, Form, FormItem, Input, Radio, Select, theme } from 'antdv-next'
 import type { PdfFormField, PdfFormValue } from '../../api/pdf-facade.ts'
@@ -24,9 +25,9 @@ const control = usePdfFormControl({ host: () => host.value, field: () => props.f
     ?? (props.revision === undefined || props.interactionCurrent?.(owner, props.revision, pageId) !== false),
   composition: value => emit('composition', value), cancel: () => emit('cancel'), navigate: value => emit('navigate', value), commit: () => emit('commit') })
 const label = computed(() => props.field.label || props.field.name || 'PDF 表单字段')
-const text = computed(() => props.value.kind === 'text' ? props.value.text : '')
-const choice = computed(() => props.value.kind === 'choice' ? props.value.values.slice() : [])
-const selected = computed(() => props.value.kind === 'button' && props.value.name !== null && props.value.name === props.field.onValue)
+const text = computed(() => props.value.kind === PdfFieldValueKind.TEXT ? props.value.text : '')
+const choice = computed(() => props.value.kind === PdfFieldValueKind.CHOICE ? props.value.values.slice() : [])
+const selected = computed(() => props.value.kind === PdfFieldValueKind.BUTTON && props.value.name !== null && props.value.name === props.field.onValue)
 const options = computed(() => props.field.options.map(value => ({ ...value })))
 const position = computed(() => {
   const [left, top, right, bottom] = props.field.bounds
@@ -60,17 +61,17 @@ function commit(): void { if (control.current()) emit('commit') }
   <div ref="host" class="pdf-form-editor" :style="position" :data-pdf-widget="field.id" @pointerdown.stop @pointermove.stop @pointerup.stop @click.stop @contextmenu.stop>
     <Form :spellcheck="field.doNotSpellCheck ? false : undefined" class="pdf-form-control" :class="{ 'pdf-no-scroll': field.doNotScroll }" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
       @keydown="control.keydown" @submit.prevent="commit" @compositionstart="control.composition(true)" @compositionend="control.composition(false)">
-      <label v-if="field.kind === 'dropdown' || field.kind === 'list'" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
+      <label v-if="field.kind === PdfFieldKind.DROPDOWN || field.kind === PdfFieldKind.LIST" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
       <FormItem :validate-status="error ? 'error' : undefined">
-        <Input.TextArea v-if="field.kind === 'text' && field.multiline" :value="text" :aria-label="label" :aria-required="field.required"
+        <Input.TextArea v-if="field.kind === PdfFieldKind.TEXT && field.multiline" :value="text" :aria-label="label" :aria-required="field.required"
           :spellcheck="field.doNotSpellCheck ? false : undefined" :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
-        <Input v-else-if="field.kind === 'text'" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
+        <Input v-else-if="field.kind === PdfFieldKind.TEXT" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
           :spellcheck="field.doNotSpellCheck ? false : undefined" :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
-        <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :aria-required="field.required"
+        <Checkbox v-else-if="field.kind === PdfFieldKind.CHECKBOX" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
-        <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :aria-required="field.required"
+        <Radio v-else-if="field.kind === PdfFieldKind.RADIO" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @change="event => updateButton(event.target.checked)" />
-        <AutoComplete v-else-if="field.editable && field.kind === 'dropdown'" :id="choiceId" :value="choice[0] ?? ''" :options="options" :virtual="options.length > 80" :aria-required="field.required"
+        <AutoComplete v-else-if="field.editable && field.kind === PdfFieldKind.DROPDOWN" :id="choiceId" :value="choice[0] ?? ''" :options="options" :virtual="options.length > 80" :aria-required="field.required"
           size="small" @update:value="value => updateChoice(value, false)" @select="value => updateChoice(value)" @blur="commit" />
         <Select v-else :id="choiceId" :value="field.multiSelect ? choice : choice[0]" :options="options" :mode="field.multiSelect ? 'multiple' : undefined" :virtual="options.length > 80" :aria-required="field.required"
           size="small" allow-clear @update:value="value => updateChoice(value)" />

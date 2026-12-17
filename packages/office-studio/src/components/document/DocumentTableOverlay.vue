@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocBlockType, DocColumnType } from '../../domain/document-kinds'
 import { documentTableFormatSlots, documentTableSplitContents } from '../../features/document/model/document-table-merge-origin'
 import { documentTableCheckboxChecked } from '../../features/document/model/document-table-style'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
@@ -644,7 +645,7 @@ const checklistControls = computed(() => props.layout.lines.filter(line => line.
   if (clip && (clip.width < 16 || clip.height < 16)) return []
   const selection = collapsedSelection({ ...line.target, offset: 0, pageAffinity: line.page })
   const block = blockAtPoint(props.model, selection.focus)
-  if (!block || block.id !== line.checklist!.blockId || block.type !== 'checklist') return []
+  if (!block || block.id !== line.checklist!.blockId || block.type !== DocBlockType.Checklist) return []
   const allowed = !props.disabled && !props.storyActive && resolveDocumentPermission(props.model.permissionRules ?? [], context.value, 'edit', permissionTargetsForSelection(props.model, selection)).allowed
     && documentTextFormattingState(props.model, selection, context.value).available
   return [{ key: `${line.checklist!.blockId}:${line.page}:${line.y}`, rectangle, line, selection,
@@ -653,7 +654,7 @@ const checklistControls = computed(() => props.layout.lines.filter(line => line.
 function toggleChecklist(control: typeof checklistControls.value[number]) {
   if (control.disabled) return
   const source = props.model, block = blockAtPoint(source, control.selection.focus)
-  if (!block || block.id !== control.line.checklist?.blockId || block.type !== 'checklist') return
+  if (!block || block.id !== control.line.checklist?.blockId || block.type !== DocBlockType.Checklist) return
   emit('selection', control.selection)
   if (source === props.model) commit({ id: 'doc.command.toggle-checklist-item', blockId: block.id })
 }
@@ -668,7 +669,7 @@ const typedControls = computed(() => {
     const owner = grid.cellAt(cell.row, cell.columnIndex)
     if (!owner || owner.cell.id !== cell.cellId || owner.row !== cell.row || owner.column !== cell.columnIndex) return []
     const config = table.columnTypes?.[owner.column]
-    if (!config || config.type !== 'checkbox' && config.type !== 'dropdown') return []
+    if (!config || config.type !== DocColumnType.Checkbox && config.type !== DocColumnType.Dropdown) return []
     if (owner.row < Math.max(table.headerRowCount ?? 0, table.titleRow ? 1 : 0)) return []
     const rectangle = documentTableTypedControlRect(cell, cell.contentMargin ?? documentTableCellMargin(table, owner.cell, owner.row), config.type,
       zoom, viewport, fragments.value)
@@ -691,14 +692,14 @@ const typedControls = computed(() => {
 })
 watch(typedControls, controls => {
   const key = popup.value
-  if (key?.startsWith('typed:') && !controls.some(control => control.key === key && control.config.type === 'dropdown'
+  if (key?.startsWith('typed:') && !controls.some(control => control.key === key && control.config.type === DocColumnType.Dropdown
     && control.choiceOptions.some(option => !option.disabled))) popup.value = undefined
 })
 function typedValue(control: typeof typedControls.value[number], value: unknown) {
   if (props.disabled || !typedControls.value.includes(control)) return
-  const option = control.config.type === 'dropdown' && typeof value === 'string' ? control.config.dropdownOptions?.find(option => option.id === value) : undefined
-  if (control.config.type === 'dropdown' && !option) return
-  if (control.config.type === 'checkbox' && typeof value !== 'boolean') return
+  const option = control.config.type === DocColumnType.Dropdown && typeof value === 'string' ? control.config.dropdownOptions?.find(option => option.id === value) : undefined
+  if (control.config.type === DocColumnType.Dropdown && !option) return
+  if (control.config.type === DocColumnType.Checkbox && typeof value !== 'boolean') return
   commit({ id: 'doc.command.table-set-cell-text', tableId: control.cell.tableId, range: control.range, row: control.cell.row!, column: control.cell.columnIndex!,
     text: option ? option.label : String(value), ...(option ? { optionId: option.id } : {}) })
 }
@@ -817,9 +818,9 @@ const paragraphStyleOptions = computed(() => [
 const activeParagraphStyle = computed(() => {
   const paragraph = firstParagraph.value
   if (!paragraph) return undefined
-  if (paragraph.type === 'checklist') return 'checklist'
+  if (paragraph.type === DocBlockType.Checklist) return 'checklist'
   if (blockHasNumbering(paragraph)) return orderedNumberingParagraph(paragraph) ? 'numbered' : 'bullet'
-  const inferred = paragraph.type === 'heading' ? `heading${paragraph.level}` : 'normal'
+  const inferred = paragraph.type === DocBlockType.Heading ? `heading${paragraph.level}` : 'normal'
   return namedStyles.find(style => style.value === paragraph.metadata.namedStyleType)?.value
     ?? namedStyles.find(style => style.value === inferred)?.value ?? 'normal'
 })
@@ -867,7 +868,7 @@ function setParagraphType(value: unknown) {
       <Checkbox :checked="control.checked" :disabled="control.disabled" aria-label="切换清单状态" @change="toggleChecklist(control)" />
     </div>
     <div v-for="control in typedControls" :key="control.key" class="document-typed-cell-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), width: `${control.rectangle.width * scale}px`, maxHeight: `${control.rectangle.height * scale}px` }" @pointerdown.stop @dblclick.stop>
-      <Checkbox v-if="control.config.type === 'checkbox'" :checked="control.checked" :disabled="!state({ ...control.command, id: 'doc.command.table-set-cell-text', row: control.cell.row!, column: control.cell.columnIndex!, text: control.checked ? 'false' : 'true' }).available" :aria-label="`第 ${control.cell.row! + 1} 行复选框`" @change="typedValue(control, !control.checked)" />
+      <Checkbox v-if="control.config.type === DocColumnType.Checkbox" :checked="control.checked" :disabled="!state({ ...control.command, id: 'doc.command.table-set-cell-text', row: control.cell.row!, column: control.cell.columnIndex!, text: control.checked ? 'false' : 'true' }).available" :aria-label="`第 ${control.cell.row! + 1} 行复选框`" @change="typedValue(control, !control.checked)" />
       <template v-else>
         <label class="table-cell-choice-label" :for="`${overlayId}-${control.key}`">{{ `第 ${control.cell.row! + 1} 行下拉选项，当前 ${control.text || '空值'}` }}</label>
         <Select :id="`${overlayId}-${control.key}`" class="table-cell-choice-action" variant="borderless" size="small" :value="control.option?.id" :options="control.choiceOptions" :popup-match-select-width="160" :open="popup === control.key" :disabled="disabled || !control.choiceOptions.some(option => !option.disabled)" @open-change="value => setPopup(control.key, value)" @change="value => typedValue(control, value)" />

@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { documentBlockHostId, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { documentNoteDecorationSourceIdentity } from '../features/document/model/document-note-decoration-host'
@@ -31,14 +32,14 @@ function localStorySegmentId(host: Extract<DocumentAuxiliaryBlockHost, { kind: '
 
 /** Public header/footer IDs and local note IDs address the same stored hosts. */
 export function documentSegmentIdForHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): string {
-  if (host.kind === 'note') return host.noteId
+  if (host.kind === DocHostKind.Note) return host.noteId
   const view = resolveDocumentBlockHost(model, host)
-  if (host.kind === 'noteDecoration') {
+  if (host.kind === DocHostKind.NoteDecoration) {
     const identity = documentNoteDecorationSourceIdentity(view.content, host.noteKind)
     return identity ? String(identity.noteId) : documentBlockHostId(view.sourceHost)
   }
   return publicStorySegments(model).get(documentBlockHostId(host))
-    ?? localStorySegmentId(view.sourceHost.kind === 'story' ? view.sourceHost : host)
+    ?? localStorySegmentId(view.sourceHost.kind === DocHostKind.Story ? view.sourceHost : host)
 }
 
 export function resolveDocumentSegmentHost(model: DocumentModel, segmentId: string): DocumentAuxiliaryBlockHost | undefined {
@@ -48,13 +49,13 @@ export function resolveDocumentSegmentHost(model: DocumentModel, segmentId: stri
   const stories = publicStorySegments(model)
   for (const { host } of documentStoredBlockHosts(model)) {
     const source = resolveDocumentBlockHost(model, host).sourceHost
-    const publicId = host.kind === 'story' ? stories.get(documentBlockHostId(host)) ?? localStorySegmentId(host) : documentSegmentIdForHost(model, host)
+    const publicId = host.kind === DocHostKind.Story ? stories.get(documentBlockHostId(host)) ?? localStorySegmentId(host) : documentSegmentIdForHost(model, host)
     if (publicId === segmentId) matches.set(documentBlockHostId(source), source)
-    if (documentBlockHostId(host) === segmentId || host.kind === 'story' && localStorySegmentId(host) === segmentId) aliases.set(documentBlockHostId(source), source)
+    if (documentBlockHostId(host) === segmentId || host.kind === DocHostKind.Story && localStorySegmentId(host) === segmentId) aliases.set(documentBlockHostId(source), source)
   }
   if (!matches.size) for (const [id, host] of aliases) matches.set(id, host)
   // Legacy note content can precede its first block migration.
-  for (const noteKind of ['footnote', 'endnote'] as const) if ((noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[segmentId]) {
+  for (const noteKind of DOCUMENT_NOTE_KINDS) if (documentNotesByKind(model, noteKind)?.[segmentId]) {
     const host = { kind: 'note' as const, noteKind, noteId: segmentId }
     matches.set(documentBlockHostId(host), host)
   }

@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocNoteKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
@@ -17,9 +18,9 @@ export function writePublicDocumentNotes(model: DocumentModel, source: UniverBod
 } {
   const notes: Record<string, UniverDocumentNoteData> = {}, footnotes: Record<string, UniverDocumentNoteSource> = {}, endnotes: Record<string, UniverDocumentNoteSource> = {}
   const noteSettings: { footnote?: PublicDocumentFootnoteSettings; endnote?: PublicDocumentEndnoteSettings } = {}
-  for (const kind of ['footnote', 'endnote'] as const) {
-    const property = kind === 'footnote' ? 'footnotes' : 'endnotes', target = kind === 'footnote' ? footnotes : endnotes
-    const ordinary = kind === 'footnote' ? model.footnotes : model.endnotes
+  for (const kind of DOCUMENT_NOTE_KINDS) {
+    const property = kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes', target = kind === DocNoteKind.Footnote ? footnotes : endnotes
+    const ordinary = documentNotesByKind(model, kind)
     for (const [id, note] of Object.entries(ordinary ?? {})) {
       if (notes[id]) throw new RangeError('公开 notes 不能包含同名脚注与尾注：' + id)
       const data = documentNoteToPublic(model, note, kind), original = bodyRecord(bodyRecord(source.notes)[id])
@@ -40,7 +41,7 @@ export function writePublicDocumentNotes(model: DocumentModel, source: UniverBod
     if (publicSettings.metadata?.officeDormantNoteDecorations !== undefined) delete publicSettings.metadata.officeDormantNoteDecorations
     // Kind was validated when entering the domain; the output keeps its
     // distinct public position/restart type and independently editable bodies.
-    if (kind === 'footnote') noteSettings.footnote = publicSettings as PublicDocumentFootnoteSettings
+    if (kind === DocNoteKind.Footnote) noteSettings.footnote = publicSettings as PublicDocumentFootnoteSettings
     else noteSettings.endnote = publicSettings as PublicDocumentEndnoteSettings
     const contents = [...DOCUMENT_NOTE_DECORATION_KEYS.flatMap(key => settings[key] ? [settings[key]!] : []), ...documentDormantNoteDecorations(model, kind)]
     for (const content of contents) {

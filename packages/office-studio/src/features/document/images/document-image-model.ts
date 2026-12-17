@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingWrappingStyle, DocumentDrawingWrapSide, DocumentDrawingDistances, DocumentDrawingPosition } from '../../../domain/document-shapes'
 import { cloneModel } from '../../../domain/serialization'
@@ -27,7 +28,7 @@ export function documentImageEntries(model: Pick<DocumentModel, 'blocks'>): Docu
   const result: DocumentImageEntry[] = []
   const targets = new Map(textTargets(model as DocumentModel).map(target => [target.cellBlockId ?? target.blockId, target]))
   const visit = (blocks: DocumentBlock[]) => { for (const block of blocks) {
-    const image = block.type === 'image' ? imageForBlock(block) : undefined
+    const image = block.type === DocBlockType.Image ? imageForBlock(block) : undefined
     if (image) result.push({ imageId: block.id, block, image, container: blocks })
     let offset = 0
     for (const run of block.runs as DocumentRun[]) {

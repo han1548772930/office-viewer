@@ -1,3 +1,4 @@
+import { PdfAnnotationType } from './pdf-kinds.ts'
 import { normalizeAnnotation, validAnnotationId, visibleAnnotations, type NativePdfAnnotation, type PdfAuthoredAnnotation } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationFrame, PdfAnnotationInput, PdfAnnotationQuad, PdfPoint } from './pdf-annotation-model.ts'
@@ -27,8 +28,8 @@ export function transformPdfAnnotation(item: Omit<PdfAnnotation, 'id'>, frame: P
   if (item.stampTransformable === false && (frame.angle || frame.flipX || frame.flipY)) {
     throw new RangeError('Missing or invalid PDF stamp appearance.')
   }
-  if (item.kind === 'stamp' && !item.frame && !frame.angle && !frame.flipX && !frame.flipY) return { bounds: frame.bounds }
-  if (item.kind === 'text') {
+  if (item.kind === PdfAnnotationType.STAMP && !item.frame && !frame.angle && !frame.flipX && !frame.flipY) return { bounds: frame.bounds }
+  if (item.kind === PdfAnnotationType.TEXT) {
     if (item.parentId) throw new RangeError('PDF replies have no independent placement.')
     if (item.noteTransformable === false && (frame.angle || frame.flipX || frame.flipY)) {
       throw new RangeError('Unsupported PDF note appearance.')

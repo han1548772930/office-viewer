@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { verticalTableDrawingMatrix } from './document-table-vertical'
 import type { DocumentDrawingShapeDTO,DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
@@ -34,7 +35,7 @@ export function documentShapeLayoutContext(model: DocumentModel): Pick<DocumentT
 }
 export function documentShapeBox(shape: DocumentDrawingShapeDTO, available: number, maximumHeight: number, group?: DocumentShapeLayoutGroup): DocumentShapeBox {
   const bounds = drawingAffineBounds(group?.frame ?? shape.geometry)
-  const scale = (group?.placement??shape.placement).wrappingStyle === 'inline' ? Math.max(1e-7, Math.min(1, Math.max(1, available) / Math.max(1e-7, bounds.width), Math.max(1, maximumHeight) / Math.max(1e-7, bounds.height))) : 1
+  const scale = (group?.placement??shape.placement).wrappingStyle === DocWrapStyle.Inline ? Math.max(1e-7, Math.min(1, Math.max(1, available) / Math.max(1e-7, bounds.width), Math.max(1, maximumHeight) / Math.max(1e-7, bounds.height))) : 1
   return { x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale, scale, left: bounds.left, top: bounds.top }
 }
 export function documentShapeGlyph(run: LayoutGlyph['run'], display: Pick<DocumentTextLayoutDisplay, 'shapes' | 'shapeGroups'> | undefined,
@@ -47,11 +48,11 @@ export function documentShapeGlyph(run: LayoutGlyph['run'], display: Pick<Docume
   return { shapeId: shape.id, shape, box: documentShapeBox(shape, available, maximumHeight, group), ...(group ? { group } : {}) }
 }
 export function documentShapeInlinePrimary(atom: DocumentShapeGlyph): boolean {
-  return (atom.group?.placement??atom.shape.placement).wrappingStyle === 'inline' && (!atom.group || atom.group.primaryRef.kind==='shape'&&atom.group.primaryId === atom.shapeId)
+  return (atom.group?.placement??atom.shape.placement).wrappingStyle === DocWrapStyle.Inline && (!atom.group || atom.group.primaryRef.kind===DocDrawingKind.Shape&&atom.group.primaryId === atom.shapeId)
 }
 export function positionDocumentFloatingShape(atom: DocumentShapeGlyph, page: Parameters<typeof positionDocumentImage>[1], column: Parameters<typeof positionDocumentImage>[2], paragraphY: number): DocumentFloatingShape {
   const placement=atom.group?.placement??atom.shape.placement,rectangle = { ...positionDocumentImage(placement, page, column, paragraphY, atom.box), width: atom.box.width, height: atom.box.height }
-  return { shapeId: atom.shapeId, rectangle, pageX: page.x, paragraphY, ...(!atom.group || atom.group.primaryRef.kind==='shape'&&atom.group.primaryId === atom.shapeId ? { obstacle: documentImageObstacle(rectangle,placement) } : {}) }
+  return { shapeId: atom.shapeId, rectangle, pageX: page.x, paragraphY, ...(!atom.group || atom.group.primaryRef.kind===DocDrawingKind.Shape&&atom.group.primaryId === atom.shapeId ? { obstacle: documentImageObstacle(rectangle,placement) } : {}) }
 }
 export function bindDocumentFloatingShapeOrigins(line: LayoutLine, floating: readonly DocumentFloatingShape[]): void {
   for (const glyph of line.glyphs) {

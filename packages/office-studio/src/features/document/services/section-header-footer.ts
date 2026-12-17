@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentSectionHeaderFooter } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentStructuredChildContainers } from '../model/document-structural-blocks'
@@ -51,7 +52,7 @@ function* sectionBodyBlocks(blocks: readonly DocumentBlock[]): Generator<Documen
 
 export function documentSectionIds(model: DocumentModel): string[] {
   const ids = [DEFAULT_DOCUMENT_SECTION_ID]
-  for (const block of sectionBodyBlocks(model.blocks)) if (block.type === 'sectionBreak') ids.push(block.id)
+  for (const block of sectionBodyBlocks(model.blocks)) if (block.type === DocBlockType.SectionBreak) ids.push(block.id)
   return ids
 }
 
@@ -276,8 +277,8 @@ export function resolveSectionHeaderFooter(model: DocumentModel, sectionId: stri
 export function sectionIdForBlock(model: DocumentModel, blockId: string): string {
   let sectionId = DEFAULT_DOCUMENT_SECTION_ID
   for (const block of sectionBodyBlocks(model.blocks)) {
-    if (block.id === blockId) return block.type === 'sectionBreak' ? block.id : sectionId
-    if (block.type === 'sectionBreak') sectionId = block.id
+    if (block.id === blockId) return block.type === DocBlockType.SectionBreak ? block.id : sectionId
+    if (block.type === DocBlockType.SectionBreak) sectionId = block.id
   }
   return sectionId
 }

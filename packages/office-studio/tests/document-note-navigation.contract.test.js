@@ -5,6 +5,39 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { insertDocumentNote, noteReferencePoint } from '../src/features/document/notes/document-notes.ts'
 import { resolveDocumentNoteNavigationRequest as request, documentNoteNavigationPosition as position } from '../src/features/document/controllers/document-note-navigation.ts'
+import { documentEditingBlockHost, documentBlockHostId, sameDocumentBlockHost } from '../src/features/document/model/document-block-host.ts'
+
+test('shared native note IDs need an explicit kind and resolve to the correct reference', () => {
+  const model = createBlankDocument(), paragraph = model.blocks[0], template = paragraph.runs[0]
+  const marker = kind => ({ ...template, text: '', id: kind, metadata: { noteReference: { kind, noteId: '7' } } })
+  paragraph.runs = [marker('footnote'), { ...template, text: 'ab' }, marker('endnote')]
+  model.footnotes = { 7: { id: '7', text: 'Footnote', referenceRunId: 'footnote' } }
+  model.endnotes = { 7: { id: '7', text: 'Endnote', referenceRunId: 'endnote' } }
+  assert.equal(request(model, { noteId: '7' }), undefined)
+  assert.equal(request(model, { noteId: '7', kind: 'footnotes' }), undefined)
+  for (const [kind, offset] of [['footnote', 0], ['endnote', 2]]) {
+    assert.deepEqual(request(model, { noteId: '7', kind }), { kind, noteId: '7', toReference: false })
+    assert.equal(position(model, kind, '7', true).selection.focus.offset, offset)
+  }
+})
+
+test('stored editing hosts distinguish dormant note decorations from active ones and reject invalid addresses', () => {
+  const model = createBlankDocument()
+  const read = host => {
+    model.metadata = { documentEditingBlockHost: JSON.parse(JSON.stringify(host)) }
+    return documentEditingBlockHost(model)
+  }
+  const active = { kind: 'noteDecoration', noteKind: 'footnote', decoration: 'separator' }
+  const dormant = { ...active, dormantIndex: 0 }
+  assert.equal(documentBlockHostId(read(active)), 'noteDecoration:footnote:separator:active')
+  assert.equal(documentBlockHostId(read(dormant)), 'noteDecoration:footnote:separator:0')
+  assert.equal(sameDocumentBlockHost(read(active), read(dormant)), false)
+  assert.equal(sameDocumentBlockHost(read(dormant), dormant), true)
+  for (const invalid of [{ kind: 'body' }, { noteKind: 'footnotes' }, { decoration: 'other' },
+    { dormantIndex: -1 }, { dormantIndex: 0.5 }, { dormantIndex: '0' }]) {
+    assert.equal(read({ ...active, ...invalid }), undefined)
+  }
+})
 
 for (const kind of ['footnote', 'endnote']) test(`navigate-footnote resolves ${kind} from the body and returns from the active story`, () => {
   const model = createBlankDocument(); model.id = 'notes'

@@ -1,3 +1,4 @@
+import { SheetAxes } from '../domain/sheet-axis-structure.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
@@ -23,10 +24,10 @@ export function registerSheetAxisDimensionCommands(api: OfficeStudio): Disposabl
       api.assertCanEditWorksheet(target.unitId, target.sheetId)
     }
     assertCurrent()
-    const anchor = input.index ?? (action.axis === 'row' ? input.anchorRow : input.anchorCol)
+    const anchor = input.index ?? (action.axis === SheetAxes.Row ? input.anchorRow : input.anchorCol)
     const ranges = sheetAxisDimensionTargetRanges(target.sheet, action.axis, target.ranges, anchor)
     if (!ranges.length) return false
-    const changed = api.commitWorkbook(target.unitId, action.axis === 'row' ? action.kind === 'auto' ? '自动行高' : '设置行高'
+    const changed = api.commitWorkbook(target.unitId, action.axis === SheetAxes.Row ? action.kind === 'auto' ? '自动行高' : '设置行高'
       : action.kind === 'auto' ? '自动列宽' : '设置列宽', model => {
       assertCurrent()
       const sheet = model.sheets.find(item => item.id === target.sheetId)!

@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, InlineRun } from '../../../domain/model'
 import type { DocumentDrawingHost, DocumentDrawingShapeDTO, DocumentShapeAtom } from '../../../domain/document-shapes'
 import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
@@ -99,17 +100,17 @@ export function reconcileDocumentShapesAfterTextEdit(before: DocumentModel, afte
   assertDocumentShapePlaceholderOwners(surviving, current)
   if (after.shapes !== undefined || surviving.length) after.shapes = normalizeDocumentShapes(surviving)
   if (after.drawingState && removed.size) {
-    const groups = after.drawingState.groups.map(group => ({ ...group, members: group.members.filter(member => member.kind !== 'shape' || !removed.has(member.id)) }))
+    const groups = after.drawingState.groups.map(group => ({ ...group, members: group.members.filter(member => member.kind !== DocDrawingKind.Shape || !removed.has(member.id)) }))
     const empty = new Set<string>(); let changed = true
     while (changed) {
       changed = false
       for (const group of groups) {
-        group.members = group.members.filter(member => member.kind !== 'group' || !empty.has(member.id))
+        group.members = group.members.filter(member => member.kind !== DocDrawingKind.Group || !empty.has(member.id))
         if (!group.members.length && !empty.has(group.id)) { empty.add(group.id); changed = true }
       }
     }
     after.drawingState = { ...after.drawingState, groups: groups.filter(group => !empty.has(group.id)),
-      rootOrder: after.drawingState.rootOrder.filter(member => member.kind === 'shape' ? !removed.has(member.id) : member.kind !== 'group' || !empty.has(member.id)),
+      rootOrder: after.drawingState.rootOrder.filter(member => member.kind === DocDrawingKind.Shape ? !removed.has(member.id) : member.kind !== DocDrawingKind.Group || !empty.has(member.id)),
       revision: after.drawingState.revision + 1 }
   }
   reconcileDocumentDrawingOwners(before,after)

@@ -1,3 +1,4 @@
+import { PdfAnnotationType, PdfFieldValueKind, PdfObjectKind } from './pdf-kinds.ts'
 import { assertPdfControlData } from './pdf-control-data.ts'
 import { normalizeContentObject } from './pdf-content-object-model.ts'
 import { normalizePdfFormValue } from './pdf-form-model.ts'
@@ -31,19 +32,19 @@ export function recordingParameter(step: PdfSequenceStep, index: number): PdfRec
       break
     case 'pdf.command.set-form-field-value': {
       const value = step.params.value
-      if (value.kind === 'text') return { index, field: 'text', value: value.text }
-      if (value.kind === 'button') return { index, field: 'button', value: value.name }
-      if (value.kind === 'choice') return { index, field: 'choice', value: [...value.values] }
+      if (value.kind === PdfFieldValueKind.TEXT) return { index, field: 'text', value: value.text }
+      if (value.kind === PdfFieldValueKind.BUTTON) return { index, field: 'button', value: value.name }
+      if (value.kind === PdfFieldValueKind.CHOICE) return { index, field: 'choice', value: [...value.values] }
       break
     }
     case 'pdf.command.add-content-object': {
       const input = step.params.input
-      if (input.kind === 'text' && !input.body && !input.wordArt) return { index, field: 'objectText', value: input.text ?? '' }
+      if (input.kind === PdfObjectKind.TEXT && !input.body && !input.wordArt) return { index, field: 'objectText', value: input.text ?? '' }
       break
     }
     case 'pdf.command.add-annotation': {
       const input = step.params.input
-      if (input.kind === 'text' && !input.reviewState && !input.mentions?.length) return { index, field: 'content', value: input.content ?? '' }
+      if (input.kind === PdfAnnotationType.TEXT && !input.reviewState && !input.mentions?.length) return { index, field: 'content', value: input.content ?? '' }
     }
   }
 }
@@ -60,8 +61,8 @@ function changed(step: PdfSequenceStep, edit: PdfRecordingParameter): PdfSequenc
     validatePdfPageNumberSettings(settings, change.pageIds.length)
     return { ...step, params: { change: { ...change, settings } } }
   }
-  if (step.id === 'pdf.command.set-form-field-value' && (field === 'button' || field === 'choice')) {
-    const normalized = normalizePdfFormValue(field === 'button' ? { kind: 'button', name: value } : { kind: 'choice', values: value })
+  if (step.id === 'pdf.command.set-form-field-value' && (field === PdfFieldValueKind.BUTTON || field === PdfFieldValueKind.CHOICE)) {
+    const normalized = normalizePdfFormValue(field === PdfFieldValueKind.BUTTON ? { kind: 'button', name: value } : { kind: 'choice', values: value })
     return { ...step, params: { ...step.params, value: normalized } }
   }
   if (typeof value === 'string') {
@@ -75,7 +76,7 @@ function changed(step: PdfSequenceStep, edit: PdfRecordingParameter): PdfSequenc
       if (step.id === 'pdf.command.add-link') return { ...step, params: { ...step.params, target } }
       if (step.id === 'pdf.command.update-link') return { ...step, params: { ...step.params, target } }
     }
-    if (field === 'text' && step.id === 'pdf.command.set-form-field-value') {
+    if (field === PdfFieldValueKind.TEXT && step.id === 'pdf.command.set-form-field-value') {
       return { ...step, params: { ...step.params, value: normalizePdfFormValue({ kind: 'text', text: value }) } }
     }
     if (field === 'content' && step.id === 'pdf.command.add-annotation' && new TextEncoder().encode(value).length <= MAX_PDF_NOTE_BYTES) {

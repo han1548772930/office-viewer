@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentCodeConfig, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { clampPoint, findDocumentBlock, sameTarget, type DocumentPoint, type DocumentSelection } from '../model/document-model'
@@ -32,7 +33,7 @@ export function updateDocumentStructuredCodeBlock(model: DocumentModel, selectio
   const host = update.host ?? documentBlockHostForId(model, update.blockId)
   const source = host ? documentModelForBlockHost(model, host, true) : model
   const original = findDocumentBlock(source, update.blockId)
-  if (original?.type !== 'code' || !original.code || !original.children) throw new RangeError('代码块已不存在。')
+  if (original?.type !== DocBlockType.Code || !original.code || !original.children) throw new RangeError('代码块已不存在。')
   const config = { ...original.code, ...update.patch }
   validateDocumentCodeConfig(config)
   if (update.fontFamily !== undefined) validateDocumentCodeFontFamily(update.fontFamily)
@@ -73,7 +74,7 @@ export function updateDocumentStructuredCodeBlock(model: DocumentModel, selectio
     originTextEdits = [{ startOffset, endOffset, text: change.text }]
   }
   const code = findDocumentBlock(scoped, update.blockId)
-  if (code?.type !== 'code') throw new RangeError('代码源文本修改不能删除其容器。')
+  if (code?.type !== DocBlockType.Code) throw new RangeError('代码源文本修改不能删除其容器。')
   code.code = config
   if (update.fontFamily !== undefined) setDocumentCodeFontFamily(scoped, code, update.fontFamily)
   if (host) applyDocumentBlockHostModel(candidate, host, scoped)

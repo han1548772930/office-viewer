@@ -1,3 +1,4 @@
+import { SheetCopyTypes, type SheetCopyType } from '../../domain/sheet-clipboard-modes.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -102,7 +103,7 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
 
 export interface CaptureSheetClipboardOptions {
   id?: string
-  copyType?: 'copy' | 'cut'
+  copyType?: SheetCopyType
   formulaOnly?: boolean
   revision?: number
   historyGeneration?: number
@@ -119,7 +120,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
   if (!sheet) throw new Error('复制的工作表已移除。')
   const range = expandSheetClipboardRange(sheet, location.range), userId = options.userId ?? 'local-user'
   if (!canViewWorksheetProtection(sheet, userId) || !canViewProtectedRanges(sheet, [range], userId)) throw new Error('当前用户没有复制此区域的权限。')
-  if (options.copyType === 'cut') {
+  if (options.copyType === SheetCopyTypes.Cut) {
     assertSheetRangesEditable(sheet, [range], userId)
     assertFormulaSpillContentEdit(sheet, [range])
   }
@@ -130,7 +131,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
   const rows: number[] = []
   for (let row = range.startRow; row <= range.endRow; row++) {
     // A move preserves the physical rectangle. A merge crossing a filtered row must retain its complete geometry.
-    if (options.copyType !== 'cut' && filtered.has(row) && !copiedMerges.some(merge => row >= merge.startRow && row <= merge.endRow)) continue
+    if (options.copyType !== SheetCopyTypes.Cut && filtered.has(row) && !copiedMerges.some(merge => row >= merge.startRow && row <= merge.endRow)) continue
     rows.push(row)
   }
   if (!rows.length) throw new RangeError('所选区域没有可复制的可见行。')
@@ -145,7 +146,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
     const hidden = protectedCell || protectedSpill
     const raw = cell.metadata?.source as { formula?: unknown; nativeFormula?: unknown } | undefined
     if (protectedSpill || protectedCell && (cell.formula || cell.metadata?.unresolvedNativeFormula || cell.metadata?.nativeFormula || raw?.formula || raw?.nativeFormula)) {
-      if (options.copyType === 'cut') throw new Error('不能剪切包含受保护隐藏公式的区域。')
+      if (options.copyType === SheetCopyTypes.Cut) throw new Error('不能剪切包含受保护隐藏公式的区域。')
       hiddenCells.push(cell)
     }
     const row = rowOffsets.get(cell.row), col = cell.col - range.startCol
@@ -157,7 +158,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
     cells[id] = { ...copy, style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
   }
   const resources = options.formulaOnly ? undefined : captureSheetClipboardWorkbookResources(workbook, { ...location, range }, rows,
-    options.copyType === 'cut' ? undefined : userId)
+    options.copyType === SheetCopyTypes.Cut ? undefined : userId)
   for (const table of resources?.resources.tables ?? []) {
     const affected = new Set(hiddenCells.filter(cell => sheetRangeContainsCell(table.range, cell.row, cell.col)).map(cell => cell.col))
     const savedTotals = table.totalsRowSource?.columns ?? {}
@@ -165,7 +166,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
     for (const [offset, column] of table.columns.entries()) {
       const col = table.range.startCol + offset, saved = savedTotals[column.id]
       if (!affected.has(col) && !(saved?.cell.formula && nativeFormulaHidden(workbook, sheet, saved.cell.row, saved.cell.col))) continue
-      if (options.copyType === 'cut') throw new Error('不能剪切隐藏公式的表格列。')
+      if (options.copyType === SheetCopyTypes.Cut) throw new Error('不能剪切隐藏公式的表格列。')
       // A calculated column and its retained native XML may duplicate the cell formula.
       column.formula = null; column.totalsRowFormula = null
       delete column.formulaIsArray; delete column.totalsRowFormulaIsArray; delete column.totalsRowFunction; delete column.publicSource
@@ -178,7 +179,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
   const cellThreads = options.formulaOnly ? [] : (sheet.cellThreads ?? []).filter(thread => rowOffsets.has(thread.row)
     && thread.col >= range.startCol && thread.col <= range.endCol)
   const snapshot: SheetClipboardSnapshot = {
-    version: 1, id: options.id ?? crypto.randomUUID(), copyType: options.copyType ?? 'copy', formulaOnly: options.formulaOnly ?? false,
+    version: 1, id: options.id ?? crypto.randomUUID(), copyType: options.copyType ?? SheetCopyTypes.Copy, formulaOnly: options.formulaOnly ?? false,
     rows, columns, cells,
     styleRegion: options.formulaOnly ? undefined : captureSheetStyleRegion(sheet, rows, columns, workbook),
     merges: options.formulaOnly ? [] : copiedMerges.map(merge => ({ startRow: rowOffsets.get(merge.startRow)!, endRow: rowOffsets.get(merge.endRow)!,
@@ -194,14 +195,14 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
     ...(resources ? { embeddings: captureSheetClipboardEmbeddings(workbook, sheet, range, rows) } : {}),
     source: { ...location, range, sheetName: sheet.name, date1904: workbook.date1904, revision: options.revision, historyGeneration: options.historyGeneration,
       tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
-      fingerprint: options.copyType === 'cut' ? sheetClipboardSourceFingerprint(sheet, range, workbook) : 'copy' },
+      fingerprint: options.copyType === SheetCopyTypes.Cut ? sheetClipboardSourceFingerprint(sheet, range, workbook) : 'copy' },
   }
   const nativeCellMetadata = captureNativeCellMetadataCatalog(workbook, sheetClipboardNativeMetadataCells(snapshot))
   if (!hasSheetRangeWorkerExecution()) assertNativeCellMetadataCopyAccess(workbook, nativeCellMetadata, userId)
   if (nativeCellMetadata) snapshot.nativeCellMetadata = nativeCellMetadata
   const externalFormulaLinks = captureSheetClipboardExternalFormulas(workbook, snapshot)
   if (externalFormulaLinks) snapshot.externalFormulaLinks = externalFormulaLinks
-  if (snapshot.copyType === 'copy' && snapshot.workbookResources) {
+  if (snapshot.copyType === SheetCopyTypes.Copy && snapshot.workbookResources) {
     const slicerTables = captureSheetClipboardSlicerTables(workbook, snapshot)
     if (slicerTables) snapshot.slicerTables = slicerTables
     const data = yield* captureSheetClipboardObjectData(workbook, snapshot, userId)
@@ -308,7 +309,7 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
     if (value.rows.some(row => row < value.source!.range.startRow || row > value.source!.range.endRow)
       || value.columns.some(column => column < value.source!.range.startCol || column > value.source!.range.endCol)) throw new RangeError('剪贴板源范围无效。')
   }
-  if (value.copyType === 'cut' && (!value.source || value.formulaOnly)) throw new TypeError('剪切快照缺少有效源区域。')
+  if (value.copyType === SheetCopyTypes.Cut && (!value.source || value.formulaOnly)) throw new TypeError('剪切快照缺少有效源区域。')
   assertSheetClipboardTableFormulaScope(value)
   for (const rules of [value.conditionalFormats, value.dataValidations]) if (rules !== undefined) {
     if (!Array.isArray(rules)) throw new TypeError('剪贴板范围资源无效。')

@@ -1,3 +1,4 @@
+import { DocInputKind } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection'
@@ -34,7 +35,7 @@ export function registerDocumentTocInsertCommand(api: OfficeStudio, commit: (req
     if (typeof unitId !== 'string' || !unitId.trim()) throw new TypeError('目录插入的文档 ID 无效。')
     if (!api.getDocumentModel(unitId)) return false
     const revision = api.getDocumentRevision(unitId), session = api.getDocumentInputState(unitId)
-    if (!session?.valid || session.modelRevision !== revision || session.location.kind !== 'body' || session.location.host) return false
+    if (!session?.valid || session.modelRevision !== revision || session.location.kind !== DocInputKind.Body || session.location.host) return false
     const request: DocumentEditorCommandRequest = {
       unitId, selection: cloneDocumentSelection(session.location.selection), selectionHost: null,
       command: { id: DOCUMENT_TOC_INSERT_COMMAND, levels: input.levels, minimumLevel: input.minimumLevel,
@@ -56,7 +57,7 @@ export function registerDocumentTocInsertCommand(api: OfficeStudio, commit: (req
       && api.currentUserId === userId && api.activeDocumentId === activeId && api.editor.state.activeKind === activeKind
       && (() => { const latest = api.getDocumentInputState(unitId)
         return latest?.valid === true && latest.modelRevision === revision && latest.generation === session.generation
-          && latest.location.kind === 'body' && !latest.location.host
+          && latest.location.kind === DocInputKind.Body && !latest.location.host
           && JSON.stringify(latest.location.selection) === JSON.stringify(request.selection) })()
     return waitForDocumentTocLayout(api, owner, { unitId, source, modelRevision: revision, historyGeneration: savepoint.generation }, current)
       .then(async snapshot => {

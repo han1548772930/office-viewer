@@ -1,3 +1,4 @@
+import { DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentLayout } from './document-layout-types'
 
@@ -13,7 +14,7 @@ export function documentNoteFootprint(layout: Pick<DocumentLayout, 'auxiliaryCon
     const occupied = pages.get(key) ?? new Set<number>()
     occupied.add(page); pages.set(key, occupied)
   }
-  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === 'note')
+  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === DocHostKind.Note)
     add(`${content.host.noteKind}:${content.host.noteId}`, content.page)
   for (const content of layout.noteDecorations ?? []) if (content.sourceNoteId !== undefined)
     add(`${content.noteKind}:${content.sourceNoteId}`, content.page)
@@ -68,7 +69,7 @@ export function documentFootnoteSectionCapacity(footprint: ReadonlyMap<string, r
   const result = new Map<number, { continuation: boolean; referenceSections: Set<string>; sharedBoundaries?: ReadonlySet<string> }>()
   for (const [key, pages] of footprint) {
     const label = labels.get(key), referencePage = references.get(key)
-    if (label?.reference.kind !== 'footnote' || referencePage === undefined) continue
+    if (label?.reference.kind !== DocNoteKind.Footnote || referencePage === undefined) continue
     for (const page of pages) {
       if (page < referencePage || (reservations.get(page) ?? 0) <= 1e-6) continue
       const capacity = result.get(page) ?? { continuation: false, referenceSections: new Set<string>(), sharedBoundaries: sharedBoundaries.get(page) }

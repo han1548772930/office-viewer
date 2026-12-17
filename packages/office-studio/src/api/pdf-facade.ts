@@ -1,3 +1,4 @@
+import { PdfAnnotationType, PdfObjectKind } from '../features/pdf/pdf-kinds.ts'
 import { mapPdfRecording, recordingReferences, type PdfRecordingMapping, type PdfRecordingSource, type PdfRecordingTake } from '../features/pdf/pdf-cross-recording.ts'
 import { assertSignedPdf, signPdfReservation } from '../features/pdf/pdf-certificate-signing.ts'
 import { capturePdfOutputRequest, snapshotPdfOutputOptions } from './pdf-output-request.ts'
@@ -3054,13 +3055,13 @@ export class PdfUnits {
     const page = pages.find(candidate => candidate.id === pageId)
     if (!page) throw new RangeError('PDF annotation page not found.')
     const native = this.nativeAnnotations(unit, page)
-    const normalized = normalizeAnnotation(input?.kind === 'stamp' && input.stampName === undefined
+    const normalized = normalizeAnnotation(input?.kind === PdfAnnotationType.STAMP && input.stampName === undefined
       ? { ...input, stampName: 'SB_Draft' } : input)
     if (normalized.stampName === PDF_CUSTOM_IMAGE_STAMP) {
       if (!stampAsset || normalized.stampImageAssetId !== stampAsset.id) throw new TypeError('Use addImageStamp to attach an image.')
-    } else if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
+    } else if (normalized.kind === PdfAnnotationType.STAMP && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
       if (!validPdfStampText(normalized.content)) throw new TypeError('自定义图章需要 1 至 127 个字符的单行文字。')
-    } else if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
+    } else if (normalized.kind === PdfAnnotationType.STAMP && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
     if (normalized.parentId) {
       const parent = visibleAnnotations(page, native).find(annotation => annotation.id === normalized.parentId)
       if (!parent || parent.locked || parent.readOnly || parent.visible === false || normalized.reviewState !== undefined && parent.parentId) throw new RangeError('PDF annotation parent not found.')
@@ -3132,9 +3133,9 @@ export class PdfUnits {
       && (normalized.frame?.angle || normalized.frame?.flipX || normalized.frame?.flipY)) {
       throw new RangeError('Missing or invalid PDF stamp appearance.')
     }
-    if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
+    if (normalized.kind === PdfAnnotationType.STAMP && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
       if (!validPdfStampText(normalized.content)) throw new TypeError('自定义图章需要 1 至 127 个字符的单行文字。')
-    } else if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
+    } else if (normalized.kind === PdfAnnotationType.STAMP && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
       throw new TypeError('Unknown PDF stamp preset.')
     }
     const updated: PdfAuthoredAnnotation = Object.freeze({ ...normalized, id, rotation: page.rotation })
@@ -3507,7 +3508,7 @@ export class PdfUnits {
   private async snapshotContentObject(unit: PdfUnit, page: PdfPage, object: PdfContentObject, options: NativePdfTaskOptions,
     images?: ReadonlyMap<string, Blob>): Promise<PdfObjectClipboardData> {
     const image = object.image && (images?.get(object.image.assetId) ?? await this.contentImageSource(unit, page, object, options))
-    const flipX = object.kind === 'line' && Math.abs(page.rotation - object.basisRotation) % 180 === 90 ? !object.flipX : object.flipX
+    const flipX = object.kind === PdfObjectKind.LINE && Math.abs(page.rotation - object.basisRotation) % 180 === 90 ? !object.flipX : object.flipX
     return normalizePdfObjectClipboard({ object: { ...object, flipX }, ...(image ? { image } : {}) })
   }
 
@@ -3602,8 +3603,8 @@ export class PdfUnits {
     replay.check()
     if (record.kind === 'replacement') throw cancelPdfTask()
     if (record.kind === 'stamp') {
-      if (input.kind !== 'stamp' || input.stampName !== PDF_CUSTOM_IMAGE_STAMP || input.stampImageAssetId !== record.asset.id) throw cancelPdfTask()
-    } else if (input.kind !== 'image' || input.image?.assetId !== record.asset.id || input.image.visualSignature !== undefined
+      if (input.kind !== PdfAnnotationType.STAMP || input.stampName !== PDF_CUSTOM_IMAGE_STAMP || input.stampImageAssetId !== record.asset.id) throw cancelPdfTask()
+    } else if (input.kind !== PdfObjectKind.IMAGE || input.image?.assetId !== record.asset.id || input.image.visualSignature !== undefined
       || input.image.width !== record.width || input.image.height !== record.height) throw cancelPdfTask()
     return record.asset
   }
@@ -3616,7 +3617,7 @@ export class PdfUnits {
     if (!page) throw new RangeError('PDF object page not found.')
     const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
     const assets = resource ? new Map(unit.imageAssets).set(resource.id, resource) : unit.imageAssets
-    if (input.kind === 'image' && (!input.image || !assets.has(input.image.assetId)
+    if (input.kind === PdfObjectKind.IMAGE && (!input.image || !assets.has(input.image.assetId)
       && !objects.some(object => object.image?.assetId === input.image?.assetId))) {
       throw new TypeError('Use addImage to import a PDF image.')
     }
@@ -3669,7 +3670,7 @@ export class PdfUnits {
       throw new TypeError('Use replaceImage to change the PDF image source.')
     }
     const currentBounds = rotateContentBounds(previous.bounds, previous.basisRotation, page.rotation)
-    const body = previous.kind === 'text' && previous.body?.kind === 'paragraph' && patch.body === undefined && patch.text !== undefined
+    const body = previous.kind === PdfObjectKind.TEXT && previous.body?.kind === PdfObjectKind.PARAGRAPH && patch.body === undefined && patch.text !== undefined
       ? replacePdfTextBoxText(previous.body, patch.text) : patch.body ?? previous.body
     const normalized = normalizeContentObject({ ...previous, bounds: currentBounds, ...patch, ...(body ? { body } : {}) })
     const next: PdfContentObject = Object.freeze({ ...normalized, id, basisRotation: previous.basisRotation,
@@ -3985,7 +3986,7 @@ export class PdfUnits {
           ? objects.map(object => object.id === preview.objectId ? { ...object, visible: false } : object) : transformed)
       } else {
         const box = objects.find(object => object.id === editing && !object.wordArt
-          && (options.editingContentObjectId === undefined ? object.kind === 'text' : object.kind === 'text' || !!object.body))
+          && (options.editingContentObjectId === undefined ? object.kind === PdfObjectKind.TEXT : object.kind === PdfObjectKind.TEXT || !!object.body))
         if (!box) throw new RangeError('PDF editing text object not found.')
         // Keep stacking, fill and stroke; story and auto-fit frame share one temporary page.
         const body = options.editingContentObjectBody === undefined ? box.body : normalizePdfStructuredContent(options.editingContentObjectBody)
@@ -4842,7 +4843,7 @@ export class PdfUnits {
       const native = this.nativeContentObjects(unit, page)
       const objects = storedContentObjects(page, native)
       const before = pdfTextEditsBeforeObjects(page)
-      const protectedSourceIds = edit.occurrence === undefined ? [] : objects.filter(object => object.kind === 'text'
+      const protectedSourceIds = edit.occurrence === undefined ? [] : objects.filter(object => object.kind === PdfObjectKind.TEXT
         && object.id.startsWith('native-text-') && (object.locked || object.visible === false)).map(object => object.id)
       return { page, before, objects, protectedSourceIds, claimed: edit.unmanagedSourceOnly ? this.withSourceContentClaims(unit, page) : page,
         targets: pdfObjectReplacementTargets(objects, edit.occurrence === undefined ? native : before === (page.textEdits?.length ?? 0)) }
@@ -4909,12 +4910,12 @@ export class PdfUnits {
     options.signal?.throwIfAborted()
     const page = unit.pages.find(page => page.id === pageId)
     const original = page && this.contentObjects(unit, pageId).find(object => object.id === objectId)
-    if (!page || !original || !original.body && !(original.kind === 'text' && !original.wordArt && options.body?.kind === 'paragraph')) {
+    if (!page || !original || !original.body && !(original.kind === PdfObjectKind.TEXT && !original.wordArt && options.body?.kind === PdfObjectKind.PARAGRAPH)) {
       throw new RangeError('PDF structured object not found.')
     }
     const object = { ...original, ...normalizeContentObject({ ...original, body: options.body ?? original.body }) }
     if (mode === 'resizeShape' && (object.autoFit !== 'resizeShape'
-      || object.body?.kind !== 'paragraph' || object.kind !== 'paragraph' && object.kind !== 'text')) {
+      || object.body?.kind !== PdfObjectKind.PARAGRAPH || object.kind !== PdfObjectKind.PARAGRAPH && object.kind !== PdfObjectKind.TEXT)) {
       throw new RangeError('PDF resizeShape auto-fit requires a paragraph story.')
     }
     const [left, top, right, bottom] = object.bounds
@@ -4978,13 +4979,13 @@ export type FPdfPageElement = FPdfTextBox | FPdfParagraph | FPdfList | FPdfTable
 function pageElement(page: FPdfPage, object: PdfContentObject): FPdfPageElement | null {
   if (object.chart) return new FPdfChart(page, object.id)
   switch (object.kind) {
-    case 'text': return object.wordArt ? new FPdfWordArt(page, object.id) : new FPdfTextBox(page, object.id)
-    case 'paragraph': return new FPdfParagraph(page, object.id)
-    case 'list': return new FPdfList(page, object.id)
-    case 'table': return new FPdfTable(page, object.id)
-    case 'rectangle': case 'line': case 'ellipse': return new FPdfShape(page, object.id, object.kind)
-    case 'divider': return new FPdfDivider(page, object.id)
-    case 'image': return new FPdfImage(page, object.id)
+    case PdfObjectKind.TEXT: return object.wordArt ? new FPdfWordArt(page, object.id) : new FPdfTextBox(page, object.id)
+    case PdfObjectKind.PARAGRAPH: return new FPdfParagraph(page, object.id)
+    case PdfObjectKind.LIST: return new FPdfList(page, object.id)
+    case PdfObjectKind.TABLE: return new FPdfTable(page, object.id)
+    case PdfObjectKind.RECTANGLE: case PdfObjectKind.LINE: case PdfObjectKind.ELLIPSE: return new FPdfShape(page, object.id, object.kind)
+    case PdfObjectKind.DIVIDER: return new FPdfDivider(page, object.id)
+    case PdfObjectKind.IMAGE: return new FPdfImage(page, object.id)
     default: return null
   }
 }
@@ -5103,11 +5104,11 @@ export class FPdfPage {
     return this.pdf.cropImage(this.id, id, assetId, crop, revision)
   }
   getShapes(): readonly FPdfShape[] {
-    return this.getContentObjects().flatMap(item => !item.chart && (item.kind === 'rectangle' || item.kind === 'line' || item.kind === 'ellipse')
+    return this.getContentObjects().flatMap(item => !item.chart && (item.kind === PdfObjectKind.RECTANGLE || item.kind === PdfObjectKind.LINE || item.kind === PdfObjectKind.ELLIPSE)
       ? [new FPdfShape(this, item.id, item.kind)] : [])
   }
   getImages(): readonly FPdfImage[] {
-    return this.getContentObjects().flatMap(object => object.kind === 'image' && object.image ? [new FPdfImage(this, object.id)] : [])
+    return this.getContentObjects().flatMap(object => object.kind === PdfObjectKind.IMAGE && object.image ? [new FPdfImage(this, object.id)] : [])
   }
   newImage(id?: string): FPdfImageBuilder
   newImage(existing: FPdfImage, options?: NativePdfTaskOptions): Promise<FPdfImageBuilder>

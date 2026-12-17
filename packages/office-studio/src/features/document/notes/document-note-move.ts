@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost } from '../model/document-block-host'
@@ -26,7 +27,7 @@ export function relocateDocumentNoteReference(model: DocumentModel, kind: Docume
   if (!target || !block || !sameDocumentBlockHost(target.host, destination.host)
     || !isDocumentTextBoundary(runText(block.runs), destination.offset)) throw new RangeError('注释移动需要使用目标真实内容区中的有效文字边界。')
   if (target.host && resolveDocumentBlockHost(model, target.host).linked) throw new RangeError('请先取消目标页眉页脚的“链接到前一节”再移动注释。')
-  if (target.host?.kind === 'note' && documentNoteOwnedGraph(model, kind, noteId).notes.has(JSON.stringify([target.host.noteKind, target.host.noteId]))) {
+  if (target.host?.kind === DocHostKind.Note && documentNoteOwnedGraph(model, kind, noteId).notes.has(JSON.stringify([target.host.noteKind, target.host.noteId]))) {
     throw new RangeError('注释引用不能移入自身正文或后代注释。')
   }
   const references = documentNoteReferenceOffsets(source.block.runs)

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import { documentTableSplitContents } from './document-table-merge-origin'
 import type { DocumentBlock } from '../../../domain/model'
 import type { DocumentTable } from './document-model'
@@ -8,7 +9,7 @@ export type DocumentTableBlockText = (block: DocumentBlock) => string
 
 function blockText(block: DocumentBlock, projection?: DocumentTableBlockText): string {
   const table = block.metadata.table as DocumentTable | undefined
-  if (block.type === 'table' && table?.rows) return documentTableValuesToTsv(documentTableTextMatrix(table, undefined, projection))
+  if (block.type === DocBlockType.Table && table?.rows) return documentTableValuesToTsv(documentTableTextMatrix(table, undefined, projection))
   return projection ? projection(block) : block.runs.map(run => run.text).join('')
 }
 

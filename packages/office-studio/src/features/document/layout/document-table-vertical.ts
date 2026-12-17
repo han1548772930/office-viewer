@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import type { LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
 import { multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { alignCellDrawings } from './document-cell-pages'
@@ -97,7 +98,7 @@ export function appendVerticalTableContent(source: VerticalCellContent, output: 
     const fixed = image.fixedCellAnchor
     const placed = verticalTablePictureMarker(image, right(image) + (fixed ? shift : 0), clip.y, clip, fixed ? 0 : shift, reverse)
     if (image.noteBodyLabel) placed.noteBodyLabel = verticalObjectLabels(image, fromLeft, reverse)
-    const glyph = image.anchor && image.wrappingStyle === 'inline' && anchors.get(image.blockId)
+    const glyph = image.anchor && image.wrappingStyle === DocWrapStyle.Inline && anchors.get(image.blockId)
     if (glyph) {
       placed.x = glyph.x
       placed.y = glyph.y

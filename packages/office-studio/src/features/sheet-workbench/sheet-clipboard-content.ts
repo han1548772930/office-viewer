@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import { createCell, defaultCellStyle, type CellScalar, type SpreadsheetCell } from '../../domain/model.ts'
 import { applyExcelCellView, toExcelCellView, type ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { assertSheetClipboardArea, assertSheetClipboardBytes, assertSheetClipboardSnapshot, sheetClipboardCellAt } from './sheet-clipboard-data.ts'
@@ -70,7 +71,7 @@ export function* iterateSheetClipboardText(text: string): Generator<number, Shee
       cachedDataType: null, style: defaultCellStyle() }
     if (++processed % 1024 === 0) yield processed
   }
-  return { version: 1, id: crypto.randomUUID(), copyType: 'copy', formulaOnly: false,
+  return { version: 1, id: crypto.randomUUID(), copyType: SheetCopyTypes.Copy, formulaOnly: false,
     rows: rows.map((_, index) => index), columns: Array.from({ length: columns }, (_, index) => index),
     cells, merges: [], columnWidths: Array.from({ length: columns }, () => 96), externalFormat: 'text' }
 }
@@ -655,7 +656,7 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
     const span = Math.max(1, Number(element.getAttribute('span')) || 1)
     for (let offset = 0; offset < span && column < columnCount; offset++, column++) if (width !== undefined) widths[column] = width
   }
-  const snapshot: SheetClipboardSnapshot = { version: 1, id: crypto.randomUUID(), copyType: 'copy', formulaOnly: false,
+  const snapshot: SheetClipboardSnapshot = { version: 1, id: crypto.randomUUID(), copyType: SheetCopyTypes.Copy, formulaOnly: false,
     rows: Array.from({ length: rowCount }, (_, index) => index), columns: Array.from({ length: columnCount }, (_, index) => index),
     cells, merges, columnWidths: widths, externalFormat: 'html' }
   assertSheetClipboardSnapshot(snapshot)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocHostKind, DocNoteKind } from '../../domain/document-kinds'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Pagination, Select, Tag, Tooltip, theme } from 'antdv-next'
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-vue-next'
@@ -53,9 +54,9 @@ function escape(event: KeyboardEvent) {
 function location(match: DocumentContentSearchMatch): string {
   const host = match.host
   if (!host) return props.label('body', '正文')
-  if (host.kind === 'story') return `${host.sectionId} · ${host.story.toLowerCase().includes('header') ? '页眉' : '页脚'}`
-  if (host.kind === 'note') return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${host.noteId}`
-  return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${{ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' }[host.decoration]}`
+  if (host.kind === DocHostKind.Story) return `${host.sectionId} · ${host.story.toLowerCase().includes('header') ? '页眉' : '页脚'}`
+  if (host.kind === DocHostKind.Note) return `${host.noteKind === DocNoteKind.Footnote ? '脚注' : '尾注'} · ${host.noteId}`
+  return `${host.noteKind === DocNoteKind.Footnote ? '脚注' : '尾注'} · ${{ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' }[host.decoration]}`
 }
 function focus() { findInput.value?.focus({ preventScroll: true }) }
 onUnmounted(() => { composingFields.clear(); emit('composing', false) })

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCalloutConfig, DocumentCodeConfig, DocumentColumnGroup, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { clampPoint, selectionCollapsed, collapsedSelection, createParagraph, documentBlockAncestry, documentId, findDocumentBlock,
@@ -137,7 +138,7 @@ function blocksForSelection(model: DocumentModel, selection: DocumentSelection, 
   if (!container || start < 0 || end < start || findDocumentBlockContainer(model, lastId) !== container) throw new RangeError('高级块不能切开不同内容容器。')
   const blocks = container.slice(start, end + 1)
   if (blockIds && (blocks.length !== blockIds.length || blocks.some((block, index) => block.id !== blockIds[index]))) throw new RangeError('高级块范围必须在一个内容容器中连续排列。')
-  if (blocks.some(block => block.type === 'sectionBreak')) throw new RangeError('高级块不能包含独立分节。')
+  if (blocks.some(block => block.type === DocBlockType.SectionBreak)) throw new RangeError('高级块不能包含独立分节。')
   return { container, blocks, start, end }
 }
 
@@ -171,9 +172,9 @@ function structureId(model: DocumentModel, prefix: string, requested?: string): 
 function createContainer(model: DocumentModel, type: DocumentDecoratedBlockType, children: DocumentBlock[], callout?: Partial<DocumentCalloutConfig>, code?: Partial<DocumentCodeConfig>, blockId?: string): DocumentBlock {
   const block = freshParagraph(model); block.id = structureId(model, type, blockId); block.type = type; block.runs = []; block.children = children
   block.style = { ...block.style, spaceBefore: 8, spaceAfter: 8 }
-  if (type === 'callout') { block.callout = { ...defaultDocumentCalloutConfig(), ...callout }; validateDocumentCalloutConfig(block.callout) }
-  if (type === 'code') { block.code = { ...defaultDocumentCodeConfig(), ...code }; validateDocumentCodeConfig(block.code) }
-  if (type === 'quote') initializeDocumentQuotePagination(block)
+  if (type === DocBlockType.Callout) { block.callout = { ...defaultDocumentCalloutConfig(), ...callout }; validateDocumentCalloutConfig(block.callout) }
+  if (type === DocBlockType.Code) { block.code = { ...defaultDocumentCodeConfig(), ...code }; validateDocumentCodeConfig(block.code) }
+  if (type === DocBlockType.Quote) initializeDocumentQuotePagination(block)
   return block
 }
 
@@ -207,7 +208,7 @@ function setStructuredTextColor(model: DocumentModel, wrapper: DocumentBlock, va
   }
 }
 function setQuoteStyle(model: DocumentModel, block: DocumentBlock, patch: Partial<DocumentQuoteStyle>): void {
-  if (block.type !== 'quote') throw new TypeError('当前块不是引用块。')
+  if (block.type !== DocBlockType.Quote) throw new TypeError('当前块不是引用块。')
   if (patch.lineColor !== undefined) {
     validateDocumentRunPatch({ color: patch.lineColor })
     block.metadata.quoteStyle = { version: 1, lineColor: patch.lineColor }
@@ -244,7 +245,7 @@ function remapControlsForUnwrap(model: DocumentModel, wrapper: DocumentBlock, ch
 function normalizeColumnTree(model: DocumentModel, blocks: DocumentBlock[], inside: boolean, affected: Set<string>, identities: Set<string>): void {
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index]!
-    const isGroup = block.type === 'columns'
+    const isGroup = block.type === DocBlockType.Columns
     for (const children of documentBlockChildContainers(block)) normalizeColumnTree(model, children, inside || isGroup, affected, identities)
     if (!isGroup) continue
     const group = block.columns
@@ -342,20 +343,20 @@ export function documentDecoratedBoundaryCommand(model: DocumentModel, selection
   const text = runText(paragraph.runs)
   const owner = documentStructuredBlockAtSelection(model, selection)
   if (key === 'enter') {
-    if (owner?.type === 'quote' && owner.children?.at(-1) === paragraph && !text && point.offset === 0)
+    if (owner?.type === DocBlockType.Quote && owner.children?.at(-1) === paragraph && !text && point.offset === 0)
       return { id: 'docs-quote.command.exit', blockId: owner.id }
     return
   }
   const preceding = siblings[index - 1], following = siblings[index + 1]
-  if (point.offset === 0 && !text && paragraph.type === 'paragraph' && preceding?.children?.length
-    && (preceding.type === 'quote' || preceding.type === 'callout')) {
-    return { id: preceding.type === 'quote' ? 'docs-quote.command.cancel-empty-paragraph' : 'docs-callout.command.cancel-empty-paragraph', blockId: preceding.id }
+  if (point.offset === 0 && !text && paragraph.type === DocBlockType.Paragraph && preceding?.children?.length
+    && (preceding.type === DocBlockType.Quote || preceding.type === DocBlockType.Callout)) {
+    return { id: preceding.type === DocBlockType.Quote ? 'docs-quote.command.cancel-empty-paragraph' : 'docs-callout.command.cancel-empty-paragraph', blockId: preceding.id }
   }
   if (owner?.children?.[0] === paragraph && point.offset === 0) {
-    if (owner.type === 'quote') return { id: 'docs-quote.command.cancel-empty-paragraph', blockId: owner.id }
-    if (owner.type === 'callout' && key === 'backward') return { id: 'docs-callout.command.consume-boundary-delete', blockId: owner.id }
+    if (owner.type === DocBlockType.Quote) return { id: 'docs-quote.command.cancel-empty-paragraph', blockId: owner.id }
+    if (owner.type === DocBlockType.Callout && key === 'backward') return { id: 'docs-callout.command.consume-boundary-delete', blockId: owner.id }
   }
-  if (key === 'forward' && point.offset === text.length && following?.type === 'callout') {
+  if (key === 'forward' && point.offset === text.length && following?.type === DocBlockType.Callout) {
     return { id: 'docs-callout.command.consume-boundary-delete', blockId: following.id }
   }
 }
@@ -369,14 +370,14 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
     if (command.afterBlockId === undefined && (selection.tableSelection || !selectionCollapsed(selection))) throw new RangeError('请选择一个分栏插入位置。')
     const afterBlockId = command.afterBlockId ?? selection.focus.cellBlockId ?? selection.focus.blockId
     const anchor = model.blocks.find(block => block.id === afterBlockId)
-    if (!anchor || anchor.type === 'columns' || command.afterBlockId === undefined && !isDocumentTextBlock(anchor))
+    if (!anchor || anchor.type === DocBlockType.Columns || command.afterBlockId === undefined && !isDocumentTextBlock(anchor))
       throw new RangeError('分栏菜单需要顶层段落、块或表格边界。')
     return executeDocumentStructureCommand(model, selection, { id: 'doc.command.insert-column-group', afterBlockId, columnCount: command.columnCount }, context)
   }
   if (command.id === 'docs-quote.command.insert-below' || command.id === 'docs-callout.command.insert-below') {
     const blockType = command.id === 'docs-quote.command.insert-below' ? 'quote' : 'callout'
     const active = documentStructuredBlockAtSelection(model, selection)
-    const afterBlockId = command.afterBlockId ?? (active?.type === 'columns' ? undefined : active?.id)
+    const afterBlockId = command.afterBlockId ?? (active?.type === DocBlockType.Columns ? undefined : active?.id)
     return executeDocumentStructureCommand(model, selection, { id: 'doc.command.insert-structured-block', blockType,
       ...(afterBlockId === undefined ? {} : { afterBlockId }) }, context)
   }
@@ -384,7 +385,7 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
     const blockType = command.id === 'docs-quote.command.insert' ? 'quote' : 'callout'
     const range = blocksForSelection(model, selection, command.blockIds)
     const active = documentBlockAncestry(model, range.blocks[0]!.id)?.reverse().find(isDocumentStructuredBlock)
-    if (active && active.type !== 'columns') {
+    if (active && active.type !== DocBlockType.Columns) {
       if (active.type !== blockType || !range.blocks.every(item => active.children?.includes(item))) throw new RangeError('选区与当前高级块不匹配。')
       return executeDocumentStructureCommand(model, selection, { id: 'doc.command.unwrap-structured-block', blockId: active.id }, context)
     }
@@ -434,7 +435,7 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
     if (source.hasColumns && target.columnGroupId) throw new RangeError('不能将分栏结构移入另一栏。')
     if (!documentBlockMoveAllowed(source, target, command.position)) return currentSelection
     const moved = documentMovedBlockSelection(candidate, source.block)
-    if (source.block.type !== 'table') assertDocumentTextSelectionEditable(candidate, moved)
+    if (source.block.type !== DocBlockType.Table) assertDocumentTextSelectionEditable(candidate, moved)
     for (const entry of [source, target]) {
       affectedIds.add(entry.block.id)
       if (entry.columnGroupId) affectedIds.add(entry.columnGroupId)
@@ -459,7 +460,7 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
   } else if (command.id === 'doc.command.wrap-structured-block' || command.id === 'doc.command.wrap-column-group') {
     const range = blocksForSelection(candidate, currentSelection, command.blockIds)
     if (!currentSelection.tableSelection) assertDocumentTextSelectionEditable(model, currentSelection)
-    if (command.id === 'doc.command.wrap-structured-block' && command.blockType === 'code' && range.blocks.some(block => !isDocumentTextBlock(block))) throw new RangeError('代码块需要完整的文本段落。')
+    if (command.id === 'doc.command.wrap-structured-block' && command.blockType === DocBlockType.Code && range.blocks.some(block => !isDocumentTextBlock(block))) throw new RangeError('代码块需要完整的文本段落。')
     const wrapper = command.id === 'doc.command.wrap-column-group' ? createColumns(candidate, command, range.blocks)
       : createContainer(candidate, command.blockType, range.blocks, command.callout, command.code, command.blockId)
     remapControlsForWrap(candidate, range, wrapper)
@@ -470,13 +471,13 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
       if (command.quote) setQuoteStyle(candidate, wrapper, command.quote)
       setStructuredTextColor(candidate, wrapper, command.textColor)
       if (command.fontFamily !== undefined) {
-        if (command.blockType !== 'code') throw new TypeError('等宽字体命令需要代码块。')
+        if (command.blockType !== DocBlockType.Code) throw new TypeError('等宽字体命令需要代码块。')
         for (const id of setDocumentCodeFontFamily(candidate, wrapper, command.fontFamily)) affectedIds.add(id)
       }
     }
   } else if (command.id === 'doc.command.insert-structured-block' || command.id === 'doc.command.insert-column-group') {
     const block = command.id === 'doc.command.insert-column-group' ? createColumns(candidate, command)
-      : createContainer(candidate, command.blockType, (command.source ?? '').replace(/\r\n?/g, '\n').split('\n').map(text => freshParagraph(candidate, text, command.blockType === 'code')), command.callout, command.code, command.blockId)
+      : createContainer(candidate, command.blockType, (command.source ?? '').replace(/\r\n?/g, '\n').split('\n').map(text => freshParagraph(candidate, text, command.blockType === DocBlockType.Code)), command.callout, command.code, command.blockId)
     if (command.at) {
       assertDocumentTextSelectionEditable(candidate, collapsedSelection(command.at))
       insertDocumentBlocksAtPoint(candidate, command.at, [block]); affectedIds.add(command.at.cellBlockId ?? command.at.blockId)
@@ -485,7 +486,7 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
       affectedIds.add(at.container[at.index - 1]!.id)
       const next = at.container[at.index]
       if (command.id === 'doc.command.insert-column-group' && documentUsesModernFlavor(candidate) && at.container === candidate.blocks
-        && (!next || next.type === 'sectionBreak')) {
+        && (!next || next.type === DocBlockType.SectionBreak)) {
         const trailing = freshParagraph(candidate)
         at.container.splice(at.index, 0, block, trailing)
         affectedIds.add(trailing.id)
@@ -496,15 +497,15 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
       if (command.quote) setQuoteStyle(candidate, block, command.quote)
       setStructuredTextColor(candidate, block, command.textColor)
       if (command.fontFamily !== undefined) {
-        if (command.blockType !== 'code') throw new TypeError('等宽字体命令需要代码块。')
+        if (command.blockType !== DocBlockType.Code) throw new TypeError('等宽字体命令需要代码块。')
         for (const id of setDocumentCodeFontFamily(candidate, block, command.fontFamily)) affectedIds.add(id)
       }
     }
   } else {
     const addressedGroup = 'columnGroupId' in command
     const block = findDocumentBlock(candidate, 'columnGroupId' in command ? command.columnGroupId : command.blockId)
-    if (addressedGroup && (block?.type !== 'columns' || !block.columns)) throw new RangeError('目标多栏组已不存在。')
-    const legacy = block && !isDocumentStructuredBlock(block) && (block.type === 'quote' || !!codeBlockData(block))
+    if (addressedGroup && (block?.type !== DocBlockType.Columns || !block.columns)) throw new RangeError('目标多栏组已不存在。')
+    const legacy = block && !isDocumentStructuredBlock(block) && (block.type === DocBlockType.Quote || !!codeBlockData(block))
     if (!block || !isDocumentStructuredBlock(block) && !legacy) throw new RangeError('高级块已不存在。')
     affectedIds.add(block.id)
     if (command.id === 'docs-quote.command.exit' || command.id === 'docs-quote.command.cancel-empty-paragraph'
@@ -541,22 +542,22 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
       }
     } else if (command.id === 'doc.command.convert-structured-block') {
       if (!block.children || !['quote', 'callout', 'code'].includes(block.type)) throw new TypeError('转换需要完整的引用、标注或代码容器。')
-      if (command.blockType === 'code' && block.children.some(child => !isDocumentTextBlock(child))) throw new RangeError('代码块需要完整的文本段落。')
+      if (command.blockType === DocBlockType.Code && block.children.some(child => !isDocumentTextBlock(child))) throw new RangeError('代码块需要完整的文本段落。')
       if (block.type !== command.blockType) {
         const prior = block.metadata.documentStructuredTypeSources
         const sources: Record<string, unknown> = prior && typeof prior === 'object' && !Array.isArray(prior) ? { ...prior } : {}
         if (block.code) sources.code = cloneModel(block.code)
         if (block.callout) sources.callout = cloneModel(block.callout)
-        if (block.type === 'quote') { clearDocumentQuoteParagraphBorders(block); clearDocumentQuotePagination(block) }
+        if (block.type === DocBlockType.Quote) { clearDocumentQuoteParagraphBorders(block); clearDocumentQuotePagination(block) }
         block.type = command.blockType; delete block.code; delete block.callout
         const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-        if (block.type === 'code') { block.code = { ...defaultDocumentCodeConfig(), ...record(sources.code) }; validateDocumentCodeConfig(block.code) }
-        if (block.type === 'callout') { block.callout = { ...defaultDocumentCalloutConfig(), ...record(sources.callout) }; validateDocumentCalloutConfig(block.callout) }
+        if (block.type === DocBlockType.Code) { block.code = { ...defaultDocumentCodeConfig(), ...record(sources.code) }; validateDocumentCodeConfig(block.code) }
+        if (block.type === DocBlockType.Callout) { block.callout = { ...defaultDocumentCalloutConfig(), ...record(sources.callout) }; validateDocumentCalloutConfig(block.callout) }
         block.metadata = { ...block.metadata, documentStructuredTypeSources: sources }
-        if (block.type === 'quote') initializeDocumentQuotePagination(block)
+        if (block.type === DocBlockType.Quote) initializeDocumentQuotePagination(block)
       }
     } else if (command.id === 'doc.command.unwrap-structured-block') {
-      if (block.type === 'quote') { clearDocumentQuoteParagraphBorders(block); clearDocumentQuotePagination(block) }
+      if (block.type === DocBlockType.Quote) { clearDocumentQuoteParagraphBorders(block); clearDocumentQuotePagination(block) }
       if (legacy) { block.type = 'paragraph'; delete block.metadata.codeBlock; delete block.metadata.quoteStyle }
       else {
         const container = findDocumentBlockContainer(candidate, block.id)!, children = block.children ?? block.columns!.columns.flatMap(column => column.blocks)
@@ -580,19 +581,19 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
       const container = findDocumentBlockContainer(candidate, block.id)!, paragraph = freshParagraph(candidate)
       container.splice(container.indexOf(block) + 1, 0, paragraph); nextSelection = selectionInBlock(candidate, paragraph)
     } else if (command.id === 'doc.command.update-callout') {
-      if (block.type !== 'callout') throw new TypeError('当前块不是 Callout。')
+      if (block.type !== DocBlockType.Callout) throw new TypeError('当前块不是 Callout。')
       block.callout = { ...block.callout!, ...command.patch }; validateDocumentCalloutConfig(block.callout)
       setStructuredTextColor(candidate, block, command.textColor)
     } else if (command.id === 'doc.command.update-quote-style') {
       setQuoteStyle(candidate, block, command.patch)
     } else if (command.id === 'doc.command.update-code-settings') {
-      if (block.type !== 'code') throw new TypeError('当前块不是代码块。')
+      if (block.type !== DocBlockType.Code) throw new TypeError('当前块不是代码块。')
       block.code = { ...block.code!, ...command.patch }; validateDocumentCodeConfig(block.code)
     } else if (command.id === 'doc.command.set-code-font-family') {
-      if (block.type !== 'code' && !codeBlockData(block)) throw new TypeError('当前块不是代码块。')
+      if (block.type !== DocBlockType.Code && !codeBlockData(block)) throw new TypeError('当前块不是代码块。')
       for (const id of setDocumentCodeFontFamily(candidate, block, command.fontFamily)) affectedIds.add(id)
     } else {
-      if (block.type !== 'columns' || !block.columns) throw new TypeError('当前块不是多栏组。')
+      if (block.type !== DocBlockType.Columns || !block.columns) throw new TypeError('当前块不是多栏组。')
       const group = block.columns
       if (command.id === 'doc.command.resize-column-group') {
         const ratios = command.widthRatios

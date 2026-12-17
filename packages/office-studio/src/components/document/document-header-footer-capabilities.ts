@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../domain/document-kinds'
 import type { HeaderFooterAction, HeaderFooterRequestScope, HeaderFooterRibbonKind } from './DocumentHeaderFooterRibbonControl.vue'
 
 export interface HeaderFooterEditCapabilities {
@@ -14,7 +15,7 @@ export interface HeaderFooterEditCapabilities {
 export function headerFooterControlDisabled(kind: HeaderFooterRibbonKind, state: HeaderFooterEditCapabilities): boolean {
   if (kind === 'navigation') return state.navigationDisabled === true || state.headerDisabled === true && state.footerDisabled === true
   if (kind === 'position') return state.sectionDisabled ?? state.disabled
-  if (kind === 'insertion') {
+  if (kind === DocRevisionKind.Insertion) {
     const localDisabled = state.disabled || state.contentDisabled === true
     return localDisabled && (state.refreshDisabled ?? localDisabled)
   }

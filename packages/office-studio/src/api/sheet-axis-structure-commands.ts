@@ -1,3 +1,4 @@
+import { SheetAxes, SheetAxisEditKinds } from '../domain/sheet-axis-structure.ts'
 import { copyNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
@@ -23,9 +24,9 @@ export function registerSheetAxisStructureCommands(api: OfficeStudio): Disposabl
     const plan = planWorkbookAxisStructureCommand(target.workbook, target.sheetId, edits, api.currentUserId, after ? 'after' : 'before')
     const currentSelection = api.getSelectionState(target.unitId, target.sheetId)
     const selection: ApiSheetSelection = { ranges: [{ unitId: target.unitId, sheetId: target.sheetId, startRow: plan.selection.startRow, endRow: plan.selection.endRow,
-      startColumn: plan.selection.startCol, endColumn: plan.selection.endCol, rangeType: action.axis === 'row' ? 1 : 2 }], activeRangeIndex: 0,
+      startColumn: plan.selection.startCol, endColumn: plan.selection.endCol, rangeType: action.axis === SheetAxes.Row ? 1 : 2 }], activeRangeIndex: 0,
       primary: { row: plan.selection.startRow, column: plan.selection.startCol } }
-    const label = `${action.kind === 'insert' ? '插入' : action.kind === 'delete' ? '删除' : action.kind === 'move' ? '移动' : '复制'}${action.axis === 'row' ? '行' : '列'}`
+    const label = `${action.kind === SheetAxisEditKinds.Insert ? '插入' : action.kind === SheetAxisEditKinds.Delete ? '删除' : action.kind === SheetAxisEditKinds.Move ? '移动' : '复制'}${action.axis === SheetAxes.Row ? '行' : '列'}`
     const changed = api.commitWorkbook(target.unitId, label, model => { Object.assign(model, plan.workbook); copyNativeAxisPlan(plan.workbook, model) }, {
       preserveStyleInheritance: true,
       ...(currentSelection ? { selections: { sheetId: target.sheetId, before: currentSelection, after: selection } } : {}),

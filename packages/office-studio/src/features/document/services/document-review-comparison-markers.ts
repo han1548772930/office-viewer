@@ -1,3 +1,4 @@
+import { DocRevisionKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -14,7 +15,7 @@ type References = ReturnType<typeof documentComparisonNoteReferences>
 const failure = () => new RangeError('正文标记修订不能可靠映射到目标注释段落。')
 
 function paragraphs(model: DocumentModel, kind: 'footnote' | 'endnote', id: string): DocumentBlock[] {
-  const blocks = (kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]?.content?.blocks
+  const blocks = documentNotesByKind(model, kind)?.[id]?.content?.blocks
   if (!blocks) throw failure()
   const scoped = { blocks }
   return textTargets(scoped).map(point => blockAtPoint(scoped, point)!)
@@ -57,7 +58,7 @@ export function compareDocumentBodyMarkerRevisions(before: DocumentModel, after:
   for (const change of original) {
     const anchor = documentBodyMarkerRevisionAnchor(before, change)
     if (!combine) { authorize(change); continue }
-    if (change.kind === 'insertion') { documentBodyMarkerRevisionAnchor(after, change); result.push(change); continue }
+    if (change.kind === DocRevisionKind.Insertion) { documentBodyMarkerRevisionAnchor(after, change); result.push(change); continue }
     const from = paragraphs(before, change.noteKind, change.noteId).find(block => block.id === anchor.blockId)
     const to = paragraphs(after, change.noteKind, change.noteId).find(block => block.id === anchor.blockId)
     if (!from || !to) throw failure()
@@ -74,7 +75,7 @@ export function compareDocumentBodyMarkerRevisions(before: DocumentModel, after:
     if (!sourceBlock || !block || from.length !== to.length) throw failure()
     let mapped: DocumentBodyMarkerRevision
     const common = { ...cloneModel(change), id: documentId('revision'), noteKind: target.kind, noteId: target.note.id }
-    if (change.kind === 'insertion') {
+    if (change.kind === DocRevisionKind.Insertion) {
       const marker = documentNoteBodyMarkerCollection(block)?.markers[anchor.bodyMarkerCount]
       if (!marker) throw failure()
       mapped = { ...common, kind: 'insertion', blockId: block.id, markerId: marker.id }
@@ -82,8 +83,8 @@ export function compareDocumentBodyMarkerRevisions(before: DocumentModel, after:
       anchor: mapAnchor(sourceBlock, block, anchor, spend) }
     documentBodyMarkerRevisionAnchor(after, mapped)
     const existing = result.find(previous => previous.kind === mapped.kind && previous.noteKind === mapped.noteKind && previous.noteId === mapped.noteId
-      && (previous.kind === 'insertion' && mapped.kind === 'insertion' ? previous.markerId === mapped.markerId
-        : previous.kind === 'deletion' && mapped.kind === 'deletion' && equivalentModelData(previous.anchor, mapped.anchor) && equivalentModelData(previous.source, mapped.source)))
+      && (previous.kind === DocRevisionKind.Insertion && mapped.kind === DocRevisionKind.Insertion ? previous.markerId === mapped.markerId
+        : previous.kind === DocRevisionKind.Deletion && mapped.kind === DocRevisionKind.Deletion && equivalentModelData(previous.anchor, mapped.anchor) && equivalentModelData(previous.source, mapped.source)))
     if (existing) {
       if (existing.author !== mapped.author || existing.authorId !== mapped.authorId || existing.date !== mapped.date) throw new Error('正文标记修订的作者来源冲突，未应用合并。')
       continue

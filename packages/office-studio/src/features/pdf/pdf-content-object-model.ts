@@ -1,11 +1,13 @@
+import { PdfObjectKind } from './pdf-kinds.ts'
 import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
 import { isPdfImageSourceType, type PdfImageSourceType } from './pdf-image-source.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
-import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind, type PdfTextBaseline } from './pdf-structured-content.ts'
+import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfTextBaseline } from './pdf-structured-content.ts'
 import { normalizePdfWordArt, type PdfWordArtStyle } from './pdf-word-art.ts'
 import { pdfTextBoxText } from './pdf-text-box-content.ts'
 
-export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider' | PdfStructuredKind
+export type PdfContentObjectKind = typeof PdfObjectKind[keyof typeof PdfObjectKind]
+const objectKinds = Object.values(PdfObjectKind)
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfContentDirection = 'ltr' | 'rtl' | 'vertical'
 export const PDF_CONTENT_IMAGE_FORMATS = ['avif', 'bmp', 'gif', 'jpeg', 'png', 'webp'] as const
@@ -61,7 +63,7 @@ interface PdfNativeTextMetrics {
 
 function normalizeNativeMetrics(metrics: PdfNativeTextMetrics, kind: PdfContentObjectKind): PdfNativeTextMetrics {
   const { fontName, bold, italic, ascent, descent, widths } = metrics
-  if (kind !== 'text' || typeof fontName !== 'string' || encoder.encode(fontName).length > 1024
+  if (kind !== PdfObjectKind.TEXT || typeof fontName !== 'string' || encoder.encode(fontName).length > 1024
     || typeof bold !== 'boolean' || typeof italic !== 'boolean' || !Number.isFinite(ascent)
     || !Number.isFinite(descent) || !(ascent + descent > 0) || !Array.isArray(widths) || widths.length > 65_536) {
     throw new TypeError('Invalid PDF native font metrics.')
@@ -190,13 +192,13 @@ export function contentObjectId(value: unknown): value is string {
 }
 
 function normalizedGeometry(kind: PdfContentObjectKind, bounds: PdfAnnotationBounds, angle = 0) {
-  if (!['text', 'rectangle', 'ellipse', 'line', 'image', 'divider', 'paragraph', 'list', 'table'].includes(kind)
+  if (!objectKinds.includes(kind)
     || !Array.isArray(bounds) || bounds.length !== 4
     || !bounds.every(point => typeof point === 'number' && Number.isFinite(point) && Math.abs(point) <= 1e6)) {
     throw new TypeError('Invalid PDF object bounds or type.')
   }
   const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
-  if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
+  if (kind === PdfObjectKind.LINE ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
     throw new TypeError('Invalid PDF object bounds.')
   }
   if (!Number.isFinite(angle)) throw new TypeError('Invalid PDF object appearance or text.')
@@ -212,9 +214,9 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     visible = true, locked = false,
   } = input
   let text = inputText
-  const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
-  const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
-    : color(input.stroke === undefined ? kind === 'text' || kind === 'image' || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
+  const fill = color(input.fill === undefined ? kind === PdfObjectKind.RECTANGLE || kind === PdfObjectKind.ELLIPSE ? [0.88, 0.92, 1] : null : input.fill, true)
+  const stroke = kind === PdfObjectKind.DIVIDER && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
+    : color(input.stroke === undefined ? kind === PdfObjectKind.TEXT || kind === PdfObjectKind.IMAGE || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
   const textColor = color(input.textColor ?? [0, 0, 0], false)!
   const textBackgroundColor = input.textBackgroundColor === undefined ? undefined : color(input.textBackgroundColor, true)
   const baseline = input.baseline
@@ -228,7 +230,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     || charSpacing !== undefined && !Number.isFinite(charSpacing)
     || autoFit !== undefined && !['none', 'shrinkText', 'resizeShape'].includes(autoFit)
     || autoFitMinHeight !== undefined && (!Number.isFinite(autoFitMinHeight) || autoFitMinHeight < 0 || autoFitMinHeight > 1e6)
-    || (autoFit !== undefined || autoFitMinHeight !== undefined) && (kind !== 'text' && kind !== 'paragraph' && kind !== 'list' || input.wordArt !== undefined)
+    || (autoFit !== undefined || autoFitMinHeight !== undefined) && (kind !== PdfObjectKind.TEXT && kind !== PdfObjectKind.PARAGRAPH && kind !== PdfObjectKind.LIST || input.wordArt !== undefined)
     || ![bold, italic, underline, strikeout, wrap, flipX, flipY, visible, locked].every(value => typeof value === 'boolean')
     || baseline !== undefined && !['normal', 'subscript', 'superscript'].includes(baseline)
     || !['left', 'center', 'right', 'justify'].includes(alignment) || !['ltr', 'rtl', 'vertical'].includes(direction)) {
@@ -236,23 +238,23 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   }
   const image = input.image ?? null
   if (pdfStructuredKind(kind) ? input.body?.kind !== kind || text.length > 0
-    : input.body !== undefined && (kind !== 'text' || input.wordArt !== undefined || input.body.kind !== 'paragraph')) {
+    : input.body !== undefined && (kind !== PdfObjectKind.TEXT || input.wordArt !== undefined || input.body.kind !== PdfObjectKind.PARAGRAPH)) {
     throw new TypeError('Structured PDF content must match the page object kind.')
   }
   const body = input.body === undefined ? undefined : normalizePdfStructuredContent(input.body)
-  if (kind === 'text' && body?.kind === 'paragraph') {
+  if (kind === PdfObjectKind.TEXT && body?.kind === PdfObjectKind.PARAGRAPH) {
     text = pdfTextBoxText(body)
     if (text.length > 65_536 || encoder.encode(text).length > 65_536) throw new RangeError('PDF text-box story exceeds the text limit.')
   }
-  if (input.wordArt !== undefined && kind !== 'text') throw new TypeError('PDF WordArt requires a text object.')
+  if (input.wordArt !== undefined && kind !== PdfObjectKind.TEXT) throw new TypeError('PDF WordArt requires a text object.')
   const wordArt = input.wordArt === undefined ? undefined : normalizePdfWordArt(input.wordArt)
-  if (input.chart !== undefined && (kind !== 'rectangle' || text)) throw new TypeError('PDF chart data requires a rectangle object.')
+  if (input.chart !== undefined && (kind !== PdfObjectKind.RECTANGLE || text)) throw new TypeError('PDF chart data requires a rectangle object.')
   const chart = input.chart === undefined ? undefined : normalizePdfChart(input.chart)
-  const dividerStyle = kind === 'divider' ? normalizePdfDividerStyle(input.dividerStyle) : undefined
-  if (kind === 'divider' && (fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
+  const dividerStyle = kind === PdfObjectKind.DIVIDER ? normalizePdfDividerStyle(input.dividerStyle) : undefined
+  if (kind === PdfObjectKind.DIVIDER && (fill || lineWidth <= 0 || text) || kind !== PdfObjectKind.DIVIDER && input.dividerStyle !== undefined) {
     throw new TypeError('A PDF divider requires an unfilled vector with a positive stroke width.')
   }
-  if (kind === 'image') {
+  if (kind === PdfObjectKind.IMAGE) {
     if (!image || !contentObjectId(image.assetId) || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height)
       || image.width < 1 || image.height < 1 || image.width * image.height > 8_000_000
       || !Array.isArray(image.crop) || image.crop.length !== 4 || !image.crop.every(normalizedPoint)
@@ -328,7 +330,7 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
     for (const object of objects) {
       // A text-box compatibility value mirrors its canonical story. Count the
       // story once here; actual serialized/Worker/WASM copies remain metered.
-      bytes += encoder.encode(object.id).length + (object.kind === 'text' && object.body ? 0 : encoder.encode(object.text).length)
+      bytes += encoder.encode(object.id).length + (object.kind === PdfObjectKind.TEXT && object.body ? 0 : encoder.encode(object.text).length)
         + encoder.encode(object.fontName).length
       if (object.nativeMetrics) bytes += encoder.encode(object.nativeMetrics.fontName).length + object.nativeMetrics.widths.length * 16
       if (object.body) bytes += pdfStructuredBytes(object.body)

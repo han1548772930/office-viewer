@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { appendDocumentBlocks } from './document-block-layout'
@@ -25,7 +26,7 @@ const NO_ROOM = Symbol('continuous footnote page has no more frames')
  * inside a body table or a block sibling. Repeated headers do not own a band. */
 export function documentContinuousFootnotePages(model: DocumentModel, body: DocumentLayout,
   ordered: readonly DocumentFootnoteReferenceFrame[]): Map<number, ContinuousFootnotePage> {
-  const continuous = new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id))
+  const continuous = new Set(model.blocks.filter(block => block.type === DocBlockType.SectionBreak && block.sectionBreak?.type === 'continuous').map(block => block.id))
   const starts = new Map<number, Set<string>>()
   for (const cut of body.sourceBreaks ?? []) if (cut.side === 'after' && cut.transition !== 'page' && continuous.has(cut.blockId)) {
     const ids = starts.get(cut.page) ?? new Set<string>(); ids.add(cut.blockId); starts.set(cut.page, ids)
@@ -38,7 +39,7 @@ export function documentContinuousFootnotePages(model: DocumentModel, body: Docu
     references.push(reference); referencesByPage.set(reference.page, references)
   }
   for (const line of body.lines) if (!line.repeatedHeader && referencesByPage.has(line.page)) {
-    for (const { note } of line.glyphs) if (note?.role === 'reference' && note.noteKind === 'footnote') {
+    for (const { note } of line.glyphs) if (note?.role === 'reference' && note.noteKind === DocNoteKind.Footnote) {
       const bottoms = referenceBottoms.get(line.page) ?? new Map<string, number>()
       bottoms.set(note.noteId, Math.max(bottoms.get(note.noteId) ?? 0, line.y + line.height)); referenceBottoms.set(line.page, bottoms)
     }
@@ -131,8 +132,8 @@ export function layoutContinuousFootnotePage(model: DocumentModel, plan: Continu
           nextPrefixes[column.index] = actualSeparator?.height ?? 0; nextSuffixes[column.index] = notice?.height ?? 0
           return { index: column.index, x: column.x, width: column.width, sourceY: column.y,
             height: column.usedHeight + nextPrefixes[column.index]! + nextSuffixes[column.index]!, separator: actualSeparator, notice,
-            sourceNoteId: firstContent.host.kind === 'note' ? firstContent.host.noteId : first.reference.note.id,
-            trailingNoteId: lastContent.host.kind === 'note' ? lastContent.host.noteId : first.reference.note.id }
+            sourceNoteId: firstContent.host.kind === DocHostKind.Note ? firstContent.host.noteId : first.reference.note.id,
+            trailingNoteId: lastContent.host.kind === DocHostKind.Note ? lastContent.host.noteId : first.reference.note.id }
         })
         if (nextPrefixes.some((value, index) => Math.abs(value - prefixes![index]!) > EPSILON)
           || nextSuffixes.some((value, index) => Math.abs(value - suffixes[index]!) > EPSILON)) {

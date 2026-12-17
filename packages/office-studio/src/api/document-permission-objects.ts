@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId,
   parseDocumentPermissionObjectId, type DocumentPermissionObjectAddress } from '../features/document/permissions/document-permission-object-id'
@@ -50,7 +51,7 @@ export function resolveDocumentPermissionObject(model: DocumentModel, objectId: 
     canonicalObjectId = getDocumentEntityPermissionObjectId(segmentId, address.entityType, address.id)
     let found = false
     const block = findDocumentBlock(scoped, address.id)
-    if (block && (address.entityType === block.type || address.entityType === 'block' || address.entityType === 'drawing' && block.type === 'image')) {
+    if (block && (address.entityType === block.type || address.entityType === 'block' || address.entityType === 'drawing' && block.type === DocBlockType.Image)) {
       found = true; addParents(permissionTargetsForBlock(scoped, address.id))
     }
     if (address.entityType === 'drawing' || address.entityType === 'image') {
@@ -72,11 +73,11 @@ export function resolveDocumentPermissionObject(model: DocumentModel, objectId: 
     }
     if (!found) throw new RangeError('文档权限实体不存在或不属于指定内容区。')
   }
-  if (host?.kind === 'note') {
-    const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  if (host?.kind === DocHostKind.Note) {
+    const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
     if (note?.referenceBlockId) addParents(permissionTargetsForBlock(model, note.referenceBlockId))
   }
-  if (host?.kind === 'story') {
+  if (host?.kind === DocHostKind.Story) {
     // Linked owners can be used by several sections. Each section is a ceiling.
     for (const sectionId of documentSectionIds(model)) {
       const owner = resolveDocumentBlockHost(model, { ...host, sectionId }).sourceHost

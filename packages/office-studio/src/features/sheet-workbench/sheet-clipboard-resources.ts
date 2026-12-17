@@ -1,3 +1,5 @@
+import { SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { conditionalFormatFormulaAnchor, mapConditionalFormatFormulas, reanchorConditionalFormatRule } from '../conditional-formatting/conditional-format-formulas.ts'
@@ -98,14 +100,14 @@ function copiedValidationRule(
     const next = reanchorSheetDataValidationRule(rule, sourceRuleRanges(rule.ranges, snapshot)), origin = sheetValidationFormulaAnchor(next)
     next.ranges = ranges
     if (sheetValidationUsesRelativeAnchor(rule) && origin) next.formulaAnchor = moveAnchor(origin, move)
-    if (rule.type !== 'checkbox') for (const key of ['formula1', 'formula2'] as const) if (next[key]) {
-      if (key === 'formula1' && (rule.type === 'list' || rule.type === 'listMultiple') && !next[key]!.startsWith('=')) continue
+    if (rule.type !== SheetDataValidationTypes.Checkbox) for (const key of ['formula1', 'formula2'] as const) if (next[key]) {
+      if (key === 'formula1' && isSheetListValidation(rule.type) && !next[key]!.startsWith('=')) continue
       next[key] = foreignFormula ? foreignFormula(next[key]!) : moveSheetClipboardFormulaReferences(next[key]!, move.sourceSheetName, move.targetSheetName, move)
     }
     return next
   }
   const next = reanchorSheetDataValidationRule(rule, ranges)
-  if (rule.type === 'list' || rule.type === 'listMultiple') {
+  if (isSheetListValidation(rule.type)) {
     const rowDelta = geometry.rows[rowTile]! - snapshot.rows[0]!, columnDelta = geometry.columns[columnTile]! - snapshot.columns[0]!
     for (const key of ['formula1', 'formula2'] as const) if (next[key] && !next[key]!.trim().startsWith('"')) {
       next[key] = translateFormulaReferenceAreas(next[key]!, rowDelta, columnDelta)
@@ -121,8 +123,8 @@ export function pasteSheetClipboardRangeResources(
 ): void {
   if (foreignFormula && snapshot.source) move = { sourceSheetId: snapshot.source.sheetId, sourceSheetName: snapshot.source.sheetName,
     targetSheetId: sheet.id, targetSheetName: sheet.name, sourceRange: snapshot.source.range, targetRange: geometry.ranges[0]! }
-  const conditional = mode === 'all' || mode === 'formats' || mode === 'exceptBorders'
-  const validation = mode === 'all' || mode === 'exceptBorders'
+  const conditional = mode === SheetPasteModes.All || mode === SheetPasteModes.Formats || mode === SheetPasteModes.ExceptBorders
+  const validation = mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders
   if (!conditional && !validation || geometry.contentOnlyMerge || snapshot.externalFormat) return
   trimSheetClipboardRangeResources(sheet, geometry.ranges, conditional, validation)
   const work: RangeWork = { count: 0 }
@@ -153,7 +155,7 @@ export function moveSheetClipboardLinkedRuleReferences(sheet: SpreadsheetSheet, 
     formula => moveSheetClipboardFormulaReferences(formula, sheet.name, sheet.name, move)))
   sheet.dataValidations = sheet.dataValidations?.map(rule => {
     const next = cloneModel(rule)
-    if (rule.type !== 'checkbox') for (const key of ['formula1', 'formula2'] as const) if (next[key]) {
+    if (rule.type !== SheetDataValidationTypes.Checkbox) for (const key of ['formula1', 'formula2'] as const) if (next[key]) {
       next[key] = moveSheetClipboardFormulaReferences(next[key]!, sheet.name, sheet.name, move)
     }
     return next

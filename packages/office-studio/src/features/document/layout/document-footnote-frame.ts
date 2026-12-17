@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
@@ -12,7 +13,7 @@ export function documentFootnoteReferenceColumns(layout: DocumentLayout): Readon
   const result = new Map<string, { page: number; column: number }>()
   for (const line of layout.lines) {
     if (line.repeatedHeader || line.host || line.column === undefined) continue
-    for (const { note } of line.glyphs) if (note?.noteKind === 'footnote' && note.role === 'reference' && !result.has(note.noteId)) {
+    for (const { note } of line.glyphs) if (note?.noteKind === DocNoteKind.Footnote && note.role === 'reference' && !result.has(note.noteId)) {
       result.set(note.noteId, { page: line.page, column: line.column })
     }
   }

@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { verticalTableDrawingMatrix } from './document-table-vertical'
 import type { DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
@@ -20,15 +21,15 @@ export function documentDrawingGroupLayoutContext(model:DocumentModel):Map<strin
   const collect=(part:Pick<DocumentModel,'blocks'>)=>{visitDocumentBlocks(part.blocks,block=>{order.set(block.id,rank++)});for(const entry of documentImageEntries(part))images.set(entry.imageId,{id:entry.imageId,image:entry.image,geometry:documentImageAuthorGeometry(entry.image,documentImageEntryMetadata(entry))})}
   collect(model);for(const host of documentStoredBlockHosts(model))collect({blocks:host.blocks})
   const entries=new Map(documentImageEntries(model).map(entry=>[entry.imageId,entry]));for(const host of documentStoredBlockHosts(model))for(const entry of documentImageEntries({blocks:host.blocks}))entries.set(entry.imageId,entry)
-  for(const root of state.rootOrder){if(root.kind!=='group')continue
-    const group=model.drawingState.groups.find(group=>group.id===root.id)!,refs=drawingDescendants(graph,[root]).filter(ref=>ref.kind!=='group') as DocumentDrawingRef[]
-    if(!refs.length||refs.some(ref=>ref.kind==='chart'&&!charts.has(ref.id)||ref.kind==='shape'&&!shapes.has(ref.id)||ref.kind==='image'&&!images.has(ref.id)))continue
-    const address=(ref:DocumentDrawingRef)=>{const point=ref.kind==='shape'?atoms.get(ref.id):ref.kind==='chart'?chartAtoms.get(ref.id):undefined,entry=ref.kind==='image'?entries.get(ref.id):undefined;return {paragraphId:point?.paragraph.id??entry?.block.id??'',runId:point?.run.id??entry?.inline?.run.id??'',offset:point?.offset??entry?.inline?.startOffset??0}}
+  for(const root of state.rootOrder){if(root.kind!==DocDrawingKind.Group)continue
+    const group=model.drawingState.groups.find(group=>group.id===root.id)!,refs=drawingDescendants(graph,[root]).filter(ref=>ref.kind!==DocDrawingKind.Group) as DocumentDrawingRef[]
+    if(!refs.length||refs.some(ref=>ref.kind===DocDrawingKind.Chart&&!charts.has(ref.id)||ref.kind===DocDrawingKind.Shape&&!shapes.has(ref.id)||ref.kind===DocDrawingKind.Image&&!images.has(ref.id)))continue
+    const address=(ref:DocumentDrawingRef)=>{const point=ref.kind===DocDrawingKind.Shape?atoms.get(ref.id):ref.kind===DocDrawingKind.Chart?chartAtoms.get(ref.id):undefined,entry=ref.kind===DocDrawingKind.Image?entries.get(ref.id):undefined;return {paragraphId:point?.paragraph.id??entry?.block.id??'',runId:point?.run.id??entry?.inline?.run.id??'',offset:point?.offset??entry?.inline?.startOffset??0}}
     const requested=group.placement?.anchor,primary=[...refs].sort((a,b)=>{const left=address(a),right=address(b);return Number(right.paragraphId===requested?.paragraphId&&right.runId===requested.runId)-Number(left.paragraphId===requested?.paragraphId&&left.runId===requested.runId)||(order.get(left.paragraphId)??Infinity)-(order.get(right.paragraphId)??Infinity)||left.offset-right.offset})[0]!,point=address(primary)
-    const shape=primary.kind==='shape'?shapes.get(primary.id):primary.kind==='chart'?charts.get(primary.id):undefined,image=primary.kind==='image'?images.get(primary.id)?.image:undefined
+    const shape=primary.kind===DocDrawingKind.Shape?shapes.get(primary.id):primary.kind===DocDrawingKind.Chart?charts.get(primary.id):undefined,image=primary.kind===DocDrawingKind.Image?images.get(primary.id)?.image:undefined
     const placement:DocumentShapePlacement=group.placement??(shape?shape.placement:{anchor:{paragraphId:point.paragraphId,runId:point.runId||`block:${point.paragraphId}`},...(group.host?{host:group.host}:{}),wrappingStyle:image?.wrappingStyle??'inline',...(image?.positionH?{positionH:image.positionH}:{}),...(image?.positionV?{positionV:image.positionV}:{})})
     const value:DocumentShapeLayoutGroup={id:group.id,primaryId:primary.id,primaryRef:primary,frame:group.frame,placement,
-      shapes:refs.filter((ref):ref is {kind:'shape';id:string}=>ref.kind==='shape').map(ref=>shapes.get(ref.id)!),charts:refs.filter(ref=>ref.kind==='chart').map(ref=>charts.get(ref.id)!),images:refs.filter(ref=>ref.kind==='image').map(ref=>images.get(ref.id)!)}
+      shapes:refs.filter((ref):ref is {kind:'shape';id:string}=>ref.kind===DocDrawingKind.Shape).map(ref=>shapes.get(ref.id)!),charts:refs.filter(ref=>ref.kind===DocDrawingKind.Chart).map(ref=>charts.get(ref.id)!),images:refs.filter(ref=>ref.kind===DocDrawingKind.Image).map(ref=>images.get(ref.id)!)}
     for(const ref of refs)result.set(drawingRefKey(ref),value)
   }
   return result

@@ -1,3 +1,4 @@
+import { SheetAxisEditKinds } from '../domain/sheet-axis-structure.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
 import { cloneModel } from '../domain/serialization.ts'
@@ -45,7 +46,7 @@ export function registerSheetCellShiftCommands(api: OfficeStudio): Disposable {
     const after: ApiSheetSelection = { ranges: [{ unitId: target.unitId, sheetId: target.sheetId, startRow: range.startRow, endRow: range.endRow,
       startColumn: range.startCol, endColumn: range.endCol, rangeType: 0 }], activeRangeIndex: 0,
       primary: { row: range.startRow, column: range.startCol } }
-    const changed = api.commitWorkbook(target.unitId, plan.edit.kind === 'insert' ? '插入并移动单元格' : '删除并移动单元格', model => {
+    const changed = api.commitWorkbook(target.unitId, plan.edit.kind === SheetAxisEditKinds.Insert ? '插入并移动单元格' : '删除并移动单元格', model => {
       assertCurrent(); Object.assign(model, plan.workbook); copyNativeEditableRangeTransition(plan.workbook, model)
     }, { preserveStyleInheritance: true, expectedRevision: baseRevision, expectedHistoryGeneration: historyGeneration,
       ...(currentSelection ? { selections: { sheetId: target.sheetId, before: currentSelection, after } } : {}),

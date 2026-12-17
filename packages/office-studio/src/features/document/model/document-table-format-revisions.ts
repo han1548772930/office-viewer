@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -191,7 +192,7 @@ export function reconcileTrackedDocumentTableFormats(before: DocumentModel, afte
   if (!tracking) return [...revisions.values()]
   for (const tableId of new Set(tableIds)) {
     const prior = tableOwner(before, tableId), current = tableOwner(after, tableId)
-    if (!prior || !current || current.host && current.host.kind !== 'story'
+    if (!prior || !current || current.host && current.host.kind !== DocHostKind.Story
       || !sameDocumentBlockHost(prior.host, current.host)) continue
     const identity = { kind: 'formatting' as const, tableId, author: actor.author || actor.userId, authorId: actor.userId, date }
     const record = (change: Omit<DocumentTableFormatIdentity, 'id'> & DocumentTableFormatTarget & { before: object }, updated: object) => {

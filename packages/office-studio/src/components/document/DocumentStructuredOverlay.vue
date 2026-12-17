@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocBlockType } from '../../domain/document-kinds'
 import { documentUsesModernFlavor } from '../../features/document/model/document-paragraph-pagination'
 import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Button, Popover, Slider, theme } from 'antdv-next'
@@ -130,7 +131,7 @@ const paragraphStyle = computed(() => {
   const gutter = line.codeBlock?.gutterX ?? line.x
   // Headings already use the inner gutter for their collapse button.
   const block = findDocumentBlock(props.model, focusId.value)
-  const markerGutter = (block?.type === 'heading' ? 28 : block?.type === 'checklist' ? 24 : 0) * scale.value
+  const markerGutter = (block?.type === DocBlockType.Heading ? 28 : block?.type === DocBlockType.Checklist ? 24 : 0) * scale.value
   return paragraphToolStyle(paragraphGutter(gutter, line.page) - 30 - markerGutter, offset.value.y + line.y * scale.value)
 })
 function capture(): DocumentStructuredCanvasTarget {
@@ -193,12 +194,12 @@ function chooseCalloutIcon(key: string, intent: DocumentCharacterInsertIntent) {
 }
 const activeMenu = computed<(DocumentStructureRibbonContext & { title: string }) | undefined>(() => {
   const block = activeBlock.value
-  return activeContainer.value && block && (block.type === 'quote' || block.type === 'callout' || block.type === 'code' || block.type === 'columns')
+  return activeContainer.value && block && (block.type === DocBlockType.Quote || block.type === DocBlockType.Callout || block.type === DocBlockType.Code || block.type === DocBlockType.Columns)
     ? { blockId: block.id, type: block.type, title: activeTitle.value, disabled: disabled.value, code: block.code,
-      fontFamily: block.code ? documentCodeFontFamily(block) : undefined, columns: block.columns, columnId: block.type === 'columns' ? columnId.value : undefined } : undefined
+      fontFamily: block.code ? documentCodeFontFamily(block) : undefined, columns: block.columns, columnId: block.type === DocBlockType.Columns ? columnId.value : undefined } : undefined
 })
-const columnRoot = (id: string) => documentUsesModernFlavor(props.model) && props.model.blocks.some(block => block.id === id && block.type !== 'columns')
-const belowInColumns = (id: string) => !!documentBlockAncestry(props.model, id)?.slice(0, -1).some(block => block.type === 'columns')
+const columnRoot = (id: string) => documentUsesModernFlavor(props.model) && props.model.blocks.some(block => block.id === id && block.type !== DocBlockType.Columns)
+const belowInColumns = (id: string) => !!documentBlockAncestry(props.model, id)?.slice(0, -1).some(block => block.type === DocBlockType.Columns)
 const paragraphContext = computed<DocumentStructuredParagraphMenuContext>(() => {
   const block = findDocumentBlock(props.model, focusId.value), active = activeBlock.value, afterBlockId = active?.id ?? focusId.value
   return { paragraphId: focusId.value, afterBlockId, columnTargetRoot: columnRoot(focusId.value), columnBelowRoot: columnRoot(afterBlockId),
@@ -230,7 +231,7 @@ const contentInsert = computed(() => {
 })
 const tableControls = computed(() => {
   if (props.inactive) return []
-  const tableId = props.selection.tableSelection?.tableId ?? documentBlockAncestry(props.model, focusId.value)?.reverse().find(block => block.type === 'table')?.id
+  const tableId = props.selection.tableSelection?.tableId ?? documentBlockAncestry(props.model, focusId.value)?.reverse().find(block => block.type === DocBlockType.Table)?.id
   return (props.layout.tableFragments ?? []).filter(fragment => {
     const rect = documentTableVisibleRect(fragment)
     return fragment.tableId === tableId && !fragment.continuedAfter && sameDocumentBlockHost(fragment.host, props.host) && rect.width > 0 && rect.height > 0 && visible(rect)
@@ -301,7 +302,7 @@ const moveHandle = computed(() => {
   const path = documentBlockAncestry(props.model, focusId.value)
   if (!path) return undefined
   const start = path.map(block => block.type).lastIndexOf('table') + 1
-  const block = path.slice(start).find(item => item.type !== 'columns')
+  const block = path.slice(start).find(item => item.type !== DocBlockType.Columns)
   if (!block || !resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, block.id)).allowed) return undefined
   return { id: block.id, style: { left: `max(0px, calc(${paragraph.style.left} - 12px))`, top: paragraph.style.top } }
 })

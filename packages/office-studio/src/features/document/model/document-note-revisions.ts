@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentId } from './document-model'
 import { documentStoredBlockHosts } from './document-block-host'
@@ -22,7 +23,7 @@ const key = (kind: string, id: string) => JSON.stringify([kind, id])
 const records = (model: DocumentModel) => new Map(documentNoteReferenceRecords(model).map(reference => [key(reference.kind, reference.note.id), reference]))
 
 export function assertDocumentNoteInsertionRevision(change: DocumentNoteInsertionRevision): void {
-  if (!change || change.kind !== 'insertion' || !['footnote', 'endnote'].includes(change.noteKind)
+  if (!change || change.kind !== DocRevisionKind.Insertion || !isDocumentNoteKind(change.noteKind)
     || [change.id, change.noteId, change.blockId, change.referenceRunId].some(value => typeof value !== 'string' || !value.trim() || value.length > 4096)
     || typeof change.author !== 'string' || change.author.length > 1024 || /[\u0000-\u001f\u007f]/u.test(change.author)
     || change.date !== undefined && (typeof change.date !== 'string' || change.date.length > 64 || /[\u0000-\u001f\u007f]/u.test(change.date))) {
@@ -48,14 +49,14 @@ export function reconcileDocumentNoteInsertions(before: DocumentModel, after: Do
   for (const change of pending) {
     assertDocumentNoteInsertionRevision(change)
     const identity = key(change.noteKind, change.noteId), previous = old.get(identity)
-    if (change.kind !== 'insertion' || owned.has(identity) || !previous || previous.block.id !== change.blockId || previous.run.id !== change.referenceRunId) {
+    if (change.kind !== DocRevisionKind.Insertion || owned.has(identity) || !previous || previous.block.id !== change.blockId || previous.run.id !== change.referenceRunId) {
       throw new RangeError('待定注释插入修订的来源身份无效。')
     }
     owned.add(identity)
     const reference = current.get(identity)
     // Removing an unaccepted insertion cancels that entire inserted entity.
     if (!reference) {
-      if ((change.noteKind === 'footnote' ? after.footnotes : after.endnotes)?.[change.noteId]) throw new RangeError('待定注释不能保留无宿主的孤立正文。')
+      if (documentNotesByKind(after, change.noteKind)?.[change.noteId]) throw new RangeError('待定注释不能保留无宿主的孤立正文。')
       continue
     }
     result.push({ ...change, blockId: reference.block.id, referenceRunId: reference.run.id })
@@ -63,7 +64,7 @@ export function reconcileDocumentNoteInsertions(before: DocumentModel, after: Do
   if (!tracking) return result
   for (const [identity, reference] of current) {
     if (old.has(identity) || owned.has(identity)) continue
-    const parent = reference.host?.kind === 'note' ? key(reference.host.noteKind, reference.host.noteId) : undefined
+    const parent = reference.host?.kind === DocHostKind.Note ? key(reference.host.noteKind, reference.host.noteId) : undefined
     if (parent && !old.has(parent)) continue
     if (!reference.point || reference.linked) throw new RangeError('新增注释修订需要可定位的真实引用宿主。')
     result.push({ id: documentId('revision'), kind: 'insertion', noteKind: reference.kind, noteId: reference.note.id,
@@ -84,7 +85,7 @@ export function documentNoteOwnedGraph(model: DocumentModel, kind: 'footnote' | 
   let progress = true
   while (progress) {
     progress = false
-    for (const reference of references) if (reference.host?.kind === 'note' && notes.has(key(reference.host.noteKind, reference.host.noteId))) {
+    for (const reference of references) if (reference.host?.kind === DocHostKind.Note && notes.has(key(reference.host.noteKind, reference.host.noteId))) {
       const identity = key(reference.kind, reference.note.id)
       if (!notes.has(identity)) { notes.add(identity); progress = true }
     }
@@ -93,7 +94,7 @@ export function documentNoteOwnedGraph(model: DocumentModel, kind: 'footnote' | 
   const visit = (items: DocumentModel['blocks']) => { for (const block of items) {
     blocks.add(block.id); for (const children of documentBlockChildContainers(block)) visit(children)
   } }
-  for (const entry of documentStoredBlockHosts(model)) if (entry.host.kind === 'note' && notes.has(key(entry.host.noteKind, entry.host.noteId))) visit(entry.blocks)
+  for (const entry of documentStoredBlockHosts(model)) if (entry.host.kind === DocHostKind.Note && notes.has(key(entry.host.noteKind, entry.host.noteId))) visit(entry.blocks)
   return { notes, blocks }
 }
 

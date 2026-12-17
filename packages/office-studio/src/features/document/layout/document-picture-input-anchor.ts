@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { imageForBlock, runText, type TextTarget } from '../model/document-model'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -14,7 +15,7 @@ export function documentPictureInputAnchors(blocks: readonly DocumentBlock[]): M
     const anchor = blocks[index]!, image = blocks[index + 1]!
     if (['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(anchor.type)
       || runText(anchor.runs) !== '' || anchor.runs.some(run => run.metadata?.note || run.metadata?.noteReference || run.metadata?.latexFormula)
-      || documentTextFields(anchor).length || image.type !== 'image' || !imageForBlock(image)
+      || documentTextFields(anchor).length || image.type !== DocBlockType.Image || !imageForBlock(image)
       || typeof image.metadata.contentControlId !== 'string' && image.metadata.pictureInputAnchor !== true
       || image.metadata.anchorBlockId !== anchor.id || image.metadata.anchorOffset !== 0) continue
     result.set(image.id, anchor)
@@ -30,7 +31,7 @@ export function layoutDocumentPictureInputAnchor(anchor: DocumentBlock, image: L
     { references: display?.references, leading: display?.leadingLabels?.get(anchor.id), bodyLabels: display?.positionedNoteLabels?.get(anchor.id) }, { direction: documentParagraphDirection(anchor) })[0]
   if (!raw) throw new RangeError('图片输入锚点缺少合法的空文字布局。')
   const height = Math.min(image.height, documentPhysicalLineHeight([raw], 0, 0, geometry.markerHeight, anchor.style, display, !!image.tableCellId))
-  const marker = list?.marker ?? (anchor.type === 'quote' ? '│' : undefined)
+  const marker = list?.marker ?? (anchor.type === DocBlockType.Quote ? '│' : undefined)
   const line = positionLine(raw, target, image.x, image.y + image.height - height, image.width, height, image.page, 'left', false, marker)
   if (image.tableCellId) line.tableCellId = image.tableCellId
   if (image.clip) line.clip = image.clip
@@ -41,6 +42,6 @@ export function layoutDocumentPictureInputAnchor(anchor: DocumentBlock, image: L
   line.glyphLineHeight = Math.min(line.glyphLineHeight ?? height, height)
   line.pictureInputAnchorImageId = image.blockId
   appendListMarker(line, anchor, list, geometry, left, images)
-  if (anchor.type === 'checklist') line.checklist = { blockId: anchor.id, checked: anchor.checklist?.checked === true }
+  if (anchor.type === DocBlockType.Checklist) line.checklist = { blockId: anchor.id, checked: anchor.checklist?.checked === true }
   return line
 }

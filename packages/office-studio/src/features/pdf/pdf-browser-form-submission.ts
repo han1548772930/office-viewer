@@ -1,3 +1,4 @@
+import { PdfFieldValueKind } from './pdf-kinds.ts'
 import { normalizedPdfFormSubmitTarget, pdfFormSubmissionMessage, validPdfFdfName, type PdfFormSubmissionField, type PdfFormSubmissionService } from './pdf-form-submission.ts'
 
 interface FormNode {
@@ -51,7 +52,7 @@ function fdfText(value: string): string {
 
 function fdfFieldValues(field: PdfFormSubmissionField): string[] {
   if (field.fdfName !== undefined) {
-    if (!validPdfFdfName(field.fdfName) || field.value.kind !== 'button' || field.values.length !== 1) {
+    if (!validPdfFdfName(field.fdfName) || field.value.kind !== PdfFieldValueKind.BUTTON || field.values.length !== 1) {
       throw new TypeError(pdfFormSubmissionMessage('invalidValue'))
     }
     return ['/' + field.fdfName]

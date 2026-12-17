@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocHostKind, DocNoteKind } from '../../domain/document-kinds'
 import { computed, ref } from 'vue'
 import { Button, Checkbox, Drawer, Empty, Form, FormItem, Input, Select, Space, Tag , TextArea } from 'antdv-next'
 import type { DocumentDrawingShapeDTO } from '../../domain/document-shapes'
@@ -8,7 +9,7 @@ const props=defineProps<{open:boolean;shapes:readonly DocumentDrawingShapeDTO[];
 const emit=defineEmits<{(event:'close'):void;(event:'closed'):void;(event:'select',id:string):void;(event:'patch',id:string,patch:DocumentShapeObjectPatch):void;(event:'arrange',id:string,value:'forward'|'backward'):void}>()
 const query=ref(''),filter=ref('all'),entries=computed(()=>[...props.shapes].reverse().filter(shape=>(filter.value==='all'||filter.value==='hidden'&&shape.visible===false||filter.value==='locked'&&shape.selectable===false)
   &&`${shape.name??''} ${shape.description??''} ${shape.id}`.toLowerCase().includes(query.value.toLowerCase())))
-function hostLabel(shape:DocumentDrawingShapeDTO){const host=shape.placement.host;return !host?'正文':host.kind==='story'?`${host.sectionId} · ${({header:'页眉',footer:'页脚',firstPageHeader:'首页页眉',firstPageFooter:'首页页脚',evenPageHeader:'偶数页页眉',evenPageFooter:'偶数页页脚'})[host.story]}`:host.kind==='note'?`${host.noteKind==='footnote'?'脚注':'尾注'} ${host.noteId}`:`${host.noteKind==='footnote'?'脚注':'尾注'} · 分隔内容`}
+function hostLabel(shape:DocumentDrawingShapeDTO){const host=shape.placement.host;return !host?'正文':host.kind===DocHostKind.Story?`${host.sectionId} · ${({header:'页眉',footer:'页脚',firstPageHeader:'首页页眉',firstPageFooter:'首页页脚',evenPageHeader:'偶数页页眉',evenPageFooter:'偶数页页脚'})[host.story]}`:host.kind===DocHostKind.Note?`${host.noteKind===DocNoteKind.Footnote?'脚注':'尾注'} ${host.noteId}`:`${host.noteKind===DocNoteKind.Footnote?'脚注':'尾注'} · 分隔内容`}
 </script>
 <template>
   <Drawer :open="open" title="对象列表" :size="360" :mask="false" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="emit('close')">

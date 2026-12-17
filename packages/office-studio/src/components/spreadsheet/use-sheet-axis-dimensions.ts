@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import { getCurrentScope, onScopeDispose, nextTick, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange } from '../../domain/model.ts'
@@ -28,7 +29,7 @@ interface SheetAxisUiContext {
   focus(): void
 }
 export interface SheetAxisSizeRequest {
-  axis: 'row' | 'column'
+  axis: SheetAxis
   value: number
   sheetId: string
   count: number
@@ -139,7 +140,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     }
     return true
   }
-  function openAxisSizeDialog(axis: 'row' | 'column', params?: unknown): void {
+  function openAxisSizeDialog(axis: SheetAxis, params?: unknown): void {
     if (disposed || !context.active()) return
     const args = sheetAxisDimensionCommandInput(params), beforeEdit = captureDimensionHost()
     assertSheetAxisCommandOwner(args, currentOwner())
@@ -153,14 +154,14 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     if (!sheet || !canViewWorksheetProtection(sheet, userId)) throw new Error('找不到可访问的目标工作表。')
     if (!canEditWorksheetProtection(sheet, userId)) throw new Error('此工作表受保护，当前用户不能调整行列尺寸。')
     const normalized = sheetAxisDimensionCommandInput({ ...input, ranges: input.ranges ?? input.selections ?? (input.range ? [input.range] : context.ranges()) })
-    const anchorIndex = input.index ?? (axis === 'row' ? input.anchorRow : input.anchorCol)
+    const anchorIndex = input.index ?? (axis === SheetAxes.Row ? input.anchorRow : input.anchorCol)
     const ranges = sheetAxisDimensionTargetRanges(sheet, axis, normalized.ranges?.map(range => 'startCol' in range ? range
       : { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }) ?? [], anchorIndex)
     if (!ranges.length) return
-    const anchor = anchorIndex ?? (axis === 'row' ? ranges[0]!.startRow : ranges[0]!.startCol)
+    const anchor = anchorIndex ?? (axis === SheetAxes.Row ? ranges[0]!.startRow : ranges[0]!.startCol)
     const unitId = workbook.id
-    const state: PendingAxisSize = { request: { axis, sheetId, value: axis === 'row' ? sheetRowHeight(sheet, anchor) : sheetColumnWidth(sheet, anchor),
-      count: ranges.reduce((sum, range) => sum + (axis === 'row' ? range.endRow - range.startRow + 1 : range.endCol - range.startCol + 1), 0) },
+    const state: PendingAxisSize = { request: { axis, sheetId, value: axis === SheetAxes.Row ? sheetRowHeight(sheet, anchor) : sheetColumnWidth(sheet, anchor),
+      count: ranges.reduce((sum, range) => sum + (axis === SheetAxes.Row ? range.endRow - range.startRow + 1 : range.endCol - range.startCol + 1), 0) },
       studio, unitId, userId, region, generation, signature: studio && unitId ? '' : JSON.stringify(workbook), input: {
         unitId, sheetId, ranges, ...currentOwner(), host: 'workbench' } }
     if (!host.sourceCurrent()) return
@@ -177,7 +178,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
       if (state !== pending.value || state.generation !== contextGeneration || state.studio !== context.studio() || state.unitId !== context.workbook().id
         || state.request.sheetId !== context.sheetId() || state.userId !== context.userId() || state.region !== context.region()) throw new Error('目标工作簿、工作表、用户或区域设置已切换，请重新打开尺寸设置。')
       if ((!state.studio || !state.unitId) && state.signature !== JSON.stringify(context.workbook())) throw new Error('工作簿已更改，请重新打开尺寸设置。')
-      const changed = await runAxisDimensionCommand(state.request.axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value }, state)
+      const changed = await runAxisDimensionCommand(state.request.axis === SheetAxes.Row ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value }, state)
       if (pending.value !== state) return
       if (changed || state.request.value === value) cancelAxisSize()
       else axisSizeError.value = '未应用行列尺寸，请重试或取消。' 

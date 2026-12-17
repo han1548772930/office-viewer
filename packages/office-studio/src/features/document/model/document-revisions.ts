@@ -1,3 +1,4 @@
+import { DocHostKind, DocRevisionKind, isDocumentRevisionKind } from '../../../domain/document-kinds'
 import { assertArchivedRowPictureOwners } from './document-table-row-revisions'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -140,7 +141,7 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   const formatIds = new Set<string>(), formatBlocks = new Set<string>()
   const otherIds = new Set([state.changes, state.paragraphs, state.notes, state.noteDeletions, state.noteMoves, state.bodyMarkers, state.unresolved]
     .flatMap(items => items?.map(change => change.id) ?? []))
-  for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
+  for (const change of state.paragraphs ?? []) if (change.kind === DocRevisionKind.Deletion) {
     for (const child of change.children ?? []) otherIds.add(child.id)
   }
   for (const change of state.paragraphFormats ?? []) {
@@ -150,8 +151,8 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   }
   const rowOwners = new Set<string>()
   for (const change of state.tableRows ?? []) {
-    if (!change?.id || change.kind !== 'insertion' && change.kind !== 'deletion' || !change.tableId || !change.rowId || typeof change.author !== 'string'
-      || change.kind === 'deletion' && (change.row?.id !== change.rowId || !Array.isArray(change.row.cells)
+    if (!change?.id || !isDocumentRevisionKind(change.kind) || !change.tableId || !change.rowId || typeof change.author !== 'string'
+      || change.kind === DocRevisionKind.Deletion && (change.row?.id !== change.rowId || !Array.isArray(change.row.cells)
         || change.continuations !== undefined && (!Array.isArray(change.continuations) || change.continuations.length > 512)
         || change.mergeRestarts !== undefined && (!Array.isArray(change.mergeRestarts) || change.mergeRestarts.length > 512
           || change.mergeRestarts.some(id => typeof id !== 'string' || !id))
@@ -188,13 +189,13 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
 }
 
 function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState): void {
-  const hasChildren = (change: DocumentParagraphRevision | DocumentTableRowRevision) => change.kind === 'deletion' && change.children !== undefined
+  const hasChildren = (change: DocumentParagraphRevision | DocumentTableRowRevision) => change.kind === DocRevisionKind.Deletion && change.children !== undefined
   if (!state.paragraphs?.some(hasChildren) && !state.tableRows?.some(change => hasChildren(change)
-    || change.kind === 'deletion' && change.paragraphFormats !== undefined)) return
+    || change.kind === DocRevisionKind.Deletion && change.paragraphFormats !== undefined)) return
   const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.tableRows, state.tableFormats, state.notes, state.noteDeletions,
     state.noteMoves, state.bodyMarkers, state.unresolved].flatMap(items => items?.map(change => change.id) ?? []))
   const liveOwners = new Set(state.changes.map(change => change.blockId))
-  for (const paragraph of state.paragraphs ?? []) if (paragraph.kind === 'deletion' && paragraph.children !== undefined) {
+  for (const paragraph of state.paragraphs ?? []) if (paragraph.kind === DocRevisionKind.Deletion && paragraph.children !== undefined) {
     validateDeletedParagraphRevisionChildren(paragraph)
     if (liveOwners.has(paragraph.block.id)) throw new TypeError('归档段落不能拥有活动文字修订。')
     for (const child of paragraph.children) {
@@ -203,15 +204,15 @@ function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState)
     }
   }
   const liveFormats = new Set(state.paragraphFormats?.map(change => change.blockId))
-  for (const row of state.tableRows ?? []) if (row.kind === 'deletion') validateDocumentArchivedTableRevisions(row, ids, liveOwners, liveFormats)
+  for (const row of state.tableRows ?? []) if (row.kind === DocRevisionKind.Deletion) validateDocumentArchivedTableRevisions(row, ids, liveOwners, liveFormats)
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
   const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'tableRows' | 'tableDeletions' | 'tableFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
       + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
-      + (value.paragraphs?.reduce((count, change) => count + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
-      + (value.tableRows?.reduce((count, change) => count + 1 + (change.kind === 'deletion'
+      + (value.paragraphs?.reduce((count, change) => count + (change.kind === DocRevisionKind.Deletion ? change.children?.length ?? 0 : 0), 0) ?? 0)
+      + (value.tableRows?.reduce((count, change) => count + 1 + (change.kind === DocRevisionKind.Deletion
         ? (change.children?.length ?? 0) + (change.paragraphFormats?.length ?? 0) : 0), 0) ?? 0)
       + (value.tableFormats?.length ?? 0)
       + (value.tableDeletions?.reduce((count, change) => count + change.rows.length + (change.changes?.length ?? 0)
@@ -237,26 +238,26 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
     units += JSON.stringify(change.before).length
     if (units > removedTextLimit) throw new RangeError('修订保留的原段落属性超出预算。')
   }
-  for (const change of state.changes) if (change.kind === 'deletion') {
+  for (const change of state.changes) if (change.kind === DocRevisionKind.Deletion) {
     for (const run of change.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
   }
-  for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
+  for (const change of state.paragraphs ?? []) if (change.kind === DocRevisionKind.Deletion) {
     for (const run of change.block.runs) units += run.text.length
-    for (const child of change.children ?? []) if (child.kind === 'deletion') {
+    for (const child of change.children ?? []) if (child.kind === DocRevisionKind.Deletion) {
       for (const run of child.runs) units += run.text.length
     }
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
   }
-  for (const change of state.bodyMarkers ?? []) if (change.kind === 'deletion') {
+  for (const change of state.bodyMarkers ?? []) if (change.kind === DocRevisionKind.Deletion) {
     units += JSON.stringify(change.source).length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除正文标记来源超出预算。')
   }
-  for (const change of state.tableRows ?? []) if (change.kind === 'deletion') {
+  for (const change of state.tableRows ?? []) if (change.kind === DocRevisionKind.Deletion) {
     units += JSON.stringify(change.row).length + (change.rowStyle ? JSON.stringify(change.rowStyle).length : 0)
       + (change.continuations ? JSON.stringify(change.continuations).length : 0)
       + (change.paragraphFormats ? JSON.stringify(change.paragraphFormats).length : 0)
-    for (const child of change.children ?? []) if (child.kind === 'deletion') for (const run of child.runs) units += run.text.length
+    for (const child of change.children ?? []) if (child.kind === DocRevisionKind.Deletion) for (const run of child.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('归档表格行超出修订预算。')
   }
   for (const change of state.tableFormats ?? []) {
@@ -471,7 +472,7 @@ export function rebaseDocumentRevisionsForEdit(changes: readonly DocumentTracked
       bodyRank: atEnd || right ? edit.afterEndBodyMarkerCount ?? edit.startBodyMarkerCount ?? bodyRank : edit.startBodyMarkerCount ?? bodyRank }
   }
   for (const [index, change] of changes.entries()) {
-    if (change.kind === 'deletion') {
+    if (change.kind === DocRevisionKind.Deletion) {
       if (index === restoredIndex) continue
       const mapped = point(change.startOffset, change.startNoteReferenceCount, restoredIndex !== undefined && index > restoredIndex, change.startBodyMarkerCount)
       result.push({ ...change, startOffset: mapped.offset, endOffset: mapped.offset,
@@ -505,7 +506,7 @@ function distributeFieldResultRevisions(changes: readonly DocumentTrackedRevisio
     for (const { blockId, offset, length } of paragraphs) {
       if (offset > change.endOffset) break
       if (offset + length < change.startOffset) continue
-      if (change.kind === 'deletion') {
+      if (change.kind === DocRevisionKind.Deletion) {
         const point = change.startOffset - offset
         return [{ ...change, blockId, startOffset: point, endOffset: point }]
       }
@@ -543,7 +544,7 @@ export function rebaseDocumentRevisionsForFieldCaches(model: DocumentModel, edit
       const mapped = affected.flatMap(change => {
         // An existing insertion that owns the whole result keeps that result
         // after refresh, with its original author and revision ID.
-        if (change.kind === 'insertion' && change.startOffset <= start && change.endOffset >= end
+        if (change.kind === DocRevisionKind.Insertion && change.startOffset <= start && change.endOffset >= end
           && (start < end || change.startOffset < start && change.endOffset > end)) {
           const endOffset = change.endOffset + resultLength - (end - start)
           return endOffset > change.startOffset ? [{ ...change, endOffset }] : []
@@ -570,7 +571,7 @@ export function rebaseDocumentRevisionsForFieldCaches(model: DocumentModel, edit
 function outsidePendingInsertions(start: number, end: number, changes: readonly DocumentTrackedRevision[]): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   let position = start
-  for (const change of changes) if (change.kind === 'insertion' && change.endOffset > position && change.startOffset < end) {
+  for (const change of changes) if (change.kind === DocRevisionKind.Insertion && change.endOffset > position && change.startOffset < end) {
     if (change.startOffset > position) ranges.push([position, change.startOffset])
     position = Math.min(end, change.endOffset)
   }
@@ -600,7 +601,7 @@ function appendDocumentRevisionTextEdit(revisions: DocumentTrackedRevision[], pr
   }
   // Earlier source offsets remain earlier when deletions share a current caret.
   for (const removal of removals.reverse()) {
-    const after = previous.findIndex(change => change.kind === 'deletion' && change.startOffset > removal.from)
+    const after = previous.findIndex(change => change.kind === DocRevisionKind.Deletion && change.startOffset > removal.from)
     const next = after < 0 ? -1 : revisions.findIndex(change => change.id === previous[after]!.id)
     revisions.splice(next < 0 ? revisions.length : next, 0, removal.revision)
   }
@@ -615,7 +616,7 @@ export function sortDocumentRevisions(changes: DocumentTrackedRevision[]): Docum
   return changes.sort((a, b) => a.startOffset - b.startOffset
     || (a.startNoteReferenceCount ?? 0) - (b.startNoteReferenceCount ?? 0)
     || (a.startBodyMarkerCount ?? 0) - (b.startBodyMarkerCount ?? 0)
-    || Number(a.kind === 'insertion') - Number(b.kind === 'insertion'))
+    || Number(a.kind === DocRevisionKind.Insertion) - Number(b.kind === DocRevisionKind.Insertion))
 }
 
 /** Body decorations are independent atoms. A tracked text addition can span
@@ -629,9 +630,9 @@ export function splitDocumentRevisionsAtBodyMarkers(block: DocumentBlock, change
     const startRank = assertDocumentNoteReferenceBoundaryRank(references, change.startOffset, change.startNoteReferenceCount)
     const endRank = assertDocumentNoteReferenceBoundaryRank(references, change.endOffset, change.endNoteReferenceCount)
     const first = documentNoteBodyMarkerBoundaryCount(markers, change.startOffset, startRank, change.startBodyMarkerCount, true)
-    const last = documentNoteBodyMarkerBoundaryCount(markers, change.endOffset, endRank, change.endBodyMarkerCount, change.kind === 'deletion')
-    if (first > last || change.kind === 'deletion' && first !== last) throw new RangeError('文字修订的独立正文标记边界无效。')
-    if (change.kind === 'deletion' || first === last) return [{ ...change, startBodyMarkerCount: first, endBodyMarkerCount: last }]
+    const last = documentNoteBodyMarkerBoundaryCount(markers, change.endOffset, endRank, change.endBodyMarkerCount, change.kind === DocRevisionKind.Deletion)
+    if (first > last || change.kind === DocRevisionKind.Deletion && first !== last) throw new RangeError('文字修订的独立正文标记边界无效。')
+    if (change.kind === DocRevisionKind.Deletion || first === last) return [{ ...change, startBodyMarkerCount: first, endBodyMarkerCount: last }]
     if (startRank !== endRank) throw new RangeError('文字插入修订不能同时跨越注释实体。')
     const pieces: DocumentTrackedRevision[] = []
     let start = change.startOffset, bodyRank = first
@@ -675,7 +676,7 @@ function assertDocumentTrackedRevisionBoundaries(block: DocumentBlock, revisions
     if (start !== end) throw new RangeError('文字修订不能包含未建模的注释实体增删。')
     if (revision.startBodyMarkerCount !== undefined || revision.endBodyMarkerCount !== undefined) {
       const first = documentNoteBodyMarkerBoundaryCount(markers?.markers ?? [], revision.startOffset, start, revision.startBodyMarkerCount, true)
-      const last = documentNoteBodyMarkerBoundaryCount(markers?.markers ?? [], revision.endOffset, end, revision.endBodyMarkerCount, revision.kind === 'deletion')
+      const last = documentNoteBodyMarkerBoundaryCount(markers?.markers ?? [], revision.endOffset, end, revision.endBodyMarkerCount, revision.kind === DocRevisionKind.Deletion)
       if (first !== last) throw new RangeError('文字修订不能包含未建模的独立正文标记。')
     }
   }
@@ -745,8 +746,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (cancelledBlocks.size) oldState = { ...oldState,
     changes: oldState.changes.filter(change => !cancelledBlocks.has(change.blockId)),
     paragraphFormats: oldState.paragraphFormats?.filter(change => !cancelledBlocks.has(change.blockId)),
-    paragraphs: oldState.paragraphs?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
-    bodyMarkers: oldState.bodyMarkers?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
+    paragraphs: oldState.paragraphs?.filter(change => !cancelledBlocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.beforeBlockId)),
+    bodyMarkers: oldState.bodyMarkers?.filter(change => !cancelledBlocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.anchor.blockId)),
     noteDeletions: oldState.noteDeletions?.filter(change => !cancelledBlocks.has(change.anchor.blockId)),
     noteMoves: oldState.noteMoves?.filter(change => !archivedMoves.has(change.id) && !cancelledBlocks.has(change.blockId)),
     unresolved: oldState.unresolved.filter(change => !change.blockIds.length || !change.blockIds.every(id => cancelledBlocks.has(id))) }
@@ -759,14 +760,14 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   for (const change of tableRows) {
     const owner = documentTableRowRevisionOwner(after, change)
     if (!owner) throw new Error('请先处理表格行修订，再移除对应行。')
-    if (change.kind === 'deletion') validateDocumentArchivedTableRow(owner.table, owner.row, change)
+    if (change.kind === DocRevisionKind.Deletion) validateDocumentArchivedTableRow(owner.table, owner.row, change)
     else if (!supportsDocumentTableRowInsertionRevision(owner.block, owner.row)) throw new Error('请先处理插入行修订，再改变这行的内容结构。')
   }
   const removals = tracking && !reviewOnly
     ? captureTrackedDocumentParagraphRemovals(before, after, oldState, recordedBoundaries, actor, date) : undefined
   const paragraphs = removals?.paragraphs ?? oldState.paragraphs ?? []
   const boundaryEdits = removals?.boundaryEdits ?? recordedBoundaries
-  const archivedRowChanges = new Set(tableRows.flatMap(change => change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : []))
+  const archivedRowChanges = new Set(tableRows.flatMap(change => change.kind === DocRevisionKind.Deletion ? change.children?.map(child => child.id) ?? [] : []))
   for (const change of tableDeletions) for (const child of change.changes ?? []) archivedRowChanges.add(child.id)
   const liveChanges = removals?.archived.size || archivedRowChanges.size
     ? oldState.changes.filter(change => !removals?.archived.has(change.blockId) && !archivedRowChanges.has(change.id)) : oldState.changes
@@ -813,11 +814,11 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   })
   if (reviewOnly && !sameTopology && !noteReviewProof) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   const runPairs = new Map<DocumentBlock, DocumentBlock>(), htmlInvalidated = new Set<DocumentBlock>()
-  const noteTopologyOnly = [...oldTargets].every(([id, target]) => newTargets.has(id) || target.host?.kind === 'note')
-    && [...newTargets].every(([id, target]) => oldTargets.has(id) || target.host?.kind === 'note')
+  const noteTopologyOnly = [...oldTargets].every(([id, target]) => newTargets.has(id) || target.host?.kind === DocHostKind.Note)
+    && [...newTargets].every(([id, target]) => oldTargets.has(id) || target.host?.kind === DocHostKind.Note)
   const capture = tracking && (sameTopology || noteTopologyOnly)
   const changes: DocumentTrackedRevision[] = []
-  const markerEdits = new Map<string, TextEdit[]>(), markerBlocks = new Set((oldState.bodyMarkers ?? []).map(change => change.kind === 'insertion' ? change.blockId : change.anchor.blockId))
+  const markerEdits = new Map<string, TextEdit[]>(), markerBlocks = new Set((oldState.bodyMarkers ?? []).map(change => change.kind === DocRevisionKind.Insertion ? change.blockId : change.anchor.blockId))
   for (const change of [...oldState.noteDeletions ?? [], ...deletedNotes]) markerBlocks.add(change.anchor.blockId)
   for (const move of oldState.noteMoves ?? []) markerBlocks.add(move.from.blockId)
   for (const owner of documentNoteRevisionArchiveOwners([...oldState.noteDeletions ?? [], ...deletedNotes])) {
@@ -889,7 +890,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         if (reviewOnly && !noteReviewProof) {
           const removed = partitionDocumentContentControlNoteRuns(originals, { startOffset: edit.beforeStart, endOffset: edit.beforeEnd,
             startNoteReferenceCount: startRank, endNoteReferenceCount: endRank }).selected
-          if (!canTrackDocumentInlineRuns(removed, preservesInlineBreaks) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
+          if (!canTrackDocumentInlineRuns(removed, preservesInlineBreaks) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === DocRevisionKind.Insertion
             && change.startOffset < edit.beforeEnd && change.endOffset > edit.beforeStart
             && (change.authorId ?? change.author) !== actor.userId)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         }
@@ -1036,18 +1037,18 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
   }
   if (reviewOnly && !noteReviewProof) {
-    for (const change of oldState.bodyMarkers ?? []) if (change.kind === 'insertion'
+    for (const change of oldState.bodyMarkers ?? []) if (change.kind === DocRevisionKind.Insertion
       && (change.authorId ?? change.author) !== actor.userId && !bodyMarkers.some(current => current.id === change.id)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
     const markerPairs = new Map<DocumentBlock, DocumentBlock>()
     const explicitHosts = new Set<string>()
     for (const target of oldTargets.values()) {
-      if (target.host?.kind !== 'note') continue
+      if (target.host?.kind !== DocHostKind.Note) continue
       const block = documentRevisionTargetBlock(before, target)
       if (block?.metadata.officeNoteBodyMarkers !== undefined) explicitHosts.add(documentBlockHostId(target.host))
     }
     for (const [id, target] of newTargets) {
       const previousTarget = oldTargets.get(id)
-      if (target.host?.kind !== 'note' || !previousTarget) continue
+      if (target.host?.kind !== DocHostKind.Note || !previousTarget) continue
       const previous = documentRevisionTargetBlock(before, previousTarget), block = documentRevisionTargetBlock(after, target)
       if (previous && block && explicitHosts.has(documentBlockHostId(target.host))
         && !equivalentModelData(previous.metadata.officeNoteBodyMarkers, block.metadata.officeNoteBodyMarkers)) markerPairs.set(previous, block)
@@ -1066,7 +1067,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
     assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs, formatPairs)
   }
-  const archivedRowFormats = new Set(tableRows.flatMap(change => change.kind === 'deletion'
+  const archivedRowFormats = new Set(tableRows.flatMap(change => change.kind === DocRevisionKind.Deletion
     ? change.paragraphFormats?.map(format => format.id) ?? [] : []))
   for (const change of tableDeletions) for (const format of change.paragraphFormats ?? []) archivedRowFormats.add(format.id)
   const paragraphFormats = reconcileDocumentParagraphFormats(before, after,

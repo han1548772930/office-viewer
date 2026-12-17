@@ -1,3 +1,4 @@
+import { SheetAxes } from '../../domain/sheet-axis-structure.ts'
 import type { CellRange, SheetOutlineState } from '../../domain/model.ts'
 import { effectiveSheetRowSizes, sheetAxisSpanAt, SparseAxisIndex } from '../../domain/sheet-axis.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell } from './sheet-range-command.ts'
@@ -76,12 +77,12 @@ export function createSheetSelectionAxisIndexes(sheet: SheetSelectionSheet, filt
   const rowSizes = effectiveSheetRowSizes(sheet)
   const rows = new SparseAxisIndex(sheet.rowCount, sheet.defaultRowHeight ?? 26, rowSizes.sizes,
     [...hiddenSheetRows({ ...sheet, filteredRows: [...(sheet.filteredRows ?? []), ...filteredRows] })], rowSizes.spans,
-    [...(sheet.rowHiddenSpans ?? []), ...collapsed.filter(group => group.axis === 'row').map(group => ({ start: group.start, end: group.end, value: true }))])
+    [...(sheet.rowHiddenSpans ?? []), ...collapsed.filter(group => group.axis === SheetAxes.Row).map(group => ({ start: group.start, end: group.end, value: true }))])
   const columnSizes = sheet.defaultColumnWidth === undefined && !sheetAxisSpanAt(sheet.columnWidthSpans, 0)
     ? { 0: 152, ...sheet.columnWidths } : sheet.columnWidths
   const columns = new SparseAxisIndex(sheet.columnCount, sheet.defaultColumnWidth ?? 112, columnSizes,
     [...hiddenSheetColumns(sheet)], sheet.columnWidthSpans,
-    [...(sheet.columnHiddenSpans ?? []), ...collapsed.filter(group => group.axis === 'column').map(group => ({ start: group.start, end: group.end, value: true }))])
+    [...(sheet.columnHiddenSpans ?? []), ...collapsed.filter(group => group.axis === SheetAxes.Column).map(group => ({ start: group.start, end: group.end, value: true }))])
   return { rows, columns }
 }
 

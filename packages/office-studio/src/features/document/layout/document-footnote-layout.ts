@@ -1,3 +1,4 @@
+import { DocHostKind, DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
@@ -44,7 +45,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
   reservedColumnDecorations: DocumentFootnoteColumnDecorationStates = new Map()): DocumentFootnoteLayoutResult {
   const output: DocumentFootnoteLayoutResult = { reservations: new Map(), noticePages: new Set(), separatorKinds: new Map() }
   const columns = documentFootnoteReferenceColumns(result)
-  const ordered = [...labels.values()].filter(label => label.reference.kind === 'footnote' && referencePages.has(`footnote:${label.reference.note.id}`))
+  const ordered = [...labels.values()].filter(label => label.reference.kind === DocNoteKind.Footnote && referencePages.has(`footnote:${label.reference.note.id}`))
     .map((label, order) => {
       const page = referencePages.get(`footnote:${label.reference.note.id}`)!, source = columns.get(label.reference.note.id)
       return { label, order, page, column: source?.page === page ? source.column : undefined }
@@ -54,7 +55,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
   const finalizePages = bodyFlow.auxiliaryPageFinalizer()
   const minimumBody = new Map<number, number>()
   for (const line of [...result.lines, ...(result.auxiliaryContent ?? []).flatMap(content => content.lines)]) {
-    if (line.repeatedHeader || !line.glyphs.some(glyph => glyph.note?.role === 'reference' && glyph.note.noteKind === 'footnote')) continue
+    if (line.repeatedHeader || !line.glyphs.some(glyph => glyph.note?.role === 'reference' && glyph.note.noteKind === DocNoteKind.Footnote)) continue
     const page = result.pages[line.page]
     // A later continuous section already starts below the first section on
     // this physical page. Its note must leave room for both the earlier section
@@ -229,7 +230,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
       const reservation = Math.min(page.content.height - prepared.minimumBody, total)
       output.reservations.set(index, Math.max(0, reservation))
       const bodyBottom = Math.max(page.content.y, ...page.sections.map(section => section.y + section.usedHeight))
-      const position = labels.get(`footnote:${firstContent.host.kind === 'note' ? firstContent.host.noteId : ''}`)?.settings.position ?? stream.first.settings.position
+      const position = labels.get(`footnote:${firstContent.host.kind === DocHostKind.Note ? firstContent.host.noteId : ''}`)?.settings.position ?? stream.first.settings.position
       const top = (position === 'beneathText' ? bodyBottom : page.content.y + page.content.height - reservation) + (separator?.height ?? 0)
       const dy = top - prepared.frame.content.y, bounds = { x: page.content.x, y: top, width: page.content.width, height: Math.max(0, reservation - (separator?.height ?? 0) - (notice?.height ?? 0)) }
       result.auxiliaryContent!.push(...content.map(content => translateDocumentNoteContent(content, dy, bounds)))
@@ -238,7 +239,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
       if (total > reservation + 1e-6 && content.some(content => content.lines.some(line => line.y + line.height > prepared.frame.content.y + prepared.frame.content.height + 1e-6))) {
         result.diagnostics ??= []
         result.diagnostics.push({ code: 'DOCUMENT_NOTE_OVERSIZE', message: '注释中有超出物理页可用高度的内容；完整源内容已保留。', noteKind: 'footnote',
-          noteId: firstContent.host.kind === 'note' ? firstContent.host.noteId : undefined })
+          noteId: firstContent.host.kind === DocHostKind.Note ? firstContent.host.noteId : undefined })
       }
     }
     if (stream.story.firstPage !== undefined) publishDocumentFootnoteStoryPages(stream, result, labels, output, stream.story.firstPage)

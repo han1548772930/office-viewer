@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocControlType } from '../../domain/document-kinds'
 import { Checkbox, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
 import type { DocumentContentControl, DocumentTextFormComb, DocumentTextFormFormat } from '../../domain/model'
 import type { ContentControlPatch } from '../../features/document/services/content-controls'
@@ -52,11 +53,11 @@ function radioGroup(value: string) {
   <FormItem :name="['form', 'label']" label="表单标签">
     <Input :value="control.form?.label" :disabled="readOnly" @update:value="value => form({ label: value })" />
   </FormItem>
-  <FormItem v-if="control.type === 'checkbox'" :name="['checkbox', 'groupKey']" label="单选分组" extra="填写分组名称后，同组只能选中一项；留空作为普通复选框。">
+  <FormItem v-if="control.type === DocControlType.Checkbox" :name="['checkbox', 'groupKey']" label="单选分组" extra="填写分组名称后，同组只能选中一项；留空作为普通复选框。">
     <Input :value="control.checkbox?.groupKey" :disabled="readOnly"
       @update:value="radioGroup" />
   </FormItem>
-  <template v-if="control.type === 'text'">
+  <template v-if="control.type === DocControlType.Text">
     <FormItem :name="['textForm', 'maxCharacters']" label="最大字符数" extra="0 表示不限；掩码按自身长度限制。">
       <InputNumber :value="Math.max(0, control.textForm?.maxCharacters ?? 0)" :min="control.textForm?.comb ? 1 : 0" :max="control.textForm?.comb ? 1000 : 1000000" :precision="0"
         :disabled="readOnly || control.textForm?.format?.type === 'mask'" @change="value => textForm({ maxCharacters: Number(value ?? 0) })" />

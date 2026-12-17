@@ -1,3 +1,4 @@
+import { DocBlockType, DocWrapStyle } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
 import type { DocumentTextLayoutDisplay, LayoutImage, LayoutRect, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
@@ -65,8 +66,8 @@ type MeasuredLabel = Omit<LabelGroup, 'row'> | undefined
  * marker rows before its carrier. At least one row stays with the object. */
 export function documentNoteLabelOverflows(block: DocumentBlock, label: LabelGroup | undefined, maximum: number): boolean {
   if (!label || label.rows < 2) return false
-  const required = block.type === 'divider' ? documentDividerMetrics(block, label.height).height
-    : label.height + (block.type === 'image' ? 1 : 0)
+  const required = block.type === DocBlockType.Divider ? documentDividerMetrics(block, label.height).height
+    : label.height + (block.type === DocBlockType.Image ? 1 : 0)
   return required > maximum + 1e-6
 }
 
@@ -123,10 +124,10 @@ export function placeBeforeNoteFloats<T extends { occupied: number }>(blocks: re
   let spacing = after
   for (let next = index + 1; next < blocks.length; next++) {
     const block = blocks[next]!
-    if (block.type !== 'image' || complete?.has(block.id) || display?.leadingLabels?.has(block.id)
+    if (block.type !== DocBlockType.Image || complete?.has(block.id) || display?.leadingLabels?.has(block.id)
       || display?.positionedNoteLabels?.has(block.id) || block.style.pageBreakBefore || block.style.keepNext) break
     const image = imageForBlock(block)
-    if (!image || image.wrappingStyle !== 'wrapSquare' && image.wrappingStyle !== 'wrapTopAndBottom') break
+    if (!image || image.wrappingStyle !== DocWrapStyle.WrapSquare && image.wrappingStyle !== DocWrapStyle.WrapTopAndBottom) break
     const anchorStart = frame.cursor + spacing + block.style.spaceBefore
     const fits = (height: number) => relativeHost || anchorStart + height + 1 <= frame.column.y + frame.column.height + 1e-6
     if (!fits(placed.occupied)) break

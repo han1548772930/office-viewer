@@ -1,7 +1,8 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { readSheetFreeze, setSheetFreeze, normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
 import type { CellRange, ChartModel, SheetAutoFilter, SheetConditionalFormatRule, SheetDataValidationRule, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
-import { sheetAxisEditSegments, sheetAxisInsertionEdit, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
+import { SheetAxes, SheetAxisEditKinds, sheetAxisEditSegments, sheetAxisInsertionEdit, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
   transformSheetAxisRange, transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { conditionalFormatFormulaAnchor, mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
 import { sheetValidationFormulaAnchor, sheetValidationUsesRelativeAnchor } from '../sheet-validation/validation-formulas.ts'
@@ -39,7 +40,7 @@ function inverseAxisIndex(index: number, edit: SheetAxisEdit): number | undefine
   return segment ? index - segment.offset : undefined
 }
 function copiedRanges(ranges: readonly CellRange[], edit: SheetAxisEdit): CellRange[] {
-  if (edit.kind !== 'copy') return []
+  if (edit.kind !== SheetAxisEditKinds.Copy) return []
   return ranges.flatMap(range => {
     const interval = sheetRangeAxisInterval(range, edit.axis), start = Math.max(interval.start, edit.start), end = Math.min(interval.end, edit.start + edit.count - 1)
     return start <= end ? [sheetRangeWithAxisInterval(range, edit.axis, { start: edit.destination + start - edit.start, end: edit.destination + end - edit.start })] : []
@@ -51,12 +52,12 @@ function singleResourceRange(range: CellRange, edit: SheetAxisEdit, label: strin
   return ranges[0]
 }
 function mapOrigin(origin: { row: number; col: number }, ranges: readonly CellRange[], edit: SheetAxisEdit) {
-  const originalIndex = edit.axis === 'row' ? origin.row : origin.col, mapped = axisMapper(edit)(originalIndex)
-  if (mapped !== undefined) return { source: { ...origin }, target: edit.axis === 'row' ? { ...origin, row: mapped } : { ...origin, col: mapped } }
+  const originalIndex = edit.axis === SheetAxes.Row ? origin.row : origin.col, mapped = axisMapper(edit)(originalIndex)
+  if (mapped !== undefined) return { source: { ...origin }, target: edit.axis === SheetAxes.Row ? { ...origin, row: mapped } : { ...origin, col: mapped } }
   const first = ranges[0]!
-  const target = { row: first.startRow, col: first.startCol }, sourceIndex = inverseAxisIndex(edit.axis === 'row' ? target.row : target.col, edit)
+  const target = { row: first.startRow, col: first.startCol }, sourceIndex = inverseAxisIndex(edit.axis === SheetAxes.Row ? target.row : target.col, edit)
   if (sourceIndex === undefined) throw new Error('无法确定范围资源删除后的公式起点。')
-  return { source: edit.axis === 'row' ? { ...target, row: sourceIndex } : { ...target, col: sourceIndex }, target }
+  return { source: edit.axis === SheetAxes.Row ? { ...target, row: sourceIndex } : { ...target, col: sourceIndex }, target }
 }
 function conditionalForEdit(rule: SheetConditionalFormatRule, owner: string, target: string, edit: SheetAxisEdit, local: boolean): SheetConditionalFormatRule[] {
   const ranges = local ? rule.ranges.flatMap(range => transformSheetAxisRange(range, edit)) : rule.ranges.map(range => ({ ...range }))
@@ -67,8 +68,8 @@ function conditionalForEdit(rule: SheetConditionalFormatRule, owner: string, tar
   next.ranges = ranges
   if (rebased) next.formulaAnchor = { ...rebased.target }
   const copy = local ? copiedRanges(rule.ranges, edit) : []
-  if (!copy.length || !origin || edit.kind !== 'copy') return [next]
-  const first = copy[0]!, source = edit.axis === 'row'
+  if (!copy.length || !origin || edit.kind !== SheetAxisEditKinds.Copy) return [next]
+  const first = copy[0]!, source = edit.axis === SheetAxes.Row
     ? { row: edit.start + first.startRow - edit.destination, col: first.startCol }
     : { row: first.startRow, col: edit.start + first.startCol - edit.destination }
   const movedSource = mapOrigin(source, ranges, edit).target, copiedOrigin = { row: first.startRow, col: first.startCol }
@@ -88,17 +89,17 @@ function validationForEdit(rule: SheetDataValidationRule, owner: string, target:
   // references still follow structural edits, without a per-cell rebase.
   const relative = sheetValidationUsesRelativeAnchor(rule)
   const rebased = relative && local && origin ? mapOrigin(origin, ranges, edit) : undefined
-  const transform = (formula: string | undefined) => formula === undefined ? undefined : rule.type === 'checkbox' ? formula
+  const transform = (formula: string | undefined) => formula === undefined ? undefined : rule.type === SheetDataValidationTypes.Checkbox ? formula
     : referenceFormula(rebased && origin ? translateFormulaReferenceAreas(formula, rebased.source.row - origin.row, rebased.source.col - origin.col) : formula, owner, target, edit)
   const formula1 = transform(rule.formula1), formula2 = transform(rule.formula2)
   const next = { ...rule, ranges, formula1, formula2, ...(rebased ? { formulaAnchor: { ...rebased.target } } : {}) }, copy = local ? copiedRanges(rule.ranges, edit) : []
-  if (!copy.length || edit.kind !== 'copy') return [next]
-  const oldCopyIndex = edit.start + (edit.axis === 'row' ? copy[0]!.startRow : copy[0]!.startCol) - edit.destination
+  if (!copy.length || edit.kind !== SheetAxisEditKinds.Copy) return [next]
+  const oldCopyIndex = edit.start + (edit.axis === SheetAxes.Row ? copy[0]!.startRow : copy[0]!.startCol) - edit.destination
   const movedCopyIndex = axisMapper(edit)(oldCopyIndex)!
-  const delta = (edit.axis === 'row' ? copy[0]!.startRow : copy[0]!.startCol) - movedCopyIndex
-  const copyFormula = (formula: string | undefined) => formula === undefined || rule.type === 'checkbox' ? formula
-    : translateFormulaReferenceAreas(formula, edit.axis === 'row' ? delta : 0, edit.axis === 'column' ? delta : 0)
-  const copiedAnchor = relative && rebased ? { row: rebased.target.row + (edit.axis === 'row' ? delta : 0), col: rebased.target.col + (edit.axis === 'column' ? delta : 0) } : undefined
+  const delta = (edit.axis === SheetAxes.Row ? copy[0]!.startRow : copy[0]!.startCol) - movedCopyIndex
+  const copyFormula = (formula: string | undefined) => formula === undefined || rule.type === SheetDataValidationTypes.Checkbox ? formula
+    : translateFormulaReferenceAreas(formula, edit.axis === SheetAxes.Row ? delta : 0, edit.axis === SheetAxes.Column ? delta : 0)
+  const copiedAnchor = relative && rebased ? { row: rebased.target.row + (edit.axis === SheetAxes.Row ? delta : 0), col: rebased.target.col + (edit.axis === SheetAxes.Column ? delta : 0) } : undefined
   return [next, { ...next, id: `dv-${crypto.randomUUID()}`, ranges: copy, formula1: copyFormula(formula1), formula2: copyFormula(formula2),
     ...(copiedAnchor ? { formulaAnchor: copiedAnchor } : {}) }]
 }
@@ -109,14 +110,14 @@ export function transformSheetAutoFilterForAxisEdit(filter: SheetAutoFilter | un
   if (!range) return undefined
   const map = axisMapper(edit), columns: SheetAutoFilter['columns'] = {}
   for (const [column, criterion] of Object.entries(filter.columns)) {
-    const mapped = edit.axis === 'column' ? map(Number(column)) : Number(column)
+    const mapped = edit.axis === SheetAxes.Column ? map(Number(column)) : Number(column)
     if (mapped !== undefined && mapped >= range.startCol && mapped <= range.endCol) columns[mapped] = structuredClone(criterion)
   }
-  return { ...filter, range, columns, filteredRows: edit.axis === 'row'
+  return { ...filter, range, columns, filteredRows: edit.axis === SheetAxes.Row
     ? filter.filteredRows.flatMap(row => { const mapped = map(row); return mapped === undefined ? [] : [mapped] }) : [...filter.filteredRows] }
 }
 function transformedTableColumns(table: SheetTableModel, range: CellRange, edit: SheetAxisEdit): SheetTableModel['columns'] {
-  if (edit.axis !== 'column') return table.columns.map(column => ({ ...column }))
+  if (edit.axis !== SheetAxes.Column) return table.columns.map(column => ({ ...column }))
   const map = axisMapper(edit), columns = new Map<number, SheetTableModel['columns'][number]>()
   table.columns.forEach((column, index) => { const position = map(table.range.startCol + index); if (position !== undefined) columns.set(position, { ...column }) })
   const names = new Set(table.columns.map(column => column.name.toLowerCase()))
@@ -134,12 +135,12 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
   // Table definitions are authored content even when the worksheet has no
   // materialized cells at their far edge. Generic range clipping cannot own
   // the decision to discard their columns, public metadata or native source.
-  if (insertion?.kind === 'insert' && interval.end >= insertion.start && interval.end + insertion.count >= sheetAxisMaximum(edit.axis)) {
-    throw new RangeError(`TABLE_AXIS_LIMIT: ${edit.kind === 'copy' ? '复制' : '插入'}会把表格“${table.name}”推过Office${edit.axis === 'row' ? '行' : '列'}上限，原表格保持不变。`)
+  if (insertion?.kind === SheetAxisEditKinds.Insert && interval.end >= insertion.start && interval.end + insertion.count >= sheetAxisMaximum(edit.axis)) {
+    throw new RangeError(`TABLE_AXIS_LIMIT: ${edit.kind === SheetAxisEditKinds.Copy ? '复制' : '插入'}会把表格“${table.name}”推过Office${edit.axis === SheetAxes.Row ? '行' : '列'}上限，原表格保持不变。`)
   }
   const range = singleResourceRange(table.range, edit, `表格“${table.name}”`)
   if (!range) return []
-  if (edit.kind === 'move' && edit.axis === 'row' && table.showHeaderRow && table.range.startRow >= edit.start
+  if (edit.kind === SheetAxisEditKinds.Move && edit.axis === SheetAxes.Row && table.showHeaderRow && table.range.startRow >= edit.start
     && table.range.startRow < edit.start + edit.count && table.range.endRow >= edit.start + edit.count) {
     throw new Error(`移动会将表格“${table.name}”的表头与数据拆开。请一起移动表格。`)
   }
@@ -148,7 +149,7 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
     autoFilter: table.autoFilter === null ? null : transformSheetAutoFilterForAxisEdit(table.autoFilter, edit) }
   if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.filter(criterion => next.columns.some(column => column.id === criterion.columnId)) }
   const copies = copiedRanges([table.range], edit)
-  if (edit.kind !== 'copy' || interval.start < edit.start || interval.end >= edit.start + edit.count || !copies[0]) return [next]
+  if (edit.kind !== SheetAxisEditKinds.Copy || interval.start < edit.start || interval.end >= edit.start + edit.count || !copies[0]) return [next]
   const copied = copies[0]
   if (sheetRangeAxisInterval(copied, edit.axis).end >= sheetAxisMaximum(edit.axis)) throw new RangeError('TABLE_AXIS_LIMIT: 新复制的表格超出Office行列上限，原表格保持不变。')
   if (copied.startRow <= range.endRow && copied.endRow >= range.startRow && copied.startCol <= range.endCol && copied.endCol >= range.startCol) return [next]
@@ -166,7 +167,7 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
     const delta = edit.destination - edit.start
     duplicate.autoFilter.range = sheetRangeWithAxisInterval(duplicate.autoFilter.range, edit.axis,
       { start: sheetRangeAxisInterval(duplicate.autoFilter.range, edit.axis).start + delta, end: sheetRangeAxisInterval(duplicate.autoFilter.range, edit.axis).end + delta })
-    if (edit.axis === 'column') duplicate.autoFilter.columns = Object.fromEntries(Object.entries(duplicate.autoFilter.columns).map(([column, criterion]) => [Number(column) + delta, criterion]))
+    if (edit.axis === SheetAxes.Column) duplicate.autoFilter.columns = Object.fromEntries(Object.entries(duplicate.autoFilter.columns).map(([column, criterion]) => [Number(column) + delta, criterion]))
     else duplicate.autoFilter.filteredRows = duplicate.autoFilter.filteredRows.map(row => row + delta)
   }
   return [next, duplicate]
@@ -175,7 +176,7 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
 function chartForEdit(chart: ChartModel, edit: SheetAxisEdit): ChartModel | undefined {
   const range = singleResourceRange(chart.source.range, edit, '图表数据源')
   if (!range) return undefined
-  const fieldAxis = chart.source.orientation === 'rows' ? 'row' : 'column', map = axisMapper(edit)
+  const fieldAxis = chart.source.orientation === 'rows' ? SheetAxes.Row : SheetAxes.Column, map = axisMapper(edit)
   const before = sheetRangeAxisInterval(chart.source.range, fieldAxis).start, after = sheetRangeAxisInterval(range, fieldAxis).start
   const field = (value: number): number | undefined => { const position = fieldAxis === edit.axis ? map(before + value) : before + value; return position === undefined ? undefined : position - after }
   const categoryField = field(chart.categoryField)
@@ -255,8 +256,8 @@ function copyAxisTableFormulaResources(workbook: WorkbookModel, original: Workbo
     sheet.conditionalFormats = sheet.conditionalFormats?.map(rule => conditionalIds.has(rule.id) ? rule
       : mapConditionalFormatFormulas(rule, formula => remap(formula, before.id)))
     sheet.dataValidations = sheet.dataValidations?.map(rule => {
-      if (validationIds.has(rule.id) || rule.type === 'checkbox') return rule
-      const transform = (formula: string | undefined) => !formula || (rule.type === 'list' || rule.type === 'listMultiple') && !formula.trimStart().startsWith('=')
+      if (validationIds.has(rule.id) || rule.type === SheetDataValidationTypes.Checkbox) return rule
+      const transform = (formula: string | undefined) => !formula || isSheetListValidation(rule.type) && !formula.trimStart().startsWith('=')
         ? formula : remap(formula, before.id)
       return { ...rule, formula1: transform(rule.formula1), formula2: transform(rule.formula2) }
     })
@@ -299,11 +300,11 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     sheet.outline = transformSheetOutlineForAxisEdit(before.outline, edit, before, sheet)
     const insertion = sheetAxisInsertionEdit(edit)
     if (insertion) {
-      const freeze = readSheetFreeze(before), rows = edit.axis === 'row'
+      const freeze = readSheetFreeze(before), rows = edit.axis === SheetAxes.Row
       let first = (rows ? freeze.firstRow : freeze.firstColumn) ?? 0
       let end = first + (rows ? freeze.rows : freeze.columns)
       if (first < end && insertion.start < end) {
-        if (insertion.kind === 'insert') {
+        if (insertion.kind === SheetAxisEditKinds.Insert) {
           if (insertion.start < first) first += insertion.count
           end += insertion.count
         } else {
@@ -345,17 +346,17 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     range: (range: CellRange) => singleResourceRange(range, edit, '透视数据源'),
     outputRange: (range: CellRange) => singleResourceRange(range, edit, '透视输出'),
     point: (row: number, col: number) => {
-      const index = map(edit.axis === 'row' ? row : col)
-      return index === undefined ? undefined : edit.axis === 'row' ? { row: index, col } : { row, col: index }
+      const index = map(edit.axis === SheetAxes.Row ? row : col)
+      return index === undefined ? undefined : edit.axis === SheetAxes.Row ? { row: index, col } : { row, col: index }
     },
     sourceDirty: (range: CellRange) => {
       const interval = sheetRangeAxisInterval(range, edit.axis)
-      if (edit.kind !== 'move') return interval.end >= (edit.kind === 'copy' ? edit.destination : edit.start)
+      if (edit.kind !== SheetAxisEditKinds.Move) return interval.end >= (edit.kind === SheetAxisEditKinds.Copy ? edit.destination : edit.start)
       if (edit.destination === edit.start || edit.destination === edit.start + edit.count) return false
       const start = Math.min(edit.start, edit.destination), end = Math.max(edit.start + edit.count - 1, edit.destination - 1)
       return interval.start <= end && interval.end >= start
     },
-    ...(edit.axis === 'column' ? { column: map } : {}),
+    ...(edit.axis === SheetAxes.Column ? { column: map } : {}),
   }
   transformWorkbookPivotSourceReports(original, workbook, pivotTransform)
   const removedTableIds = new Set((original.tables ?? []).filter(table => !workbook.tables?.some(next => next.id === table.id)).map(table => table.id))
@@ -363,13 +364,13 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     if (slicer.tableId && removedTableIds.has(slicer.tableId)) return []
     const next = structuredClone(slicer)
     if (slicer.hostSheetId === target.id && slicer.drawing?.anchorType !== 'none') {
-      const position = map(edit.axis === 'row' ? slicer.position.row : slicer.position.column)
-      if (position !== undefined) { if (edit.axis === 'row') next.position.row = position; else next.position.column = position }
-      else { if (edit.axis === 'row') next.position.row = edit.start; else next.position.column = edit.start }
+      const position = map(edit.axis === SheetAxes.Row ? slicer.position.row : slicer.position.column)
+      if (position !== undefined) { if (edit.axis === SheetAxes.Row) next.position.row = position; else next.position.column = position }
+      else { if (edit.axis === SheetAxes.Row) next.position.row = edit.start; else next.position.column = edit.start }
       if (next.drawing && next.drawing.anchorType !== 'none') {
         for (const point of [next.drawing.from, ...(next.drawing.anchorType === 'both' ? [next.drawing.to] : [])]) {
-          const index = map(edit.axis === 'row' ? point.row : point.column) ?? edit.start
-          if (edit.axis === 'row') point.row = index; else point.column = index
+          const index = map(edit.axis === SheetAxes.Row ? point.row : point.column) ?? edit.start
+          if (edit.axis === SheetAxes.Row) point.row = index; else point.column = index
         }
       }
     }

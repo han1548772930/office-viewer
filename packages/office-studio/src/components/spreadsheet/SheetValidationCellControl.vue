@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import { computed, h, inject, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Listy, Popover, Progress, Spin, Tag, Tooltip, theme, type ListyRef } from 'antdv-next'
 import { CalendarDays, ChevronDown, Settings } from 'lucide-vue-next'
@@ -209,7 +210,7 @@ function keydown(event: KeyboardEvent): void {
   const popup = owner.value
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); popup?.setOpen(false); return }
   if (!(event.target instanceof HTMLInputElement) || !popup || popup.disabled || queryBusy.value || queryError.value) return
-  const checkbox = event.target.type === 'checkbox'
+  const checkbox = event.target.type === SheetDataValidationTypes.Checkbox
   if (!checkbox && !['ArrowUp', 'ArrowDown'].includes(event.key)) return
   const row = event.target.closest<HTMLElement>('[data-validation-list-index]'), index = row ? Number(row.dataset.validationListIndex) : -1
   if (checkbox && (!Number.isSafeInteger(index) || !items.value[index])) return

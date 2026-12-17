@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentContentControl, DocumentModel, DocumentColumnGroup, DocumentCalloutConfig, DocumentCodeConfig } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { documentStoredBlockHosts } from '../features/document/model/document-block-host'
@@ -72,7 +73,7 @@ function protectedDecoration(model: DocumentModel, ids: ReadonlySet<string>, own
 }
 
 function decorationText(blocks: readonly DocumentBlock[]): string | undefined {
-  if (blocks.some(block => block.type !== 'paragraph' || block.metadata.documentTextFields !== undefined || block.metadata.latexFormulaBlock
+  if (blocks.some(block => block.type !== DocBlockType.Paragraph || block.metadata.documentTextFields !== undefined || block.metadata.latexFormulaBlock
     || array(record(record(block.metadata.source).details).bookmarks).length
     || block.runs.some(run => run.metadata?.note || run.metadata?.noteReference || run.metadata?.noteBodyMarker || run.metadata?.latexFormula
       || run.metadata?.image || run.metadata?.link || record(run.metadata?.source).link))) return undefined
@@ -82,7 +83,7 @@ function decorationText(blocks: readonly DocumentBlock[]): string | undefined {
 function updateNativeAppearance(block: DocumentBlock, table: NonNullable<ReturnType<typeof tableForBlock>>, previous: Record<string, unknown>): void {
   const cells = table.rows.flatMap(row => row.cells), style = table.style ?? {}, baselineCells = array(previous.cells).map(record), baselineStyle = record(previous.style)
   const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
-  if (block.type === 'columns' && block.columns) {
+  if (block.type === DocBlockType.Columns && block.columns) {
     const config = block.columns, oldWidths = array(previous.columnWidths), stacked = previous.mode === 'stacked'
     if (cells.some((cell, index) => !same(cell.style.margin, baselineCells[index]?.margin))) {
       const first = cells[0]!.style.margin, last = cells.at(-1)!.style.margin
@@ -100,7 +101,7 @@ function updateNativeAppearance(block: DocumentBlock, table: NonNullable<ReturnT
       const oldTotal = config.columns.reduce((sum, column) => sum + column.widthRatio, 0), total = widths.reduce((sum, width) => sum + width, 0)
       if (total > 0 && widths.every(width => width > 0)) config.columns.forEach((column, index) => { column.widthRatio = widths[index]! / total * oldTotal })
     }
-  } else if (block.type === 'callout' && block.callout) {
+  } else if (block.type === DocBlockType.Callout && block.callout) {
     const config = block.callout
     if (!same(style.fill, baselineStyle.fill) && style.fill) config.backgroundColor = style.fill
     const border = style.borders?.left, before = record(record(baselineStyle.borders).left)
@@ -112,7 +113,7 @@ function updateNativeAppearance(block: DocumentBlock, table: NonNullable<ReturnT
       const first = cells[0]!.style.margin, last = cells.at(-1)!.style.margin
       if (first && last) { config.paddingTop = first.top; config.paddingLeft = first.left; config.paddingBottom = last.bottom; config.paddingRight = last.right }
     }
-  } else if (block.type === 'quote') {
+  } else if (block.type === DocBlockType.Quote) {
     const border = style.borders?.left
     if (border && !same(border.color, record(record(baselineStyle.borders).left).color)) block.metadata.quoteStyle = { ...record(block.metadata.quoteStyle), lineColor: border.color }
   }
@@ -216,9 +217,9 @@ export function normalizeDocumentStructures(model: DocumentModel): DocumentStruc
   visit(model.blocks, 0)
   const hosts = documentStoredBlockHosts(model)
   for (const { host, blocks } of hosts) {
-    const content = host.kind === 'story' ? model.sectionHeaderFooters?.[host.sectionId]?.storyContent?.[host.story]
-      : host.kind === 'note' ? (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]?.content : documentNoteDecorationContent(model, host)
-    const locks = content && captureDocumentStructureLocks(content, host.kind === 'story')
+    const content = host.kind === DocHostKind.Story ? model.sectionHeaderFooters?.[host.sectionId]?.storyContent?.[host.story]
+      : host.kind === DocHostKind.Note ? documentNotesByKind(model, host.noteKind)?.[host.noteId]?.content : documentNoteDecorationContent(model, host)
+    const locks = content && captureDocumentStructureLocks(content, host.kind === DocHostKind.Story)
     visit(blocks, 0, locks?.ownedParagraphs)
     if (locks && content) locks.rebase(content)
   }
@@ -235,14 +236,14 @@ export function normalizeDocumentStructures(model: DocumentModel): DocumentStruc
   for (const blocks of [model.blocks, ...hosts.map(host => host.blocks)]) reconcileDocumentBlockContentControlRanges({ ...model, blocks,
     contentControls: model.contentControls.filter(control => control.blockRange && findDocumentBlock({ blocks }, control.blockRange.blockIds[0]!)) })
   for (const { host } of hosts) {
-    if (host.kind === 'story') {
+    if (host.kind === DocHostKind.Story) {
       const section = model.sectionHeaderFooters?.[host.sectionId], content = section?.storyContent?.[host.story]
       if (!section || !content) continue
       const projection = projectDocumentStoryBlocks(content)
       section[host.story] = projection.text; section.storyContent![host.story] = projection.content
       section.pageFields = [...(section.pageFields ?? []).filter(field => field.story !== host.story), ...projection.pageFields.map(field => ({ ...field, story: host.story }))]
-    } else if (host.kind === 'note') {
-      const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+    } else if (host.kind === DocHostKind.Note) {
+      const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
       if (note?.content) { const projection = projectDocumentStoryBlocks(note.content, 'display'); note.content = projection.content; note.text = runText(projection.content.runs) }
     } else {
       const content = documentNoteDecorationContent(model, host)

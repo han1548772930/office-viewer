@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentModel, DocumentSectionHeaderFooter } from '../domain/model'
 import { DOCUMENT_STORY_KEYS } from '../features/document/model/document-story'
 import { projectDocumentStoryBlocks } from '../features/document/model/document-story-blocks'
@@ -10,7 +11,7 @@ import { claimPublicDocumentBody, publicDocumentRecord, publicDocumentResources 
 
 export function publicDocumentSectionSources(model: DocumentModel): Array<{ localId: string; source: UniverBodyRecord }> {
   return [{ localId: DEFAULT_DOCUMENT_SECTION_ID, source: bodyRecord(model.metadata?.univerBodyFirstSectionSource) },
-    ...model.blocks.filter(block => block.type === 'sectionBreak').map(block => ({ localId: block.id, source: bodyRecord(block.metadata.univerBodySectionSource) }))]
+    ...model.blocks.filter(block => block.type === DocBlockType.SectionBreak).map(block => ({ localId: block.id, source: bodyRecord(block.metadata.univerBodySectionSource) }))]
 }
 
 const storyReferences = [

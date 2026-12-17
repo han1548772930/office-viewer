@@ -1,16 +1,17 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { documentBlockChildContainers, isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import type { DocumentSectionFlow } from './document-section-flow'
 
 export interface DocumentBlockTransactionRange { start: number; end: number; replayable: boolean }
 const paragraph = (block: DocumentBlock | undefined): boolean => !!block && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)
-const boundary = (block: DocumentBlock): boolean => block.type === 'pageBreak' || block.type === 'columnBreak' || block.type === 'sectionBreak'
+const boundary = (block: DocumentBlock): boolean => block.type === DocBlockType.PageBreak || block.type === DocBlockType.ColumnBreak || block.type === DocBlockType.SectionBreak
 
 /** A section callback/balancer may edit earlier geometry outside this append
  * range. Keep it outside the transaction even when nested in a container. */
 function hasSectionBoundary(block: DocumentBlock, depth = 0): boolean {
   if (depth > 64) throw new RangeError('文档结构嵌套超过 64 层。')
-  return block.type === 'sectionBreak' || documentBlockChildContainers(block).some(children => children.some(child => hasSectionBoundary(child, depth + 1)))
+  return block.type === DocBlockType.SectionBreak || documentBlockChildContainers(block).some(children => children.some(child => hasSectionBoundary(child, depth + 1)))
 }
 
 /** Retain original array indices so border adjacency, numbering, continuations
@@ -22,7 +23,7 @@ export function* documentBlockTransactionRanges(blocks: readonly DocumentBlock[]
     while (end < blocks.length && flow.paginationEnabled && paragraph(blocks[end - 1])
       && flow.paragraphPagination(blocks[end - 1]!.style).keepNext) {
       const next = blocks[end]!
-      if (next.type === 'table') { end++; break }
+      if (next.type === DocBlockType.Table) { end++; break }
       if (!paragraph(next) || flow.paragraphPagination(next.style).pageBreakBefore) break
       end++
     }

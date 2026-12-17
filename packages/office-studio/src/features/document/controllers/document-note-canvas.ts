@@ -1,3 +1,4 @@
+import { DocBlockType, DocInputKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { sameDocumentNoteTableFocus, sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentNoteTableFocus, type DocumentInputSession } from '../model/document-input-session'
@@ -53,7 +54,7 @@ export function documentNoteArrivalCurrent(host: Extract<DocumentAuxiliaryBlockH
     && sameDocumentInputLocation(before.location, current.location)
     && sameDocumentNoteObjectFocus(current.noteObject, { host, imageId })
   return current.valid && current.generation === before.generation + 1
-    && current.location.kind === 'body' && !current.location.stored && sameDocumentBlockHost(host, current.location.host)
+    && current.location.kind === DocInputKind.Body && !current.location.stored && sameDocumentBlockHost(host, current.location.host)
 }
 
 /** Reusing a selected header or cell does not issue a second focus operation. */
@@ -94,8 +95,8 @@ export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavi
   if (request.type === 'body') return validPoint(context.source, request.point)
     && resolveDocumentPermission(context.source.permissionRules ?? [], permission, 'view',
       permissionTargetsForSelection(context.source, collapsedSelection(request.point))).allowed
-  if (request.kind !== 'footnote' && request.kind !== 'endnote' || typeof request.noteId !== 'string' || !request.noteId.trim()) return false
-  const note = (request.kind === 'footnote' ? context.source.footnotes : context.source.endnotes)?.[request.noteId]
+  if (!isDocumentNoteKind(request.kind) || typeof request.noteId !== 'string' || !request.noteId.trim()) return false
+  const note = documentNotesByKind(context.source, request.kind)?.[request.noteId]
   if (!note || note.id !== request.noteId) return false
   if (request.tableSelection !== undefined) return !!request.tableSelection && !request.toReference && !request.point && request.imageId === undefined
     && !!documentNoteTablePosition(context.source, { kind: 'note', noteKind: request.kind, noteId: request.noteId }, permission, request.tableSelection)
@@ -120,7 +121,7 @@ export interface DocumentNotePreview { kind: DocumentNoteKind; noteId: string; l
 /** Collect at most 500 source characters and six lines without flattening a large note tree. */
 export function documentNotePreview(model: DocumentModel, kind: DocumentNoteKind, noteId: string,
   labels?: ReadonlyMap<string, DocumentNoteLabel>, permission?: DocumentPermissionContext): DocumentNotePreview | undefined {
-  const note = (kind === 'footnote' ? model.footnotes : model.endnotes)?.[noteId]
+  const note = documentNotesByKind(model, kind)?.[noteId]
   if (!note) return undefined
   if (!resolveDocumentPermission(model.permissionRules ?? [], permission ?? { documentId: model.id ?? '', userId: 'local-user' }, 'view',
     documentNotePermissionTargets(model, kind, noteId)).allowed) return undefined
@@ -153,8 +154,8 @@ export function documentNotePreview(model: DocumentModel, kind: DocumentNoteKind
         }
       } else {
         if (paragraphs++) append('\n')
-        if (block.type === 'image') append('[图片]')
-        else if (block.type === 'divider') append('—')
+        if (block.type === DocBlockType.Image) append('[图片]')
+        else if (block.type === DocBlockType.Divider) append('—')
         else for (const run of block.runs) { append(run.text); if (stopped) break }
       }
     }

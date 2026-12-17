@@ -1,3 +1,5 @@
+import { SheetCopyTypes } from '../domain/sheet-clipboard-modes.ts'
+import { SheetAxes, SheetAxisEditKinds } from '../domain/sheet-axis-structure.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import { applyCellValue } from './model-utils.ts'
 import {
@@ -47,7 +49,7 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
       if (!source || !workbookRevisionMoveCanReturn(source, move)) throw new Error('原区域已有其他内容，无法恢复移动前的位置。')
       const from = { unitId: current.id, sheetId: move.destinationSheetId, range: move.destination }
       const to = { unitId: current.id, sheetId: move.sourceSheetId, range: move.source }
-      const snapshot = captureSheetClipboard(current, from, { copyType: 'cut', userId })
+      const snapshot = captureSheetClipboard(current, from, { copyType: SheetCopyTypes.Cut, userId })
       if (!snapshot.source || !sheetRangesEqual(snapshot.source.range, from.range)) throw new Error('修订区域仅覆盖部分合并单元格。')
       const plan = createSheetClipboardPastePlan(current, to, snapshot, 'all', { userId, region })
       if (!plan.result.accepted || plan.result.ranges.length !== 1 || !sheetRangesEqual(plan.result.ranges[0]!, to.range)) {
@@ -63,10 +65,10 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
       const sheet = plan.workbook.sheets.find(value => value.id === entry.sheetId)
       if (!sheet) throw new Error('找不到修订所属工作表。')
       const cells = entry.rowColumn?.removedCells ?? []
-      if (axis.kind === 'insert' && cells.length) {
+      if (axis.kind === SheetAxisEditKinds.Insert && cells.length) {
         const restored = new Set<string>()
         for (const { row, column, cell, styleId } of cells) {
-          const index = axis.axis === 'row' ? row : column
+          const index = axis.axis === SheetAxes.Row ? row : column
           if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || row >= (sheet.rowCount ?? 1_048_576)
             || column < 0 || column >= (sheet.columnCount ?? 16_384) || index < axis.start || index >= axis.start + axis.count
             || sheet.nativeProtection?.flags.sheet && (cell.formula || nativeCellLocked(plan.workbook, sheet, row, column))) {

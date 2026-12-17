@@ -1,11 +1,11 @@
+import { SheetDataValidationTypes } from '../domain/sheet-validation-types.ts'
 import type { SheetDataValidationRule } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { array, record } from './validation.ts'
 
-const types: Readonly<Record<string, SheetDataValidationRule['type']>> = {
-  any: 'any', none: 'any', whole: 'whole', integer: 'whole', decimal: 'decimal', textlength: 'textLength',
-  date: 'date', time: 'time', checkbox: 'checkbox', list: 'list', listmultiple: 'listMultiple', custom: 'custom',
-}
+const types = new Map(Object.values(SheetDataValidationTypes).map(type => [type.toLowerCase(), type] as const))
+types.set('none', SheetDataValidationTypes.Any)
+types.set('integer', SheetDataValidationTypes.Whole)
 const operators: Readonly<Record<string, NonNullable<SheetDataValidationRule['operator']>>> = {
   between: 'between', equal: 'equal', greaterthan: 'greaterThan', greaterthanorequal: 'greaterThanOrEqual',
   lessthan: 'lessThan', lessthanorequal: 'lessThanOrEqual', notbetween: 'notBetween', notequal: 'notEqual',
@@ -28,7 +28,7 @@ export function normalizeWorkbookDataValidations(value: unknown): SheetDataValid
   if (value !== null && value !== undefined && !Array.isArray(value)) throw new TypeError('解析结果的数据验证列表无效。')
   const ids = new Set<string>()
   return array(value).map(sourceRule).map((item): SheetDataValidationRule => {
-    const type = types[typeof item.type === 'string' ? item.type.toLowerCase() : '']
+    const type = types.get(typeof item.type === 'string' ? item.type.toLowerCase() : '')
     const id = typeof item.uid === 'string' ? item.uid : typeof item.id === 'string' ? item.id : ''
     if (!type || !id.trim()) throw new TypeError('解析结果包含无效的数据验证类型或标识。')
     if (ids.has(id)) throw new TypeError('解析结果包含重复的数据验证标识。')

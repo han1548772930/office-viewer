@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { createRun, runText, sliceRuns, type DocumentRun } from '../model/document-model'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -47,10 +48,10 @@ export function paragraphGeometry(block: DocumentBlock, list: ParagraphListMarke
     if (list.alignment === 'center') markerIndent -= markerWidth / 2
     else if (list.alignment === 'right' || list.alignment === 'end') markerIndent -= markerWidth
     firstIndent = Math.max(indent, markerIndent + markerWidth + (markerWidth ? list.gap : 0))
-  } else if (block.type === 'checklist') {
+  } else if (block.type === DocBlockType.Checklist) {
     indent += 28 * (block.level + 1)
     firstIndent = indent
-  } else if (block.type === 'quote') {
+  } else if (block.type === DocBlockType.Quote) {
     indent += 16
     firstIndent += 16
   }
@@ -394,11 +395,11 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       else ensureRoom(occupiedHeight)
       if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
       const rowKey = `${block.id}:${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}:${rowStart}`
-      if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
+      if (lineIndex === 0 && block.type === DocBlockType.Heading) result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
       for (const [fragmentIndex, fragment] of row.fragments.entries()) {
         const first = lineIndex === 0 && fragmentIndex === 0
         const line = positionLine(fragment.raw, { blockId: block.id }, fragment.band.x, flow.cursor + leading, fragment.band.width,
-          row.height, flow.page.index, block.style.align, !row.complete, first ? list?.marker ?? (block.type === 'quote' ? '│' : undefined) : undefined)
+          row.height, flow.page.index, block.style.align, !row.complete, first ? list?.marker ?? (block.type === DocBlockType.Quote ? '│' : undefined) : undefined)
         Object.assign(line, flow.location, { rowKey, fragmentIndex, fragmentCount: row.fragments.length })
         if (first) line.paragraphSpaceBefore = spaceBefore
         if (first) appendListMarker(line, block, list, wholeGeometry, fragment.band.x - wholeIndent, result.images)
@@ -407,7 +408,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
           line.x += 8; line.width = Math.max(2, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
           if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
         }
-        if (first && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+        if (first && block.type === DocBlockType.Checklist) line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
         bindDocumentParagraphBorderFrame(line, flow.column.x, flow.column.width, wholeGeometry, flow.column.y, flow.column.y + flow.column.height)
         bindDocumentFloatingShapeOrigins(line, floatingShapes)
         appendDocumentInlineImages(line, result.images)
@@ -475,8 +476,8 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (future?.index === 0) { flow.advanceToPage(future.floor); fragmentEnd = -1; continue }
       fragmentEnd = rawIndex + take; fragmentKey = key
     }
-    if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
-    const marker = lineIndex === 0 ? list?.marker ?? (block.type === 'quote' ? '│' : undefined) : undefined
+    if (lineIndex === 0 && block.type === DocBlockType.Heading) result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
+    const marker = lineIndex === 0 ? list?.marker ?? (block.type === DocBlockType.Quote ? '│' : undefined) : undefined
     const line = positionLine({ ...raw, start: baseOffset + raw.start, end: baseOffset + raw.end,
       glyphs: raw.glyphs.map(glyph => ({ ...glyph, offset: baseOffset + glyph.offset, end: baseOffset + glyph.end })) },
     { blockId: block.id }, imageBand.x, flow.cursor + leading, geometry.width(lineIndex), textHeight, flow.page.index,
@@ -491,7 +492,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       for (const glyph of line.glyphs) glyph.x += 8
       if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
     }
-    if (lineIndex === 0 && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+    if (lineIndex === 0 && block.type === DocBlockType.Checklist) line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
     bindDocumentParagraphBorderFrame(line, flow.column.x, flow.column.width, wholeGeometry, flow.column.y, flow.column.y + flow.column.height)
     bindDocumentFloatingShapeOrigins(line, floatingShapes)
     appendDocumentInlineImages(line, result.images)

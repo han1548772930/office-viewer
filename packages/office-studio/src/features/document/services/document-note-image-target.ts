@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { documentImageEntries } from '../images/document-image-model'
 import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
@@ -10,7 +11,7 @@ export function documentNoteImageTarget(scoped: DocumentModel, permission: Docum
   const ids = new Set(entries.map(entry => entry.imageId))
   if (!entries.length || ids.size !== entries.length) return undefined
   const rules = scoped.permissionRules ?? []
-  const roots = scoped.drawingState && new Set(scoped.drawingState.rootOrder.filter(ref => ref.kind === 'image').map(ref => ref.id))
+  const roots = scoped.drawingState && new Set(scoped.drawingState.rootOrder.filter(ref => ref.kind === DocDrawingKind.Image).map(ref => ref.id))
   const properties = documentDrawingEffectiveProperties(scoped)
   for (const entry of entries) {
     if (entry.inline && !allowInline || !entry.imageId.trim() || roots && !roots.has(entry.imageId) || imageId !== undefined && entry.imageId !== imageId) continue

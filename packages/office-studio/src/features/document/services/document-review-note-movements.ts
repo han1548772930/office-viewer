@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -41,7 +42,7 @@ export function documentNoteMoveOriginInspectionModel(model: DocumentModel, move
   if (!archived) return move.host ? documentModelForStoredBlockHost(model, move.host) : model
   const retained = { ...model, footnotes: { ...model.footnotes }, endnotes: { ...model.endnotes },
     contentControls: [...model.contentControls ?? [], ...archived.chain.flatMap(change => change.archive.controls)] }
-  for (const change of archived.chain) for (const { kind, note } of change.archive.notes) retained[kind === 'footnote' ? 'footnotes' : 'endnotes'][note.id] = note
+  for (const change of archived.chain) for (const { kind, note } of change.archive.notes) retained[kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'][note.id] = note
   return documentModelForStoredBlockHost(retained, archived.host)
 }
 
@@ -63,7 +64,7 @@ export function documentNoteMoveReviewDestination(model: DocumentModel, move: Do
       || !documentNoteReferenceRunMatches(deletion.reference, note, move.noteKind)) throw new RangeError('归档移动目标的真实删除引用不一致。')
   } else {
     const retained = { ...model, footnotes: { ...model.footnotes }, endnotes: { ...model.endnotes } }
-    for (const change of archived.chain) for (const entry of change.archive.notes) retained[entry.kind === 'footnote' ? 'footnotes' : 'endnotes'][entry.note.id] = entry.note
+    for (const change of archived.chain) for (const entry of change.archive.notes) retained[entry.kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'][entry.note.id] = entry.note
     documentNoteMovementReference(retained, move)
   }
   return { anchor: { ...documentNoteDeletionAsAnchor(model, archived.root), id: move.id, author: move.author }, note, host: archived.root.host }

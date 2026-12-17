@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model.ts'
 import { textTargets, type TextTarget } from '../model/document-model'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
@@ -107,8 +108,8 @@ export function buildDocumentOutline(model: DocumentModel, options: DocumentOutl
     const entry = blocks.get(target.cellBlockId ?? target.blockId)
     if (!entry) continue
     const { block, blockIndex } = entry
-    const isTitle = block.type === 'paragraph' && block.metadata.namedStyleType === 'title'
-    if ((block.type !== 'heading' && !isTitle) || !block.id || ids.has(block.id)) continue
+    const isTitle = block.type === DocBlockType.Paragraph && block.metadata.namedStyleType === 'title'
+    if ((block.type !== DocBlockType.Heading && !isTitle) || !block.id || ids.has(block.id)) continue
     if (scoped && !resolveDocumentPermission(rules, permission, 'view', permissionTargetsForBlock(model, block.id)).allowed) continue
     const text = block.runs.map((run) => run.text).join('').replace(/[\r\n\t]/g, ' ').trim()
     if (!text) continue

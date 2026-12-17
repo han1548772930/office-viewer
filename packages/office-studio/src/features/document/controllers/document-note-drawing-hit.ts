@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import { drawingAffinePoint, invertDrawingAffine } from '../../../domain/drawing-affine'
 import type { DocumentLayoutChart } from '../layout/document-chart-layout'
 import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
@@ -11,12 +12,12 @@ export function documentDrawingCoversNote(page: number, x: number, y: number,
   visible: (key: string) => boolean): boolean {
   for (const [key, entry] of shapes) {
     const { shape, raster } = entry
-    if (shape.page !== page || shape.shape.placement.wrappingStyle !== 'inFrontOfText' || raster.command.kind !== 'image'
+    if (shape.page !== page || shape.shape.placement.wrappingStyle !== DocWrapStyle.InFrontOfText || raster.command.kind !== 'image'
       || !visible('shape:' + shape.shape.id) || x < shape.x || x > shape.x + shape.width || y < shape.y || y > shape.y + shape.height) continue
     if (documentShapeAtPoint(new Map([[key, entry]]), x, y, shape.host, false, true)) return true
   }
   for (const { chart, page: owner, geometry, clip } of charts) {
-    if (owner !== page || chart.placement.wrappingStyle !== 'inFrontOfText'
+    if (owner !== page || chart.placement.wrappingStyle !== DocWrapStyle.InFrontOfText
       || !rendered.get(chart.id)?.length || !visible('chart:' + chart.id)
       || clip && (x < clip.x || x >= clip.x + clip.width || y < clip.y || y >= clip.y + clip.height)) continue
     const point = drawingAffinePoint(invertDrawingAffine(geometry.matrix), x, y)

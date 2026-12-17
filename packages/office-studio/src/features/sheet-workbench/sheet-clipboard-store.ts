@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -34,13 +35,13 @@ export const useSheetClipboardStore = defineStore('sheet-clipboard', () => {
     return current && (id === undefined || id === current.id) ? cloneModel(current) : undefined
   }
   function consumeCut(id: string): void {
-    if (clipboard.value?.id === id && clipboard.value.copyType === 'cut') { clipboard.value = undefined; copyMark.value = undefined; clipboardGeneration.value++ }
+    if (clipboard.value?.id === id && clipboard.value.copyType === SheetCopyTypes.Cut) { clipboard.value = undefined; copyMark.value = undefined; clipboardGeneration.value++ }
   }
   function setRecentPaste(value?: SheetClipboardRecentPaste): void { recentPaste.value = value ? cloneModel(value) : undefined }
   function getRecentPaste(): SheetClipboardRecentPaste | undefined { return recentPaste.value ? cloneModel(recentPaste.value) : undefined }
   function cancelCopyMark(): void {
     copyMark.value = undefined
-    if (clipboard.value?.copyType === 'cut') clipboard.value = undefined
+    if (clipboard.value?.copyType === SheetCopyTypes.Cut) clipboard.value = undefined
     recentPaste.value = undefined
     imageClipboard.value = undefined
     clipboardGeneration.value++
@@ -48,7 +49,7 @@ export const useSheetClipboardStore = defineStore('sheet-clipboard', () => {
   function clearUnit(unitId: string): void {
     if (imageClipboard.value?.source.unitId === unitId) imageClipboard.value = undefined
     if (copyMark.value?.unitId === unitId) copyMark.value = undefined
-    if (clipboard.value?.source?.unitId === unitId && clipboard.value.copyType === 'cut') clipboard.value = undefined
+    if (clipboard.value?.source?.unitId === unitId && clipboard.value.copyType === SheetCopyTypes.Cut) clipboard.value = undefined
     if (recentPaste.value?.target.unitId === unitId || recentPaste.value?.clipboard.source?.unitId === unitId) recentPaste.value = undefined
     clipboardGeneration.value++
   }

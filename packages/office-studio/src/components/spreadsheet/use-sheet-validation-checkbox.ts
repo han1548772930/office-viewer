@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes } from '../../domain/sheet-validation-types.ts'
 import { computed, nextTick, onScopeDispose, ref, toRaw, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts'
@@ -47,7 +48,7 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
     row = merge?.startRow ?? row; column = merge?.startCol ?? column
     const range: CellRange = merge ?? { startRow: row, endRow: row, startCol: column, endCol: column }
     if (!canViewWorksheetProtection(sheet, state.userId) || !canViewProtectedRanges(sheet, [range], state.userId)) return undefined
-    const rule = dataValidationsAt(sheet, row, column).find(item => item.type === 'checkbox')
+    const rule = dataValidationsAt(sheet, row, column).find(item => item.type === SheetDataValidationTypes.Checkbox)
     if (!rule) return undefined
     const canReadSource = sheetValidationSourceReader(state.userId)
     const values = sheetCheckboxRuleValues(rule, (formula, anchor) => sheetValidationFormulaValue(formula, workbook, sheet.id, anchor, canReadSource))

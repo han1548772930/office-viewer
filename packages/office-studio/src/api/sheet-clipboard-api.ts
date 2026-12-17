@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../domain/sheet-clipboard-modes.ts'
 import type { OfficeStudio } from './office-studio'
 import { cloneModel } from '../domain/serialization'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../domain/office-embedded-anchor'
@@ -36,7 +37,7 @@ function captureRange(api: OfficeStudio, target: SheetClipboardLocation, signal?
     api.assertCanCopyContent(target.unitId)
   }
   assertCurrent()
-  const clipboard = captureSheetClipboard(workbook, target, { copyType: 'copy', revision,
+  const clipboard = captureSheetClipboard(workbook, target, { copyType: SheetCopyTypes.Copy, revision,
     historyGeneration: savepoint.generation, userId })
   const ids = new Set(clipboard.embeddings?.flatMap(entry => {
     const anchor = readOfficeEmbeddedSheetDrawing(entry.shape.metadata)

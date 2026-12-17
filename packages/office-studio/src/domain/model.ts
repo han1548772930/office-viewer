@@ -1,4 +1,5 @@
 import type { SheetAxisSpan } from './sheet-axis.ts'
+import type { SheetDataValidationType } from './sheet-validation-types.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage } from './sheet-images.ts'
 import type { DrawingAffineGeometry } from './drawing-affine.ts'
 import type { SheetDrawingProperties, SheetDrawingShapeDTO, SheetDrawingState } from './sheet-drawings.ts'
@@ -300,7 +301,7 @@ export interface SheetAutoFilter {
   filteredRows: number[]
 }
 
-export type SheetDataValidationType = 'any' | 'whole' | 'decimal' | 'textLength' | 'date' | 'time' | 'checkbox' | 'list' | 'listMultiple' | 'custom'
+export type { SheetDataValidationType } from './sheet-validation-types.ts'
 export type SheetDataValidationOperator = 'between' | 'equal' | 'greaterThan' | 'greaterThanOrEqual' |
   'lessThan' | 'lessThanOrEqual' | 'notBetween' | 'notEqual'
 export type SheetDataValidationErrorStyle = 'stop' | 'warning' | 'info'

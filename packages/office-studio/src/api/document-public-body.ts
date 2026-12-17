@@ -1,3 +1,4 @@
+import { DocHostKind } from '../domain/document-kinds'
 import type { DocumentModel, DocumentStoryContent } from '../domain/model'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
@@ -36,7 +37,7 @@ export function documentPublicBodyIndex(model: DocumentModel, host?: DocumentAux
   const content: DocumentStoryContent = host ? resolveDocumentBlockHost(model, host).content
     : { blocks: model.blocks, runs: [], paragraphs: [], metadata: model.metadata }
   const first = bodyRecord(content.metadata?.univerBodyFirstSectionSource)
-  const options = host ? host.kind === 'note' ? { note: { kind: host.noteKind, id: host.noteId } } : {}
+  const options = host ? host.kind === DocHostKind.Note ? { note: { kind: host.noteKind, id: host.noteId } } : {}
     : { initialSection: { id: typeof first.sectionId === 'string' ? first.sectionId : 'first', setup: { ...model.page, ...model.sectionSetup } }, includeMetadata: false }
   return { ...encodeDocumentBodyWithPositions(content, documentDefaultStyle(scoped), documentBodyContentControls(content, scoped.contentControls), options), model: scoped }
 }

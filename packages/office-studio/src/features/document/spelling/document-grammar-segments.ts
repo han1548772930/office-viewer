@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel, InlineRun } from '../../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -62,7 +63,7 @@ export function *documentGrammarSegments(model: DocumentModel, options: Document
   const scoped = documentSpellingScope(model, host)
   for (const target of restrictTarget ? [restrictTarget] : textTargets(scoped)) {
     const ancestry = documentBlockAncestry(scoped, target.cellBlockId ?? target.blockId), block = blockAtPoint(scoped, target)
-    if (!block || !ancestry || ancestry.some(parent => parent.type === 'code') || readOfficeEmbeddedDocBlock(block.metadata)
+    if (!block || !ancestry || ancestry.some(parent => parent.type === DocBlockType.Code) || readOfficeEmbeddedDocBlock(block.metadata)
       || canView?.(scoped, target) === false) continue
     yield* documentGrammarSegmentsInRuns(block.runs, target, documentProofingForParagraph(model, block, options.defaultLanguage), host)
   }

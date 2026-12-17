@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { editLayeredSheetLink } from '../sheet-images/sheet-cell-body-layers.ts'
 import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
 import { editSheetPictureLink, synchronizeSheetLinkBody, type SheetPictureLinkSelection } from '../sheet-images/sheet-picture-link.ts'
@@ -205,7 +206,7 @@ export function sheetDefinedNameHyperlink(workbook: SheetHyperlinkWorkbook, name
 
 export function canSetSheetHyperlink(sheet: Pick<SpreadsheetSheet, 'dataValidations'>, row: number, col: number, formula?: string | null): boolean {
   if (formula) return false
-  return !sheet.dataValidations?.some(rule => ['checkbox', 'list', 'listMultiple'].includes(rule.type)
+  return !sheet.dataValidations?.some(rule => (rule.type === SheetDataValidationTypes.Checkbox || isSheetListValidation(rule.type))
     && rule.ranges.some(range => row >= range.startRow && row <= range.endRow && col >= range.startCol && col <= range.endCol))
 }
 

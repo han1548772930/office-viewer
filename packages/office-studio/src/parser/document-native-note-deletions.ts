@@ -1,3 +1,4 @@
+import { documentNotesByKind, isDocumentNoteKind } from '../domain/document-kinds'
 import type { DocumentModel, InlineRun } from '../domain/model'
 import { record } from './validation'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
@@ -16,7 +17,7 @@ export function importedDeletedNoteReference(raw: unknown, id: string, normalize
   Pick<ImportedDeletion, 'noteKind' | 'noteId' | 'reference'> | undefined {
   const value = record(raw), source = record(value.noteReference)
   const { kind, id: nativeId, customMark } = source
-  if ((kind !== 'footnote' && kind !== 'endnote') || typeof nativeId !== 'number' || !Number.isSafeInteger(nativeId)
+  if ((!isDocumentNoteKind(kind)) || typeof nativeId !== 'number' || !Number.isSafeInteger(nativeId)
     || typeof source.sourceXml !== 'string' || typeof value.text !== 'string' || value.text.length > 4096
     || source.customMarkFollows !== (typeof customMark === 'string') || value.text !== (customMark ?? '')) return
   const noteId = String(nativeId)
@@ -40,7 +41,7 @@ export function applyImportedDeletedNotes(model: DocumentModel, pending: readonl
   const byAnchorBlock = new Map<string, PendingDeletion[]>()
   for (const entry of pending) {
     const { noteKind, noteId, anchor, reference } = entry.revision, identity = key(noteKind, noteId)
-    const note = (noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[noteId], source = record(note?.metadata?.officeNoteSource)
+    const note = documentNotesByKind(model, noteKind)?.[noteId], source = record(note?.metadata?.officeNoteSource)
     const mark = record(reference.metadata?.noteReference).customMark
     if (!note || source.nativeId !== Number(noteId) || source.noteType !== 'normal'
       || note.customMark !== undefined && note.customMark !== mark || linked.has(identity) || counts.get(identity) !== 1) {
@@ -71,13 +72,13 @@ export function applyImportedDeletedNotes(model: DocumentModel, pending: readonl
   for (const entry of parents.values()) visit(entry)
   for (const { revision } of ordered) {
     const { noteKind, noteId, reference } = revision, state = documentRevisionState(model)
-    const note = (noteKind === 'footnote' ? model.footnotes : model.endnotes)![noteId]!
+    const note = documentNotesByKind(model, noteKind)![noteId]!
     const mark = record(reference.metadata?.noteReference).customMark
     if (typeof mark === 'string') note.customMark = mark
     note.referenceBlockId = revision.anchor.blockId
     note.referenceRunId = reference.id
     const archive = archiveDocumentNote(model, noteKind, noteId, state), owned = new Set(archive.blockIds)
-    for (const child of archive.notes) delete (child.kind === 'footnote' ? model.footnotes : model.endnotes)![child.note.id]
+    for (const child of archive.notes) delete documentNotesByKind(model, child.kind)![child.note.id]
     if (archive.controls.length) model.contentControls = model.contentControls?.filter(control => !archive.controls.some(saved => saved.id === control.id))
     const drawingOwnerBase = { ...model }
     if (archive.shapes.length) model.shapes = model.shapes?.filter(shape => !archive.shapes.some(saved => saved.id === shape.id))

@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../../domain/sheet-clipboard-modes.ts'
 import type { SheetTableModel, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { indexFormulaDefinedNames } from '../formula/formula-defined-names.ts'
@@ -22,7 +23,7 @@ export function captureSheetClipboardSlicerTables(workbook: WorkbookModel, snaps
 export function assertSheetClipboardSlicerTables(snapshot: SheetClipboardSnapshot): void {
   const detached = snapshot.slicerTables, selected = snapshot.workbookResources
   if (detached === undefined) return
-  if (!detached || !selected || !snapshot.objectData?.length || !snapshot.source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat
+  if (!detached || !selected || !snapshot.objectData?.length || !snapshot.source || snapshot.copyType !== SheetCopyTypes.Copy || snapshot.formulaOnly || snapshot.externalFormat
     || Object.keys(detached).some(key => key !== 'tables' && key !== 'rangeThemes') || !Array.isArray(detached.tables)) {
     throw new TypeError('剪贴板切片器的表格来源无效。')
   }

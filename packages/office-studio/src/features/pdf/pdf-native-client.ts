@@ -1,3 +1,4 @@
+import { PdfAnnotationType, PdfFieldKind, PdfFieldValueKind, PdfObjectKind, isPdfFormKind, pdfValueKindByField } from './pdf-kinds.ts'
 import { preparedPdfSignature, type PreparedPdfSignature } from './pdf-certificate-signing.ts'
 import { isPdfLinkQuad, type PdfLinkQuad } from './pdf-link-model.ts'
 import {
@@ -421,8 +422,8 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
         || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
       || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
       || annotation.readOnly !== undefined && typeof annotation.readOnly !== 'boolean'
-      || annotation.noteTransformable !== undefined && (annotation.kind !== 'text' || annotation.noteTransformable !== false)
-      || annotation.stampTransformable !== undefined && (annotation.kind !== 'stamp' || annotation.stampTransformable !== false)
+      || annotation.noteTransformable !== undefined && (annotation.kind !== PdfAnnotationType.TEXT || annotation.noteTransformable !== false)
+      || annotation.stampTransformable !== undefined && (annotation.kind !== PdfAnnotationType.STAMP || annotation.stampTransformable !== false)
       || annotation.resolved !== undefined && typeof annotation.resolved !== 'boolean'
       || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
       || typeof annotation.opacity !== 'number' || typeof annotation.lineWidth !== 'number') return false
@@ -467,7 +468,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || ![0, 90, 180, 270].some(rotation => rotation === field.rotation)
       || field.widgetRotation !== undefined && ![0, 90, 180, 270].some(rotation => rotation === field.widgetRotation)
       || field.quadding !== undefined && ![0, 1, 2].some(q => q === field.quadding)
-      || !['text', 'checkbox', 'radio', 'dropdown', 'list'].some(kind => kind === field.kind)
+      || !isPdfFormKind(field.kind)
       || !Array.isArray(field.bounds) || field.bounds.length !== 4 || !field.bounds.every(point =>
         typeof point === 'number' && point >= 0 && point <= 1)
       || !(field.bounds[0] < field.bounds[2] && field.bounds[1] < field.bounds[3])
@@ -475,15 +476,15 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.mappingName !== undefined && !charge(field.mappingName, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
       || field.comb !== undefined && typeof field.comb !== 'boolean'
-      || field.topIndex !== undefined && (field.kind !== 'list' || !Array.isArray(field.options)
+      || field.topIndex !== undefined && (field.kind !== PdfFieldKind.LIST || !Array.isArray(field.options)
         || typeof field.topIndex !== 'number' || !Number.isSafeInteger(field.topIndex)
         || field.topIndex < 0 || field.topIndex >= field.options.length)
       || field.sortOptions !== undefined && (typeof field.sortOptions !== 'boolean'
-        || field.sortOptions && field.kind !== 'dropdown' && field.kind !== 'list')
+        || field.sortOptions && pdfValueKindByField[field.kind] !== PdfFieldValueKind.CHOICE)
       || field.commitOnSelection !== undefined && (typeof field.commitOnSelection !== 'boolean'
-        || field.commitOnSelection && field.kind !== 'dropdown' && field.kind !== 'list')
+        || field.commitOnSelection && pdfValueKindByField[field.kind] !== PdfFieldValueKind.CHOICE)
       || field.doNotSpellCheck !== undefined && typeof field.doNotSpellCheck !== 'boolean'
-      || field.doNotScroll !== undefined && (typeof field.doNotScroll !== 'boolean' || field.doNotScroll && field.kind !== 'text')
+      || field.doNotScroll !== undefined && (typeof field.doNotScroll !== 'boolean' || field.doNotScroll && field.kind !== PdfFieldKind.TEXT)
       || field.radiosInUnison !== undefined && typeof field.radiosInUnison !== 'boolean'
       || field.noExport !== undefined && typeof field.noExport !== 'boolean'
       || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)
@@ -498,7 +499,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
     const count = (counts.get(field.sourceIndex) ?? 0) + 1
     counts.set(field.sourceIndex, count)
     try {
-      const expected = field.kind === 'text' ? 'text' : field.kind === 'checkbox' || field.kind === 'radio' ? 'button' : 'choice'
+      const expected = pdfValueKindByField[field.kind]
       const current = normalizePdfFormValue(field.value as PdfFormValue)
       const initial = field.defaultValue === null ? null : normalizePdfFormValue(field.defaultValue as PdfFormValue)
       return count <= 1024 && current.kind === expected && (!initial || initial.kind === expected)
@@ -737,8 +738,8 @@ function requestNativePdf(
           result = data.search
         } else if (request.type === 'contentLayout' || request.type === 'contentAutoFitLayout') {
           const body = request.input.object.body
-          const sourceRecords = body?.kind === 'table' ? body.cells
-            : body?.kind === 'paragraph' ? body.blocks : body?.kind === 'list' ? body.items : []
+          const sourceRecords = body?.kind === PdfObjectKind.TABLE ? body.cells
+            : body?.kind === PdfObjectKind.PARAGRAPH ? body.blocks : body?.kind === PdfObjectKind.LIST ? body.items : []
           const sources = new Map(sourceRecords.map(record => [record.id, record.text]))
           const ids = new Set(sources.keys())
           const rectangle = (value: unknown): value is [number, number, number, number] => Array.isArray(value) && value.length === 4
@@ -848,7 +849,7 @@ function requestNativePdf(
               }
             }
             if (record.cellStyle !== undefined) {
-              if (body?.kind !== 'table' || !isWasmRecord(record.cellStyle) || !color(record.textColor)) return true
+              if (body?.kind !== PdfObjectKind.TABLE || !isWasmRecord(record.cellStyle) || !color(record.textColor)) return true
               try {
                 const resolved = normalizeCellStyle(record.cellStyle as PdfTableCellStyle)
                 if (!resolved.fontFamily || !resolved.fontSize || !resolved.padding || !resolved.borders

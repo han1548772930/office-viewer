@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocControlType, DocHostKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentPageField, DocumentSectionHeaderFooter } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { sectionStoryLinkedToPrevious } from '../model/document-section-stories'
@@ -205,7 +206,7 @@ function bodyFieldContentEditable(model: DocumentModel, range: DocumentTextField
     const overlaps = range.absoluteStart === range.absoluteEnd
       ? range.absoluteStart >= start && range.absoluteStart <= end : range.absoluteStart < end && start < range.absoluteEnd
     if (!overlaps) return false
-    if (control.type === 'group' && (model.contentControls ?? []).some(child => child.parentId === control.id && child.blockId === control.blockId
+    if (control.type === DocControlType.Group && (model.contentControls ?? []).some(child => child.parentId === control.id && child.blockId === control.blockId
       && paragraph.absoluteStart + child.startOffset <= range.absoluteStart
       && paragraph.absoluteStart + child.endOffset >= range.absoluteEnd)) return false
     return true
@@ -374,14 +375,14 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
   for (const [index, sectionId] of sectionIds.entries()) for (const story of DOCUMENT_STORY_KEYS) {
     if (!sectionStoryLinkedToPrevious(sections[index]!, story)) hosts.push({ kind: 'story', sectionId, story })
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) for (const noteId of Object.keys(noteKind === 'footnote' ? model.footnotes ?? {} : model.endnotes ?? {})) {
+  for (const noteKind of DOCUMENT_NOTE_KINDS) for (const noteId of Object.keys(documentNotesByKind(model, noteKind) ?? {})) {
     hosts.push({ kind: 'note', noteKind, noteId })
   }
   for (const host of hosts) {
-    const matchingRanges = host.kind === 'story' ? (request.stories ?? []).filter(range => range.sectionId === host.sectionId && range.story === host.story) : []
+    const matchingRanges = host.kind === DocHostKind.Story ? (request.stories ?? []).filter(range => range.sectionId === host.sectionId && range.story === host.story) : []
     const requestedHost = request.host && sameDocumentBlockHost(request.host, host)
     if (selectedAreas && !requestedHost && !matchingRanges.length) continue
-    if (host.kind === 'story') {
+    if (host.kind === DocHostKind.Story) {
       const index = sectionIds.indexOf(host.sectionId)
       if (!resolveDocumentPermission(model.permissionRules ?? [], context, 'edit', sourceStoryPermissionTargets(sections, sectionIds, index, host.story)).allowed) continue
     }
@@ -401,7 +402,7 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
     if (!plan) continue
     applyScopedDocumentFieldPlan(scoped, plan)
     applyDocumentBlockHostModel(candidate, host, scoped)
-    if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(candidate, host.sectionId), host.story, model)
+    if (host.kind === DocHostKind.Story) assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(candidate, host.sectionId), host.story, model)
     else notesUpdated = true
     updatedFields += plan.updatedFields
     if (plan.selection && currentOwner === key) nextSelection = plan.selection

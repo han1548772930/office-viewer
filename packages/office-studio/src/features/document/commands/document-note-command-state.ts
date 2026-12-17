@@ -1,3 +1,4 @@
+import { documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { orderedSelection, collapsedSelection, type DocumentSelection } from '../model/document-model'
@@ -26,7 +27,7 @@ export function documentNoteInsertState(model: DocumentModel, selection: Documen
 
 export function documentNoteEditState(model: DocumentModel, kind: DocumentNoteKind, id: string, context: DocumentNoteActionContext): DocumentNoteActionState {
   if (context.disabled) return { available: false, reason: '请先完成当前输入法输入。' }
-  if (!(kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]) return { available: false, reason: '此注释已不存在。' }
+  if (!documentNotesByKind(model, kind)?.[id]) return { available: false, reason: '此注释已不存在。' }
   const permission = resolveDocumentPermission(model.permissionRules ?? [], context.permission, 'edit', documentNotePermissionTargets(model, kind, id))
   return permission.allowed ? { available: true } : { available: false, reason: '当前注释或引用内容区没有编辑权限。' }
 }

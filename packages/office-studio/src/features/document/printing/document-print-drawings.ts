@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { drawingDescendants, drawingRefKey, indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
@@ -142,7 +143,7 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
     roots.add(key)
     const before = visibleLeaves.size
     for (const member of graph ? drawingDescendants(graph, [ref]) : [ref]) {
-      if (member.kind === 'group') continue
+      if (member.kind === DocDrawingKind.Group) continue
       const id = drawingRefKey(member), owner = owners.get(id)
       if (!owner || !sameDocumentBlockHost(owner.host, sourceHost)) invalid()
       if (properties.get(id)?.visible) {
@@ -152,7 +153,7 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
     }
     if (visibleLeaves.size === before) invalid()
   }
-  const instances = snapshotDocumentPrintInstances(roots, requested, host && host.kind !== 'note' ? currentPage : undefined)
+  const instances = snapshotDocumentPrintInstances(roots, requested, host && host.kind !== DocHostKind.Note ? currentPage : undefined)
   return {
     // Standalone images already have absolute rectangles. A group only needs its primary glyph.
     glyph(glyph: LayoutGlyph, line: LayoutLine): boolean {

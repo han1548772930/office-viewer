@@ -1,3 +1,4 @@
+import { PDF_SELECT_OBJECT_TOOL, PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
@@ -23,7 +24,7 @@ export function pdfMarqueeObjects(objects: readonly PdfContentObject[], box: Pdf
   }).map(object => object.id)
 }
 
-export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
+export type PdfObjectTool = typeof PDF_SELECT_OBJECT_TOOL | PdfContentObjectInput['kind']
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
@@ -36,14 +37,14 @@ export type PdfPlacement = { kind: 'text'; vertical?: boolean } | { kind: 'parag
 export function pdfPlacementBounds(spec: PdfPlacement, start: PdfPagePoint, displayWidth: number, displayHeight: number,
   end?: PdfPagePoint, rotation = 0): PdfObjectBounds | undefined {
   if ([start, ...(end ? [end] : [])].some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) return
-  if (spec.kind === 'table' && ![spec.rows, spec.columns].every(value => Number.isInteger(value) && value >= 1 && value <= 50)) return
+  if (spec.kind === PdfObjectKind.TABLE && ![spec.rows, spec.columns].every(value => Number.isInteger(value) && value >= 1 && value <= 50)) return
   const turned = rotation % 180 !== 0, width = turned ? displayHeight : displayWidth, height = turned ? displayWidth : displayHeight
-  const minW = spec.kind === 'table' ? spec.columns * 24 : 12, minH = spec.kind === 'table' ? spec.rows * 18 : 15
+  const minW = spec.kind === PdfObjectKind.TABLE ? spec.columns * 24 : 12, minH = spec.kind === PdfObjectKind.TABLE ? spec.rows * 18 : 15
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < minW || height < minH
     || ![width, height].every(value => Number.isSafeInteger(Math.round(value * 12_700)))) return
   const frame = pdfDefaultElementInsertionFrame(width, height, spec)
   let w = frame[2] - frame[0], h = frame[3] - frame[1]
-  if (spec.kind === 'text' && spec.vertical) [w, h] = [h, w]
+  if (spec.kind === PdfObjectKind.TEXT && spec.vertical) [w, h] = [h, w]
   const a = rotateFraction(start, -rotation), b = end ? rotateFraction(end, -rotation) : a
   w = clamp(end ? Math.abs(b.x - a.x) : w / width, minW / width, 1)
   h = clamp(end ? Math.abs(b.y - a.y) : h / height, minH / height, 1)
@@ -79,7 +80,7 @@ function reflectFraction(point: PdfPagePoint, object: PdfContentObject): PdfPage
 
 export function tableCellAtPoint(object: PdfContentObject, point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfTableCellPosition | undefined {
   const table = object.body
-  if (table?.kind !== 'table' || !pdfObjectInteractive(object)) return
+  if (table?.kind !== PdfObjectKind.TABLE || !pdfObjectInteractive(object)) return
   const { x, y } = rotatedPoint(point, object.bounds, -object.angle, width, height)
   const [left, top, right, bottom] = object.bounds
   if (x < left || x > right || y < top || y > bottom) return
@@ -91,7 +92,7 @@ export function tableCellAtPoint(object: PdfContentObject, point: PdfPagePoint, 
 
 export function tableCellFrameCommands(object: PdfContentObject, bounds: PdfObjectBounds, cell: PdfTableCellPosition, width: number, height: number, pageRotation: number, color: string, fill: string): DrawCommand[] {
   const table = object.body
-  if (table?.kind !== 'table' || cell.row >= table.rowCount || cell.column >= table.columnCount || cell.row < 0 || cell.column < 0) return []
+  if (table?.kind !== PdfObjectKind.TABLE || cell.row >= table.rowCount || cell.column >= table.columnCount || cell.row < 0 || cell.column < 0) return []
   const range = pdfTableRangeAtCell(table, cell)
   const fraction = (sizes: readonly number[], from: number, end: number) => {
     let total = 0, start = 0, stop = 0
@@ -210,7 +211,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     if (!pdfObjectInteractive(object)) continue
     const [left, top, right, bottom] = object.bounds
     const local = rotatedPoint(point, object.bounds, -object.angle, width, height)
-    const tolerance = object.kind === 'line' || object.kind === 'divider' ? 5 : 2
+    const tolerance = object.kind === PdfObjectKind.LINE || object.kind === PdfObjectKind.DIVIDER ? 5 : 2
     if (local.x < left - tolerance / width || local.x > right + tolerance / width || local.y < top - tolerance / height || local.y > bottom + tolerance / height) continue
     if (object.wordArt && object.text.trim() && !object.fill && !object.stroke) {
       const horizontal = (pageRotation - object.basisRotation) % 180 === 0
@@ -218,12 +219,12 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
       const authored = reflectFraction(rotateFraction({ x: (local.x - left) / (right - left), y: (local.y - top) / (bottom - top) }, object.basisRotation - pageRotation), object)
       if (!hitPdfWordArt(object.wordArt, [authored.x, authored.y], horizontal ? w : h, horizontal ? h : w, tolerance)) continue
     }
-    if (object.kind === 'ellipse') {
+    if (object.kind === PdfObjectKind.ELLIPSE) {
       const x = (local.x - (left + right) / 2) / ((right - left) / 2 + tolerance / width)
       const y = (local.y - (top + bottom) / 2) / ((bottom - top) / 2 + tolerance / height)
       if (x * x + y * y > 1) continue
     }
-    if (object.kind === 'line') {
+    if (object.kind === PdfObjectKind.LINE) {
       const flipped = (object.flipX !== !!object.flipY) !== (Math.abs(pageRotation - object.basisRotation) % 180 === 90)
       const startX = flipped ? right : left, endX = flipped ? left : right
       const dx = (endX - startX) * width, dy = (bottom - top) * height
@@ -231,7 +232,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
       const length = dx * dx + dy * dy, t = length ? clamp((px * dx + py * dy) / length) : 0
       if (Math.hypot(px - dx * t, py - dy * t) > tolerance) continue
     }
-    if (object.kind === 'divider') {
+    if (object.kind === PdfObjectKind.DIVIDER) {
       const vertical = Math.abs(pageRotation - object.basisRotation) % 180 === 90
       const distance = vertical ? Math.abs(local.x - (left + right) / 2) * width : Math.abs(local.y - (top + bottom) / 2) * height
       if (distance > tolerance) continue
@@ -264,30 +265,30 @@ export function pdfPlacementPreview(spec: PdfPlacement, bounds: PdfObjectBounds,
     const p = rotateFraction({ x: a / u, y: b / v }, rotation)
     return { x: x + p.x * w, y: y + p.y * h }
   }
-  const cmds: DrawCommand[] = [{ kind: 'rect', x, y, width: w, height: h, fill: spec.kind === 'text' ? 'transparent' : tint,
+  const cmds: DrawCommand[] = [{ kind: 'rect', x, y, width: w, height: h, fill: spec.kind === PdfObjectKind.TEXT ? 'transparent' : tint,
     stroke: color, strokeWidth: css, dash: [5 * css, 3 * css] }]
   const line = (a: number, b: number, c: number, d: number) => {
     const from = pos(a, b), to = pos(c, d)
     cmds.push({ kind: 'line', x1: from.x, y1: from.y, x2: to.x, y2: to.y, width: css, color: muted })
   }
-  if (spec.kind === 'text') {
+  if (spec.kind === PdfObjectKind.TEXT) {
     for (const cmd of pdfTextPreviewCommands([0, 0, 1, 1], u, v, css, point, color, spec.vertical)) {
       if (cmd.kind === 'line') line(cmd.x1, cmd.y1, cmd.x2, cmd.y2)
     }
-  } else if (spec.kind === 'table') {
+  } else if (spec.kind === PdfObjectKind.TABLE) {
     for (let i = 1; i < spec.columns; i++) line(u * i / spec.columns, 0, u * i / spec.columns, v)
     for (let i = 1; i < spec.rows; i++) line(0, v * i / spec.rows, u, v * i / spec.rows)
   } else {
     const pad = Math.min(6 * point, u / 8)
     for (let i = 1; i <= 3; i++) {
       const row = v * i / 4
-      if (spec.kind === 'list') {
+      if (spec.kind === PdfObjectKind.LIST) {
         const bullets: Record<string, string> = { unorderedDisc: '•', unorderedCircle: '◦', unorderedSquare: '▪', unorderedDiamond: '◆', unorderedCheck: '✓', unorderedArrow: '➜' }
         const marker = bullets[spec.preset] ?? (spec.preset === 'orderedAlpha' ? String.fromCharCode(64 + i) + '.' :
           spec.preset === 'orderedDecimalZero' ? '0' + i + '.' : i + (spec.preset === 'orderedDecimalParen' ? ')' : '.'))
         cmds.push({ kind: 'text', ...pos(pad, row), text: marker, color, font: (9 * point) + 'px sans-serif', baseline: 'alphabetic', rotation })
       }
-      line(spec.kind === 'list' ? pad * 4 : pad, row, u - pad * (spec.kind === 'paragraph' && i === 3 ? 3 : 1), row)
+      line(spec.kind === PdfObjectKind.LIST ? pad * 4 : pad, row, u - pad * (spec.kind === PdfObjectKind.PARAGRAPH && i === 3 ? 3 : 1), row)
     }
   }
   return cmds
@@ -296,9 +297,9 @@ export function pdfPlacementPreview(spec: PdfPlacement, bounds: PdfObjectBounds,
 export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObject['kind'], flipX: boolean, width: number, height: number, color: string, fill: string): DrawCommand[] {
   const [left, top, right, bottom] = bounds
   const x = left * width, y = top * height, w = (right - left) * width, h = (bottom - top) * height
-  if (kind === 'line') return [{ kind: 'line', x1: flipX ? x + w : x, y1: y, x2: flipX ? x : x + w, y2: y + h, color, width: 2 }]
-  if (kind === 'divider') return [{ kind: 'line', x1: x, y1: y + h / 2, x2: x + w, y2: y + h / 2, color, width: 1 }]
-  if (kind !== 'ellipse') return [{ kind: 'rect', x, y, width: w, height: h, fill, stroke: color, strokeWidth: 2 }]
+  if (kind === PdfObjectKind.LINE) return [{ kind: 'line', x1: flipX ? x + w : x, y1: y, x2: flipX ? x : x + w, y2: y + h, color, width: 2 }]
+  if (kind === PdfObjectKind.DIVIDER) return [{ kind: 'line', x1: x, y1: y + h / 2, x2: x + w, y2: y + h / 2, color, width: 1 }]
+  if (kind !== PdfObjectKind.ELLIPSE) return [{ kind: 'rect', x, y, width: w, height: h, fill, stroke: color, strokeWidth: 2 }]
   const points = Array.from({ length: 48 }, (_, step) => {
     const angle = step * 2 * Math.PI / 48
     return { x: x + w / 2 * (1 + Math.cos(angle)), y: y + h / 2 * (1 + Math.sin(angle)) }

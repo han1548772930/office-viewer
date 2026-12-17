@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { DocumentBlock } from '../domain/model'
 import { tableForBlock } from '../features/document/model/document-model'
 import { documentTableCellContentContainers } from '../features/document/model/document-table-continuations'
@@ -10,7 +11,7 @@ export type ParsedDocumentBlockNormalizer = (value: unknown, fallbackId: string)
 export function normalizeParsedDocumentBlockGroup(values: readonly unknown[], prefix: string, normalize: ParsedDocumentBlockNormalizer, firstFallbackId?: string): DocumentBlock[] {
   return values.flatMap((value, index) => {
     const raw = record(value), block = normalize(raw, index === 0 && firstFallbackId !== undefined ? firstFallbackId : `${prefix}-${index}`)
-    return [block, ...(block.type === 'table' ? [] : array(raw.children)
+    return [block, ...(block.type === DocBlockType.Table ? [] : array(raw.children)
       .filter(child => record(child).type === 'figure')
       .map((child, childIndex) => {
         const object = normalize(child, `${block.id}-object-${childIndex}`)

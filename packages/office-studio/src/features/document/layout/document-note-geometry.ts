@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import { documentBlockHostId } from '../model/document-block-host'
 import { documentNoteBlockLabels, documentNoteLabelImageId } from './document-note-image-label'
 import { documentImageInstanceKey } from './document-image-layout'
@@ -68,7 +69,7 @@ export function documentNoteLayoutGeometry(layout: DocumentLayout): DocumentNote
     if (!value.some(item => item.page === page && item.signature === signature)) value.push({ page, signature })
     notes.set(key, value)
   }
-  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === 'note') {
+  for (const content of layout.auxiliaryContent ?? []) if (content.host.kind === DocHostKind.Note) {
     add(`${content.host.noteKind}:${content.host.noteId}`, content.page, ['note', rect(content),
       content.columns?.map(column => [column.index, rect(column), number(column.usedHeight)]),
       content.continuedBefore, content.continuedAfter, sourceEdges(content)])

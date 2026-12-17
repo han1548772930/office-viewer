@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { drawingDescendants, drawingRefKey, indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
@@ -10,9 +11,9 @@ export function documentShapePermissionTargets(model: DocumentModel, shapeId: st
   return permissionTargetsForAnchoredDrawing(model, shapeId, placement?.anchor.paragraphId, placement?.host)
 }
 function drawingTargets(model: DocumentModel, ref: DocumentDrawingRef): DocumentPermissionTarget[] {
-  if (ref.kind === 'shape') return documentShapePermissionTargets(model, ref.id)
-  if (ref.kind === 'chart') return documentChartPermissionTargets(model, ref.id)
-  const targets = ref.kind === 'image' ? permissionTargetsForImage(model, ref.id) : []
+  if (ref.kind === DocDrawingKind.Shape) return documentShapePermissionTargets(model, ref.id)
+  if (ref.kind === DocDrawingKind.Chart) return documentChartPermissionTargets(model, ref.id)
+  const targets = ref.kind === DocDrawingKind.Image ? permissionTargetsForImage(model, ref.id) : []
   return targets.length ? targets : [{ scope: 'entity', id: ref.id }]
 }
 /** Paint/text/relations are author changes even if no ordinary paragraph text

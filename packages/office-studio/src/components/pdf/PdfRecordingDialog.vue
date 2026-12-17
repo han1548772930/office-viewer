@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfFieldKind, PdfFieldValueKind } from '../../features/pdf/pdf-kinds.ts'
 import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select, Space } from 'antdv-next'
 import { computed, ref, useId, watch } from 'vue'
 import type { PdfFormField } from '../../features/pdf/pdf-form-model.ts'
@@ -40,12 +41,12 @@ function setValue(value: unknown) {
   if (!current || props.locked) return
   if (current.field === 'degrees' && (value === -90 || value === 90 || value === 180)) edits.value.set(current.index, { ...current, value })
   else if (current.field === 'start') edits.value.set(current.index, { ...current, value: typeof value === 'number' ? value : 0 })
-  else if (current.field === 'choice') {
+  else if (current.field === PdfFieldValueKind.CHOICE) {
     if (fieldLocked.value) return
     const values = Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
     if (!values.every(item => typeof item === 'string')) return
     edits.value.set(current.index, { ...current, value: [...values] })
-  } else if (current.field === 'button') {
+  } else if (current.field === PdfFieldValueKind.BUTTON) {
     if (fieldLocked.value || value != null && !states.value.some(option => option.value === value)) return
     edits.value.set(current.index, { ...current, value: typeof value === 'string' ? value : null })
   } else if (current.field !== 'degrees' && typeof value === 'string') edits.value.set(current.index, { ...current, value })
@@ -98,16 +99,16 @@ function edit(offset: -1 | 0 | 1) {
         <InputNumber v-else-if="parameter.field === 'start'" :id="`${id}-field`" :value="parameter.value || null" :disabled="locked"
           :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" @update:value="setValue" />
         <Input v-else-if="parameter.field === 'url'" :id="`${id}-field`" :value="parameter.value" :disabled="locked" :maxlength="4096" @update:value="setValue" />
-        <template v-else-if="parameter.field === 'button'">
-          <Checkbox v-if="field?.kind === 'checkbox' && states.length === 1" :id="`${id}-field`" :disabled="fieldLocked"
+        <template v-else-if="parameter.field === PdfFieldValueKind.BUTTON">
+          <Checkbox v-if="field?.kind === PdfFieldKind.CHECKBOX && states.length === 1" :id="`${id}-field`" :disabled="fieldLocked"
             :checked="parameter.value === field.onValue" @update:checked="checked => setValue(checked ? field?.onValue : null)">{{ field.label }}</Checkbox>
           <Select v-else :id="`${id}-field`" :value="parameter.value ?? undefined" :disabled="fieldLocked"
             :allow-clear="!field?.noToggleToOff" :options="states" @update:value="setValue" />
         </template>
-        <Select v-else-if="parameter.field === 'choice'" :id="`${id}-field`" :disabled="fieldLocked" :options="field?.options.slice()"
+        <Select v-else-if="parameter.field === PdfFieldValueKind.CHOICE" :id="`${id}-field`" :disabled="fieldLocked" :options="field?.options.slice()"
           :value="field?.multiSelect ? parameter.value.slice() : parameter.value[0]" :mode="field?.multiSelect ? 'multiple' : undefined"
           allow-clear @update:value="setValue" />
-        <Input.TextArea v-else :id="`${id}-field`" :value="parameter.value" :disabled="parameter.field === 'text' ? fieldLocked : locked" :rows="3" @update:value="setValue" />
+        <Input.TextArea v-else :id="`${id}-field`" :value="parameter.value" :disabled="parameter.field === PdfFieldValueKind.TEXT ? fieldLocked : locked" :rows="3" @update:value="setValue" />
       </FormItem>
       <Space wrap>
         <Button :disabled="locked || position <= 0" @click="edit(-1)">上移</Button>

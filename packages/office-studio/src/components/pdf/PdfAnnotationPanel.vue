@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdfAnnotationType } from '../../features/pdf/pdf-kinds.ts'
 import { pdfMentionKey, pdfMentionRuns } from '../../features/pdf/pdf-annotation-mentions.ts'
 import type { PdfElementSlot } from '../../features/pdf/pdf-element-stack.ts'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
@@ -138,7 +139,7 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
         :class="{ 'is-selected': selected === annotation.id && pageId === annotation.pageId, 'is-reply': annotation !== thread.root }">
         <Button type="text" block class="pdf-annotation-select" :disabled="selectDisabled || cannotReach(annotation)" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
           <span class="pdf-annotation-swatch" :style="{ background: annotationHex(annotation.color) }" aria-hidden="true" />
-          <span>{{ annotation.kind === 'stamp' ? pdfStampLabel(annotation) : PDF_ANNOTATION_LABELS[annotation.kind] }}{{ annotation.parentId ? ' · 回复' : '' }}</span>
+          <span>{{ annotation.kind === PdfAnnotationType.STAMP ? pdfStampLabel(annotation) : PDF_ANNOTATION_LABELS[annotation.kind] }}{{ annotation.parentId ? ' · 回复' : '' }}</span>
           <span v-if="unread?.has(pdfMentionKey(annotation.pageId, annotation.id))" class="pdf-annotation-mention">未读</span>
           <span v-if="annotation.resolved" class="pdf-annotation-resolved">已解决</span>
           <span v-if="scope === 'all' && annotation === thread.root">第 {{ annotation.pageNumber }} 页</span>
@@ -176,7 +177,7 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
             </Button>
           </Tooltip>
           <Tooltip title="编辑批注"><Button type="text" size="small" aria-label="编辑批注" :disabled="updateDisabled || cannotReach(annotation)" @click="emit('edit', annotation)"><template #icon><Pencil :size="14" /></template></Button></Tooltip>
-          <Tooltip v-if="annotation.kind === 'text'" title="回复便签"><Button type="text" size="small" aria-label="回复便签" :disabled="replyDisabled || cannotReach(annotation)" @click="emit('reply', annotation)"><template #icon><MessageSquarePlus :size="14" /></template></Button></Tooltip>
+          <Tooltip v-if="annotation.kind === PdfAnnotationType.TEXT" title="回复便签"><Button type="text" size="small" aria-label="回复便签" :disabled="replyDisabled || cannotReach(annotation)" @click="emit('reply', annotation)"><template #icon><MessageSquarePlus :size="14" /></template></Button></Tooltip>
           <Tooltip v-if="!annotation.parentId" :title="annotation.resolved ? '重新打开批注' : '解决批注'">
             <Button type="text" size="small" :aria-label="annotation.resolved ? '重新打开批注' : '解决批注'" :disabled="!resolvable || cannotReach(annotation)" @click="emit('resolve', annotation)">
               <template #icon><RotateCcw v-if="annotation.resolved" :size="14" /><Check v-else :size="14" /></template>

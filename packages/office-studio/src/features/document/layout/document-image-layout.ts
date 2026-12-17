@@ -1,3 +1,4 @@
+import { DocWrapStyle } from '../../../domain/document-kinds'
 import { documentBlockHostId } from '../model/document-block-host'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentImagePosition } from '../images/document-image-model'
@@ -8,7 +9,7 @@ import type { DocumentShapeLayoutGroup } from './document-shape-layout'
 import { documentViewZoomScale } from './document-view-scale'
 export function documentImageGroupBox(image:DocumentImage,available:number,maximumHeight:number,group?:DocumentShapeLayoutGroup):DocumentImageBox{
   if(!group)return documentImageBox(image,available,maximumHeight)
-  const bounds=drawingAffineBounds(group.frame),scale=group.placement.wrappingStyle==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
+  const bounds=drawingAffineBounds(group.frame),scale=group.placement.wrappingStyle===DocWrapStyle.Inline?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
   return {width:bounds.width*scale,height:bounds.height*scale,paintWidth:bounds.width*scale,paintHeight:bounds.height*scale}
 }
 
@@ -116,7 +117,7 @@ export interface DocumentImageObstacle extends LayoutRect {
   tableAllowOverlap?: boolean
 }
 export function documentImageObstacle(image: LayoutRect, data: Pick<DocumentImage, 'wrappingStyle' | 'distances' | 'wrapSide'>): DocumentImageObstacle | undefined {
-  if (data.wrappingStyle !== 'wrapSquare' && data.wrappingStyle !== 'wrapTopAndBottom') return undefined
+  if (data.wrappingStyle !== DocWrapStyle.WrapSquare && data.wrappingStyle !== DocWrapStyle.WrapTopAndBottom) return undefined
   const distances = data.distances ?? { top: 0, right: 0, bottom: 0, left: 0 }
   return { x: image.x - distances.left, y: image.y - distances.top, width: image.width + distances.left + distances.right,
     height: image.height + distances.top + distances.bottom, wrappingStyle: data.wrappingStyle, wrapSide: data.wrapSide ?? 'both' }
@@ -130,7 +131,7 @@ export function documentImageWrapBands(area: LayoutRect, y: number, height: numb
     if (!hits.length) return [{ x: area.x, y, width: area.width, height }]
     let intervals = [{ start: area.x, end: area.x + area.width }]
     for (const hit of hits) {
-      if (hit.wrappingStyle === 'wrapTopAndBottom') { intervals = []; break }
+      if (hit.wrappingStyle === DocWrapStyle.WrapTopAndBottom) { intervals = []; break }
       intervals = intervals.flatMap(interval => {
         const left = { start: interval.start, end: Math.min(interval.end, hit.x) }, right = { start: Math.max(interval.start, hit.x + hit.width), end: interval.end }
         return (hit.wrapSide === 'left' ? [left] : hit.wrapSide === 'right' ? [right] : [left, right]).filter(item => item.end - item.start >= 24)

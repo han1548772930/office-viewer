@@ -1,3 +1,4 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { SheetDataValidationRule } from '../../domain/model.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
@@ -22,7 +23,7 @@ export function createSheetValidationTagCommands(rule: SheetDataValidationRule |
   rect: RenderRect, paneClip: RenderRect, zoom: number, theme: SheetValidationTagTheme,
   measure: (font: string, text: string) => number = (font, text) => measureSpreadsheetText(text, font),
   options?: readonly SheetValidationTagOption[]): DrawCommand[] | undefined {
-  if (!rule || rule.type !== 'listMultiple' && rule.type !== 'list' || rule.renderMode === 'text') return undefined
+  if (!rule || !isSheetListValidation(rule.type) || rule.renderMode === 'text') return undefined
   if (!Number.isFinite(zoom) || zoom <= 0) return []
   const layout = layoutSheetValidationTagCell(rule, cell, { width: rect.width, height: rect.height, zoom,
     measure: (text, font) => measure(font, text), options })

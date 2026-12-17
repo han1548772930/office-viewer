@@ -1,3 +1,4 @@
+import { DocHostKind, documentNotesByKind } from '../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { NativeDocumentBookmarkDto } from './contracts'
@@ -59,9 +60,9 @@ function resolveAddresses(model: DocumentModel, index: Map<string, Address[]>, i
     if (dto.story !== 'body' && !candidate.host) return false
     if (dto.noteId !== undefined) {
       const host = candidate.host
-      if (!host || host.kind === 'story' || host.noteKind !== dto.story) return false
-      if (host.kind === 'note') {
-        const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+      if (!host || host.kind === DocHostKind.Story || host.noteKind !== dto.story) return false
+      if (host.kind === DocHostKind.Note) {
+        const note = documentNotesByKind(model, host.noteKind)?.[host.noteId]
         if (host.noteId !== String(dto.noteId) && record(note?.metadata?.officeNoteSource).nativeId !== dto.noteId) return false
       } else {
         const settings = model.noteSettings?.[host.noteKind]
@@ -102,7 +103,7 @@ export function normalizeNativeDocumentBookmarks(model: DocumentModel, values: u
     })
     const original = pairs.filter(pair => pair.first.storySource?.copiedSharedPart !== true && pair.last.storySource?.copiedSharedPart !== true)
     const provenCopies = pairs.length > 1 && dto.noteId === undefined && dto.story !== 'body' && original.length === 1
-      && pairs.every(pair => pair.first.host?.kind === 'story' && pair.last.host?.kind === 'story'
+      && pairs.every(pair => pair.first.host?.kind === DocHostKind.Story && pair.last.host?.kind === DocHostKind.Story
         && pair.first.storySource?.version === 1 && pair.last.storySource?.version === 1
         && pair.first.storySource?.partName === dto.partName && pair.last.storySource?.partName === dto.partName
         && (pair === original[0] || pair.first.storySource?.copiedSharedPart === true && pair.last.storySource?.copiedSharedPart === true))

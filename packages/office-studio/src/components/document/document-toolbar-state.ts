@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../domain/document-kinds'
 import type { DocumentModel, DocumentParagraphStyle } from '../../domain/model'
 import { appendDocumentFontSamples, caretUsesEastAsianFont } from '../../features/document/model/document-font'
 import { documentColorPreview } from '../../features/document/services/document-colors'
@@ -65,22 +66,22 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
     }
     const block = blockAtPoint(model, target)
     if (block) {
-      presets.push(block.type === 'checklist'
+      presets.push(block.type === DocBlockType.Checklist
         ? block.checklist?.checked ? 'CHECK_LIST_CHECKED' : 'CHECK_LIST'
         : blockListPreset(block))
       paragraphs.push(documentParagraphSettingsStyle({ ...block.style, ...documentParagraphPagination(block.style, model) }))
       const namedStyle = block.metadata.namedStyleType
       if (typeof namedStyle === 'string' && Object.hasOwn(DOCUMENT_NAMED_PARAGRAPH_STYLES, namedStyle)) {
-        styles.push(block.type === 'checklist' ? 'checklist' : namedStyle.startsWith('heading') ? `H${namedStyle.slice(-1)}` : namedStyle)
+        styles.push(block.type === DocBlockType.Checklist ? 'checklist' : namedStyle.startsWith('heading') ? `H${namedStyle.slice(-1)}` : namedStyle)
         namedStyles.push(namedStyle as DocumentNamedParagraphStyle)
         continue
       }
-      if (block.type === 'heading' && block.level >= 1 && block.level <= 5) {
+      if (block.type === DocBlockType.Heading && block.level >= 1 && block.level <= 5) {
         styles.push(`H${block.level}`)
         namedStyles.push(`heading${block.level}` as DocumentNamedParagraphStyle)
         continue
       }
-      styles.push(block.type === 'heading' && block.level === 6 ? 'H6' : block.type === 'paragraph' ? 'normal' : block.type)
+      styles.push(block.type === DocBlockType.Heading && block.level === 6 ? 'H6' : block.type === DocBlockType.Paragraph ? 'normal' : block.type)
       namedStyles.push('normal')
     }
   }

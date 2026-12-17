@@ -1,3 +1,4 @@
+import { documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutNoteDecoration } from '../layout/document-layout-types'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -18,7 +19,7 @@ export function documentWatermarkNoteDecorationPageSource(model: DocumentModel, 
   const target = layout.pages.find(page => page.index === pageIndex)
   if (!target) throw new DocumentWatermarkPreparationError('COMPUTE_TASK_FAILED', '注释分隔来源缺少真实物理页。')
   for (const decoration of (layout.noteDecorations ?? []).filter(content => content.page === pageIndex && content.sourceNoteId)) {
-    const notes = decoration.noteKind === 'footnote' ? model.footnotes : model.endnotes
+    const notes = documentNotesByKind(model, decoration.noteKind)
     const note = notes?.[decoration.sourceNoteId!]
     if (!note || note.id !== decoration.sourceNoteId || !['separator', 'continuationSeparator', 'continuationNotice'].includes(decoration.kind)) {
       throw new DocumentWatermarkPreparationError('COMPUTE_TASK_FAILED', '分页分隔内容的原始注释归属已失效。')

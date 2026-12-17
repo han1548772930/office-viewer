@@ -1,13 +1,13 @@
 import type { CellRange, SheetRangeThemeRule } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { assertSheetAxisEdit, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
+import { SheetAxes, SheetAxisEditKinds, type SheetAxis, assertSheetAxisEdit, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
   transformSheetAxisRange, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { assertSheetCommandRanges, sheetRangesEqual, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
 import { assertSheetRangeWork } from './sheet-range-execution.ts'
 
 export interface SheetRangeThemeCellShift {
   kind: 'insert' | 'delete'
-  axis: 'row' | 'column'
+  axis: SheetAxis
   start: number
   count: number
   bandStart: number
@@ -54,7 +54,7 @@ function translate(range: CellRange, row: number, col: number): CellRange {
 function shiftedStyleRange(range: CellRange, edit: SheetRangeThemeCellShift): CellRange {
   const interval = sheetRangeAxisInterval(range, edit.axis), end = edit.start + edit.count - 1
   if (interval.end < edit.start) return { ...range }
-  if (edit.kind === 'insert') return sheetRangeWithAxisInterval(range, edit.axis, {
+  if (edit.kind === SheetAxisEditKinds.Insert) return sheetRangeWithAxisInterval(range, edit.axis, {
     start: interval.start >= edit.start ? interval.start + edit.count : interval.start, end: interval.end + edit.count,
   })
   if (interval.start > end) return sheetRangeWithAxisInterval(range, edit.axis, { start: interval.start - edit.count, end: interval.end - edit.count })
@@ -67,8 +67,8 @@ function shiftedStyleRange(range: CellRange, edit: SheetRangeThemeCellShift): Ce
 /** Rectangle operations are bounded by rule/fragment count, never by the number of styled blank cells. */
 export function planSheetRangeThemeCellShift(rules: readonly SheetRangeThemeRule[], edit: SheetRangeThemeCellShift): SheetRangeThemeRule[] {
   assertSheetAxisEdit(edit)
-  if (edit.kind !== 'insert' && edit.kind !== 'delete') throw new TypeError('范围主题局部移位类型无效。')
-  const bandAxis = edit.axis === 'row' ? 'column' : 'row', maximum = sheetAxisMaximum(bandAxis)
+  if (edit.kind !== SheetAxisEditKinds.Insert && edit.kind !== SheetAxisEditKinds.Delete) throw new TypeError('范围主题局部移位类型无效。')
+  const bandAxis = edit.axis === SheetAxes.Row ? SheetAxes.Column : SheetAxes.Row, maximum = sheetAxisMaximum(bandAxis)
   if (!Number.isSafeInteger(edit.bandStart) || !Number.isSafeInteger(edit.bandEnd) || edit.bandStart < 0
     || edit.bandEnd < edit.bandStart || edit.bandEnd >= maximum) throw new RangeError('范围主题移位带无效。')
   assertRules(rules)
@@ -78,7 +78,7 @@ export function planSheetRangeThemeCellShift(rules: readonly SheetRangeThemeRule
     if (band.end < edit.bandStart || band.start > edit.bandEnd || axis.end < edit.start) {
       result.push(cloneModel(rule)); continue
     }
-    if (edit.kind === 'insert' && axis.end + edit.count >= sheetAxisMaximum(edit.axis)) {
+    if (edit.kind === SheetAxisEditKinds.Insert && axis.end + edit.count >= sheetAxisMaximum(edit.axis)) {
       throw new RangeError('插入会把已有范围主题移出 Office 行列上限。')
     }
     const styleRange = rule.styleRange ?? rule.range, pieces: Array<{ range: CellRange; styleRange: CellRange }> = []
@@ -96,22 +96,22 @@ export function planSheetRangeThemeCellShift(rules: readonly SheetRangeThemeRule
 /** Full axis changes reuse the same fragment geometry, including subsequent edits of a partial move. */
 export function planSheetRangeThemeAxisEdit(rules: readonly SheetRangeThemeRule[], edit: SheetAxisEdit): SheetRangeThemeRule[] {
   assertSheetAxisEdit(edit); assertRules(rules)
-  const bandEnd = sheetAxisMaximum(edit.axis === 'row' ? 'column' : 'row') - 1
-  if (edit.kind === 'insert' || edit.kind === 'delete') return planSheetRangeThemeCellShift(rules, { ...edit, bandStart: 0, bandEnd })
-  if (edit.kind === 'copy') {
+  const bandEnd = sheetAxisMaximum(edit.axis === SheetAxes.Row ? SheetAxes.Column : SheetAxes.Row) - 1
+  if (edit.kind === SheetAxisEditKinds.Insert || edit.kind === SheetAxisEditKinds.Delete) return planSheetRangeThemeCellShift(rules, { ...edit, bandStart: 0, bandEnd })
+  if (edit.kind === SheetAxisEditKinds.Copy) {
     const result = planSheetRangeThemeCellShift(rules, { axis: edit.axis, kind: 'insert', start: edit.destination, count: edit.count, bandStart: 0, bandEnd })
     for (const rule of rules) {
       const interval = sheetRangeAxisInterval(rule.range, edit.axis), start = Math.max(interval.start, edit.start), end = Math.min(interval.end, edit.start + edit.count - 1)
       if (start > end) continue
       const offset = edit.destination - edit.start, selected = sheetRangeWithAxisInterval(rule.range, edit.axis, { start, end })
-      const row = edit.axis === 'row' ? offset : 0, col = edit.axis === 'column' ? offset : 0
+      const row = edit.axis === SheetAxes.Row ? offset : 0, col = edit.axis === SheetAxes.Column ? offset : 0
       const range = translate(selected, row, col)
       if (sheetRangeAxisInterval(range, edit.axis).end >= sheetAxisMaximum(edit.axis)) throw new RangeError('范围主题复制后越界。')
       result.push(fragment(rule, range, translate(rule.styleRange ?? rule.range, row, col), newId())); assertRuleBudget(result.length)
     }
     return result
   }
-  if (edit.kind !== 'move') throw new TypeError('范围主题结构操作无效。')
+  if (edit.kind !== SheetAxisEditKinds.Move) throw new TypeError('范围主题结构操作无效。')
   if (edit.destination === edit.start || edit.destination === edit.start + edit.count) return cloneModel([...rules])
   const result: SheetRangeThemeRule[] = [], segments = sheetAxisEditSegments(edit)
   for (const rule of rules) {
@@ -120,7 +120,7 @@ export function planSheetRangeThemeAxisEdit(rules: readonly SheetRangeThemeRule[
     for (const segment of segments) {
       const start = Math.max(interval.start, segment.start), end = Math.min(interval.end, segment.end)
       if (start > end) continue
-      const row = edit.axis === 'row' ? segment.offset : 0, col = edit.axis === 'column' ? segment.offset : 0
+      const row = edit.axis === SheetAxes.Row ? segment.offset : 0, col = edit.axis === SheetAxes.Column ? segment.offset : 0
       const selected = sheetRangeWithAxisInterval(rule.range, edit.axis, { start, end })
       result.push(fragment(rule, translate(selected, row, col), translate(rule.styleRange ?? rule.range, row, col), index++ ? newId() : rule.id))
       assertRuleBudget(result.length)

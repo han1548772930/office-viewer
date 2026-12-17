@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
@@ -34,12 +35,12 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
           started.add(child.id)
         }
       }
-      if (child.type === 'pageBreak') {
+      if (child.type === DocBlockType.PageBreak) {
         if (measurement.pageBreaks?.some(boundary => boundary.blockId === child.id && boundary.at <= offset + EPSILON)
           || markerRows.length && markerRows.every(before)) complete.add(child.id)
         continue
       }
-      if (child.type === 'table') {
+      if (child.type === DocBlockType.Table) {
         const native = measurement.tables.find(item => item.tableId === child.id)
         if (native && before(native)) { complete.add(child.id); continue }
         if (native && native.y < offset - EPSILON) {

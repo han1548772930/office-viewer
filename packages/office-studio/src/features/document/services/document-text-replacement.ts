@@ -1,3 +1,4 @@
+import { DocBlockType, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
@@ -176,7 +177,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     const retainedIndex = retainedEnd ? startContainer.indexOf(retainedEnd) : -1
     if (retainedIndex > sourceIndex && supportedRevisionParagraphSuccessor(retainedEnd)) {
       const state = documentRevisionState(model)
-      const independentlyRevised = new Set([...(state.paragraphs ?? []).flatMap(change => change.kind === 'insertion' ? [change.blockId] : []),
+      const independentlyRevised = new Set([...(state.paragraphs ?? []).flatMap(change => change.kind === DocRevisionKind.Insertion ? [change.blockId] : []),
         ...(state.paragraphFormats ?? []).map(change => change.blockId), ...state.unresolved.flatMap(change => change.blockIds)])
       entireParagraphs = startContainer.slice(sourceIndex, retainedIndex).every(block => supportedRevisionParagraph(block) && !independentlyRevised.has(block.id))
     }
@@ -208,7 +209,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
       paragraph.type = startBlock.type
       paragraph.level = startBlock.level
       copyBlockNumbering(startBlock, paragraph)
-      if (startBlock.type === 'checklist') paragraph.checklist = { listId: startBlock.checklist?.listId ?? documentId('checklist'), checked: false }
+      if (startBlock.type === DocBlockType.Checklist) paragraph.checklist = { listId: startBlock.checklist?.listId ?? documentId('checklist'), checked: false }
     }
     if (index === paragraphs.length - 2) paragraph.runs = [...paragraph.runs, ...after]
     return paragraph

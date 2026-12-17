@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingPosition, DocumentDrawingRef } from '../../../domain/document-shapes'
 import type { DocumentDrawingCommand, DocumentDrawingPositionInput } from '../commands/document-drawing-commands'
@@ -40,8 +41,8 @@ export function documentDrawingNudgeCommand(model: DocumentModel, layout: Docume
   for (const ref of refs) {
     const object = objects.find(object => drawingRefKey(object.ref) === drawingRefKey(ref))
     if (!object || object.groupId || !layout.pages[object.page]) throw new RangeError('绘图缺少当前真实物理排版。')
-    const placement = ref.kind === 'image' ? images.get(ref.id) : ref.kind === 'shape' ? model.shapes?.find(shape => shape.id === ref.id)?.placement
-      : ref.kind === 'chart' ? model.charts?.find(chart => chart.id === ref.id)?.placement : model.drawingState?.groups.find(group => group.id === ref.id)?.placement
+    const placement = ref.kind === DocDrawingKind.Image ? images.get(ref.id) : ref.kind === DocDrawingKind.Shape ? model.shapes?.find(shape => shape.id === ref.id)?.placement
+      : ref.kind === DocDrawingKind.Chart ? model.charts?.find(chart => chart.id === ref.id)?.placement : model.drawingState?.groups.find(group => group.id === ref.id)?.placement
     if (!placement) throw new RangeError('绘图排版来源已失效。')
     if ((placement.wrappingStyle ?? 'inline') === 'inline') continue
     const page = layout.pages[object.page]!, bounds = drawingAffineBounds(object.geometry)

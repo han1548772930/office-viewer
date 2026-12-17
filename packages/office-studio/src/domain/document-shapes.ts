@@ -1,3 +1,5 @@
+import type { DocumentNoteKind } from './document-kinds'
+import type { DocDrawingKind, DocHostKind, DocWrapStyle } from './document-kinds'
 import type { DrawingAffineGeometry } from './drawing-affine'
 import type { SheetShapeData, ShapeRenderInput } from './sheet-shapes'
 import type { SheetDrawingProperties } from './sheet-drawings'
@@ -5,11 +7,11 @@ import type { SheetDrawingProperties } from './sheet-drawings'
 /** Persisted Docs addresses. A public segment ID is resolved at the API
  * boundary; native/local sources retain their actual content owner here. */
 export type DocumentDrawingHost =
-  | { kind: 'story'; sectionId: string; story: 'header' | 'footer' | 'firstPageHeader' | 'firstPageFooter' | 'evenPageHeader' | 'evenPageFooter' }
-  | { kind: 'note'; noteKind: 'footnote' | 'endnote'; noteId: string }
-  | { kind: 'noteDecoration'; noteKind: 'footnote' | 'endnote'; decoration: 'separator' | 'continuationSeparator' | 'continuationNotice'; dormantIndex?: number }
+  | { kind: typeof DocHostKind.Story; sectionId: string; story: 'header' | 'footer' | 'firstPageHeader' | 'firstPageFooter' | 'evenPageHeader' | 'evenPageFooter' }
+  | { kind: typeof DocHostKind.Note; noteKind: DocumentNoteKind; noteId: string }
+  | { kind: typeof DocHostKind.NoteDecoration; noteKind: DocumentNoteKind; decoration: 'separator' | 'continuationSeparator' | 'continuationNotice'; dormantIndex?: number }
 
-export type DocumentDrawingWrappingStyle = 'inline' | 'behindText' | 'inFrontOfText' | 'wrapSquare' | 'wrapTopAndBottom'
+export type DocumentDrawingWrappingStyle = typeof DocWrapStyle[keyof typeof DocWrapStyle]
 export type DocumentDrawingWrapSide = 'both' | 'left' | 'right' | 'largest'
 export interface DocumentDrawingDistances { top: number; right: number; bottom: number; left: number }
 export interface DocumentDrawingPosition { relativeFrom: number; posOffset?: number; align?: number; percent?: number }
@@ -41,8 +43,8 @@ export interface DocumentDrawingShapeDTO extends ShapeRenderInput {
   placement: DocumentShapePlacement
 }
 
-export type DocumentDrawingLeafRef = { kind: 'image' | 'shape' | 'chart'; id: string }
-export type DocumentDrawingRef = DocumentDrawingLeafRef | { kind: 'group'; id: string }
+export type DocumentDrawingLeafRef = { kind: Exclude<typeof DocDrawingKind[keyof typeof DocDrawingKind], typeof DocDrawingKind.Group>; id: string }
+export type DocumentDrawingRef = DocumentDrawingLeafRef | { kind: typeof DocDrawingKind.Group; id: string }
 export interface DocumentDrawingGroup extends SheetDrawingProperties {
   id: string
   members: DocumentDrawingRef[]

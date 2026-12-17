@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DocRevisionKind } from '../../domain/document-kinds'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Popover } from 'antdv-next'
 import { ChevronDown } from 'lucide-vue-next'
@@ -18,7 +19,7 @@ onMounted(() => {
   observer = new ResizeObserver(measure); observer.observe(toolbar); measure()
 })
 onBeforeUnmount(() => observer?.disconnect())
-const compact = computed(() => !props.overflow && props.kind !== 'insertion' && width.value < { position: 1100, options: 900, navigation: 650 }[props.kind])
+const compact = computed(() => !props.overflow && props.kind !== DocRevisionKind.Insertion && width.value < { position: 1100, options: 900, navigation: 650 }[props.kind])
 const controlDisabled = computed(() => headerFooterControlDisabled(props.kind, props.state))
 watch([() => props.state.requestScope, () => props.state.visible, controlDisabled, compact], ([scope, visible, disabled, isCompact], [previousScope]) => {
   if (scope !== previousScope || !visible || disabled || !isCompact) open.value = false

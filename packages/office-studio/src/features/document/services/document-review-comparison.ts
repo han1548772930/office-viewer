@@ -1,3 +1,4 @@
+import { DocRevisionKind, isDocumentRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, InlineRun } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
@@ -71,11 +72,11 @@ function comparisonBody(model: DocumentModel, paragraphs: readonly DocumentBlock
   }
   const changes = new Map<string, DocumentTrackedRevision[]>()
   for (const change of state.changes) {
-    if (!ids.has(change.blockId) || !change.id || revisionIds.has(change.id) || change.kind !== 'insertion' && change.kind !== 'deletion') {
+    if (!ids.has(change.blockId) || !change.id || revisionIds.has(change.id) || !isDocumentRevisionKind(change.kind)) {
       throw new Error('待处理修订无法定位。')
     }
     assertComparisonAuthor(change); revisionIds.add(change.id)
-    if (change.kind === 'deletion') {
+    if (change.kind === DocRevisionKind.Deletion) {
       if (!change.runs.length || !runText(change.runs)) throw new Error('待处理的删除修订没有正文。')
       plainRuns(change.runs)
       for (const run of change.runs) spendText(run.text.length)
@@ -128,10 +129,10 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
   assertComparisonAuthor(author)
   for (const state of [originalState, revisedState]) for (const change of state.paragraphs ?? []) {
     assertComparisonAuthor(change)
-    if (change.kind === 'deletion') for (const run of change.block.runs) spendText(run.text.length)
+    if (change.kind === DocRevisionKind.Deletion) for (const run of change.block.runs) spendText(run.text.length)
   }
   if (mode === 'compare' && originalState.paragraphs?.length) {
-    assertDocumentParagraphComparisonPermission(candidate, originalState.paragraphs.flatMap(change => change.kind === 'deletion'
+    assertDocumentParagraphComparisonPermission(candidate, originalState.paragraphs.flatMap(change => change.kind === DocRevisionKind.Deletion
       ? [paragraphRevisionBlockId(change), change.beforeBlockId] : [change.blockId]), permission)
   }
   const structure = planDocumentBodyParagraphComparison(candidate, revised, originalState, revisedState, mode === 'combine', author, permission)
@@ -181,7 +182,7 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
     // local logging must not re-track the same operations on publication.
     markDocumentRevisionDecision(candidate)
   }
-  const insertions = [...changes, ...paragraphChanges].filter(change => change.kind === 'insertion').length
+  const insertions = [...changes, ...paragraphChanges].filter(change => change.kind === DocRevisionKind.Insertion).length
   return { changed, insertions, deletions: changes.length + paragraphChanges.length - insertions,
     acceptedExisting: mode === 'compare' ? documentPendingRevisionCount(originalState) : 0 }
 }

@@ -1,3 +1,4 @@
+import { PdfFieldKind } from '../../features/pdf/pdf-kinds.ts'
 import { nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfFormDesignChange, type PdfFormDesignField, type PdfFormDesignWidget, type PdfFormField,
   type PdfFormKind, type PdfRectangle } from '../../api/pdf-facade.ts'
@@ -93,7 +94,7 @@ export function usePdfFormDesign(options: {
     if (!owner || !value || !drawing.value || !pageId || !current(owner) || value.widgets.length >= 1024) return
     const { x, y, width, height } = rectangle
     const widget: PdfFormDesignWidget = { pageId, bounds: [x, y, Math.min(1, x + width), Math.min(1, y + height)],
-      ...(value.kind === 'radio' ? { onValue: `Option${value.widgets.length + 1}` } : {}) }
+      ...(value.kind === PdfFieldKind.RADIO ? { onValue: `Option${value.widgets.length + 1}` } : {}) }
     draft.value = { ...value, widgets: [...value.widgets, widget] }
     drawing.value = false
     dialogOpen.value = true

@@ -1,3 +1,4 @@
+import { SheetCopyTypes } from '../domain/sheet-clipboard-modes.ts'
 import type { OfficeStudio, WorkbookCommitOptions } from './office-studio.ts'
 import type { OfficeComputeClient } from '../compute/client.ts'
 import { ComputeError } from '../compute/errors.ts'
@@ -15,8 +16,8 @@ import { chartDrawingWorldBounds } from '../features/charts/chart-drawing-affine
 
 export function requireSheetClipboardCutSource(api: OfficeStudio, destinationId: string, clipboard: SheetClipboardSnapshot): WorkbookModel {
   const location = clipboard.source, owned = api.sheetClipboard.clipboard
-  if (!location || clipboard.copyType !== 'cut' || clipboard.portable || clipboard.externalFormat || clipboard.formulaOnly
-    || owned?.id !== clipboard.id || owned.copyType !== 'cut' || JSON.stringify(owned.source) !== JSON.stringify(location)) {
+  if (!location || clipboard.copyType !== SheetCopyTypes.Cut || clipboard.portable || clipboard.externalFormat || clipboard.formulaOnly
+    || owned?.id !== clipboard.id || owned.copyType !== SheetCopyTypes.Cut || JSON.stringify(owned.source) !== JSON.stringify(location)) {
     throw new Error('跨簿剪切必须来自本工作台中仍有效的剪切选区。')
   }
   const source = api.getWorkbookModel(location.unitId), sheet = source?.sheets.find(sheet => sheet.id === location.sheetId)

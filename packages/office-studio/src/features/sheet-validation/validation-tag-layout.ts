@@ -1,3 +1,4 @@
+import { SheetDataValidationTypes, isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import type { SheetDataValidationRule } from '../../domain/model.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellTextAlignment } from '../sheet-workbench/sheet-cell-alignment.ts'
@@ -39,11 +40,11 @@ export interface SheetValidationTagLayoutOptions {
 }
 
 export function sheetValidationListRuleAt(rules: readonly SheetDataValidationRule[] | undefined, row: number, column: number): SheetDataValidationRule | undefined {
-  return rules?.find(rule => (rule.type === 'list' || rule.type === 'listMultiple')
+  return rules?.find(rule => isSheetListValidation(rule.type)
     && rule.ranges.some(range => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol))
 }
 export function sheetValidationCellArrowSpace(rule: SheetDataValidationRule | undefined, zoom = 1): number {
-  return rule && (rule.type === 'list' || rule.type === 'listMultiple') && rule.renderMode !== 'text' && rule.showDropDown !== false
+  return rule && isSheetListValidation(rule.type) && rule.renderMode !== 'text' && rule.showDropDown !== false
     ? SHEET_VALIDATION_TAG_PADDING.icon * zoom : 0
 }
 function canonicalTagOptions(rule: SheetDataValidationRule, options?: readonly SheetValidationTagOption[]): Map<string, SheetValidationTagOption> {
@@ -60,18 +61,18 @@ function canonicalTagOptions(rule: SheetDataValidationRule, options?: readonly S
 /** The fixed single-list validator applies the selected color to arrow/plain-text cells without changing authored fill. */
 export function sheetValidationSingleOptionColor(rule: SheetDataValidationRule | undefined, cell: ExcelCellView | undefined,
   options?: readonly SheetValidationTagOption[]): string | undefined {
-  if (rule?.type !== 'list' || rule.renderMode !== 'arrow' && rule.renderMode !== 'text' || cell?.image) return undefined
+  if (rule?.type !== SheetDataValidationTypes.List || rule.renderMode !== 'arrow' && rule.renderMode !== 'text' || cell?.image) return undefined
   const value = String(cell?.rawValue ?? cell?.cachedValue ?? cell?.value ?? '').trim().toLocaleLowerCase()
   return value ? sheetColorHex(canonicalTagOptions(rule, options).get(value)?.color) : undefined
 }
 /** Parsed selections and canonical labels follow the same rules as typed commits. */
 export function sheetValidationTagLabels(rule: SheetDataValidationRule | undefined, cell: ExcelCellView | undefined,
   options?: readonly SheetValidationTagOption[]): SheetValidationTagLabel[] | undefined {
-  if (!rule || rule.type !== 'list' && rule.type !== 'listMultiple' || rule.renderMode === 'text'
-    || rule.type === 'list' && rule.renderMode === 'arrow' || cell?.image) return undefined
+  if (!rule || !isSheetListValidation(rule.type) || rule.renderMode === 'text'
+    || rule.type === SheetDataValidationTypes.List && rule.renderMode === 'arrow' || cell?.image) return undefined
   const raw = String(cell?.rawValue ?? cell?.cachedValue ?? cell?.value ?? '')
   const canonical = canonicalTagOptions(rule, options)
-  const selected = rule.type === 'listMultiple'
+  const selected = rule.type === SheetDataValidationTypes.ListMultiple
     ? parseValidationListCellItems(raw, label => canonical.has(label.trim().toLocaleLowerCase())) : raw ? [raw] : []
   return selected.map(text => {
     const match = canonical.get(text.trim().toLocaleLowerCase())
@@ -125,7 +126,7 @@ export function layoutSheetValidationTagCell(rule: SheetDataValidationRule | und
   for (const item of items) {
     let line = lines.at(-1)
     // Multiple selections retain the fixed widget's item wrapping, including explicit non-wrapping cell styles.
-    if (!line || rule?.type === 'listMultiple' && line.items.length && line.width + gap + item.width > availableWidth) {
+    if (!line || rule?.type === SheetDataValidationTypes.ListMultiple && line.items.length && line.width + gap + item.width > availableWidth) {
       line = { width: 0, height: 0, items: [] }; lines.push(line)
     }
     item.x = line.items.length ? line.width + gap : 0

@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocNoteKind, DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentNote, DocumentThreadComment } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import type { OfficeEmbedDescriptor } from '../../../domain/office-embed'
@@ -52,10 +53,10 @@ const refKey = (ref: DocumentDrawingRef) => `${ref.kind}:${ref.id}`
 export function archiveDocumentNote(model: DocumentModel, noteKind: 'footnote' | 'endnote', noteId: string,
   state: DocumentRevisionState): DocumentNoteDeletionArchive {
   const owned = documentNoteOwnedGraph(model, noteKind, noteId)
-  const belongs = (host?: DocumentAuxiliaryBlockHost) => host?.kind === 'note' && owned.notes.has(key(host.noteKind, host.noteId))
+  const belongs = (host?: DocumentAuxiliaryBlockHost) => host?.kind === DocHostKind.Note && owned.notes.has(key(host.noteKind, host.noteId))
   const notes: DocumentNoteDeletionArchive['notes'] = []
   const drawings: DocumentNoteDeletionArchive['drawings'] = []
-  for (const kind of ['footnote', 'endnote'] as const) for (const note of Object.values(model[kind === 'footnote' ? 'footnotes' : 'endnotes'] ?? {})) {
+  for (const kind of DOCUMENT_NOTE_KINDS) for (const note of Object.values(model[kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes'] ?? {})) {
     if (!owned.notes.has(key(kind, note.id))) continue
     notes.push({ kind, note })
     const graph = documentDrawingStateForHost(model, { kind: 'note', noteKind: kind, noteId: note.id })
@@ -79,13 +80,13 @@ export function archiveDocumentNote(model: DocumentModel, noteKind: 'footnote' |
     revisions: {
       changes: state.changes.filter(change => owned.blocks.has(change.blockId)),
       paragraphFormats: state.paragraphFormats?.filter(change => owned.blocks.has(change.blockId)),
-      paragraphs: state.paragraphs?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
+      paragraphs: state.paragraphs?.filter(change => owned.blocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.beforeBlockId)),
       notes: state.notes?.filter(change => owned.notes.has(key(change.noteKind, change.noteId))),
       noteDeletions: state.noteDeletions?.filter(change => owned.blocks.has(change.anchor.blockId)),
       // A removed target owns the moved entity and its pending history. A
       // source-only archive keeps the move in the live state at its target.
       noteMoves: state.noteMoves?.filter(change => owned.notes.has(key(change.noteKind, change.noteId)) || owned.blocks.has(change.blockId)),
-      bodyMarkers: state.bodyMarkers?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
+      bodyMarkers: state.bodyMarkers?.filter(change => owned.blocks.has(change.kind === DocRevisionKind.Insertion ? change.blockId : change.anchor.blockId)),
       unresolved: state.unresolved.filter(change => change.blockIds.length > 0 && change.blockIds.every(id => owned.blocks.has(id))),
     }, permissionTargets: documentNotePermissionTargets(model, noteKind, noteId) }
   return cloneModel(result)
@@ -102,10 +103,10 @@ export function captureDocumentNoteDeletions(before: DocumentModel, after: Docum
   for (const reference of old) {
     const identity = key(reference.kind, reference.note.id)
     if (!removed.has(identity) || inserted.has(identity)
-      || reference.host?.kind === 'note' && removed.has(key(reference.host.noteKind, reference.host.noteId))) continue
+      || reference.host?.kind === DocHostKind.Note && removed.has(key(reference.host.noteKind, reference.host.noteId))) continue
     if (!reference.point || reference.linked) throw new RangeError('注释删除修订缺少可恢复的真实引用。')
     const archive = archiveDocumentNote(before, reference.kind, reference.note.id, state)
-    for (const entry of archive.notes) if (after[entry.kind === 'footnote' ? 'footnotes' : 'endnotes']?.[entry.note.id]) {
+    for (const entry of archive.notes) if (after[entry.kind === DocNoteKind.Footnote ? 'footnotes' : 'endnotes']?.[entry.note.id]) {
       throw new RangeError('删除注释修订不能保留无引用正文或拆散其后代。')
     }
     const rank = documentNoteReferenceOffsets(reference.block.runs).findIndex(item => item.runId === reference.run.id)

@@ -1,6 +1,7 @@
 import type { SheetOutlineGroup, SheetOutlineState } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { assertSheetAxisEdit, sheetAxisMaximum, sheetAxisInsertionEdit, transformSheetAxisInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { SheetAxes, SheetAxisEditKinds,
+  assertSheetAxisEdit, sheetAxisMaximum, sheetAxisInsertionEdit, transformSheetAxisInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { validateSheetOutlineState } from './sheet-outline.ts'
 import { DimensionOutlineErrorReason, SheetOutlineError, type SheetOutlineExtent } from './sheet-outline-types.ts'
 
@@ -13,22 +14,22 @@ export function transformSheetOutlineForAxisEdit(state: SheetOutlineState | unde
   assertSheetAxisEdit(edit)
   if (!state) return undefined
   validateSheetOutlineState(state, beforeExtent)
-  const count = edit.axis === 'row' ? beforeExtent.rowCount ?? 1_048_576 : beforeExtent.columnCount ?? 16_384
-  if (edit.kind === 'insert' ? edit.start > count : edit.start + edit.count > count) {
+  const count = edit.axis === SheetAxes.Row ? beforeExtent.rowCount ?? 1_048_576 : beforeExtent.columnCount ?? 16_384
+  if (edit.kind === SheetAxisEditKinds.Insert ? edit.start > count : edit.start + edit.count > count) {
     throw new SheetOutlineError(DimensionOutlineErrorReason.OUT_OF_BOUNDS, '大纲结构编辑超出源行列。')
   }
-  if ((edit.kind === 'move' || edit.kind === 'copy') && edit.destination > count) {
+  if ((edit.kind === SheetAxisEditKinds.Move || edit.kind === SheetAxisEditKinds.Copy) && edit.destination > count) {
     throw new SheetOutlineError(DimensionOutlineErrorReason.OUT_OF_BOUNDS, '大纲结构编辑超出目标行列。')
   }
-  const nextCount = edit.kind === 'insert' || edit.kind === 'copy' ? Math.min(sheetAxisMaximum(edit.axis), count + edit.count)
-    : edit.kind === 'delete' ? count - edit.count : count
-  const extent = afterExtent ?? { ...beforeExtent, [edit.axis === 'row' ? 'rowCount' : 'columnCount']: nextCount }
+  const nextCount = edit.kind === SheetAxisEditKinds.Insert || edit.kind === SheetAxisEditKinds.Copy ? Math.min(sheetAxisMaximum(edit.axis), count + edit.count)
+    : edit.kind === SheetAxisEditKinds.Delete ? count - edit.count : count
+  const extent = afterExtent ?? { ...beforeExtent, [edit.axis === SheetAxes.Row ? 'rowCount' : 'columnCount']: nextCount }
   const insertion = sheetAxisInsertionEdit(edit), groups: SheetOutlineGroup[] = []
   for (const group of state.groups) {
     if (group.axis !== edit.axis) { groups.push(group); continue }
     // Do not silently drop a group at the Office axis limit when the shared
     // range mapper clips overflowing coordinates.
-    if (insertion?.kind === 'insert' && insertion.start <= group.end && group.end + insertion.count >= sheetAxisMaximum(edit.axis)) {
+    if (insertion?.kind === SheetAxisEditKinds.Insert && insertion.start <= group.end && group.end + insertion.count >= sheetAxisMaximum(edit.axis)) {
       throw new SheetOutlineError(DimensionOutlineErrorReason.OUT_OF_BOUNDS, '插入将大纲组推至 Office 行列上限之外。', group.id)
     }
     const intervals = transformSheetAxisInterval({ start: group.start, end: group.end }, edit)
@@ -36,7 +37,7 @@ export function transformSheetOutlineForAxisEdit(state: SheetOutlineState | unde
       `Move would split dimension outline: ${group.id}`, group.id)
     if (intervals[0]) groups.push(intervals[0].start === group.start && intervals[0].end === group.end ? group : { ...group, ...intervals[0] })
   }
-  if (edit.kind === 'copy') {
+  if (edit.kind === SheetAxisEditKinds.Copy) {
     const ids = new Set(state.groups.map(group => group.id))
     for (const group of state.groups) if (group.axis === edit.axis && group.start >= edit.start && group.end < edit.start + edit.count) {
       const id = allocateId()

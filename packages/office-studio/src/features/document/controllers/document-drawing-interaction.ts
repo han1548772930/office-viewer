@@ -1,3 +1,4 @@
+import { DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { cloneModel } from '../../../domain/serialization'
@@ -32,7 +33,7 @@ export function documentDrawingUiTargetCurrent(target: DocumentDrawingUiTarget |
   const before = target.session, latest = current.session
   if (before?.noteObject || latest?.noteObject) {
     const ref = target.refs[0]
-    return !!before && !!latest && !before.valid && !latest.valid && target.refs.length === 1 && ref?.kind === 'image'
+    return !!before && !!latest && !before.valid && !latest.valid && target.refs.length === 1 && ref?.kind === DocDrawingKind.Image
       && latest.noteObject?.imageId === ref.id && sameDocumentBlockHost(latest.noteObject.host, current.host)
       && sameDocumentNoteObjectFocus(before.noteObject, latest.noteObject)
       && before.generation === latest.generation && before.modelRevision === latest.modelRevision

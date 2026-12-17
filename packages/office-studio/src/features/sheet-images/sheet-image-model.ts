@@ -1,3 +1,4 @@
+import { SheetAxes, type SheetAxis } from '../../domain/sheet-axis-structure.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
@@ -17,8 +18,8 @@ export function sheetImageNumber(value: unknown, label: string, min: number, max
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw new RangeError(`${label}无效。`)
   return value
 }
-export function sheetImageIndex(value: unknown, axis: 'row' | 'column'): number {
-  const index = sheetImageNumber(value, axis === 'row' ? '行号' : '列号', 0, axis === 'row' ? 1_048_575 : 16_383)
+export function sheetImageIndex(value: unknown, axis: SheetAxis): number {
+  const index = sheetImageNumber(value, axis === SheetAxes.Row ? '行号' : '列号', 0, axis === SheetAxes.Row ? 1_048_575 : 16_383)
   if (!Number.isInteger(index)) throw new RangeError('图片锚点必须是整数行列。')
   return index
 }

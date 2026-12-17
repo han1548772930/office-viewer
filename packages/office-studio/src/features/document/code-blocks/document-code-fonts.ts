@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { applyRunPatch, createRun, runText, textTargets } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
@@ -38,7 +39,7 @@ export function validateDocumentCodeFontFamily(fontFamily: string): void {
 }
 
 function paragraphs(block: DocumentBlock): DocumentBlock[] {
-  return documentTextFieldParagraphs({ blocks: block.type === 'code' ? block.children ?? [] : [block] }).map(value => value.block)
+  return documentTextFieldParagraphs({ blocks: block.type === DocBlockType.Code ? block.children ?? [] : [block] }).map(value => value.block)
 }
 
 export function documentCodeFontFamily(block: DocumentBlock): string {

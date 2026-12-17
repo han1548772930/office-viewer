@@ -1,3 +1,4 @@
+import { DocNoteKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import type { DocumentBodyMarkerAnchor } from '../features/document/model/document-body-marker-revisions'
@@ -47,7 +48,7 @@ export function pairImportedDocumentNoteMoves(model: DocumentModel, sides: reado
   for (const [group, entries] of grouped) {
     const from = entries.find(entry => entry.side === 'from'), to = entries.find(entry => entry.side === 'to')
     const noteId = to?.reference.note.id, kind = to?.reference.kind, owner = JSON.stringify([kind, noteId])
-    const note = kind === 'footnote' ? model.footnotes?.[noteId!] : model.endnotes?.[noteId!]
+    const note = kind === DocNoteKind.Footnote ? model.footnotes?.[noteId!] : model.endnotes?.[noteId!]
     const source = record(note?.metadata?.officeNoteSource)
     if (!from || !to || entries.length !== 2 || nativeCounts.get(group) !== 2 || from.id === to.id
       || entries.some(entry => seen.has(entry.id)) || movedNotes.has(owner)

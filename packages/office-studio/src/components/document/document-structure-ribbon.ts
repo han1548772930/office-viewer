@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../domain/document-kinds'
 import { ChartColumn, CornerDownLeft, FileCog, ImagePlus, Layers2, SeparatorHorizontal, Trash2 } from 'lucide-vue-next'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import type { OfficeTranslator } from '../../i18n/office-i18n'
@@ -19,8 +20,8 @@ export interface DocumentStructureRibbonContext {
 }
 
 function containerAction(type: DocumentStructureRibbonContext['type'], remove: boolean) {
-  if (type === 'callout') return remove ? 'docs-callout.command.delete' : 'docs-callout.command.unwrap'
-  if (type === 'quote') return remove ? 'docs-quote.command.remove' : 'docs-quote.command.unwrap'
+  if (type === DocBlockType.Callout) return remove ? 'docs-callout.command.delete' : 'docs-callout.command.unwrap'
+  if (type === DocBlockType.Quote) return remove ? 'docs-quote.command.remove' : 'docs-quote.command.unwrap'
   return remove ? 'doc.command.remove-structured-block' : 'doc.command.unwrap-structured-block'
 }
 
@@ -47,7 +48,7 @@ export function documentStructureContextItems(context: DocumentStructureRibbonCo
         params: { columnGroupId: context.blockId, widthRatios: context.columns.columns.map(() => 1) } },
     ] : []),
     { ...item, id: 'doc-context-structured-properties', title: `${title}属性`, commandId: 'doc.operation.edit-structured-block', params: { blockId: context.blockId } },
-    ...(context.type === 'callout' ? [{ ...item, id: 'doc-context-callout-reset', title: '重置标注颜色',
+    ...(context.type === DocBlockType.Callout ? [{ ...item, id: 'doc-context-callout-reset', title: '重置标注颜色',
       commandId: 'docs-callout.command.reset-colors', params: { blockId: context.blockId } }] : []),
     { ...item, id: 'doc-context-structured-unwrap', title: '保留内容并移除容器', commandId: containerAction(context.type, false), params: { blockId: context.blockId } },
     { ...item, id: 'doc-context-structured-exit', title: '在块后继续输入', commandId: 'doc.command.exit-structured-block', params: { blockId: context.blockId } },
@@ -85,12 +86,12 @@ export function documentStructuredMountedMenuItems(context: DocumentStructuredPa
   const order = quick ? ['code', 'quote', 'callout'] as const : ['callout', 'quote', 'code'] as const
   const structures: RibbonItem[] = order.map(blockType => {
     const convert = !below && context.activeBlockId && context.activeType !== 'columns'
-    const decorated = blockType === 'quote' || blockType === 'callout'
+    const decorated = blockType === DocBlockType.Quote || blockType === DocBlockType.Callout
     const unwrap = convert && decorated && context.activeType === blockType
-    const hidden = mount === 'quick-edit' && (context.activeType === 'callout' && blockType !== 'callout'
-      || (context.activeType === 'code' || context.activeType === 'quote') && blockType === 'callout')
+    const hidden = mount === 'quick-edit' && (context.activeType === 'callout' && blockType !== DocBlockType.Callout
+      || (context.activeType === 'code' || context.activeType === 'quote') && blockType === DocBlockType.Callout)
     return { id: `doc-context-pop-${mount}-${blockType}`, type: 'button', title: { callout: '标注块', quote: '引用块', code: '代码块' }[blockType],
-      disabled: context.disabled || !below && blockType === 'code' && context.codeAllowed === false, hidden,
+      disabled: context.disabled || !below && blockType === DocBlockType.Code && context.codeAllowed === false, hidden,
       activated: !below && context.activeType === blockType,
       commandId: unwrap ? containerAction(blockType, false) : below && decorated ? `docs-${blockType}.command.insert-below`
         : below ? 'doc.command.insert-structured-block' : convert ? 'doc.command.convert-structured-block'
@@ -168,7 +169,7 @@ export function documentStructureCommandFromMenu(id: string, value: unknown): Do
   }
   if (blockId && (id === 'docs-callout.command.reset-colors' || id === 'docs-callout.command.delete' || id === 'docs-callout.command.unwrap'
     || id === 'docs-quote.command.remove' || id === 'docs-quote.command.unwrap')) return { id, blockId }
-  if (id === 'doc.command.toggle-structured-block' && (params.blockType === 'quote' || params.blockType === 'callout' || params.blockType === 'code')) {
+  if (id === 'doc.command.toggle-structured-block' && (params.blockType === DocBlockType.Quote || params.blockType === DocBlockType.Callout || params.blockType === DocBlockType.Code)) {
     return { id, blockType: params.blockType }
   }
   if (id === 'doc.command.convert-structured-block' && blockId && ['quote', 'callout', 'code'].includes(String(params.blockType))) {
@@ -177,7 +178,7 @@ export function documentStructureCommandFromMenu(id: string, value: unknown): Do
   if ((id === 'doc.command.unwrap-structured-block' || id === 'doc.command.exit-structured-block' || id === 'doc.command.remove-structured-block') && blockId) return { id, blockId }
   if (id === 'doc.command.wrap-structured-block' || id === 'doc.command.insert-structured-block') {
     const blockType = params.blockType
-    if (blockType !== 'quote' && blockType !== 'callout' && blockType !== 'code') return undefined
+    if (blockType !== DocBlockType.Quote && blockType !== DocBlockType.Callout && blockType !== DocBlockType.Code) return undefined
     if (id === 'doc.command.wrap-structured-block') {
       if (params.blockIds !== undefined && (!Array.isArray(params.blockIds) || !params.blockIds.length || params.blockIds.some(id => typeof id !== 'string' || !id.trim()))) return undefined
       return { id, blockType, ...(Array.isArray(params.blockIds) ? { blockIds: [...params.blockIds] } : {}) }

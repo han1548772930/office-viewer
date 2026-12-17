@@ -1,3 +1,4 @@
+import { isSheetListValidation } from '../../domain/sheet-validation-types.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import type { FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
 import { indexFormulaDefinedNames, resolveFormulaDefinedName } from '../formula/formula-defined-names.ts'
@@ -297,7 +298,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
     }
   }
   target.dataValidations = target.dataValidations?.map(rule => ({ ...rule, id: newId('validation'),
-    ...(rule.formula1 && (!(rule.type === 'list' || rule.type === 'listMultiple') || rule.formula1.startsWith('=')) ? { formula1: remap(rule.formula1) } : {}),
+    ...(rule.formula1 && (!isSheetListValidation(rule.type) || rule.formula1.startsWith('=')) ? { formula1: remap(rule.formula1) } : {}),
     ...(rule.formula2 ? { formula2: remap(rule.formula2) } : {}) }))
   target.conditionalFormats = target.conditionalFormats?.map(rule => ({ ...mapConditionalFormatFormulas(rule, remap), id: newId('conditional-format') }))
   target.rangeThemeRules = target.rangeThemeRules?.map(rule => ({ ...rule, id: newId('range-theme') }))

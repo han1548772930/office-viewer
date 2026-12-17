@@ -1,3 +1,4 @@
+import { DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentStoryKey } from '../model/document-story'
 import { documentBlockHostId } from '../model/document-block-host'
@@ -85,7 +86,7 @@ export function documentHeaderFooterStoryViewState(model: DocumentModel, section
   const targets = new Map<string, DocumentPermissionTarget>()
   const add = (target: DocumentPermissionTarget) => targets.set(`${target.scope}:${target.id}`, target)
   for (const scope of [host, view.sourceHost]) {
-    if (scope.kind !== 'story') continue
+    if (scope.kind !== DocHostKind.Story) continue
     add({ scope: 'section', id: scope.sectionId })
     add({ scope: 'entity', id: documentBlockHostId(scope) })
     add({ scope: 'entity', id: `${scope.sectionId}:${scope.story.toLowerCase().includes('header') ? 'header' : 'footer'}` })

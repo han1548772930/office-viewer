@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from './document-block-host'
@@ -37,9 +38,9 @@ function assertEndpoint(value: unknown): asserts value is DocumentBookmarkEndpoi
 function assertHost(value: unknown): asserts value is DocumentAuxiliaryBlockHost | undefined {
   if (value === undefined) return
   if (!record(value)) throw new TypeError('书签内容区地址无效。')
-  if (value.kind === 'story' && identity(value.sectionId) && DOCUMENT_STORY_KEYS.includes(value.story as never)) return
-  if (value.kind === 'note' && ['footnote', 'endnote'].includes(String(value.noteKind)) && identity(value.noteId)) return
-  if (value.kind === 'noteDecoration' && ['footnote', 'endnote'].includes(String(value.noteKind)) && DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(value.decoration as never)
+  if (value.kind === DocHostKind.Story && identity(value.sectionId) && DOCUMENT_STORY_KEYS.includes(value.story as never)) return
+  if (value.kind === DocHostKind.Note && isDocumentNoteKind(String(value.noteKind)) && identity(value.noteId)) return
+  if (value.kind === DocHostKind.NoteDecoration && isDocumentNoteKind(String(value.noteKind)) && DOCUMENT_NOTE_DECORATION_HOST_KEYS.includes(value.decoration as never)
     && (value.dormantIndex === undefined || Number.isSafeInteger(value.dormantIndex) && Number(value.dormantIndex) >= 0)) return
   throw new TypeError('书签内容区地址无效。')
 }
@@ -99,8 +100,8 @@ export function setDocumentBookmarks(model: DocumentBookmarkOwner, bookmarks: re
       project(content, { kind: 'story', sectionId, story: story as typeof DOCUMENT_STORY_KEYS[number] })
     }
   }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    for (const [noteId, note] of Object.entries(noteKind === 'footnote' ? model.footnotes ?? {} : model.endnotes ?? {})) {
+  for (const noteKind of DOCUMENT_NOTE_KINDS) {
+    for (const [noteId, note] of Object.entries(documentNotesByKind(model, noteKind) ?? {})) {
       project(note.content, { kind: 'note', noteKind, noteId })
     }
     for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) project(model.noteSettings?.[noteKind]?.[decoration], { kind: 'noteDecoration', noteKind, decoration })

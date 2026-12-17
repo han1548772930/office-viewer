@@ -1,3 +1,4 @@
+import { DocControlType, DocDrawingKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { arrangeDocumentImageOrder, documentImageEntries, documentImageEntryMetadata, normalizeDocumentImage, patchDocumentImage, setDocumentImageEntry, type DocumentImageArrange, type DocumentImagePatch } from '../images/document-image-model'
@@ -54,7 +55,7 @@ export function assertDocumentImageEditable(model: DocumentModel, imageId: strin
   if (entry.inline) assertDocumentTextSelectionEditable(model, {
     anchor: { ...entry.inline.target, offset: entry.inline.startOffset }, focus: { ...entry.inline.target, offset: entry.inline.endOffset } })
   for (const control of getDocumentContentControls(model)) {
-    const owns = control.blockId === imageId || control.type === 'picture' && control.metadata?.pictureBlockId === imageId || control.blockRange
+    const owns = control.blockId === imageId || control.type === DocControlType.Picture && control.metadata?.pictureBlockId === imageId || control.blockRange
       && documentContentControlOwnedBlockIds(resolveDocumentContentControlBlocks(model, control.blockRange)).has(entry.block.id)
     if (owns && (['contentLocked', 'sdtContentLocked'].includes(control.lock ?? 'unlocked')
       || removing && ['controlLocked', 'sdtLocked'].includes(control.lock ?? 'unlocked'))) throw new Error('图片所属内容控件已锁定。')
@@ -119,7 +120,7 @@ export function applyDocumentNoteImageCommand(model: DocumentModel, command: Doc
   }
   const entries = documentImageEntries(model).filter(entry => entry.imageId === command.imageId)
   if (entries.length !== 1 || entries[0]!.inline) throw new RangeError('注释图片不存在或身份不唯一。')
-  if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === 'image' && ref.id === command.imageId))) {
+  if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === DocDrawingKind.Image && ref.id === command.imageId))) {
     throw new RangeError('组合成员需要通过所属组合编辑。')
   }
   applySingleImageCommand(model, command, context)

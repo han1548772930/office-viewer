@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import { copyDocumentTableSlotWidth } from '../model/document-table-merge-origin'
 import { documentTableSlotAppearance } from '../model/document-table-merge-origin'
 import { documentTableSplitContents } from '../model/document-table-merge-origin'
@@ -35,7 +36,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
       if (!block || typeof block.id !== 'string' || !block.id || sourceIds.has(block.id) || !Array.isArray(block.runs)
         || !block.style || !block.metadata) throw new TypeError('复制范围必须包含标识唯一的文档块')
       sourceIds.add(block.id)
-      if (block.type === 'image') {
+      if (block.type === DocBlockType.Image) {
         if (imageIds.has(block.id)) throw new TypeError('复制范围含重复的图片标识。')
         imageIds.add(block.id)
       }
@@ -78,7 +79,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
   const visit = (container: DocumentBlock[]) => {
     for (const block of container) {
       const nextId = documentId(block.type)
-      if(block.type==='image')copiedImageIds.set(block.id,nextId)
+      if(block.type===DocBlockType.Image)copiedImageIds.set(block.id,nextId)
       blockIds.set(block.id, nextId)
       block.id = nextId
       block.runs = block.runs.map(run => {

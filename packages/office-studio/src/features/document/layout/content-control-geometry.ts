@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { runText, runsForTarget, sameTarget, textTargets, type DocumentSelection, type TextTarget } from '../model/document-model'
 import { cloneDocumentSelection } from '../model/document-table-selection'
@@ -183,7 +184,7 @@ export function documentContentControlGeometry(model: DocumentModel, layout: Doc
       const fragment = fragmentForLine(control, line, layout)
       return fragment ? [fragment] : []
     })
-    const pictureId = control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string' ? control.metadata.pictureBlockId : undefined
+    const pictureId = control.type === DocControlType.Picture && typeof control.metadata?.pictureBlockId === 'string' ? control.metadata.pictureBlockId : undefined
     if (pictureId) {
       const pictures = layout.images.filter(image => image.blockId === pictureId)
       if (pictures.length) fragments = pictures.flatMap(image => {
@@ -245,7 +246,7 @@ export function documentContentControlValueAnchor(geometries: readonly DocumentC
   const size = 24, gap = 2
   if (!geometry || geometry.control.appearance === 'hidden' || screen.width < size || screen.height < size || !(screen.scale > 0)
     || !(['date', 'dropDownList', 'comboBox'].includes(geometry.control.type)
-      || geometry.control.type === 'picture' && geometry.control.metadata?.nativeSignatureForm === true
+      || geometry.control.type === DocControlType.Picture && geometry.control.metadata?.nativeSignatureForm === true
       || includeTextInputs && ['text', 'richText'].includes(geometry.control.type))) return
   let page = target.page
   let anchor: { fragment: LayoutContentControlFragment; bounds: LayoutRect } | undefined

@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { InlineRun } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -123,13 +124,13 @@ export function projectComparisonBranch(visible: ComparisonText, revisions: Docu
   for (const change of sortDocumentRevisions(revisions)) {
     const { startOffset, endOffset, author, authorId, date, id, kind } = change
     if (!documentComparisonUtf16Range(visible.text, startOffset, endOffset) || startOffset < offset
-      || (kind === 'deletion' ? startOffset !== endOffset : startOffset === endOffset)) throw new Error('文档含有重叠或失效的修订。')
+      || (kind === DocRevisionKind.Deletion ? startOffset !== endOffset : startOffset === endOffset)) throw new Error('文档含有重叠或失效的修订。')
     for (const part of visible.slice(offset, startOffset)) parts.push(part)
     baseOffset += startOffset - offset
-    const runs = change.kind === 'deletion' ? change.runs : visible.slice(startOffset, endOffset)
-    const end = baseOffset + (kind === 'deletion' ? runText(runs).length : 0)
+    const runs = change.kind === DocRevisionKind.Deletion ? change.runs : visible.slice(startOffset, endOffset)
+    const end = baseOffset + (kind === DocRevisionKind.Deletion ? runText(runs).length : 0)
     operations.push({ kind, start: baseOffset, end, runs, author: { author, authorId, date }, branch, ...(branch === 'original' ? { id } : {}) })
-    if (kind === 'deletion') for (const run of runs) parts.push(run)
+    if (kind === DocRevisionKind.Deletion) for (const run of runs) parts.push(run)
     offset = endOffset; baseOffset = end
   }
   for (const part of visible.slice(offset)) parts.push(part)
@@ -176,7 +177,7 @@ export function mapRevisedOperations(operations: readonly ReviewOperation[], equ
     }
     if (mapped === undefined) throw mergeConflict()
     const end = mapped + operation.end - operation.start
-    const runs = operation.kind === 'deletion' ? original.slice(mapped, end) : operation.runs
+    const runs = operation.kind === DocRevisionKind.Deletion ? original.slice(mapped, end) : operation.runs
     return { ...operation, start: mapped, end, runs }
   })
 }
@@ -199,7 +200,7 @@ function uniqueBranchOperations(group: readonly ReviewOperation[]): readonly Rev
  * offset precedes an insertion at that offset in the native writer. Adjacent
  * deletions retain source order so rejecting them restores the original. */
 export function materializeComparison(base: ComparisonText, source: ReviewOperation[], blockId: string): { runs: InlineRun[]; changes: DocumentTrackedRevision[] } {
-  const operations = source.sort((a, b) => a.start - b.start || Number(a.kind === 'deletion') - Number(b.kind === 'deletion'))
+  const operations = source.sort((a, b) => a.start - b.start || Number(a.kind === DocRevisionKind.Deletion) - Number(b.kind === DocRevisionKind.Deletion))
   const runs: InlineRun[] = [], changes: DocumentTrackedRevision[] = []
   let cursor = 0, units = 0
   const append = (parts: readonly InlineRun[]) => { for (const run of parts) { runs.push(run); units += run.text.length } }
@@ -212,7 +213,7 @@ export function materializeComparison(base: ComparisonText, source: ReviewOperat
     const group = uniqueBranchOperations(operations.slice(i, end))
     for (const operation of group) {
       const anchor = { ...operation.author, id: operation.id ?? documentId('revision'), blockId, startOffset: units }
-      if (operation.kind === 'insertion') {
+      if (operation.kind === DocRevisionKind.Insertion) {
         append(operation.branch === 'original' ? operation.runs : operation.runs.map(transferRun))
         changes.push({ ...anchor, kind: 'insertion', endOffset: units })
       } else {

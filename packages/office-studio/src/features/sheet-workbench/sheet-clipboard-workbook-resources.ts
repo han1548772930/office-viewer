@@ -1,3 +1,4 @@
+import { SheetCopyTypes, SheetPasteModes } from '../../domain/sheet-clipboard-modes.ts'
 import { remapCopiedFormulaTableReferences, type FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
 import { sheetClipboardTableCopyContext } from './sheet-clipboard-table-bindings.ts'
 import { assertSheetRangeWork } from './sheet-range-execution.ts'
@@ -193,11 +194,11 @@ export function pasteSheetClipboardWorkbookResources(
   dependencyReports?: { reportIds: ReadonlyMap<string, string>; chartIds: ReadonlyMap<string, string>; cacheIds: Map<string, string> },
   dependencyTables?: ClipboardSlicerTableMapping,
 ): SheetClipboardWorkbookResources | undefined {
-  const content = mode !== 'formats' && mode !== 'columnWidths'
+  const content = mode !== SheetPasteModes.Formats && mode !== SheetPasteModes.ColumnWidths
   const copied = snapshot.workbookResources
-  const carryObjects = (mode === 'all' || mode === 'exceptBorders') && !snapshot.externalFormat && !geometry.contentOnlyMerge
+  const carryObjects = (mode === SheetPasteModes.All || mode === SheetPasteModes.ExceptBorders) && !snapshot.externalFormat && !geometry.contentOnlyMerge
   const sameWorkbook = !snapshot.portable && snapshot.source?.unitId === original.id
-  const dateDelta = snapshot.copyType === 'copy' ? chartSourceDateDelta(snapshot.source?.date1904 ?? original.date1904, original.date1904) : 0
+  const dateDelta = snapshot.copyType === SheetCopyTypes.Copy ? chartSourceDateDelta(snapshot.source?.date1904 ?? original.date1904, original.date1904) : 0
   const stationaryPivotIds = new Set(!move && carryObjects && sameWorkbook
     && snapshot.source?.sheetId === target.sheetId && geometry.rows.length === snapshot.rows.length
     && geometry.columns.length === snapshot.columns.length && geometry.rows.every((row, index) => row === snapshot.rows[index])
@@ -285,7 +286,7 @@ export function pasteSheetClipboardWorkbookResources(
     const detachedPivots = sameWorkbook ? undefined : snapshot.pivotDependencies
     const sourceResources: WorkbookModel = { ...original, ...copied,
       id: sameWorkbook || snapshot.source?.unitId !== original.id ? snapshot.source?.unitId : undefined,
-      date1904: snapshot.copyType === 'copy' ? snapshot.source?.date1904 ?? original.date1904 : original.date1904,
+      date1904: snapshot.copyType === SheetCopyTypes.Copy ? snapshot.source?.date1904 ?? original.date1904 : original.date1904,
       ...(detachedPivots ? { pivotCaches: [...copied.pivotCaches ?? [], ...detachedPivots.pivotCaches ?? []] } : {}) }
     const sourceThemes = copied.rangeThemes ?? (sameWorkbook ? original.rangeThemes : undefined)
     for (const table of copied.tables ?? []) assertCopiedTableThemeBinding(table, { rangeThemes: sourceThemes }, resources)

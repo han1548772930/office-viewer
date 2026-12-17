@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import type { DocumentCell, DocumentTable } from '../model/document-model'
 import { documentTableRowProperties } from '../model/document-table-style'
@@ -45,7 +46,7 @@ export function documentComparisonParagraphProperties(model: DocumentModel, bloc
   const publicSource = comparisonRecord(univerBodyParagraphSource), paragraph = comparisonRecord(publicSource.paragraph)
   const paragraphStyle = comparisonRecord(paragraph.paragraphStyle)
   const mark = comparisonRecord(univerBodyParagraphMarkTextStyle ?? paragraphStyle.paragraphMarkTextStyle)
-  const expectedName = block.type === 'heading' && block.level <= 5 ? `heading${block.level}` : 'normal'
+  const expectedName = block.type === DocBlockType.Heading && block.level <= 5 ? `heading${block.level}` : 'normal'
   return { type: block.type, level: block.level, style: compareParagraphStyle(block.style, model),
     namedStyleType: namedStyleType === expectedName ? undefined : namedStyleType,
     nativeStyle: style ?? {}, nativeProperties: details.sourceFormat,

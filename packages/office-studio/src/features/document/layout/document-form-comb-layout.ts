@@ -1,3 +1,4 @@
+import { DocControlType } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel, DocumentTextFormComb } from '../../../domain/model'
 import type { DocumentRun } from '../model/document-model'
 import { documentTextFormMaximumCharacters } from '../services/document-text-form-format'
@@ -17,7 +18,7 @@ export function documentFormCombLayoutContext(model: DocumentModel): ReadonlyMap
   const result = new Map<string, DocumentContentControl[]>()
   for (const control of model.contentControls ?? []) {
     const maximum = control.textForm && documentTextFormMaximumCharacters(control.textForm)
-    if (control.type !== 'text' || !control.textForm?.comb || maximum === undefined || maximum < 1 || maximum > 1000
+    if (control.type !== DocControlType.Text || !control.textForm?.comb || maximum === undefined || maximum < 1 || maximum > 1000
       || control.tableRowRange || control.blockRange && control.blockRange.blockIds.length !== 1) continue
     const key = control.blockRange?.blockIds[0] ?? control.blockId, controls = result.get(key) ?? []
     controls.push(control); result.set(key, controls)

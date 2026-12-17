@@ -1,3 +1,4 @@
+import { isDocumentNoteKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from './document-block-host'
 import { type DocumentBodyMarkerAnchor } from './document-body-marker-revisions'
@@ -49,7 +50,7 @@ export function takeDocumentNoteMovement(candidate: DocumentModel): DocumentNote
 }
 
 export function assertDocumentNoteMovementIdentity(move: DocumentNoteMovementRevision): void {
-  if (!['footnote', 'endnote'].includes(move.noteKind) || !move.id?.trim() || !move.referenceRunId?.trim() || !move.from?.blockId?.trim()
+  if (!isDocumentNoteKind(move.noteKind) || !move.id?.trim() || !move.referenceRunId?.trim() || !move.from?.blockId?.trim()
     || typeof move.author !== 'string' || move.author.length > 1024 || /[\u0000-\u001f\u007f]/u.test(move.author)
     || move.date !== undefined && (typeof move.date !== 'string' || move.date.length > 64 || /[\u0000-\u001f\u007f]/u.test(move.date))
     || !move.reference || !documentRunHasNoteReference(move.reference)) throw new TypeError('注释移动修订的身份或作者无效。')

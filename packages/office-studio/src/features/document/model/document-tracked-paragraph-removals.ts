@@ -1,3 +1,4 @@
+import { DocRevisionKind } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from './document-block-host'
@@ -30,7 +31,7 @@ export function captureTrackedDocumentParagraphRemovals(before: DocumentModel, a
   if (!boundaries.size || !documentSupportsParagraphRevisions(before) || !documentSupportsParagraphRevisions(after)) return unchanged
   for (const change of state.paragraphFormats ?? []) touched.add(change.blockId)
   for (const record of state.unresolved) for (const id of record.blockIds) touched.add(id)
-  for (const paragraph of pending) if (paragraph.kind === 'insertion') touched.add(paragraph.blockId)
+  for (const paragraph of pending) if (paragraph.kind === DocRevisionKind.Insertion) touched.add(paragraph.blockId)
   const priorMarkup = new Map(documentParagraphRevisionGroups(before, pending).map(group => [group.blocks, group.revisions]))
   const owners = (model: DocumentModel) => {
     const editing = documentEditingBlockHost(model)

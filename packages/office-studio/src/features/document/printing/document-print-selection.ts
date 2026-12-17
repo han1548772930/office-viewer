@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocHostKind } from '../../../domain/document-kinds'
 import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { documentPrintDrawings } from './document-print-drawings'
 import { resolveSectionHeaderFooter } from '../services/section-header-footer'
@@ -27,14 +28,14 @@ export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean 
 /** Resolve against the source snapshot, without the editor's nearest-point recovery. */
 export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number, drawingSelection?: readonly DocumentDrawingRef[], listSelectionRanges?: readonly DocumentSelection[], drawingInstances?: DocumentPrintOptions['drawingInstances']) {
   const model = host ? documentModelForBlockHost(source, host) : source
-  if (host && host.kind !== 'note' && (currentPage === undefined || !Number.isSafeInteger(currentPage) || currentPage < 1)) invalid()
+  if (host && host.kind !== DocHostKind.Note && (currentPage === undefined || !Number.isSafeInteger(currentPage) || currentPage < 1)) invalid()
   if (drawingInstances !== undefined && drawingSelection === undefined) invalid()
   const drawings = drawingSelection === undefined ? undefined : documentPrintDrawings(source, drawingSelection, host, drawingInstances, currentPage)
   let legacy: { range: PrintSpan; sourceHost: DocumentAuxiliaryBlockHost; target: TextTarget } | undefined
   const cells = new Set<string>(), blocks = new Set<string>(), ranges = new Map<string, PrintSpan>()
   if (listSelectionRanges !== undefined) {
     if (drawings || selection !== undefined || !Array.isArray(listSelectionRanges) || !listSelectionRanges.length
-      || host?.kind === 'story' && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) invalid()
+      || host?.kind === DocHostKind.Story && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) invalid()
     const targets = textTargets(model)
     let cursor = 0
     for (const member of listSelectionRanges) {
@@ -69,7 +70,7 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
     const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
     const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
     if (first < 0 || last < first) invalid()
-    if (host?.kind === 'story' && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) {
+    if (host?.kind === DocHostKind.Story && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) {
       const view = resolveDocumentBlockHost(source, host)
       const paragraphs = documentTextFieldParagraphs(model)
       const firstParagraph = paragraphs.find(item => item.block.id === (start.cellBlockId ?? start.blockId))
@@ -154,7 +155,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     const host = plan.host
     const selectedLabel = (owner: LayoutAuxiliaryContent['dividers'][number]) => {
       const label = owner.noteBodyLabel
-      if (!label || host?.kind !== 'note' || !owner.blockId || !plan.blocks.has(owner.blockId) || owner.page !== page
+      if (!label || host?.kind !== DocHostKind.Note || !owner.blockId || !plan.blocks.has(owner.blockId) || owner.page !== page
         || owner.host && !sameDocumentBlockHost(host, owner.host)) return false
       return [label, ...(label.following ?? [])].every(({ glyph: { note } }) => note?.role === 'bodyLabel'
         && note.noteId === host.noteId && note.noteKind === host.noteKind)
@@ -166,9 +167,9 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     const groups = new Map<string, Set<string>>()
     for (const line of lines) for (const glyph of line.glyphs) {
       const group = glyph.imageAtom?.group ?? glyph.shapeAtom?.group ?? glyph.chartAtom?.group
-      if (group && (group.primaryRef.kind === 'image' && group.primaryId === glyph.imageAtom?.imageId
-        || group.primaryRef.kind === 'shape' && group.primaryId === glyph.shapeAtom?.shapeId
-        || group.primaryRef.kind === 'chart' && group.primaryId === glyph.chartAtom?.chartId)) {
+      if (group && (group.primaryRef.kind === DocDrawingKind.Image && group.primaryId === glyph.imageAtom?.imageId
+        || group.primaryRef.kind === DocDrawingKind.Shape && group.primaryId === glyph.shapeAtom?.shapeId
+        || group.primaryRef.kind === DocDrawingKind.Chart && group.primaryId === glyph.chartAtom?.chartId)) {
         const instances = groups.get(group.id) ?? new Set<string>()
         instances.add(documentDrawingInstanceKey(line, glyph))
         groups.set(group.id, instances)
@@ -201,13 +202,13 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   }
   const pageContent = layout.pageContent.map((content, page) => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content, page))
   const matches = (page: number, host: DocumentAuxiliaryBlockHost) => sameDocumentBlockHost(plan.host, host)
-    && (host.kind === 'note' || page + 1 === plan.currentPage)
+    && (host.kind === DocHostKind.Note || page + 1 === plan.currentPage)
   const auxiliaryContent: LayoutAuxiliaryContent[] = (layout.auxiliaryContent ?? []).flatMap(item => {
     if (!matches(item.page, item.host)) return []
     const selected = projectContent(item, item.page)
     return selected.lines.length || selected.images.length || selected.cells.length || selected.dividers.length || selected.sourceBreaks.length ? [{ ...item, ...selected }] : []
   })
-  if (plan.host?.kind === 'story' && plan.legacy && !auxiliaryContent.length) {
+  if (plan.host?.kind === DocHostKind.Story && plan.legacy && !auxiliaryContent.length) {
     const host = plan.host, story = layout.pageHeaderFooters[plan.currentPage! - 1]
     const { sourceHost, target, range } = plan.legacy
     if (story && story.sectionId === host.sectionId && !story.isParityBlank) {

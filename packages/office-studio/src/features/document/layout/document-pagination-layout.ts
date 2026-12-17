@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -51,7 +52,7 @@ function* measureKeepChainSteps(blocks: readonly DocumentBlock[], index: number,
     if (at === index) firstBefore = border.spaceBefore
     const measured = yield* measureDocumentParagraphSteps(block, context.markers.get(block.id), width, context.measurer, context.display, context.code,
       0, 0, maximum, context.code !== undefined, border.leading)
-    const following = blocks[at + 1], linkedTable = !openingOnly && !singleMember && rules.keepNext && following?.type === 'table'
+    const following = blocks[at + 1], linkedTable = !openingOnly && !singleMember && rules.keepNext && following?.type === DocBlockType.Table
     const linked = !openingOnly && !singleMember && rules.keepNext && textParagraph(following) && !flow.paragraphPagination(following.style).pageBreakBefore
     const whole = !openingOnly && (at === index && firstWhole || rules.keepLines || linked || linkedTable)
     const opening = rules.widowControl ? 2 : 1
@@ -124,7 +125,7 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
   context: PaginationContext, start: DocumentParagraphFlowStart = flow.paragraphFlowStart(),
   replaySpaceBefore?: number): Generator<DocumentPaginationProgress, void> {
   const block = blocks[index]!
-  if (isDocumentStructuredBlock(block) && block.type !== 'columns') {
+  if (isDocumentStructuredBlock(block) && block.type !== DocBlockType.Columns) {
     const first = block.children?.[0]
     if (!first) return
     if (flow.paginationEnabled && textParagraph(first) && flow.paragraphPagination(first.style).pageBreakBefore) flow.paragraphPageBreakBefore()
@@ -200,7 +201,7 @@ export function documentParagraphSuccessorRequirement(blocks: readonly DocumentB
   if (!flow.paginationEnabled || !flow.paragraphPagination(block.style).keepNext || !next) return empty
   const frame = destination ?? flow.currentParagraphFrame(), maximum = frame.fullContentHeight
   const previousAfter = documentParagraphBorderPlan(blocks, index, flow.paginationEnabled).spaceAfter
-  if (next.type === 'table') {
+  if (next.type === DocBlockType.Table) {
     const measured = measureDocumentTable(next, frame.column.width, context.markers, context.measurer, 0,
       maximum, context.display, context.code)
     const opening = documentTableOpeningHeight(next, measured, maximum, false)

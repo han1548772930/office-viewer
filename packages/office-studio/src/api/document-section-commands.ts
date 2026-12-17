@@ -1,3 +1,4 @@
+import { DocBlockType } from '../domain/document-kinds'
 import type { OfficeStudio } from './office-studio'
 import type { DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -64,7 +65,7 @@ function validateSectionPatch(patch: UniverBodyRecord): UniverBodyRecord {
 function topLevelOffset(model: DocumentModel, offset: number): void {
   const index = documentPublicBodyIndex(model)
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > index.data.body.dataStream.length - 1) throw new RangeError('节插入位置无效。')
-  if (index.structures.blocks.some(entry => (entry.block.type === 'table' || entry.block.children || entry.block.columns)
+  if (index.structures.blocks.some(entry => (entry.block.type === DocBlockType.Table || entry.block.children || entry.block.columns)
     && offset > entry.start && offset < entry.end)) throw new RangeError('节和分栏符需要位于顶层正文。')
   const point = index.positions.find(position => offset >= position.start && offset <= position.end)
   if (point) {

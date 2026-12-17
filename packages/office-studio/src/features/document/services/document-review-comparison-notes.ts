@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocHostKind, DocRevisionKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentModel, DocumentNote, InlineRun } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -60,7 +61,7 @@ const unsupported = () => new Error('注释引用、编号或对应正文无法�
 export function documentComparisonNoteReferences(model: DocumentModel,
   hostKey: (host: DocumentAuxiliaryBlockHost) => string): NoteReferences {
   const notes = new Map<string, NoteIdentity>()
-  for (const kind of ['footnote', 'endnote'] as const) for (const [id, note] of Object.entries((kind === 'footnote' ? model.footnotes : model.endnotes) ?? {})) {
+  for (const kind of DOCUMENT_NOTE_KINDS) for (const [id, note] of Object.entries((documentNotesByKind(model, kind)) ?? {})) {
     if (notes.size >= 1000 || note.id !== id) throw unsupported()
     notes.set(rawNoteKey(kind, id), { kind, note, key: '' })
   }
@@ -82,7 +83,7 @@ export function documentComparisonNoteReferences(model: DocumentModel,
     if (chain.size > 64 || chain.has(own)) throw unsupported()
     chain.add(own)
     let parent: string
-    if (record.host?.kind === 'note') {
+    if (record.host?.kind === DocHostKind.Note) {
       const owner = notes.get(rawNoteKey(record.host.noteKind, record.host.noteId))
       if (!owner) throw unsupported()
       parent = resolve(owner, chain)
@@ -99,7 +100,7 @@ export function documentComparisonNoteReferences(model: DocumentModel,
 
 export function documentComparisonNoteHostKey(host: DocumentAuxiliaryBlockHost, references: NoteReferences,
   ordinaryKey: (host: DocumentAuxiliaryBlockHost) => string): string {
-  if (host.kind !== 'note') return ordinaryKey(host)
+  if (host.kind !== DocHostKind.Note) return ordinaryKey(host)
   const identity = references.notes.get(rawNoteKey(host.noteKind, host.noteId))
   if (!identity) throw unsupported()
   return identity.key
@@ -129,7 +130,7 @@ export function documentComparisonRunsWithoutMatchedNotes(scope: DocumentModel, 
 
 export function documentComparisonNoteBodyRuns(scope: DocumentModel, runs: readonly InlineRun[]): readonly InlineRun[] {
   const host = documentEditingBlockHost(scope)
-  return documentNoteBodyRunsWithoutSourceMarker(host?.kind === 'note' ? host.noteKind : undefined, runs)
+  return documentNoteBodyRunsWithoutSourceMarker(host?.kind === DocHostKind.Note ? host.noteKind : undefined, runs)
 }
 
 /** Pair the structural references before diffing their intervening text. An
@@ -199,7 +200,7 @@ export function compareDocumentComparisonNoteRuns(left: DocumentModel, right: Do
         && (change.endBodyMarkerCount === undefined || change.endBodyMarkerCount === part.bodyRank) ? [index] : [])
       // Older snapshots can infer a nonempty range's side; an ambiguous point
       // must supply the rank rather than silently choosing a different note.
-      const index = candidates.length === 1 ? candidates[0]! : candidates.length > 1 && change.kind === 'deletion'
+      const index = candidates.length === 1 ? candidates[0]! : candidates.length > 1 && change.kind === DocRevisionKind.Deletion
         && change.startBodyMarkerCount === undefined && candidates.every(index => parts[index]!.rank === parts[candidates[0]!]!.rank) ? candidates.at(-1)! : -1
       if (index < 0) throw new Error('待定修订跨越注释引用，未应用比较。')
       const part = parts[index]!

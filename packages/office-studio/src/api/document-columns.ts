@@ -1,3 +1,4 @@
+import { DocBlockType, DocInputKind } from '../domain/document-kinds'
 import type { DocumentColumn, DocumentColumnGroup } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument, FDocumentParagraph, FDocumentTextRange } from './facade'
@@ -201,16 +202,16 @@ export function insertDocumentColumnGroupFromMenu(document: FDocument, columnCou
     const stream = index.data.body.dataStream
     const target = index.structures.blocks.find(entry => entry.container === blocks && entry.start <= offset && offset < entry.end)
     const anchor = target?.block ?? (offset === stream.length - 1 && stream[offset] === T.section ? blocks.at(-1) : undefined)
-    if (!anchor || anchor.type === 'columns' || (target && range && options.offset === undefined && range.endOffset > target.end))
+    if (!anchor || anchor.type === DocBlockType.Columns || (target && range && options.offset === undefined && range.endOffset > target.end))
       throw new RangeError('分栏菜单需要同一顶层段落、表格或块内的插入位置。')
     afterBlockId = anchor.id
   } else {
     const state = document.getInputState()
-    if (!state?.valid || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, host)) return null
+    if (!state?.valid || state.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(state.location.host, host)) return null
     const { selection } = state.location
     if (selection.tableSelection || !selectionCollapsed(selection)) return null
     const id = selection.focus.cellBlockId ?? selection.focus.blockId
-    if (!blocks.some(block => block.id === id && block.type !== 'columns')) return null
+    if (!blocks.some(block => block.id === id && block.type !== DocBlockType.Columns)) return null
     afterBlockId = id
   }
   const existing = new Set(blocks.map(block => block.id))

@@ -1,3 +1,4 @@
+import { DocBlockType, DocHostKind, DocNoteKind, documentNotesByKind, isDocumentNoteKind } from '../../../domain/document-kinds'
 import { documentUsesModernFlavor } from '../model/document-paragraph-pagination'
 import type { DocumentDefaultStyle, DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
@@ -35,7 +36,7 @@ export function documentSupportsNotes(model: DocumentModel): boolean {
 }
 
 function assertNoteKind(kind: DocumentNoteKind): void {
-  if (kind !== 'footnote' && kind !== 'endnote') throw new TypeError('注释类型无效。')
+  if (!isDocumentNoteKind(kind)) throw new TypeError('注释类型无效。')
 }
 
 function assertText(text: string): void {
@@ -85,7 +86,7 @@ function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel
 function requireNote(model: DocumentModel, kind: DocumentNoteKind, id: string): DocumentNote {
   assertNoteKind(kind)
   if (typeof id !== 'string' || !id.trim()) throw new TypeError('注释标识无效。')
-  const note = (kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]
+  const note = documentNotesByKind(model, kind)?.[id]
   if (!note || note.id !== id) throw new RangeError('注释已不存在：' + id)
   return note
 }
@@ -128,7 +129,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     // Upstream inserts at the logical end of a nonempty selection without replacing it.
     const point = documentEmbeddedTextInsertionPoint(candidate, orderedSelection(candidate, selection).end), block = blockAtPoint(candidate, point)!
     const id = noteId ?? documentId(kind)
-    if (typeof id !== 'string' || !id.trim() || id.length > 4096 || Object.hasOwn(kind === 'footnote' ? candidate.footnotes ?? {} : candidate.endnotes ?? {}, id)) throw new RangeError('注释标识为空、重复或超过预算。')
+    if (typeof id !== 'string' || !id.trim() || id.length > 4096 || Object.hasOwn(documentNotesByKind(candidate, kind) ?? {}, id)) throw new RangeError('注释标识为空、重复或超过预算。')
     const prepared = prepareDocumentNoteContentWithControls(candidate, kind, id, properties.content, properties.text ?? '', true, properties.contentControls)
     appendDocumentNoteDrawingContent(candidate,prepared)
     const content = prepared.content
@@ -156,7 +157,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     block.runs = futureRuns
     transformDocumentCommentAnchorsForTextEdit(candidate, block.id, point.offset, point.offset, reference.text, Date.now(), sourceNoteReferences)
     for (const ancestor of documentBlockAncestry(candidate, block.id) ?? []) delete ancestor.metadata.html
-    if (kind === 'footnote') candidate.footnotes = { ...candidate.footnotes, [id]: note }
+    if (kind === DocNoteKind.Footnote) candidate.footnotes = { ...candidate.footnotes, [id]: note }
     else candidate.endnotes = { ...candidate.endnotes, [id]: note }
     appendDocumentNoteContentControls(candidate, prepared.contentControls)
     if (settings !== undefined) setDocumentNoteSettings(candidate, kind, settings, sectionId, suppressEndnotes, decorationContentControls)
@@ -185,7 +186,7 @@ function updateNoteText(candidate: DocumentModel, kind: DocumentNoteKind, id: st
   if (text === note.text) return
   const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: kind, noteId: id }, scoped = documentModelForBlockHost(candidate, host, true)
   const paragraphs = documentTextFieldParagraphs(scoped)
-  if (scoped.blocks.some(block => block.type !== 'paragraph') || paragraphs.some(paragraph => paragraph.container !== scoped.blocks)) throw new RangeError('包含表格或对象的注释需要在画布中编辑对应内容。')
+  if (scoped.blocks.some(block => block.type !== DocBlockType.Paragraph) || paragraphs.some(paragraph => paragraph.container !== scoped.blocks)) throw new RangeError('包含表格或对象的注释需要在画布中编辑对应内容。')
   assertTextRangeEditable(scoped, 0, paragraphs.at(-1)?.absoluteEnd ?? 0)
   const updated = replaceDocumentRange(scoped, 0, paragraphs.at(-1)?.absoluteEnd ?? 0, text)
   applyDocumentBlockHostModel(candidate, host, updated)
@@ -239,7 +240,7 @@ export function updateDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
 
 export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind, id: string): boolean {
   assertNoteKind(kind)
-  if (!(kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]) return false
+  if (!documentNotesByKind(model, kind)?.[id]) return false
   return atomicNoteEdit(model, candidate => {
     const before = cloneModel(candidate), note = requireNote(candidate, kind, id)
     const owned = documentNoteOwnedGraph(candidate, kind, id)
@@ -278,10 +279,10 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
       if (reference.host) applyDocumentBlockHostModel(candidate, reference.host, scoped)
     }
     removeNoteAnchors(candidate, kind, note)
-    delete (kind === 'footnote' ? candidate.footnotes : candidate.endnotes)![id]
+    delete documentNotesByKind(candidate, kind)![id]
     removeDeletedDocumentRepeatingNoteScopes(before, candidate)
     const bookmarks = documentBookmarkMetadata(candidate.metadata)
-    const surviving = bookmarks.filter(bookmark => bookmark.host?.kind !== 'note'
+    const surviving = bookmarks.filter(bookmark => bookmark.host?.kind !== DocHostKind.Note
       || !owned.notes.has(JSON.stringify([bookmark.host.noteKind, bookmark.host.noteId])))
     if (surviving.length !== bookmarks.length) setDocumentBookmarks(candidate, surviving)
     renumberDocumentNotes(candidate)

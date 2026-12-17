@@ -1,3 +1,4 @@
+import { DocHostKind, DocInputKind } from '../domain/document-kinds'
 import type { DocumentModel } from '../domain/model.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
@@ -77,7 +78,7 @@ export interface DocumentTableHorizontalViewport {
 type TableViewportChange = { scrollLeft: number } | { startColumn: number; endColumn: number }
 export function documentTableViewportChange(id: DocumentTableViewportCommandId, input: DocumentTableUiInput): TableViewportChange {
   if (input.host !== undefined) validateDocumentBlockHost(input.host)
-  if (!input.tableId || input.host && input.host.kind !== 'story' && input.host.kind !== 'note' || input.range || input.kind || input.type
+  if (!input.tableId || input.host && input.host.kind !== DocHostKind.Story && input.host.kind !== DocHostKind.Note || input.range || input.kind || input.type
     || (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft
       ? input.scrollLeft === undefined || input.startColumn !== undefined || input.endColumn !== undefined
       : input.scrollLeft !== undefined || input.startColumn === undefined || (input.endColumn ?? input.startColumn) < input.startColumn)) {
@@ -96,7 +97,7 @@ export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentMod
   host?: DocumentAuxiliaryBlockHost): Disposable {
   const unitId = source.id
   if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source
-    || host && host.kind !== 'story' && host.kind !== 'note') return { dispose() {} }
+    || host && host.kind !== DocHostKind.Story && host.kind !== DocHostKind.Note) return { dispose() {} }
   if (host !== undefined) validateDocumentBlockHost(host)
   const history = api.editor.history.units[unitId]
   const units = viewports.get(api) ?? new Map<string, TableViewportOwner>()
@@ -200,9 +201,9 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   const change = positioning ? documentTableViewportChange(id, input) : undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
-  const note = (!positioning || input.host?.kind === 'note') && session && !session.valid ? session.noteTable : undefined
+  const note = (!positioning || input.host?.kind === DocHostKind.Note) && session && !session.valid ? session.noteTable : undefined
   const host = positioning || Object.hasOwn(input, 'host') ? input.host
-    : note ? note.host : session?.location.kind === 'body' ? session.location.host : undefined
+    : note ? note.host : session?.location.kind === DocInputKind.Body ? session.location.host : undefined
   const currentNote = () => {
     if (!note || !sameDocumentBlockHost(note.host, host) || session?.modelRevision !== revision) return false
     const resolved = resolveDocumentNoteTableFocus(source, note, { documentId: unitId, userId, oformRoles: api.getDocumentFormRoles(unitId) })
@@ -215,7 +216,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
     || input.expectedUserId !== undefined && input.expectedUserId !== userId
     || note && !currentNote()
     || input.inputGeneration !== undefined && (session?.generation !== input.inputGeneration || session.modelRevision !== revision
-      || !note && (!session.valid || session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host)))) {
+      || !note && (!session.valid || session.location.kind !== DocInputKind.Body || !sameDocumentBlockHost(session.location.host, host)))) {
     throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
   }
   return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, viewport, change, assertCurrent() {
@@ -257,7 +258,7 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
       return target.viewport.apply(input.tableId, change)
     }
     if (!target.owner) return false
-    const selection = session?.valid && session.modelRevision === target.revision && session.location.kind === 'body'
+    const selection = session?.valid && session.modelRevision === target.revision && session.location.kind === DocInputKind.Body
       && sameDocumentBlockHost(session.location.host, host) ? session.location.selection : undefined
     if (session && !session.valid && session.noteTable && !documentNoteTablePropertiesMatch(session.noteTable.tableSelection, input)) return false
     const request: DocumentTableUiRequest = { kind: id === DOCUMENT_TABLE_UI_COMMANDS.properties ? 'properties' : 'toggle-toolbar',

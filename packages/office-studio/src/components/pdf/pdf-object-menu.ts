@@ -1,3 +1,4 @@
+import { PdfObjectKind } from '../../features/pdf/pdf-kinds.ts'
 import { PDF_MENU_KEYS } from '../../features/pdf/pdf-menu-keys.ts'
 import type { RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import type { PdfContentObject } from '../../features/pdf/pdf-content-object-model.ts'
@@ -21,7 +22,7 @@ export function pdfObjectMenuItems(object: PdfContentObject, context: {
   return [
     item('copy-object', '复制', actions.copy, context.copy),
     item('cut-object', '剪切', actions.cut, context.copy && mutable),
-    ...(object.kind === 'text' || object.body ? [item('edit-text', '编辑文字', actions.editTextBox, mutable, object.id)] : []),
+    ...(object.kind === PdfObjectKind.TEXT || object.body ? [item('edit-text', '编辑文字', actions.editTextBox, mutable, object.id)] : []),
     ...(object.chart ? [item('edit-chart', '编辑图表数据', actions.editChart, mutable, object.id)] : []),
     item('properties', '对象属性', actions.objectProperties, editable, 'open'),
     item('front', '置于顶层', actions.objectFront, move(count - 1)),
@@ -29,7 +30,7 @@ export function pdfObjectMenuItems(object: PdfContentObject, context: {
     item('forward', '上移一层', actions.objectForward, move(index + 1)),
     item('backward', '下移一层', actions.objectBackward, move(index - 1)),
     item('remove-object', '删除对象', actions.removeObject, mutable),
-    ...(object.kind === 'image' ? [item('replace-image', '替换图片', actions.replaceImage, mutable && !context.imageBusy),
+    ...(object.kind === PdfObjectKind.IMAGE ? [item('replace-image', '替换图片', actions.replaceImage, mutable && !context.imageBusy),
       item('crop-image', '裁剪图片', actions.cropImage, mutable && !context.imageBusy && (context.cropAvailable ?? context.copy), object.id),
       item('flip-image-horizontal', '水平翻转图片', actions.flipImageHorizontal, mutable && !context.imageBusy),
       item('flip-image-vertical', '垂直翻转图片', actions.flipImageVertical, mutable && !context.imageBusy)] : []),

@@ -1,3 +1,4 @@
+import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentBlock, DocumentParagraphStyle } from '../../../domain/model'
 import { DOCUMENT_PARAGRAPH_AUTO_SPACING } from '../model/document-paragraph-spacing'
 import { blockNumberingId } from '../model/document-numbering'
@@ -21,7 +22,7 @@ export function documentParagraphStyleIdentity(paragraph: { metadata?: Record<st
     ?? metadata.styleId ?? record(metadata.officeParagraphSpacingSource).styleId ?? office.styleId ?? officeStyle.styleId ?? record(metadata.style).styleId
   if (typeof styleId === 'string' && styleId) return `style:${styleId}`
   if (typeof metadata.namedStyleType === 'string') return `named:${metadata.namedStyleType}`
-  return paragraph.type === 'heading' ? `named:heading${paragraph.level ?? 1}` : 'named:normal'
+  return paragraph.type === DocBlockType.Heading ? `named:heading${paragraph.level ?? 1}` : 'named:normal'
 }
 export function documentBlockSpacingParagraph(block: DocumentBlock | undefined): DocumentSpacingParagraph | undefined {
   if (!block || !isDocumentTextBlock(block) || isDocumentStructuredBlock(block)) return undefined

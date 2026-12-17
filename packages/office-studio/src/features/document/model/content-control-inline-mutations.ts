@@ -1,3 +1,4 @@
+import { DOCUMENT_NOTE_KINDS, DocControlType, DocNoteKind, documentNotesByKind } from '../../../domain/document-kinds'
 import type { DocumentContentControl, DocumentModel, DocumentNote } from '../../../domain/model'
 import { runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentRun, type DocumentSelection } from './document-model'
 import { documentNoteReferenceRunMatches, documentRunHasNoteReference, type DocumentNoteReferenceKind } from './document-note-reference'
@@ -33,15 +34,15 @@ export function documentContentControlInlineMutationNeedsNoteTrace(model: Docume
   const target = textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === blockId)
   if (!target) return false
   const runs = runsForTarget(model, target)
-  return runs.some(documentRunHasNoteReference) || (['footnote', 'endnote'] as const).some(kind =>
-    Object.values(kind === 'footnote' ? resources.footnotes ?? {} : resources.endnotes ?? {}).some(note =>
+  return runs.some(documentRunHasNoteReference) || DOCUMENT_NOTE_KINDS.some(kind =>
+    Object.values(kind === DocNoteKind.Footnote ? resources.footnotes ?? {} : resources.endnotes ?? {}).some(note =>
       note.referenceBlockId === blockId || runs.some(run => documentNoteReferenceRunMatches(run, note, kind))))
 }
 
 function inlineTokens(model: DocumentModel, resources: DocumentModel, blockId: string, after: boolean): InlineToken[] | undefined {
   const target = textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === blockId)
   if (!target) return undefined
-  const notes = (['footnote', 'endnote'] as const).flatMap(kind => Object.values(kind === 'footnote' ? resources.footnotes ?? {} : resources.endnotes ?? {})
+  const notes = DOCUMENT_NOTE_KINDS.flatMap(kind => Object.values(kind === DocNoteKind.Footnote ? resources.footnotes ?? {} : resources.endnotes ?? {})
     .map(note => ({ kind, note })))
   const result: InlineToken[] = []
   let labels: ReturnType<typeof resolveDocumentNoteLabels> | undefined
@@ -103,7 +104,7 @@ function sameTokens(expected: readonly InlineToken[], actual: readonly InlineTok
     if (source.note.kind !== current.note!.kind) return false
     const key = `${current.note!.kind}:${current.note!.note.id}`
     if (copied) {
-      const notes = current.note!.kind === 'footnote' ? before.footnotes : before.endnotes
+      const notes = documentNotesByKind(before, current.note!.kind)
       if (notes?.[current.note!.note.id] || noteIds.has(key) || current.note!.note.id === source.note.note.id) return false
       noteIds.add(key)
     } else if (source.note.note.id !== current.note!.note.id || source.runIds[0] !== current.runIds[0]) return false
@@ -134,7 +135,7 @@ function prefixOffset(prefix: readonly InlineToken[], actual: readonly InlineTok
 export function documentContentControlInlineMutationSelection(before: DocumentModel, after: DocumentModel, id: string, action: 'duplicate' | 'delete',
   beforeResources: DocumentModel = before, afterResources: DocumentModel = after): { controlId?: string; selection: DocumentSelection } | undefined {
   const item = before.contentControls?.find(control => control.id === id)
-  if (item?.type !== 'repeatingSectionItem' || item.blockRange || item.tableRowRange) return undefined
+  if (item?.type !== DocControlType.RepeatingSectionItem || item.blockRange || item.tableRowRange) return undefined
   const target = textTargets(before).find(target => (target.cellBlockId ?? target.blockId) === item.blockId)
   const currentTarget = target && textTargets(after).find(current => sameTarget(current, target))
   const source = inlineTokens(before, beforeResources, item.blockId, false), current = inlineTokens(after, afterResources, item.blockId, true)

@@ -1,3 +1,4 @@
+import { DocDrawingKind, DocWrapStyle } from '../../../domain/document-kinds'
 import { createDocumentDefaultStyle, type DocumentBlock } from '../../../domain/model'
 import { hasEastAsianLetters } from '../model/document-font'
 import type { DocumentRun, TextTarget } from '../model/document-model'
@@ -175,7 +176,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       nextCheckpoint = offset + 512
     }
     const chartAtom=documentChartGlyph(run,display,typeof width==='number'?width:width(0),options.maximumImageHeight??Number.MAX_SAFE_INTEGER)
-    if(chartAtom){tokens.push({text:run.text,offset,end:offset+run.text.length,width:chartAtom.chart.placement.wrappingStyle==='inline'&&(!chartAtom.group||chartAtom.group.primaryRef.kind==='chart'&&chartAtom.group.primaryId===chartAtom.chartId)?chartAtom.box.width:0,run,font:runFont(run),chartAtom});offset+=run.text.length;continue}
+    if(chartAtom){tokens.push({text:run.text,offset,end:offset+run.text.length,width:chartAtom.chart.placement.wrappingStyle===DocWrapStyle.Inline&&(!chartAtom.group||chartAtom.group.primaryRef.kind===DocDrawingKind.Chart&&chartAtom.group.primaryId===chartAtom.chartId)?chartAtom.box.width:0,run,font:runFont(run),chartAtom});offset+=run.text.length;continue}
     const shapeAtom = documentShapeGlyph(run, display, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER)
     if (shapeAtom) {
       tokens.push({ text: run.text, offset, end: offset + run.text.length, width: documentShapeInlinePrimary(shapeAtom) ? shapeAtom.box.width : 0,
@@ -186,7 +187,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     const atom = documentImageAtom(run)
     if (atom) {
       const group=display?.drawingGroups?.get('image:'+atom.imageId),image=group?{...atom.image,...group.placement}:atom.image,
-        box = documentImageGroupBox(image, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER,group),primary=!group||group.primaryRef.kind==='image'&&group.primaryId===atom.imageId
+        box = documentImageGroupBox(image, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER,group),primary=!group||group.primaryRef.kind===DocDrawingKind.Image&&group.primaryId===atom.imageId
       tokens.push({ text: run.text, offset, end: offset + run.text.length, width: primary&&(image.wrappingStyle ?? 'inline') === 'inline' ? box.width : 0,
         run, font: runFont(run), imageAtom: { imageId: atom.imageId, image, box,...(group?{group}:{}) } })
       offset += run.text.length
@@ -455,12 +456,12 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       : [runs[0]?.fontSize ? runs[0].fontSize * 4 / 3 : minimumFontHeight]))
     let ascent = textHeight * 0.82, descent = textHeight * 0.18
     for (const glyph of glyphs) if (glyph.shaped) { ascent = Math.max(ascent, glyph.shaped.ascender); descent = Math.max(descent, glyph.shaped.descender) }
-    const hasObject = glyphs.some(glyph => glyph.shaped || glyph.latex || glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0 || glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) || glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
+    const hasObject = glyphs.some(glyph => glyph.shaped || glyph.latex || glyph.chartAtom?.chart.placement.wrappingStyle===DocWrapStyle.Inline&&glyph.width>0 || glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) || glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
     if (hasObject) for (const glyph of glyphs) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       const inlineImage = glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline' ? glyph.imageAtom : undefined
       const inlineShape = glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) ? glyph.shapeAtom : undefined
-      const inlineChart=glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0?glyph.chartAtom:undefined
+      const inlineChart=glyph.chartAtom?.chart.placement.wrappingStyle===DocWrapStyle.Inline&&glyph.width>0?glyph.chartAtom:undefined
       ascent = Math.max(ascent,inlineChart?inlineChart.box.height: inlineShape ? inlineShape.box.height : inlineImage ? inlineImage.box.height : (glyph.latex?.baseline ?? glyph.run.fontSize * 4 / 3 * 0.82) - offset)
       descent = Math.max(descent,inlineChart|| inlineShape || inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
     }
@@ -565,7 +566,7 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
     if (glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom)) {
       value.y = baseline - glyph.shapeAtom.box.height; value.height = glyph.shapeAtom.box.height
     }
-    if(glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0){value.y=baseline-glyph.chartAtom.box.height;value.height=glyph.chartAtom.box.height}
+    if(glyph.chartAtom?.chart.placement.wrappingStyle===DocWrapStyle.Inline&&glyph.width>0){value.y=baseline-glyph.chartAtom.box.height;value.height=glyph.chartAtom.box.height}
     cursor += value.width
     positions.set(glyph.sourceIndex, value)
   }
