@@ -58,7 +58,11 @@ export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):Docu
     if(chart.seriesToCategory!==undefined&&(!chart.seriesToCategory||typeof chart.seriesToCategory!=='object'||Array.isArray(chart.seriesToCategory)||Object.entries(chart.seriesToCategory).some(([key,values])=>!field(Number(key))||String(Number(key))!==key||!Array.isArray(values)||values.some(value=>!field(value))||new Set(values).size!==values.length)))throw new RangeError('文档图表系列类别映射无效。')
     if(!chart.legend||typeof chart.legend.visible!=='boolean'||!['top','bottom','left','right'].includes(chart.legend.position))throw new TypeError('图表图例无效。')
     validateChartAxis(chart.xAxis,'横轴');validateChartAxis(chart.yAxis,'纵轴');validateChartPalette(chart.palette);if(chart.options)validateChartOptions(chart.options)
-    return {...JSON.parse(JSON.stringify(chart)) as DocumentDrawingChartDTO,data,geometry:normalizeDrawingAffineGeometry(chart.geometry),placement:normalizeDocumentShapePlacement(chart.placement)}})
+    const normalized = JSON.parse(JSON.stringify(chart)) as DocumentDrawingChartDTO
+    normalized.xAxis ??= { scaleType: 'linear' }
+    normalized.yAxis ??= { scaleType: 'linear' }
+    return {...normalized,
+      data,geometry:normalizeDrawingAffineGeometry(chart.geometry),placement:normalizeDocumentShapePlacement(chart.placement)}})
   if(model){const atoms=documentChartPlaceholderIndex(model);for(const chart of charts){const point=atoms.get(chart.id);if(!point||point.paragraph.id!==chart.placement.anchor.paragraphId||point.run.id!==chart.placement.anchor.runId||!sameDocumentBlockHost(point.host,chart.placement.host))throw new RangeError('图表作者与真实文字锚点不一致。')}
     if([...atoms.keys()].some(id=>!ids.has(id)))throw new RangeError('图表占位缺少真实数据作者。')}
   return charts

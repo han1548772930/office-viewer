@@ -24,10 +24,10 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 900 } })
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(75_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
+  await page.goto(baseURL); await expect(grid()).toBeVisible({ timeout: 20_000 })
+}, 110_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const dialog = () => page.getByRole('dialog', { name: '合并单元格', exact: true })

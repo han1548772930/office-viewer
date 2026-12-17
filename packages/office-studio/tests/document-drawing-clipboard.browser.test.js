@@ -154,7 +154,7 @@ test.each(['leave', 'scroll', 'escape', 'blur', 'outside-focus', 'composition', 
   else if (reason === 'scroll') await page.locator('.document-scroll').evaluate(element => { element.scrollTop += 40; element.dispatchEvent(new Event('scroll')) })
   else if (reason === 'escape') await page.keyboard.press('Escape')
   else if (reason === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
-  else if (reason === 'outside-focus') await page.getByRole('textbox', { name: '文档名称', exact: true }).focus()
+  else if (reason === 'outside-focus') await page.locator('[data-testid="workbench-ribbon"] [role="tab"]:visible').first().focus()
   else if (reason === 'composition') await input().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
   else if (reason === 'permission') await page.evaluate(() => window.documentImageFixture.setRules([{ id: 'chart-hidden', scope: 'entity', targetId: 'chart', action: 'view', effect: 'deny', userIds: ['editor'] }]))
   else if (reason === 'source') await page.evaluate(() => window.documentImageFixture.patchChart({ title: 'New author title' }))

@@ -77,7 +77,9 @@ async function createClient(modulePath) {
     worker.postMessage({ ...data, id }, transfer)
   })
   const started = performance.now()
-  try { await send({ type: 'initialize', modulePath }) } catch (error) { worker.terminate(); throw error }
+  // The generated WASM loader in public/ must be served without Vite's ?import transform.
+  const moduleUrl = new URL(modulePath, location.origin).href
+  try { await send({ type: 'initialize', modulePath: moduleUrl }) } catch (error) { worker.terminate(); throw error }
   return { send, initializationMs: performance.now() - started, dispose: () => {
     worker.terminate()
     for (const request of pending.values()) request.reject(new Error('Benchmark worker disposed'))

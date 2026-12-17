@@ -20,7 +20,9 @@ beforeEach(async () => {
   errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(url); await page.waitForFunction(() => window.pivotTableFieldFilterFixture?.state().model.pivotTables.length === 2)
+  await page.goto(url)
+  // The Vite fixture mounts the full workbench before interactive timeouts apply.
+  await page.waitForFunction(() => window.pivotTableFieldFilterFixture?.state().model.pivotTables.length === 2, undefined, { timeout: 30_000 })
 }, 60_000)
 afterEach(async () => {
   try { await page?.evaluate(() => window.pivotTableFieldFilterFixture?.dispose()); assert.deepEqual(errors, []) }

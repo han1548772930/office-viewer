@@ -507,7 +507,7 @@ interface DocumentContextTarget {
   noteMarker?: Extract<DocumentNoteMutationRequest, { type: 'edit-body-marker' }>
   fieldRequest: { source: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; bodySelection?: DocumentSelection; requestScope: number }
 }
-const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
+const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number; menuHeight: number }>()
 const documentContextPopup = ref<HTMLElement>()
 const noteTableContext = shallowRef<{ left: number; top: number; current: () => boolean }>()
 const featureSearchTarget = shallowRef<DocumentContextTarget>()
@@ -1589,7 +1589,9 @@ onDeactivated(() => {
   inputStateEpoch++
   storyActionVersion.value++
   painter.value = undefined
-  clearInputMarks()
+  // Clearing marks invalidates the input generation, even with no pending marks.
+  // An open body-table draft still owns that generation while suspended.
+  if (!tableProperties.value?.open || !tableProperties.value.target || editingHost.value) clearInputMarks()
   closeStory(false)
   abortPictureImageRead()
   clipboardRequest++
@@ -1684,7 +1686,9 @@ watch([() => liveDocumentApi.value, () => model.value, () => selection.value, ()
   if (hyperlinkInfoTarget.value && !structureTargetCurrent(hyperlinkInfoTarget.value.target)) hideHyperlinkInfo()
   if (contentControlPanelOpen.value && !contentControlPropertiesViewCurrent()) closeContentControlProperties(false)
   const tableTarget = tableProperties.value?.target
-  if (tableProperties.value?.open && tableTarget && (!inputStateActive.value || tableTarget.api !== liveDocumentApi.value
+  // Deactivation suspends an open body-table draft. The target checks below
+  // still invalidate a changed document, host, selection, user or history.
+  if (tableProperties.value?.open && tableTarget && (tableTarget.api !== liveDocumentApi.value
     || tableTarget.unitId !== model.value.id || tableTarget.userId !== permissionContext.value.userId
     || !sameDocumentBlockHost(tableTarget.host, editingHost.value) || JSON.stringify(tableTarget.selection) !== JSON.stringify(selection.value)
     || tableTarget.api?.getHistoryGeneration() !== tableTarget.historyGeneration
@@ -3454,6 +3458,9 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
   documentContextMenu.value = {
     left: local.x,
     top: local.y,
+    // Let the menu scroll on the larger side of the pointer. A full-height
+    // popup can otherwise flip above the viewport when a submenu opens.
+    menuHeight: Math.max(payload.y, host.ownerDocument.documentElement.clientHeight - payload.y),
     ...captureDocumentContextTarget(story),
     listMarker: payload.listMarker && { point: { ...payload.point }, mode: payload.listMarker },
     ...(payload.host?.kind === DocHostKind.Note && payload.noteMarkerId ? { noteMarker: { type: 'edit-body-marker',
@@ -3862,7 +3869,8 @@ function scheduleSearchFocus(open: boolean) {
   scheduleInputFocus(() => {
     if (root !== workbenchRef.value || !root.isConnected || showFind.value !== open || searchDisabled.value || searchInputComposing.value) return
     // Removal of the old button/field can release focus to body. A newly focused control owns it instead.
-    if (doc.activeElement !== previous && !(doc.activeElement === doc.body && !previous?.isConnected)) return
+    const released = doc.activeElement === doc.body && (!previous?.isConnected || previous.matches(':disabled'))
+    if (doc.activeElement !== previous && !released) return
     if (open) searchPanelRef.value?.focus()
     else canvasRef.value?.focus()
   })
@@ -6016,7 +6024,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
             @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onCanvasSelection" @navigate-to-heading="jumpToHeading" @note-table-context="openNoteTableContext" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
         </SplitterPanel>
-        <SplitterPanel :style="{ flexShrink: 0 }" :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
+        <SplitterPanel :style="{ flexShrink: 0, padding: 0 }" :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
             <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :mixed="toolbarState.mixedParagraph" :font-size="paragraphSettingsFontSize"
               :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="paragraphFormattingDisabled" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
@@ -6081,11 +6089,12 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true"
         tabindex="-1" @focus="canvasRef?.focus()" />
       <template #popupRender>
-        <div ref="documentContextPopup" class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')"
+        <div ref="documentContextPopup" class="document-context-menu" :style="{ maxHeight: `calc(${documentContextMenu.menuHeight}px - 32px)` }" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')"
           @pointerdown.stop @contextmenu.prevent @keydown.esc.stop.prevent="documentContextMenu = undefined; canvasRef?.focus()">
           <DocumentListMarkerMenu v-if="listMarkerMenu" v-bind="listMarkerMenu" :disabled="editingDisabled || paragraphFormattingDisabled"
             :hidden="listMarkerCommandHidden" :locked="listMarkerCommandLocked" @execute="executeListMarker" @scope="updateListMarkerScope" @close="closeListMarkerMenu" />
-          <Menu v-else class="office-command-menu" mode="vertical" :get-popup-container="documentContextPopupContainer" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
+          <Menu v-else class="office-command-menu" mode="vertical" style="max-height: inherit"
+            :get-popup-container="documentContextPopupContainer" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
         </div>
       </template>
     </Dropdown>

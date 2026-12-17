@@ -103,7 +103,8 @@ function apply(preset: SheetBorderPreset): void {
           <FormItem class="border-color-field" >
             <SheetColorControl field="border" command-id="sheet.command.set-border-color" :title="translate('sheet.border.color', '边框颜色')" :last-color="selectedColor" :selected-color="props.selectedColor" :mixed="mixed" :disabled="disabled" :split="false" @execute="updateColor" />
           </FormItem>
-          <FormItem class="border-style-field"  :html-for="`${fieldId}-style`">
+          <FormItem class="border-style-field" :html-for="`${fieldId}-style`">
+            <label class="border-style-name" :for="`${fieldId}-style`">{{ translate('sheet.border.line-style', '边框样式') }}</label>
             <Select :id="`${fieldId}-style`" :value="selectedStyle" :label-render="renderStyleLabel" :popup-match-select-width="192" :options="styleOptions" :disabled="disabled" :aria-label="translate('sheet.border.line-style', '边框样式')" size="small" @change="updateStyle" />
           </FormItem>
         </Form>
@@ -120,4 +121,5 @@ function apply(preset: SheetBorderPreset): void {
 .border-selector-fields :deep(.ant-form-item-control-input) { min-height: var(--edge-control-height); }
 .border-color-field :deep(.sheet-color-control) { width: 100%; height: var(--edge-control-height); }
 .border-style-field :deep(.ant-select) { width: 100%; height: var(--edge-control-height); }
+.border-style-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

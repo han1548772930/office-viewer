@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
+  await page.goto(baseURL + query, { waitUntil: 'domcontentloaded', timeout: 90_000 }); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const images = host => page.evaluate(host => window.documentImageFixture.images(host), host)
@@ -236,11 +236,13 @@ test('Escape cancels an active drag preview and right-click crop/reset/delete op
   await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x + 50, point.y + 30)
   await page.keyboard.press('Escape'); await page.mouse.up()
   assert.deepEqual(await datum('image'), before); assert.deepEqual(await history(), oldHistory)
-  await clickImage('image', { button: 'right' }); await page.getByRole('menuitem', { name: '裁剪图片', exact: true }).click(); await expect(crop()).toBeVisible()
+  await clickImage('image', { button: 'right' })
+  assert.deepEqual(await page.evaluate(() => window.documentImageFixture.selectedObject().images), ['image'])
+  await page.getByRole('menuitem', { name: '裁剪图片', exact: true }).click(); await expect(crop()).toBeVisible()
   const right = crop().getByRole('spinbutton', { name: '右侧裁剪（%）', exact: true })
   await right.fill('20'); await right.press('Tab'); await expect(right).toHaveValue(/^20(?:\.00)?$/)
   await apply(crop()).click(); await expect(crop()).toBeHidden()
-  assert.equal((await datum('image')).crop.right, 0.2)
+  assert.equal((await datum('image')).crop?.right, 0.2, JSON.stringify(await page.evaluate(() => window.documentImageFixture.diagnose())))
   await clickImage('image', { button: 'right' }); await page.getByRole('menuitem', { name: '重置尺寸与裁剪', exact: true }).click()
   assert.deepEqual([(await datum('image')).width, (await datum('image')).height, (await datum('image')).angle], [120, 80, 0])
   await clickImage('image', { button: 'right' }); await page.getByRole('menuitem', { name: '删除图片', exact: true }).click()
@@ -302,6 +304,7 @@ test('locked picture ranges disable context mutation and KeepAlive deactivation 
   const locked = (await page.evaluate(() => window.documentImageFixture.snapshot())).contentControls?.find(control => control.id === 'locked')
   assert.equal(locked?.lock, 'contentLocked'); assert.ok(locked.blockRange.blockIds.includes('image'))
   await clickImage('image', { button: 'right' })
+  assert.deepEqual(await page.evaluate(() => window.documentImageFixture.selectedObject().images), ['image'])
   await expect(page.getByRole('toolbar', { name: '图片操作' }).getByRole('button', { name: '编辑图片' })).toBeDisabled()
   for (const label of ['编辑图片', '裁剪图片', '替换图片', '删除图片']) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   assert.equal((await history()).undo, 0)

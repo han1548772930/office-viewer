@@ -1342,7 +1342,7 @@ const chartContentHover = useDocumentChartHover({ model: () => props.model, owne
     const shape = documentShapeAtPoint(shapeRaster.sources.value, point.x, point.y, props.host, true, true)
     return contentDrawingObjects.value.filter(object => object.ref.kind !== DocDrawingKind.Shape || !!shape && object.ref.id === shape.shape.id && object.key === shape.key)
   }, sources: () => chartRender.sources.value, contentAt: chartRender.contentAt,
-  blocked: () => !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || !!props.freehandTool
+  blocked: () => !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || freehandMode.value
     || !!drawingGesture.value || !!shapeGesture.value || !!imageGesture.value || selectionPointerId.value !== undefined })
 const chartHover = chartContentHover.current
 watch([() => props.permissionContext, () => props.model.permissionRules, readOnly], chartContentHover.clear, { deep: true, flush: 'sync' })
@@ -3874,7 +3874,8 @@ defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, 
     <DocumentTableOverlay :key="noteOverlayKey" :note-owner-key="noteOverlayKey" v-if="!noteObjectFocus && (noteTableFocus ? !unresolvedNoteTable : !tableInputCleared)" ref="tableOverlay"
       :note-view="noteTableFocus?.tableSelection" :capture-note-gesture="captureNoteOverlayGesture" @note-context="noteHeaderContext" @note-selection="selectNoteHeader" @note-preview="previewNoteHeader" @control-hover="fragment => tableScroll.control(documentTableTouchKey(fragment))" @panel="value => tablePanel = value" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable" :mobile-focused="noteTableFocus ? !!noteMobileSlice : !!mobileFocusedTableId" :mobile-table-slice-key="noteTableFocus ? noteMobileSlice : mobileTableSliceKey" :desktop-table-slice-key="noteTableFocus ? noteTableSliceKey : desktopTableSliceKey"
       :font-list="tableFonts" :locale="locale" :translate="translate" :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked"
-      :disabled="!contentControlActive || !documentVisible || readOnly || composing || storyComposing || (host?.kind === DocHostKind.Story && storyReadonly)" :story-active="legacyStoryActive"
+      :disabled="!contentControlActive || !documentVisible || readOnly || composing || storyComposing || (host?.kind === DocHostKind.Story && storyReadonly)"
+      :composing="composing && contentControlActive && documentVisible && !readOnly && !(host?.kind === DocHostKind.Story && storyReadonly)" :story-active="legacyStoryActive"
       @selection="selectFromTableControls" @command="submitTableOverlayCommand" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"

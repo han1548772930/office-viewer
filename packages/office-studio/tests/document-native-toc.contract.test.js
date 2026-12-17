@@ -526,6 +526,18 @@ test('resolved marker families override Hyperlink families without changing the 
   assert.ok(entry.runs.every(run => run.fontSize === 13 && run.color !== '#ff0000'))
 })
 
+test('repeating a native table of contents update keeps run identities stable for pagination', () => {
+  const { model } = nativeFixture()
+  model.metadata.documentTocStyleSource = { version: 1, hyperlinkFont: { fontFamily: 'Georgia' } }
+  hydrateDocumentTocsFromNativeFields(model)
+  const rebuild = entries => buildDocumentTocBlocks(model, DEFAULT_DOCUMENT_TOC_OPTIONS, { one: 4, two: 5 },
+    'native-toc', entries, '', false)
+  const initial = rebuild(model.blocks.filter(block => block.metadata.documentToc))
+  const next = rebuild(initial)
+  assert.ok(initial[0].runs.length > 1)
+  assert.deepEqual(next, initial)
+})
+
 test('disabled native hyperlinks keep the named font and unresolved font sources block only full hyperlink rebuilds', () => {
   for (const hyperlinks of [true, false]) {
     const { model, selection, context } = nativeFixture('TOC \\o "1-3" \\z' + (hyperlinks ? ' \\h' : ''))

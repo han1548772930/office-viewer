@@ -789,7 +789,10 @@ test('an equal-range header parent preserves its auxiliary host, focus and conte
   const before = await snapshot(), previousHistory = await history(), inputBefore = await page.evaluate(() => window.contentControlFixture.input())
   const button = page.getByRole('button', { name: '选择上层控件', exact: true })
   await expect(button).toBeEnabled(); await button.click()
-  await expect(button).toBeDisabled(); await expect(inputBridge()).toBeFocused()
+  await expect(button).toBeDisabled().catch(async error => {
+    throw new Error(error.message + JSON.stringify(await page.evaluate(() => window.contentControlFixture.diagnose())))
+  })
+  await expect(inputBridge()).toBeFocused()
   const input = await page.evaluate(() => window.contentControlFixture.input())
   assert.equal(input.valid, true); assert.equal(input.modelRevision, inputBefore.modelRevision); assert.equal(input.generation, inputBefore.generation + 1)
   assert.deepEqual(input.location, { kind: 'body', host: { kind: 'story', sectionId: 'first', story: 'header' },

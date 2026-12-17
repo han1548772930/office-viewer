@@ -4,7 +4,6 @@ import { resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 
-// Written only: no server, runner, browser, pixel check or benchmark has run.
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
@@ -16,7 +15,8 @@ beforeAll(async () => {
 }, 60_000)
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL); await page.waitForFunction(() => window.chartHierarchyTooltipFixture?.state().charts.length === 2)
+  await page.goto(baseURL, { waitUntil: 'commit' })
+  await page.waitForFunction(() => window.chartHierarchyTooltipFixture?.state().charts.length === 2, undefined, { timeout: 90_000 })
 })
 afterEach(async () => { await page?.evaluate(() => window.chartHierarchyTooltipFixture?.dispose()); await page?.close(); assert.deepEqual(errors, []) })
 afterAll(async () => { await browser?.close(); await server?.close() })

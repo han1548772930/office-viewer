@@ -35,7 +35,13 @@ const history = () => page.evaluate(() => window.documentTableFixture.history())
 const selected = range => page.evaluate(range => window.documentTableFixture.select(range), range)
 async function hoverCell(row = 0, column = 0, pageIndex) { await page.waitForFunction(() => window.documentTableFixture.ready()); const point = await page.evaluate(({ row, column, pageIndex }) => window.documentTableFixture.point(row, column, pageIndex), { row, column, pageIndex }); await page.mouse.move(point.x, point.y); return point }
 async function contextProperty(title, row = 0, column = 0) { const point = await hoverCell(row, column); await page.mouse.click(point.x, point.y, { button: 'right' }); await page.getByRole('menuitem', { name: title, exact: true }).click(); return page.getByRole('dialog') }
-const tableContextItem = name => page.locator('.document-context-menu:visible').getByRole('menuitem', { name, exact: true })
+const tableContextItem = name => {
+  const menu = page.locator('.document-context-menu:visible')
+  if (name === '插入' || name === '删除') {
+    return menu.locator('[data-menu-id$="doc.menu.table-' + (name === '插入' ? 'insert' : 'delete') + '"]').filter({ hasText: name })
+  }
+  return menu.getByRole('menuitem', { name, exact: true })
+}
 const rowSource = document => document.blocks.find(block => block.id === 'table').metadata.table
 const textAnchorArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-text-office')
 const floatingNotesArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-notes-office')
@@ -692,6 +698,7 @@ test('disabled table handles retain their idle colors while hovered during compo
   const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')
   await input.focus()
   const before = await snapshot()
+  await hoverCell()
   await input.dispatchEvent('compositionstart', { data: '' })
   const handle = page.getByRole('button', { name: '在第 1 行上方插入', exact: true }).first()
   const resize = page.getByRole('button', { name: '调整第 1 列宽度', exact: true }).first()
@@ -730,7 +737,11 @@ test.each(['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHe
   const original = await page.evaluate(() => window.documentTableFixture.hostSource()), point = await hoverCell(1, 0)
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await tableContextItem('删除').hover()
-  await tableContextItem(/^(删除行|删除所选行)$/).click()
+  const remove = tableContextItem(/^(删除行|删除所选行)$/)
+  await expect(remove).toBeVisible()
+  await expect(remove).toBeEnabled()
+  await expect(remove).toBeInViewport()
+  await remove.click()
   await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource().rows.length)).toBe(1)
   assert.deepEqual((await snapshot()).blocks, setup.body)
   assert.deepEqual(await history(), { undo: 1, redo: 0 })

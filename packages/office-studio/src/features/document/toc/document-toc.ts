@@ -410,9 +410,19 @@ export function buildDocumentTocBlocks(
     // The resolved marker is already ordinary TOC text; retaining the source
     // list would draw/count it a second time on Canvas or native reopening.
     clearBlockNumbering(block)
-    if (!heading.numberingPrefix || !heading.numberingStyle || !Object.keys(heading.numberingStyle).length) continue
-    const end = heading.numberingPrefix.length - 1
-    block.runs = [...sliceRuns(block.runs, 0, end).map(run => ({ ...run, ...heading.numberingStyle })), ...sliceRuns(block.runs, end)]
+    if (heading.numberingPrefix && heading.numberingStyle && Object.keys(heading.numberingStyle).length) {
+      const end = heading.numberingPrefix.length - 1
+      block.runs = [...sliceRuns(block.runs, 0, end).map(run => ({ ...run, ...heading.numberingStyle })), ...sliceRuns(block.runs, end)]
+    }
+    // Native formatting recreates runs even when the page and title are unchanged.
+    // Keep their identities so an identical layout pass can settle.
+    if (previousNative) {
+      const previous = existingBlocks.find(old => old.id === block.id)
+      if (previous) block.runs.forEach((run, i) => {
+        const before = previous.runs[i]
+        if (before && before.text === run.text) run.id = before.id
+      })
+    }
   }
   installDocumentTocFields(blocks, options, existingBlocks)
   return blocks

@@ -240,7 +240,12 @@ window.documentSectionFixture = {
   seedObjectContinuous: () => {
     return resetDocumentHost(copy(objectColumnSnapshot))
   },
-  seedTableRowContinuation: () => resetDocumentHost(copy(rowContinuationSnapshot)),
+  seedTableRowContinuation: (count = 10) => {
+    const source = copy(rowContinuationSnapshot)
+    // Five rows exactly fill a page. A partial final page exercises balancing.
+    source.blocks.find(block => block.type === 'table').metadata.table.rows.length = count
+    return resetDocumentHost(source)
+  },
   tableRowContinuationGeometry: async () => {
     const current = await currentCanvasLayout(), root = documentApi.value.getModel(), block = root.blocks.find(block => block.type === 'table'), table = block.metadata.table
     const flow = new DocumentSectionFlow(root), normal = { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [], tableFragments: [], containers: [] }

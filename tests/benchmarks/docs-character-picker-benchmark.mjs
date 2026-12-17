@@ -28,19 +28,22 @@ createApp({setup(){provide(OfficeLocaleKey,ref('en-US'));return()=>h(ConfigProvi
 window.characterBenchmark={families:documentEmojiFamilies().length,sequences:documentEmojiVariants().length,open:async()=>{visible.value=true;await nextTick()}}
 </script></body></html>`
 const fixtureHash = createHash('sha256').update(fixture).digest('hex')
-const server = await createServer({ root, configFile: false, plugins: [vue(), {
+const server = await createServer({ root, configFile: false,
+  cacheDir: resolve(root, 'test-results/vite-cache/benchmarks/docs-character-picker'),
+  optimizeDeps: { entries: ['packages/office-studio/src/components/document/DocumentCharacterPicker.vue'] },
+  plugins: [vue(), {
   name: 'docs-character-picker-benchmark', configureServer(server) {
     server.middlewares.use(routePath, async (_request, response) => {
       response.setHeader('Content-Type', 'text/html'); response.end(await server.transformIndexHtml(routePath, fixture))
     })
   },
-}], server: { host: '127.0.0.1', port: 0 } })
+}], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false } })
 let browser
 try {
   await server.listen()
   browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--enable-precise-memory-info'] })
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
-  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}${routePath}`)
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}${routePath}`, { timeout: 120_000 })
   await page.waitForFunction(() => !!window.characterBenchmark)
   const samples = await page.evaluate(async () => {
     const raf = () => new Promise(resolve => requestAnimationFrame(resolve)), longTasks = []
@@ -53,7 +56,9 @@ try {
     if (document.querySelector('.document-character-picker .ant-alert')) throw new Error('Locale failed to load')
     await raf(); await raf()
     const openMs = performance.now() - started, picker = document.querySelector('.document-character-picker'), list = picker.querySelector('.document-character-picker__list')
-    const scroller = [list, ...list.querySelectorAll('*')].find(element => element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY))
+    // Listy clips the native scrollbar and moves its holder programmatically.
+    const scroller = [list, ...list.querySelectorAll('*')].find(element => element.clientHeight > 0 &&
+      element.scrollHeight > element.clientHeight + 1 && /auto|scroll|hidden/.test(getComputedStyle(element).overflowY))
     if (!scroller) throw new Error('Missing virtual scroll owner')
     const initialHeapBytes = performance.memory?.usedJSHeapSize ?? null, frameMs = [], observedKeys = new Set()
     let last = await raf(), peakHeapBytes = initialHeapBytes, maxButtons = 0, maxRows = 0
@@ -74,6 +79,7 @@ try {
       viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio }, userAgent: navigator.userAgent }
   })
   assert.equal(samples.catalog.families, 1644); assert.equal(samples.catalog.sequences, 3674)
+  assert.ok(samples.observedKeys > samples.maxButtons, 'Scrolling must expose entries beyond the initial virtual window')
   const sorted = [...samples.frameMs].sort((a, b) => a - b), percentile = fraction => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))]
   const summary = { openMs: samples.openMs, scrollMs: samples.scrollMs, frameMedianMs: percentile(.5), frameP95Ms: percentile(.95),
     maxButtons: samples.maxButtons, maxRows: samples.maxRows, longTaskMs: samples.longTasks.reduce((total, task) => total + task.duration, 0), peakHeapBytes: samples.peakHeapBytes }

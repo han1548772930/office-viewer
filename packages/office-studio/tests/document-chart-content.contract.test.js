@@ -43,6 +43,17 @@ function chartFixture() {
   return { model, chart, paragraph }
 }
 
+test('omitted chart axes default to linear and preserve an explicit log axis on reopen', () => {
+  const { xAxis, yAxis, ...chart } = chartFixture().chart
+  const normalized = normalizeDocumentCharts([chart])[0]
+  assert.deepEqual(normalized.xAxis, { scaleType: 'linear' })
+  assert.deepEqual(normalized.yAxis, { scaleType: 'linear' })
+  const reopened = normalizeDocumentCharts([{ ...chart, yAxis: { scaleType: 'log', logBase: 2 } }])[0]
+  assert.deepEqual(reopened.yAxis, { scaleType: 'log', logBase: 2 })
+  const input = documentChartRenderInput(normalized)
+  assert.ok(prepareDocumentChartContent(projectChartRecords(chart.data, input), input).commands.length)
+})
+
 test('the command index rejects a polygon bounding-box corner and honors reverse draw order and clipped hollow marks', () => {
   const index = new DocumentChartHitIndex(frame), base = { kind: 'rect', x: 10, y: 10, width: 80, height: 80, fill: '#f00' }
   index.add(base, () => content('base'))

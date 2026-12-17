@@ -207,6 +207,24 @@ test('select-parent uses the existing cancellable input operation and reports th
   assert.deepEqual(state.current(), before); assert.equal(state.history(), history)
 })
 
+test('equal-range parent selection renews the session and notifies the editor only when accepted', () => {
+  const state = fixture({ nested: true }), ids = []
+  state.select('body', 0, 5)
+  const input = state.document.getInputState()
+  const owner = state.document.bindContentControlEditor(request => { request.assertCurrent(); ids.push(request.controlId); return true })
+  onTestFinished(() => owner.dispose())
+  const guard = state.studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === SET_DOCUMENT_INPUT_SELECTION_OPERATION) event.cancel = true
+  })
+  assert.equal(state.invoke(EDITOR.selectParent, { controlId: 'text' }), false)
+  assert.deepEqual(ids, [])
+  guard.dispose()
+  assert.equal(state.invoke(EDITOR.selectParent, { controlId: 'text' }), true)
+  assert.deepEqual(ids, ['parent'])
+  assert.equal(state.document.getInputState().generation, input.generation + 1)
+  assert.equal(state.history(), 0)
+})
+
 test('an explicit headless parent selection works with no UI owner and retains the same public document model', () => {
   const state = fixture({ nested: true }), before = cloneModel(state.current())
   assert.equal(state.document.executeContentControlCommand(EDITOR.selectParent, { controlId: 'text' }), true)

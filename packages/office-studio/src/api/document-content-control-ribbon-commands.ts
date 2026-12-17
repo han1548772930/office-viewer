@@ -217,8 +217,11 @@ function executeContentControlUiCommand(api: OfficeStudio, id: DocumentContentCo
     let accepted: boolean
     try { accepted = api.executeCommandSync<typeof params, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, params) }
     finally { delegatedTargets.delete(params) }
-    if (!accepted) return false
     const current = api.getDocumentInputState(unitId)
+    // Equal parent/child ranges renew the input session but report no location change.
+    // A canceled operation does not advance the generation.
+    if (!accepted && (!target.session?.valid || !current?.valid || current.generation !== target.session.generation + 1
+      || !sameDocumentInputLocation(current.location, target.session.location))) return false
     if (api.isDisposed || api.getDocumentModel(unitId) !== source || api.getDocumentRevision(unitId) !== target.revision
       || api.currentUserId !== target.userId || api.activeDocumentId !== unitId || api.editor.state.activeKind !== 'document'
       || api.editor.history.units[unitId] !== target.history

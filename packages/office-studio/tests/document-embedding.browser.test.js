@@ -138,13 +138,13 @@ test('child Canvas editing, Ctrl+Z and Ctrl+Y stay in child history and sync to 
 
 test('a nested Docs workbench retains its own hyperlink shortcut and parent history remains unchanged', async () => {
   await load('?child-doc'); const input = inline().getByRole('textbox', { name: '文档文字输入', exact: true })
-  await clickChildText(); await input.press('Control+k')
+  await clickChildText(); await input.press('Control+a'); await input.press('Control+k')
   await expect(page.getByRole('dialog', { name: '插入链接', exact: true })).toBeVisible().catch(async error => {
     console.log('Nested Docs diagnostic:', await page.evaluate(() => window.documentEmbeddingFixture.diagnose())); throw error
   })
   await page.keyboard.press('Escape'); await expect(input).toBeFocused()
   assert.equal((await parentHistory()).undo, 0)
-  await input.press('End'); await input.press('X'); await expect.poll(childText).toBe('Child textX')
+  await clickChildText(5); await input.press('End'); await input.press('X'); await expect.poll(childText).toBe('Child textX')
   assert.equal((await childHistory()).undo, 1); assert.equal((await parentHistory()).undo, 0)
 })
 

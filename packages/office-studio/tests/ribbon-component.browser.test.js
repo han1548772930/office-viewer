@@ -162,7 +162,13 @@ beforeAll(async () => {
     root: process.cwd(),
     resolve: { alias: { dayjs: resolve('packages/office-studio/node_modules/dayjs'), '@xmldom/xmldom': resolve('packages/office-studio/node_modules/@xmldom/xmldom'), prismjs: resolve('packages/office-studio/node_modules/prismjs') } },
     cacheDir: 'node_modules/.vite-ribbon-contract',
-    optimizeDeps: { include: ['vue', 'antdv-next', 'lucide-vue-next', 'dayjs', '@xmldom/xmldom', 'prismjs',
+    // This fixture has a virtual entry. Scan its component imports instead of every HTML fixture in the repo.
+    optimizeDeps: { entries: [
+      'packages/office-studio/src/platform/ribbon/WorkbenchRibbon.vue',
+      'packages/office-studio/src/components/document/DocumentColorControl.vue',
+      'packages/office-studio/src/components/spreadsheet/SheetColorControl.vue',
+      'packages/office-studio/src/components/spreadsheet/SheetNumberFormatControl.vue',
+    ], include: ['vue', 'antdv-next', 'lucide-vue-next', 'dayjs', '@xmldom/xmldom', 'prismjs',
       ...['ar', 'ca', 'de', 'es', 'fa', 'fr', 'id', 'it', 'ja', 'ko', 'pl', 'pt-br', 'ru', 'sk', 'vi', 'zh-cn', 'zh-hk', 'zh-tw'].map(locale => `dayjs/locale/${locale}`)] },
     plugins: [vue(), {
       name: 'ribbon-browser-fixture',
@@ -177,7 +183,7 @@ beforeAll(async () => {
     }],
     appType: 'custom',
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, hmr: false },
+    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
   })
   await server.listen()
   const address = server.httpServer.address()

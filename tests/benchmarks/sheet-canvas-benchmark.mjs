@@ -9,7 +9,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const output = resolve(root, 'test-results', 'sheet-canvas-benchmark', `${process.argv[2] ?? 'current'}.json`)
 process.env.OFFICE_BROWSER_TEST = '1'
 const server = await createServer({ configFile: resolve(root, 'vite.config.ts'), root,
-  logLevel: 'error', server: { host: '127.0.0.1', port: 0 } })
+  cacheDir: resolve(root, 'test-results/vite-cache/benchmarks/sheet-canvas'),
+  optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/sheet-selection-input.html'] },
+  logLevel: 'error', server: { host: '127.0.0.1', port: 0, watch: null } })
 await server.listen()
 const address = server.httpServer.address()
 if (!address || typeof address === 'string') throw new Error('Benchmark server did not bind')
@@ -20,7 +22,7 @@ try {
   for (const forceCanvas2d of [false, true]) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     if (forceCanvas2d) await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }))
-    await page.goto(`http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-selection-input.html`)
+    await page.goto(`http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-selection-input.html`, { timeout: 120_000 })
     const rootLocator = page.getByRole('grid', { name: '工作表画布' })
     await rootLocator.locator('canvas').first().waitFor()
     await page.evaluate(() => {

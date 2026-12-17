@@ -98,7 +98,11 @@ test('real native-context Canvas update keeps title tabs and Hyperlink font rang
   assert.deepEqual(await page.evaluate(() => window.tocFixture.runFonts()), result.fonts)
   await page.evaluate(() => window.tocFixture.reopen())
   await page.waitForFunction(() => window.tocFixture.ready(), undefined, { timeout: 90_000 })
-  assert.deepEqual(await page.evaluate(() => window.tocFixture.runFonts()), result.fonts)
+  // Public body decoding may split at a PAGEREF boundary. Compare the exact styling per character.
+  const characterFonts = entries => entries.map(({ text, runs }) => ({
+    text, characters: runs.flatMap(({ text, ...font }) => Array.from(text, char => ({ char, ...font }))),
+  }))
+  assert.deepEqual(characterFonts(await page.evaluate(() => window.tocFixture.runFonts())), characterFonts(result.fonts))
   assert.deepEqual(errors, [])
 }, 120_000)
 

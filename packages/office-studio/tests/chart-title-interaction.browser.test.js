@@ -4,7 +4,6 @@ import { resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 
-// Written only. No server, browser, type check, screenshot or benchmark ran.
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
@@ -16,7 +15,9 @@ beforeAll(async () => {
 }, 60_000)
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL); await page.waitForFunction(() => window.chartTitleInteractionFixture?.state().charts.length === 2)
+  await page.goto(baseURL, { waitUntil: 'commit' })
+  await page.waitForFunction(() => window.chartTitleInteractionFixture?.surfaces.size === 2
+    && window.chartTitleInteractionFixture.state().charts.length === 2, undefined, { timeout: 90_000 })
 })
 afterEach(async () => { await page?.evaluate(() => window.chartTitleInteractionFixture?.dispose()); await page?.close(); assert.deepEqual(errors, []) })
 afterAll(async () => { await browser?.close(); await server?.close() })

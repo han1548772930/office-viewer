@@ -105,7 +105,7 @@ function apply() {
       </div>
       <FormItem v-else class="toc-update-mode" :label="t('document.toc.update', 'Update Table of Contents')"
         :help="currentUpdateState?.reason" :validate-status="currentUpdateState?.available === false ? 'warning' : undefined">
-        <RadioGroup v-model:value="draftUpdateMode" orientation="vertical" :options="updateOptions" :disabled="disabled" :aria-label="t('document.toc.update', 'Update Table of Contents')" />
+        <RadioGroup role="radiogroup" v-model:value="draftUpdateMode" orientation="vertical" :options="updateOptions" :disabled="disabled" :aria-label="t('document.toc.update', 'Update Table of Contents')" />
       </FormItem>
       <section v-if="mode === 'insert'" class="toc-preview" :class="{ 'toc-preview-modern': draft.format === 'modern' }" :style="previewStyle" :aria-label="t('document.toc.preview', 'Preview')">
         <span class="toc-preview-title">{{ t('document.toc.preview', 'Preview') }}</span>

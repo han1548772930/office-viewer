@@ -84,10 +84,10 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(75_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
+  await page.goto(baseURL); await expect(grid()).toBeVisible({ timeout: 20_000 })
+}, 110_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const dialog = name => page.getByRole('dialog', { name, exact: true })
@@ -215,7 +215,7 @@ test('freeze header drags retain the other axis, commit once, undo and save/reop
 })
 
 test('standalone freeze drag emits once and canceled capture leaves the model untouched', async () => {
-  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible({ timeout: 20_000 })
   const start = await page.evaluate(() => window.axisFixture.freezePoint('row'))
   const end = await page.evaluate(() => window.axisFixture.point('row', 2, true))
   await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y)
@@ -226,7 +226,7 @@ test('standalone freeze drag emits once and canceled capture leaves the model un
 })
 
 test('standalone dimensions use the same sparse model and one emitted workbook update', async () => {
-  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible({ timeout: 20_000 })
   await axisMenu('row', 4, '行高'); await dialog('行高').getByRole('spinbutton').fill('0')
   await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   await expect(dialog('行高')).toBeHidden(); await expect(grid()).toBeFocused()

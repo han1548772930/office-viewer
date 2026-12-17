@@ -174,13 +174,14 @@ window.documentHomeFixture = {
     next.contentControls = [{ id: 'body-control', type: 'richText', blockId: block.id, startOffset: 4, endOffset: 8, lock: 'unlocked' }]
     replaceFixtureModel(next, true)
   },
+  selectedParagraph: () => model.value.blocks.findIndex(block => workbench.value.$.setupState.selection.focus.blockId === block.id),
   markers: () => [...paragraphListMarkers(model.value.blocks).values()].map(value => value.marker),
   paragraphPoint: index => {
     const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
     const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(value => value.target.blockId === model.value.blocks[index].id)
-    const glyph = line.glyphs.find(glyph => glyph.text && glyph.width > 0)
+    const glyph = line.glyphs.findLast(glyph => glyph.text && glyph.width > 0)
     const x = glyph ? glyph.x + glyph.width / 2 : line.x + 3
     return { x: bounds.left + offset.x + x, y: bounds.top + offset.y + line.y + line.height / 2 }
   },
@@ -207,7 +208,7 @@ beforeAll(async () => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
@@ -678,6 +679,7 @@ test('an open numbering popup disables every preset and numbering action when ed
   await page.goto(baseURL + '?api=1')
   await page.evaluate(() => window.documentHomeFixture.numbering())
   await clickParagraph(3)
+  await expect.poll(() => page.evaluate(() => window.documentHomeFixture.selectedParagraph())).toBe(3)
   await ribbonItem('doc-numbered').locator('.ribbon-split-arrow').click()
   const picker = page.locator('.doc-list-picker').filter({ has: page.locator('.doc-numbering-actions') })
   await expect(picker).toBeVisible()

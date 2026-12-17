@@ -164,7 +164,8 @@ window.documentToolbarFixture = {
     const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(line => line.target.blockId === model.value.blocks[index].id)
-    return { height: line.height, x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
+    const glyph = line.glyphs.find(glyph => glyph.width > 0)
+    return { height: line.height, x: bounds.left + offset.x + (glyph ? glyph.x + glyph.width / 2 : line.x + 3), y: bounds.top + offset.y + line.y + line.height / 2 }
   },
   heading: () => { const next = copy(model.value); next.blocks[0].type = 'heading'; next.blocks[0].level = 1; model.value = next },
   checklistPosition: (blockId) => {
@@ -216,7 +217,7 @@ beforeAll(async () => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
@@ -469,7 +470,9 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   await page.keyboard.press('Escape')
   if (await page.locator('.ribbon-overflow-panel:visible').isVisible()) await more.click()
   await page.locator('[data-ribbon-item="doc-align"]:visible').getByRole('button').click()
-  await expect(page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')).toHaveCount(0)
+  const alignment = page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')
+  await expect(alignment).toHaveCount(1)
+  await expect(alignment).toContainText('右对齐')
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => window.documentToolbarFixture.ready())
   const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
@@ -508,7 +511,7 @@ test('a mixed word-wrap selection enables wrapping on the first click and restor
   await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
   const panel = page.locator('[data-document-paragraph-settings]')
   const wrap = panel.getByRole('checkbox', { name: '允许西文在单词中间换行' })
-  await expect(wrap).toHaveAttribute('aria-checked', 'mixed')
+  await expect(wrap).toHaveJSProperty('indeterminate', true)
   assert.equal(await wrap.evaluate(el => el.checked), false)
   await wrap.click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.map(b => b.style.wordWrap))).toEqual([true, true])

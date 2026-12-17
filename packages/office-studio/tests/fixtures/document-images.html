@@ -216,7 +216,7 @@ window.documentImageFixture = {
   },
   zoomChart: async zoom => { const result = api.value.setZoomRatio(zoom / 100); await nextTick(); return result },
   chartReadOnly: async () => { await api.value.getPermission().setReadOnly(); sync() },
-  patchChart: patch => { const result = api.value.executeCommand({ id: 'doc.command.update-chart', chartId: 'chart', patch }); sync(); return result.changed },
+  patchChart: patch => { const result = api.value.executeCommand({ id: 'doc.command.update-chart', chartId: 'chart', patch }, workbench.value.$.setupState.selection); sync(); return result.changed },
   imageControl,
   imageControls: () => {
     const core=workbench.value.$refs.canvasRef.$.setupState
@@ -309,7 +309,8 @@ window.documentImageFixture = {
     viewport.scrollTop = Math.max(0, image.y - 150)
     const shift = sceneOffset(layout, { width: bounds.width, height: bounds.height, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, zoom: 100 })
     if(corner)return imageControl(corner)
-    const point = { x: image.x + image.width / 2, y: image.y + image.height / 2 }
+    // The table image overlaps the center of the floating body image.
+    const point = { x: image.x + image.width * (id === 'image' && !host ? .85 : .5), y: image.y + image.height / 2 }
     return { x: bounds.x + shift.x + point.x, y: bounds.y + shift.y + point.y }
   },
   groupPoint: (ids, handle = 'se', host) => {

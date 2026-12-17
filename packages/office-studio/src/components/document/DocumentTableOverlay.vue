@@ -43,7 +43,7 @@ import { documentTableCellBlocks } from '../../features/document/model/document-
 
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   noteView?: DocumentTableViewSelection; noteOwnerKey?: string; captureNoteGesture?: () => (() => boolean) | undefined;
-  permission?: DocumentPermissionContext; hover?: LayoutTableFragment; mobileFocused?: boolean; mobileTableSliceKey?: string; desktopTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
+  permission?: DocumentPermissionContext; hover?: LayoutTableFragment; mobileFocused?: boolean; mobileTableSliceKey?: string; desktopTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; composing?: boolean; storyActive?: boolean;
   commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
 const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection, fragment?: LayoutTableFragment]; command: [command: DocumentCommand, restoreFocus?: boolean, ownerKey?: string]; operation: [id: string, params?: unknown];
   'note-context': [view: DocumentTableViewSelection, event: MouseEvent, fragment: LayoutTableFragment];
@@ -105,13 +105,14 @@ const selectedRange = computed<DocumentTableCellRange | undefined>(() => props.n
   startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined))
 const target = computed(() => tableId.value && selectedRange.value ? { tableId: tableId.value, range: selectedRange.value } : undefined)
 const mobile = computed(() => usesCompactTableTools(props.viewport.width))
-const tableEditable = computed(() => {
+const tableAccessible = computed(() => {
   const id = tableId.value
-  if (!id || props.disabled || props.storyActive || !source.value) return false
+  if (!id || props.disabled && !props.composing || props.storyActive || !source.value) return false
   const rules = props.model.permissionRules ?? [], targets = permissionTargetsForBlock(props.model, id)
   return resolveDocumentPermission(rules, context.value, 'view', targets).allowed
     && resolveDocumentPermission(rules, context.value, 'edit', targets).allowed
 })
+const tableEditable = computed(() => !props.disabled && tableAccessible.value)
 const floatingAllowed = computed(() => (mobile.value || !!props.floatingToolbar) && tableEditable.value
   && structuralView.value?.tableId === tableId.value)
 const floatingAnchor = computed(() => {
@@ -294,7 +295,7 @@ function canGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment
 const dropBands = computed(() => documentTableDropBands(props.layout))
 const controls = computed(() => {
   const grid = tableGrid.value, zoom = scale.value
-  if (props.mobileFocused || !tableEditable.value || !grid || !(zoom > 0)) return []
+  if (props.mobileFocused || !tableAccessible.value || !grid || !(zoom > 0)) return []
   return fragments.value.map(fragment => {
     const rect = documentTableVisibleRect(fragment), resize = documentTableResizeSegments(fragment, grid)
     const occlusions = documentTableControlOcclusions(props.layout, fragment, zoom)
@@ -535,8 +536,8 @@ function continueGesture(event: DocumentTableDragPointer) {
   } else {
     const axis = drag.kind === 'row-move' ? 'row' : 'column'
     const active = drag.headerAxis && fragments.value.find(item => documentTableFragmentKey(item) === documentTableFragmentKey(fragment))
-    const drop = drag.headerAxis ? active && documentTableHeaderDrop(active, axis, position)
-      : documentTableRangeDrop(tableSlices.value, fragment, axis, position)
+    const localDrop = active && documentTableHeaderDrop(active, axis, position)
+    const drop = localDrop || documentTableRangeDrop(tableSlices.value, fragment, axis, position)
     if (drop) {
       const start = axis === 'row' ? drag.range.startRow : drag.range.startColumn
       const end = axis === 'row' ? drag.range.endRow : drag.range.endColumn

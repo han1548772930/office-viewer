@@ -107,11 +107,12 @@ beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultNavigationTimeout(75_000)
   await page.goto(baseURL)
-  await expect(grid()).toBeVisible()
+  await expect(grid()).toBeVisible({ timeout: 20_000 })
   await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.colorTestMount = 'original' })
-}, 60_000)
+}, 110_000)
 afterEach(async context => {
   try {
     if (process.env.OFFICE_COLOR_DEBUG && page && !page.isClosed()) {

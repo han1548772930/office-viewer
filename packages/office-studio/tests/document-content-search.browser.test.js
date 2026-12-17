@@ -149,7 +149,7 @@ test('a hidden sidebar or unit command lock cannot silently toggle the outline p
   await page.evaluate(() => window.documentContentSearchFixture.openOutline())
   const outline = page.locator('.document-outline')
   await expect(outline).toBeVisible()
-  await page.locator('[data-testid="workbench-ribbon"] [data-tab-id="view"]').click()
+  await page.locator('[data-testid="workbench-ribbon"] [data-tab-id="home"]').click()
   const toggle = page.locator('[data-ribbon-item="doc-outline"] button:visible').first()
   await page.evaluate(() => window.documentContentSearchFixture.setSidebar(false))
   await expect(outline).toHaveCount(0); await expect(toggle).toBeDisabled()

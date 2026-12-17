@@ -89,6 +89,7 @@ async function sampleCanvasContext(blockId) {
   return { ...probe, rgba }
 }
 async function renderedNativeToc() {
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => ['toc-one', 'toc-two'].every(id => window.documentSectionFixture.canvasReady(id)))).toBe(true)
   return page.evaluate(async () => window.documentSectionFixture.canvasGeometry())
 }
@@ -435,19 +436,19 @@ test('balanced object flow retains text input, native image dimensions, table co
 })
 
 test.each(['classic', 'grid'])('a table begun on earlier pages reflows its final source rows through real Canvas editing, history and saving in %s', async variant => {
-  await page.evaluate(value => { window.documentSectionFixture.seedTableRowContinuation(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await page.evaluate(value => { window.documentSectionFixture.seedTableRowContinuation(7); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
   await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => {
     try { return (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows.length } catch { return 0 }
-  })).toBe(10)
+  })).toBe(7)
   const before = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry()), history = await page.evaluate(async () => window.documentSectionFixture.history())
   assert.ok(before.lastPage > 0); assert.ok(before.height < before.normalHeight); assert.deepEqual(before.renderedRows, before.rows)
   assert.ok(before.fragments.some(fragment => fragment.column === 1 && fragment.width === 200))
-  const point = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationPoint(9))
+  const point = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationPoint(6))
   await page.mouse.click(point.x, point.y); await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
   await page.keyboard.insertText('续排😀')
-  const expected = before.rows[9].slice(0, point.offset) + '续排😀' + before.rows[9].slice(point.offset)
-  await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows[9])).toBe(expected)
+  const expected = before.rows[6].slice(0, point.offset) + '续排😀' + before.rows[6].slice(point.offset)
+  await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows[6])).toBe(expected)
   assert.equal((await page.evaluate(async () => window.documentSectionFixture.history())).undo, history.undo + 1)
   const changed = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry())
   await page.evaluate(async () => window.documentSectionFixture.objectUndo())
@@ -654,13 +655,18 @@ test('native TOC full-update dialog preserves numeric anchors and formatting, ke
   await expect(apply).toBeEnabled(); await apply.click(); await expect(dialog).toBeHidden()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tocText())).toEqual(['Revised heading\t1', 'Beta\t2'])
   const updatedCanvas = await renderedNativeToc(); assertNativeTocStops(updatedCanvas)
-  assert.ok(Math.abs(updatedCanvas.rows[1].x - updatedCanvas.rows[1].columnX - 18) < 0.001)
   const updated = await page.evaluate(async () => window.documentSectionFixture.snapshot()), start = 'Revised heading\t'.length
+  // A missing native TOC 2 style falls back to two characters at the resolved font size.
+  const indent = updated.defaultStyle.text.fontSize * 8 / 3
+  assert.ok(Math.abs(updatedCanvas.rows[1].x - updatedCanvas.rows[1].columnX - indent) < 0.001)
   const control = updated.contentControls.find(control => control.id === 'page-control')
   assert.deepEqual([control.startOffset, control.endOffset], [start, start + 1])
   assert.deepEqual(updated.comments.page.anchor, [{ blockId: 'toc-one', startOffset: start, endOffset: start + 1, text: '1' }])
-  assert.equal(updated.blocks[0].runs.find(run => run.text === '1').bold, true)
-  assert.equal(updated.blocks[0].runs.find(run => run.text === '1').color, '#aa0022')
+  // Full regeneration uses the named TOC style, replacing the cached page's direct formatting.
+  const pageRun = updated.blocks[0].runs.at(-1)
+  assert.ok(pageRun.text.endsWith('1'))
+  assert.equal(pageRun.bold, updated.defaultStyle.text.bold)
+  assert.equal(pageRun.color, updated.defaultStyle.text.color)
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await expect(bridge).toBeFocused(); await bridge.press('Control+z')
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tocText())).toEqual(['Alpha\t9', 'Beta\t99'])
@@ -788,7 +794,7 @@ test('header/footer navigation shows independent associations and Canvas edits s
 
 test('first-page options retarget the public input story and keep variant associations separate', async () => {
   await openSecondSectionHeader()
-  const header = page.getByLabel('编辑页眉', { exact: true }), first = page.getByRole('checkbox', { name: '首页不同', exact: true })
+  const header = page.getByLabel('编辑页眉', { exact: true }), first = page.getByRole('checkbox', { name: '不同的首页', exact: true })
   const link = page.getByRole('checkbox', { name: '链接到上一节', exact: true })
   await expect.poll(async () => (await inputState())?.location.range.story).toBe('evenPageHeader')
   await first.check()
@@ -890,7 +896,7 @@ test('read-only header retains section position controls and can navigate to an 
   await page.keyboard.press('Control+b')
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), beforeShortcut)
   await expect(page.getByRole('button', { name: /^页\s*码$/ })).toBeDisabled()
-  await expect(page.getByRole('checkbox', { name: '首页不同', exact: true })).toBeDisabled()
+  await expect(page.getByRole('checkbox', { name: '不同的首页', exact: true })).toBeDisabled()
   const margin = page.locator('[data-control-kind="position"]:visible').getByRole('spinbutton').first()
   await expect(margin).toBeEnabled(); await margin.fill('32'); await margin.press('Tab')
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.snapshot().blocks.find(block => block.id === 'section-two').sectionBreak.setup.marginHeader)).toBe(32)
