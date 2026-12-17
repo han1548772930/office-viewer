@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides, sparklineRangeRows, setSparklineRangeRow, sparklineRangeRowsText } from '../src/features/sparkline/sheet-sparkline-range-pick.ts'
+import { SparklineRangeField, sparklinePickAddress, sparklinePickedText, sparklinePickGuides, sparklineRangeRows, setSparklineRangeRow, sparklineRangeRowsText } from '../src/features/sparkline/sheet-sparkline-range-pick.ts'
 
 function setup() {
   const sheet = { id: 'data', name: 'Sales', mergedRanges: [] }
@@ -10,6 +10,19 @@ function setup() {
   return { sheet, studio, owner: { studio, target: { workbookId: 'w', sheetId: 'data' }, revision: 4, historyGeneration: 9, userId: 'me' } }
 }
 const hit = { startRow: 1, endRow: 1, startColumn: 1, endColumn: 4 }
+
+test('a single-cell target pick replaces the original ranges and Ctrl appends without changing the source', () => {
+  const { owner } = setup()
+  const draft = { sourceText: 'B2:E2; B1:E1', targetText: 'I1:I1; I3:I3' }
+  const field = SparklineRangeField.Target
+  for (const row of [1, 2]) {
+    const address = sparklinePickAddress(owner, field, { startRow: row, endRow: row, startColumn: 8, endColumn: 8 }, false)
+    assert.equal(address, `I${row + 1}`)
+    draft[field] = sparklinePickedText(draft[field], address, row === 2)
+  }
+  assert.deepEqual(draft, { sourceText: 'B2:E2; B1:E1', targetText: 'I2; I3' })
+  assert.deepEqual(sparklineRangeRows(field, draft[field], false).rows, ['I2', 'I3'])
+})
 
 test('sparkline source and position have distinct access and single-item constraints', () => {
   const { owner, studio } = setup()

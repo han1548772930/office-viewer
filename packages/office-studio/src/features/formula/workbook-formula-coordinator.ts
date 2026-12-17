@@ -42,6 +42,7 @@ interface Calculation {
   controller: AbortController
   source: WorkbookModel
   promise: Promise<void>
+  superseded: Promise<void>
   forceCalculation: boolean
   started: boolean
   ended: boolean
@@ -55,11 +56,12 @@ export class WorkbookFormulaCoordinator {
   private readonly generations = new Map<string, number>()
   private readonly failures = new Map<string, { context: WorkbookFormulaContext; error: ComputeError }>()
   private disposed = false
-  private readonly service: FormulaRecalculationPort;
-  private readonly host: WorkbookFormulaHost;
+  private readonly service: FormulaRecalculationPort
+  private readonly host: WorkbookFormulaHost
   constructor(service: FormulaRecalculationPort, host: WorkbookFormulaHost) {
-    this.service = service; this.host = host;
-    }
+    this.service = service
+    this.host = host
+  }
 
   request(documentId: string, options: { previous?: WorkbookModel; forceCalculation?: boolean;
     initialCalculation?: 'forced' | 'whenEmpty' } = {}): Promise<void> {
@@ -69,18 +71,15 @@ export class WorkbookFormulaCoordinator {
     const context = this.host.capture(documentId)
     const customFunctions = this.host.customFunctions?.()
     const previous = this.tasks.get(documentId)
-    if (previous && this.host.current(previous.context) && !options.forceCalculation) return previous.promise
-    previous?.controller.abort()
-    if (previous) this.endTask(previous, 'cancelled')
-    this.service.cancel(documentId)
+    if (previous && !previous.controller.signal.aborted && !previous.ended
+      && this.host.current(previous.context) && !options.forceCalculation) return previous.promise
     const generation = this.nextGeneration(documentId)
     this.failures.delete(documentId)
     const controller = new AbortController()
     const task: Calculation = { context, generation, controller, source: cloneModel(source), forceCalculation: options.forceCalculation === true, started: false, ended: false,
-      promise: Promise.resolve() }
+      promise: Promise.resolve(),
+      superseded: new Promise<void>(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true })) }
     const previousWorkbook = options.previous ? cloneModel(options.previous) : undefined
-    this.tasks.set(documentId, task)
-    this.host.state(documentId, { generation, modelRevision: context.modelRevision, status: 'queued', forceCalculation: task.forceCalculation })
     // Start after the content history transaction and its observers have settled.
     task.promise = Promise.resolve().then(async () => {
       const check = () => {
@@ -91,6 +90,7 @@ export class WorkbookFormulaCoordinator {
       try {
         check()
         this.host.state(documentId, { generation, modelRevision: context.modelRevision, status: 'calculating', forceCalculation: task.forceCalculation })
+        check()
         task.started = true
         this.host.started(context, generation, task.forceCalculation)
         check()
@@ -116,6 +116,8 @@ export class WorkbookFormulaCoordinator {
         const failure = normalizeComputeError(error)
         const cancelled = failure.code === 'COMPUTE_CANCELLED' || failure.code === 'COMPUTE_STALE_RESULT' || failure.code === 'COMPUTE_DISPOSED'
         if (this.tasks.get(documentId) === task) {
+          // A failure observer can immediately schedule the same revision again.
+          this.tasks.delete(documentId)
           if (!cancelled && this.host.current(context)) this.failures.set(documentId, { context, error: failure })
           this.host.state(documentId, { generation, modelRevision: context.modelRevision,
             status: cancelled ? 'cancelled' : 'failed', forceCalculation: task.forceCalculation,
@@ -128,6 +130,14 @@ export class WorkbookFormulaCoordinator {
     // Automatic scheduling has an observable error state; it cannot leak an
     // unhandled rejection. Explicit waits still receive the original rejection.
     void task.promise.catch(() => undefined)
+    // Subscribers must see the real promise before the first state notification.
+    this.tasks.set(documentId, task)
+    previous?.controller.abort()
+    this.service.cancel(documentId)
+    if (previous) this.endTask(previous, 'cancelled')
+    if (this.tasks.get(documentId) === task && !controller.signal.aborted) {
+      this.host.state(documentId, { generation, modelRevision: context.modelRevision, status: 'queued', forceCalculation: task.forceCalculation })
+    }
     return task.promise
   }
 
@@ -191,8 +201,10 @@ export class WorkbookFormulaCoordinator {
           throw new ComputeError('COMPUTE_STALE_RESULT', '等待公式期间工作簿宿主已更换')
         }
         const task = this.tasks.get(documentId)
-        if (task) {
-          try { await Promise.race([task.promise, interruption]) }
+        if (task && !task.controller.signal.aborted) {
+          // A superseded Worker may still be unwinding. Readers follow the new
+          // generation immediately, even if the old port never acknowledges it.
+          try { await Promise.race([task.promise, task.superseded, interruption]) }
           catch (error) {
             const failure = normalizeComputeError(error)
             if (timedOut || options.signal?.aborted || this.disposed) throw failure

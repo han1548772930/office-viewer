@@ -17,6 +17,21 @@ const contains = (range: CellRange, row: number, col: number): boolean => row >=
  * Every modeled expression and table-bound control uses the same old identity.
  * Static-range chart/pivot sources retain their authored ranges. */
 export function applyWorkbookTableConfigResources(candidate: WorkbookModel, original: WorkbookModel, tableId: string): void {
+  rewriteWorkbookTableReferences(candidate, original, tableId)
+  reconcileSheetTableTotalsRowSources(candidate, original)
+  // Reconciliation also removes disconnected table caches for deleted fields.
+  // It never treats a static pivot source equal to a table range as a binding.
+  reconcileSlicerConnectionResources(original, candidate)
+  for (const table of candidate.tables ?? []) {
+    const sheet = candidate.sheets.find(sheet => sheet.id === table.sheetId)
+    if (sheet) refreshSheetTableFilter(sheet, table, candidate)
+  }
+}
+
+/** Table configuration uses the original cell coordinates. Axis edits have
+ * already relocated cells, so implicit references use the surviving footprint. */
+export function rewriteWorkbookTableReferences(candidate: WorkbookModel, original: WorkbookModel, tableId: string,
+  relocatedRange?: CellRange | null): void {
   const before = original.tables?.find(table => table.id === tableId), after = candidate.tables?.find(table => table.id === tableId)
   if (!before) throw new RangeError('找不到表格配置的原始目标。')
   if (after && after.sheetId !== before.sheetId) throw new RangeError('表格配置不能隐式移动到其他工作表。')
@@ -36,14 +51,15 @@ export function applyWorkbookTableConfigResources(candidate: WorkbookModel, orig
         }, implicit) : invalidated
     }
     for (const sheet of candidate.sheets) {
-      const local = sheet.id === before.sheetId
+      const local = sheet.id === before.sheetId && relocatedRange !== null
+      const range = relocatedRange ?? before.range
       for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
-        const implicit = local && (contains(before.range, cell.row, cell.col) || hidden.has(cell))
+        const implicit = local && (contains(range, cell.row, cell.col) || hidden.has(cell))
         if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula, sheet.id, implicit))
         if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => rewrite(text, sheet.id, implicit))
       }
-      const ownsRanges = (ranges: readonly CellRange[]): boolean => local && ranges.length > 0 && ranges.every(range =>
-        contains(before.range, range.startRow, range.startCol) && contains(before.range, range.endRow, range.endCol))
+      const ownsRanges = (ranges: readonly CellRange[]): boolean => local && ranges.length > 0 && ranges.every(area =>
+        contains(range, area.startRow, area.startCol) && contains(range, area.endRow, area.endCol))
       if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule =>
         mapConditionalFormatFormulas(rule, formula => rewrite(formula, sheet.id, ownsRanges(rule.ranges))))
       if (sheet.dataValidations) sheet.dataValidations = sheet.dataValidations.map(rule => {
@@ -62,13 +78,5 @@ export function applyWorkbookTableConfigResources(candidate: WorkbookModel, orig
       const formula = column[key]
       if (typeof formula === 'string') column[key] = rewrite(formula, table.sheetId, table.id === tableId)
     }
-  }
-  reconcileSheetTableTotalsRowSources(candidate, original)
-  // Reconciliation also removes disconnected table caches for deleted fields.
-  // It never treats a static pivot source equal to a table range as a binding.
-  reconcileSlicerConnectionResources(original, candidate)
-  for (const table of candidate.tables ?? []) {
-    const sheet = candidate.sheets.find(sheet => sheet.id === table.sheetId)
-    if (sheet) refreshSheetTableFilter(sheet, table, candidate)
   }
 }

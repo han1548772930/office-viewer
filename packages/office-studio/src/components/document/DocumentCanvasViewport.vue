@@ -1359,7 +1359,9 @@ watch([() => props.host, () => props.inspectionHost], ([nextHost, nextInspection
     const current = props.captureInputSession?.()
     if (disposed || !active || source !== props.model || !sameDocumentBlockHost(host, props.host)
       || session && (!current?.valid || current.generation !== session.generation || current.modelRevision !== session.modelRevision)) return
-    focus()
+    // A search result can change the edited story without ending keyboard navigation in the panel.
+    const activeElement = scrollRef.value?.ownerDocument.activeElement
+    if (!activeElement?.closest('.find-replace-toolbar')) focus()
     if (restoreVersion === viewportRestoreVersion) ensureCaretVisible()
   })
 }, { deep: true })
@@ -3865,7 +3867,7 @@ defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, 
       :image-ids="selectedImageIds" :rectangle="imageGesturePreview?.rectangle ?? selectedImageFrame" :active="contentControlActive && !legacyStoryActive"
       :disabled="composing || storyComposing" :gesture="!!imageGesture" @focus="focus" @notify="message => emit('notify', message)" />
     <DocumentImageOverlay v-if="!selectedOleImage" :image="selectedImage?.image" :rectangle="imageGesturePreview?.rectangle ?? selectedImageFrame" :selected-count="selectedImageIds.length"
-      :layout="layout" :viewport="viewport" :disabled="imageReadOnly" :geometry-disabled="!imageGeometryState.available" :geometry-reason="imageGeometryState.reason" :arrange-disabled="!imageArrangeAvailable"
+      :layout="layout" :viewport="viewport" :disabled="imageReadOnly" :rotation-above="drawingControls.get(selectedImageControlKey)?.rotationSide === 'top'" :geometry-disabled="!imageGeometryState.available" :geometry-reason="imageGeometryState.reason" :arrange-disabled="!imageArrangeAvailable"
       :inactive="legacyStoryActive || !contentControlActive || !!imageGesture" :context-point="imageContextPoint" :target="imageToolbarTarget" :owner="accessibilityId" @close-context="closeImageContext" @focus="restoreDrawingUiFocus" @edit="imageOperation"
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />

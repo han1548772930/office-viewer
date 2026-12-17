@@ -215,7 +215,7 @@ defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
     <template v-if="active.code">
       <Popover v-if="!mobile" :open="code?.kind === 'font'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('font', open)">
         <template #content><div class="document-code-popup"><DocumentCodeControls v-if="code?.kind === 'font'" kind="font" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></div></template>
-        <Tooltip :title="active.fontFamily ?? '等宽字体'" :trigger="['hover', 'focus']">
+        <Tooltip :title="active.fontFamily ?? '等宽字体'" :trigger="['hover', 'focus']" :open="code ? false : undefined">
           <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', code?.kind !== 'font')">
             {{ active.fontFamily ?? '等宽字体' }}
           </Button>
@@ -224,7 +224,7 @@ defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
       <Button v-else size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', true)">字体</Button>
       <Popover v-if="!mobile" :open="code?.kind === 'language'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('language', open)">
         <template #content><div class="document-code-popup"><DocumentCodeControls v-if="code?.kind === 'language'" kind="language" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></div></template>
-        <Tooltip :title="languageTitle" :trigger="['hover', 'focus']">
+        <Tooltip :title="languageTitle" :trigger="['hover', 'focus']" :open="code ? false : undefined">
           <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块语言选择" @click="openCode('language', code?.kind !== 'language')">
             {{ languageTitle }}
           </Button>

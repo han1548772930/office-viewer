@@ -46,7 +46,7 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
     }
   }
   for (const kind of DOCUMENT_NOTE_KINDS) {
-    for (const id of Object.keys((documentNotesByKind(model, kind)) ?? {})) {
+    for (const id of Object.keys(documentNotesByKind(model, kind) ?? {})) {
       for (const target of documentNotePermissionTargets(model, kind, id)) add(target)
     }
   }

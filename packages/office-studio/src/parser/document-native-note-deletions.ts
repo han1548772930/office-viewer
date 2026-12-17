@@ -17,7 +17,7 @@ export function importedDeletedNoteReference(raw: unknown, id: string, normalize
   Pick<ImportedDeletion, 'noteKind' | 'noteId' | 'reference'> | undefined {
   const value = record(raw), source = record(value.noteReference)
   const { kind, id: nativeId, customMark } = source
-  if ((!isDocumentNoteKind(kind)) || typeof nativeId !== 'number' || !Number.isSafeInteger(nativeId)
+  if (!isDocumentNoteKind(kind) || typeof nativeId !== 'number' || !Number.isSafeInteger(nativeId)
     || typeof source.sourceXml !== 'string' || typeof value.text !== 'string' || value.text.length > 4096
     || source.customMarkFollows !== (typeof customMark === 'string') || value.text !== (customMark ?? '')) return
   const noteId = String(nativeId)

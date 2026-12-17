@@ -47,7 +47,7 @@ export function useSheetTextToColumns(options: {
       const { sheet } = sheetDataQuery(state.studio, state.unitId, state.sheetId)
       if (readChartSheet(sheet)) return false
       state.studio.assertCanViewRange(state.unitId, state.sheetId, range)
-      state.studio.assertCanEditRange(state.unitId, state.sheetId, range)
+      state.studio.assertCanEditWorksheet(state.unitId, state.sheetId)
       return true
     } catch { return false }
   })
@@ -88,7 +88,7 @@ export function useSheetTextToColumns(options: {
           decimalSeparator: locale.decimal, groupSeparator: locale.group,
           defaultDelimiter: detectSheetTextToColumnsDelimiter(samples.map(sample => sample.text)), current: () => {
             if (!currentHost(owner)) throw new Error('文本分列的文档、选区或输入状态已改变。')
-            query.access.assertCurrent?.(); studio.assertCanViewRange(unitId, state.sheetId, range); studio.assertCanEditRange(unitId, state.sheetId, range)
+            query.access.assertCurrent?.(); studio.assertCanViewRange(unitId, state.sheetId, range); studio.assertCanEditWorksheet(unitId, state.sheetId)
             query.access.assertCurrent?.()
           } }
         owner.current(); request.value = owner; overwriteCount.value = 0

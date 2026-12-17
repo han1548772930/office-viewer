@@ -11,6 +11,18 @@ import { createParagraph, runText } from '../src/features/document/model/documen
 // Deferred source-preservation and public save/reopen drafts; no Office sample was opened.
 const copy = value => structuredClone(value)
 const source = 'data:image/png;base64,AA=='
+test('affine image geometry is isolated across public drawing serialization and removed when cleared', () => {
+  const image = documentImageFromDrawing(drawing(), source, 160, 80, 1)
+  image.drawingGeometry = { width: 160, height: 80, matrix: { a: -1, b: 0.2, c: 0.35, d: 1, e: 220, f: 100 } }
+  const saved = documentImageToDrawing(image, drawing())
+  const restored = documentImageFromDrawing(saved, source, 160, 80, 1)
+  assert.deepEqual(restored.drawingGeometry, image.drawingGeometry)
+  restored.drawingGeometry.matrix.e++
+  assert.equal(saved.officeStudioImage.drawingGeometry.matrix.e, 220)
+  assert.equal(image.drawingGeometry.matrix.e, 220)
+  const cleared = documentImageToDrawing({ ...image, drawingGeometry: undefined }, saved)
+  assert.equal(documentImageFromDrawing(cleared, source, 160, 80, 1).drawingGeometry, undefined)
+})
 function drawing(id = 'image') {
   return { drawingId: id, drawingType: 0, source, imageSourceType: 'BASE64', description: 'Original', authorHint: 'drawing',
     layoutType: 4, wrapText: 2, distT: 4, distR: 5, distB: 6, distL: 7,

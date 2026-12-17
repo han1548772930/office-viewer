@@ -6,8 +6,7 @@ import { createServer } from 'vite'
 import { chooseAntSelect } from './ant-select-browser-helpers.js'
 import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-buttons-fixture.js'
 
-// Deferred real Ribbon/table/Ant/Canvas contracts; no tests, dev server or browser have run.
-// The planned renderer is Canvas2D. Composition events do not establish native Windows IME behavior.
+// These Ribbon, table and Ant contracts run with Canvas2D. Composition events do not establish native Windows IME behavior.
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
@@ -120,10 +119,10 @@ test('sidebar options execute real commands immediately and survive undo, redo a
   await openAdvancedConfig(side)
   await expect(side.getByTestId('pivot-table-config-fields')).toBeVisible()
   await choose('报表布局', '大纲形式', side); await waitHistory(before.history.undo + 1)
-  await choose('行小计位置', '组的底部', side); await waitHistory(before.history.undo + 2)
-  const wrap = side.getByRole('spinbutton', { name: '报表筛选字段数量', exact: true })
+  await choose('行小计位置', '组底部', side); await waitHistory(before.history.undo + 2)
+  const wrap = side.getByRole('spinbutton', { name: '每列的筛选字段数', exact: true })
   await wrap.fill('2'); await wrap.press('Tab'); await waitHistory(before.history.undo + 3)
-  await choose('排列字段', '先向右，再向下', side); await waitHistory(before.history.undo + 4)
+  await choose('排列字段', '水平并排', side); await waitHistory(before.history.undo + 4)
   await side.getByRole('checkbox', { name: '重复列标签', exact: true }).check(); await waitHistory(before.history.undo + 5)
   const changed = await state(), options = report(changed).options
   assert.equal(options.layout, 'outline'); assert.equal(options.rowSubtotalPosition, 'bottom')
@@ -171,12 +170,12 @@ test('date mode confirmation clears the actual date grouping once and undo resto
   await page.evaluate(() => window.pivotTableFieldFilterFixture.dateGroup('year'))
   await openReportSidebar(); const side = reportSidebar(), before = await state()
   await openAdvancedConfig(side)
-  await choose('日期分组模式', '按日期单位（Excel 样式）', side)
+  await choose('日期分组模式', '按日期单位（Excel 式）', side)
   const dialog = page.getByRole('dialog', { name: '更改日期分组模式？', exact: true })
   await expect(dialog).toBeVisible(); assert.deepEqual((await state()).history, before.history)
   await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   assert.equal(field(await state(), 'Date').dateGroupType, 'year')
-  await choose('日期分组模式', '按日期单位（Excel 样式）', side)
+  await choose('日期分组模式', '按日期单位（Excel 式）', side)
   await dialog.getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1)
   assert.equal(report(await state()).dateGroupingMode, 'excelLike'); assert.equal(field(await state(), 'Date').dateGroupType, undefined)
   await page.evaluate(() => window.pivotTableFieldFilterFixture.undo())

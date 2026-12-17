@@ -38,6 +38,46 @@ function setRows(sheet, matrix) {
 
 const fullRange = (endRow, endCol) => ({ startRow: 0, startCol: 0, endRow, endCol })
 
+test('row sorting carries one- and two-cell drawings, leaving headers, fixed, grouped and overwide objects alone', () => {
+  const sheet = makeSheet(4, 4)
+  setRows(sheet, [['ID'], [2], [1], [3]])
+  sheet.defaultColumnWidth = 100
+  sheet.defaultRowHeight = 24
+  sheet.hiddenColumns = [2]
+  const anchor = (row, column, offsetY = 0) => ({ row, column, offsetX: 0, offsetY })
+  const image = { id: 'fixedWidth', anchor: anchor(1, 1), size: { width: 100, height: 10 }, keepRatio: false, anchorType: '0' }
+  sheet.images = [image, { ...image, id: 'both', anchorType: '1', endAnchor: anchor(2, 2) },
+    { ...image, id: 'tooWide', size: { ...image.size, width: 101 } },
+    { ...image, id: 'hiddenOutside', anchorType: '1', endAnchor: anchor(2, 3) },
+    { ...image, id: 'fixed', anchorType: '2' }, { ...image, id: 'heading', anchor: anchor(0, 0) },
+    { ...image, id: 'grouped' }, { ...image, id: 'offRange', anchor: anchor(3, 0) }]
+  sheet.drawingState = { groups: [{ members: [{ kind: 'image', id: 'grouped' }] }] }
+  const geometry = { matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 48 }, width: 20, height: 20 }
+  sheet.shapes = [{ id: 'shape', sheetId: sheet.id, geometry, source: { kind: 'preset', preset: 'rect' },
+    placement: { kind: 'position', width: 20, height: 20, from: { row: 2, column: 0, rowOffset: 0, columnOffset: 0 } } }]
+  engine.sortRange(sheet, fullRange(2, 1), [{ column: 0, direction: 'ascending' }], [1, 0], { hasHeader: true })
+  assert.deepEqual(sheet.images.map(item => item.anchor.row), [2, 2, 1, 1, 1, 0, 1, 3])
+  assert.deepEqual(sheet.images[1].endAnchor, anchor(3, 2))
+  assert.equal(sheet.shapes[0].placement.from.row, 1)
+  assert.equal(sheet.shapes[0].geometry.matrix.f, 24)
+  assert.equal(image.anchor.row, 1)
+})
+
+test('reverse sort expands the overhang of a multi-row picture at the final worksheet row', () => {
+  const sheet = makeSheet(4)
+  sheet.defaultRowHeight = 20
+  const from = { row: 1, column: 0, offsetX: 0, offsetY: 4 }
+  const to = { row: 2, column: 1, offsetX: 0, offsetY: 9 }
+  sheet.images = [{ id: 'photo', anchorType: '1', anchor: from, endAnchor: to, size: { width: 100, height: 25 } }]
+  const reverse = () => engine.sortRange(sheet, fullRange(3, 1), [{ column: 0, direction: 'ascending' }], [2, 1, 0], { hasHeader: true })
+  reverse()
+  assert.deepEqual(sheet.images[0].anchor, { ...from, row: 3 })
+  assert.deepEqual(sheet.images[0].endAnchor, { ...to, row: 3, offsetY: 29 })
+  reverse()
+  assert.deepEqual(sheet.images[0].anchor, from)
+  assert.deepEqual(sheet.images[0].endAnchor, to)
+})
+
 test('value filters compose by AND, keep original data, and clear without altering manual hidden rows', () => {
   const sheet = makeSheet(6)
   setRows(sheet, [

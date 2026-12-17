@@ -721,7 +721,8 @@ const sheetInputLocks = bindSheetInputCommandLocks(() => ({ studio: props.studio
   input: workbenchActive.value && editingKey.value ? editValue.value.startsWith('=') ? 'formula' : editValue.value ? 'text' : 'empty' : undefined,
   composing: workbenchActive.value && editComposing.value }))
 onUnmounted(() => sheetInputLocks.dispose())
-watch(() => [props.studio, workbook.value.id, workbenchActive.value], () => {
+// Editing a cell replaces the workbook snapshot while the window owner stays the same.
+watch([() => props.studio, () => workbook.value.id, workbenchActive], () => {
   workbookWindowViewIndex.value = undefined
 })
 function openWorkbookWindowView(index: number): void {

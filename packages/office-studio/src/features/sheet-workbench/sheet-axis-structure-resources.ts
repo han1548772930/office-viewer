@@ -11,6 +11,7 @@ import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { indexFormulaDefinedNames, resolveFormulaDefinedName, rewriteWorkbookFormulaDefinedNames } from '../formula/formula-defined-names.ts'
 import { remapCopiedFormulaTableReferences } from '../formula/formula-table-copy.ts'
 import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
+import { rewriteWorkbookTableReferences } from './sheet-table-config-resources.ts'
 import { formatProtectionRange } from '../sheet-protection/range-protection.ts'
 import { transformSheetImagesForAxisEdit } from '../sheet-images/sheet-image-structure.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
@@ -395,6 +396,16 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     const owner = workbook.sheets.find(sheet => sheet.id === table.sheetId)?.name
     for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
       const formula = column[key]; if (typeof formula === 'string') column[key] = referenceFormula(formula, owner, target.name, edit)
+    }
+  }
+  if (edit.kind === SheetAxisEditKinds.Delete) {
+    const retained = new Map(workbook.tables?.map(table => [table.id, table]))
+    for (const table of original.tables ?? []) {
+      if (table.sheetId !== target.id) continue
+      const current = retained.get(table.id)
+      if (!current || current.columns.length !== table.columns.length) {
+        rewriteWorkbookTableReferences(workbook, original, table.id, current?.range ?? null)
+      }
     }
   }
   if (copiedTables.size) copyAxisTableFormulaResources(workbook, original, copiedTables, copiedNameScope!)

@@ -1,4 +1,5 @@
-import { defineStore } from 'pinia'
+import { OfficeKinds } from '../domain/office-kind.ts'
+import { defineStore, type Pinia } from 'pinia'
 import { computed, reactive, watch } from 'vue'
 import { createBlankDocument, createBlankWorkbook, type CellRange, type OfficeKind, type DocumentModel, type EditorDocumentState } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -13,15 +14,22 @@ import { createDocumentSnapshotHistory } from '../features/document/services/doc
 export interface EditorSavepoint extends HistorySavepoint { readonly kind: OfficeKind }
 
 /** Session facade: orchestration only; models, parser tasks and per-unit history live in separate stores. */
-export const useEditorStore = defineStore('editor-session', () => {
-  const workbook = useWorkbookStore()
-  const document = useDocumentStore()
-  const parser = useParserStore()
-  const history = useHistoryStore()
-  const session = reactive({ activeKind: 'workbook' as OfficeKind, selectedRange: { startRow: 0, startCol: 0, endRow: 0, endCol: 0 } })
+export const useEditorStore = defineStore('editor-session', () => createEditorSession())
+
+/** A nested workbench can be created inside a component backed by a different Pinia. */
+export function useScopedEditorStore(pinia: Pinia) {
+  return defineStore(useEditorStore.$id, () => createEditorSession(pinia))(pinia)
+}
+
+function createEditorSession(pinia?: Pinia) {
+  const workbook = useWorkbookStore(pinia)
+  const document = useDocumentStore(pinia)
+  const parser = useParserStore(pinia)
+  const history = useHistoryStore(pinia)
+  const session = reactive({ activeKind: OfficeKinds.Workbook as OfficeKind, selectedRange: { startRow: 0, startCol: 0, endRow: 0, endCol: 0 } })
   workbook.model.id ??= crypto.randomUUID()
   document.model.id ??= crypto.randomUUID()
-  const activeId = computed(() => session.activeKind === 'workbook' ? workbook.model.id! : document.model.id!)
+  const activeId = computed(() => session.activeKind === OfficeKinds.Workbook ? workbook.model.id! : document.model.id!)
   watch(activeId, (id) => history.activate(id), { immediate: true, flush: 'sync' })
   const state: EditorDocumentState = reactive({
     get activeKind() { return session.activeKind },
@@ -30,7 +38,7 @@ export const useEditorStore = defineStore('editor-session', () => {
     set workbook(model) { workbook.replace(model) },
     get document() { return document.model },
     set document(model) { document.replace(model) },
-    get fileName() { return session.activeKind === 'workbook' ? workbook.model.name : document.model.name },
+    get fileName() { return session.activeKind === OfficeKinds.Workbook ? workbook.model.name : document.model.name },
     set fileName(name: string) {
       renameActiveFile(name)
     },
@@ -92,7 +100,7 @@ export const useEditorStore = defineStore('editor-session', () => {
     workbook.replace({ ...model, activeSheetId })
   }
   function renameActiveFile(name: string): void {
-    if (session.activeKind === 'workbook') {
+    if (session.activeKind === OfficeKinds.Workbook) {
       if (workbook.model.name === name) return
       const before = cloneModel(workbook.model)
       const after = { ...before, name, modified: true }
@@ -128,7 +136,7 @@ export const useEditorStore = defineStore('editor-session', () => {
     const imported = await parser.parse(file)
     if (!imported) return false
     imported.model.id ??= crypto.randomUUID()
-    if (imported.kind === 'workbook') workbook.replace(imported.model)
+    if (imported.kind === OfficeKinds.Workbook) workbook.replace(imported.model)
     else document.replace(imported.model)
     session.activeKind = imported.kind
     history.activate(imported.model.id)
@@ -137,7 +145,7 @@ export const useEditorStore = defineStore('editor-session', () => {
     return true
   }
   function captureSavepoint(kind: OfficeKind = session.activeKind): EditorSavepoint {
-    const model = kind === 'workbook' ? workbook.model : document.model
+    const model = kind === OfficeKinds.Workbook ? workbook.model : document.model
     return { kind, ...history.captureSavepoint(model.id!) }
   }
   function markSaved(savepoint: EditorSavepoint = captureSavepoint()): boolean {
@@ -153,4 +161,4 @@ export const useEditorStore = defineStore('editor-session', () => {
     setSelection: (range: CellRange) => { session.selectedRange = range },
     replaceWorkbookFromView, replaceDocumentFromView, undo, redo, newWorkbook, newDocument, importFile, captureSavepoint, markSaved,
   }
-})
+}

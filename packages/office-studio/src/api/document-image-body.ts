@@ -1,6 +1,7 @@
 import type { DocumentImage } from '../features/document/model/document-model'
 import { bodyNumber, bodyRecord, type UniverBodyRecord } from './document-body-style'
 import { cloneModel } from '../domain/serialization'
+import { normalizeDrawingAffineGeometry } from '../domain/drawing-affine'
 import { documentImageCropFromSourceRect, documentImageSourceRectFromCrop, normalizeDocumentImageCrop,
   type DocumentImagePosition, type DocumentImageWrappingStyle } from '../features/document/images/document-image-model'
 
@@ -35,6 +36,7 @@ export function documentImageFromDrawing(drawing: UniverBodyRecord, source: stri
   const intrinsicWidth = bodyNumber(extension.intrinsicWidth), intrinsicHeight = bodyNumber(extension.intrinsicHeight)
   const imageCrop = crop(extension.crop) ?? sourceCrop(drawing.srcRect, width, height)
   return { src: source, alt: typeof drawing.description === 'string' ? drawing.description : '', width, height, wrappingStyle,
+    ...(extension.drawingGeometry !== undefined ? { drawingGeometry: normalizeDrawingAffineGeometry(extension.drawingGeometry) } : {}),
     angle: bodyNumber(transform.angle) ?? 0, keepAspectRatio: extension.keepAspectRatio !== false, positionH: position(transform.positionH), positionV: position(transform.positionV),
     ...(typeof transform.flipX === 'boolean' ? { flipX: transform.flipX } : {}), ...(typeof transform.flipY === 'boolean' ? { flipY: transform.flipY } : {}),
     wrapSide: wrapSides[bodyNumber(drawing.wrapText) ?? 0] ?? 'both', layer,
@@ -70,5 +72,6 @@ export function documentImageToDrawing(image: DocumentImage, drawing: UniverBody
       ...(image.positionV ? { positionV: outputPosition(image.positionV, bodyRecord(drawing.docTransform).positionV) } : {}) },
     officeStudioImage: { ...bodyRecord(drawing.officeStudioImage), resourceId: image.resourceId, intrinsicWidth: image.intrinsicWidth,
       intrinsicHeight: image.intrinsicHeight, originalSource: image.originalSource, keepAspectRatio: image.keepAspectRatio, crop: image.crop,
+      drawingGeometry: image.drawingGeometry && normalizeDrawingAffineGeometry(image.drawingGeometry),
       byteLength: image.byteLength, mimeType: image.mimeType, layer: image.layer } }
 }

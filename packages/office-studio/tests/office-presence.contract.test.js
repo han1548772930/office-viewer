@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { OfficePresenceSession } from '../src/features/collaboration/office-presence-session.ts'
+import { appendOfficePresenceLabel, officePresenceColor } from '../src/features/collaboration/office-presence-style.ts'
 import { decodeOfficePresenceMember } from '../src/features/collaboration/office-presence-value.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
@@ -14,6 +15,26 @@ const peer = (value, unitId = 'unit', overrides = {}) => ({ unitId, userId: 'rem
 const sheet = (range = { startRow: 0, endRow: 3, startCol: 0, endCol: 3 }, sheetId = 'sheet') => ({ kind: 'sheet', sheetId, range })
 
 afterEach(() => vi.useRealTimers())
+
+test('remote cursor labels keep stable colors across arrival orders and readable text on every palette entry', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', '编辑者', '👩‍💻']
+  const palette = members => Object.fromEntries(members.map(id => [id, officePresenceColor(id)]))
+  const colors = palette(ids)
+  assert.deepEqual(palette([...ids].reverse()), colors)
+  const luminance = hex => {
+    const [r, g, b] = hex.slice(1).match(/../g).map(pair => Number.parseInt(pair, 16) / 255)
+      .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  for (const [id, color] of Object.entries(colors)) {
+    const commands = []
+    appendOfficePresenceLabel(commands, id, color, { x: 10, y: 20 }, { x: 0, y: 0, width: 400, height: 300 })
+    const [background, label] = commands
+    assert.equal(background.fill, color)
+    const [dark, light] = [background.fill, label.color].map(luminance).sort((a, b) => a - b)
+    assert.ok((light + 0.05) / (dark + 0.05) >= 4.5, color)
+  }
+})
 
 test('decodes bounded positions while preserving the authenticated member on a malformed or unrecognized payload', () => {
   assert.deepEqual(decodeOfficePresenceMember(peer(presence(sheet())), 'unit').value.position, sheet())

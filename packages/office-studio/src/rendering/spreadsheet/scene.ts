@@ -327,7 +327,13 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const leftInset = Math.min(rect.width, Math.max(0, controlInsets?.left ?? 0) * z)
     const rightInset = Math.min(rect.width - leftInset, Math.max(filterSpace, Math.max(0, controlInsets?.right ?? 0) * z))
     const contentRect = leftInset || rightInset ? { ...rect, x: rect.x + leftInset, width: rect.width - leftInset - rightInset } : rect
-    if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: contentRect.x + 10 * z, y: contentRect.y + contentRect.height / 2,
+    if (conditionalIcon?.tiles && !foregroundOnly) {
+      const iconClip = intersectRect(contentRect, clip)
+      conditionalIcon.tiles.forEach((filled, index) => foreground.push({ kind: 'rect',
+        x: contentRect.x + (3 + index % 2 * 8) * z, y: contentRect.y + contentRect.height / 2 + (index < 2 ? 1 : -7) * z,
+        width: 6 * z, height: 6 * z, fill: filled ? conditionalIcon.color : 'transparent',
+        stroke: conditionalIcon.color, strokeWidth: z, pixelSnap: true, clip: iconClip }))
+    } else if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: contentRect.x + 10 * z, y: contentRect.y + contentRect.height / 2,
       text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color,
       align: 'center', baseline: 'middle', clip: intersectRect(contentRect, clip) })
     if (!foregroundOnly && options.searchMatchAt?.(key)) commands.push({ kind: 'rect', ...rect, fill: interaction.searchFill, clip })

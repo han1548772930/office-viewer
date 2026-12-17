@@ -1,4 +1,5 @@
 import type { SheetAxisSpan } from './sheet-axis.ts'
+import type { OfficeKind } from './office-kind.ts'
 import type { SheetDataValidationType } from './sheet-validation-types.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage } from './sheet-images.ts'
 import type { DrawingAffineGeometry } from './drawing-affine.ts'
@@ -26,7 +27,7 @@ export type { ITimelineRange, ITimelineDateCondition } from './timeline-filters.
 export type { OfficeSparklineSource } from './sparkline-office-source.ts'
 export type { SparklineBrokenSourceRange, SparklineSourceReference } from './sparkline-source.ts'
 
-export type OfficeKind = 'workbook' | 'document'
+export { OfficeKinds, isOfficeKind, type OfficeKind } from './office-kind.ts'
 
 /** Univer v1.6.0 core/sheets/sheet-snapshot-utils.ts. Grid extents are
  * worksheet state, independent of the last populated cell or fill target. */

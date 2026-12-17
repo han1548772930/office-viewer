@@ -47,7 +47,7 @@ async function fields(source, target) {
 async function open(ranges = ['G1']) { await action('openPanel', ranges); await expect(form()).toBeVisible() }
 async function apply() { await form().getByRole('button', { name: /^应\s*用$/ }).click() }
 async function advanced() { await form().getByRole('tab', { name: '高级设置', exact: true }).click() }
-const typeNames = { line: '折线图', column: '柱形图', winloss: '胜负图', pie: '饼图' }
+const typeNames = { line: '折线', column: '柱状', winloss: '盈亏', pie: '饼图' }
 
 for (const variant of ['classic', 'grid']) for (const type of Object.keys(typeNames)) {
   test(`${variant} Ribbon inserts real ${type} sparklines from multiple source areas and changes actual Canvas pixels`, async () => {
@@ -423,6 +423,8 @@ test('explicit sparkline group and primary only update the requested group in a 
 
 
 test('type strip preserves point drafts and the two axis groups never manufacture limits', async () => {
+  // Existing groups deliberately retain their own numeric limits, even when disabled.
+  await action('mount', { withGroups: false })
   await open()
   const before = await state()
   await expect(form().locator('.sparkline-type .ant-segmented-item')).toHaveText(Object.values(typeNames))

@@ -26,6 +26,20 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.cell-note-preview[data-sheet-note="A1"]')).toBeVisible()
 })
 
+test('an unfocused pinned note scrolls independently of the worksheet', async ({ page }) => {
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.setCellNote(0, 0, { text: 'long note\n'.repeat(60), visible: true })
+  })
+  const preview = page.locator('.cell-note-preview[data-sheet-note="A1"] textarea')
+  const sheet = page.locator('.canvas-scroll')
+  await expect(preview).not.toBeFocused()
+  await preview.hover()
+  const before = await sheet.evaluate(element => element.scrollTop)
+  await page.mouse.wheel(0, 90)
+  await expect.poll(() => preview.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await expect(sheet).toHaveJSProperty('scrollTop', before)
+})
+
 test('protected notes stay read-only in the preview, inline editor and details dialog', async ({ page }) => {
   expect(await evaluateWorkbench(page, ({ officeAPI }) =>
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.protectSheet('', { objects: true }))).toBe(true)

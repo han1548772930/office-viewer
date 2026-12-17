@@ -55,7 +55,7 @@ test('empty paragraph context inserts the fixed 3 by 5 table directly without a 
   const previous = await history()
   const point = await page.evaluate(() => window.documentStructuredFixture.point('empty'))
   await page.mouse.click(point.x + 2, point.y, { button: 'right' })
-  await page.getByRole('menuitem', { name: '插入内容', exact: true }).hover()
+  await page.locator('.document-context-menu:visible').getByText('插入内容', { exact: true }).hover()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks
     .find(block => block.type === 'table')?.metadata?.table?.rows.map(row => row.cells.length))).toEqual([5, 5, 5])
@@ -862,6 +862,7 @@ test('desktop Code long font and author language remain inside the right edge wi
       const hovered = await trigger.boundingBox(); assert.ok(hovered); assert.ok(Math.abs(hovered.width - geometry.width) <= 1)
       await expect(input).toBeFocused(); await trigger.click()
       await expect(controls().getByRole('combobox', { name: field, exact: true })).toBeVisible()
+      await expect(page.locator('.ant-tooltip-container[role="tooltip"]').filter({ hasText: value })).toBeHidden()
       await controls().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(controls()).toHaveCount(0); await expect(input).toBeFocused()
     }
     assert.deepEqual(await block(), before); assert.deepEqual(await history(), previous)
@@ -975,7 +976,9 @@ test('paragraph T converts Code without a nested wrapper and mobile empty-paragr
 })
 
 test('table-below Canvas menu inserts a real Quote or three-column group after the table and preserves its cells', async () => {
-  await page.goto(baseURL + '?table=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  // Column groups are available at root level in Modern documents.
+  await page.goto(baseURL + '?table=1&flavor=2'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.publicSnapshot().documentStyle.documentFlavor), 2)
   await page.evaluate(() => window.documentStructuredFixture.select('table-cell'))
   const before = await block('table'), previous = await history(), trigger = page.locator('[data-document-table-below-insert][data-document-table-id="table"]')
   await expect(trigger).toBeVisible(); await trigger.getByRole('button', { name: '在表格下方插入', exact: true }).click()
@@ -984,7 +987,8 @@ test('table-below Canvas menu inserts a real Quote or three-column group after t
   assert.deepEqual(await block('table'), before); assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => { window.documentStructuredFixture.undo(); window.documentStructuredFixture.select('table-cell') })
   await trigger.getByRole('button', { name: '在表格下方插入', exact: true }).click()
-  await page.locator('.ant-dropdown:visible').getByText('分栏', { exact: true }).hover(); await page.getByRole('menuitem', { name: '3 栏', exact: true }).click()
+  await page.locator('.ant-dropdown:visible').getByText('分栏', { exact: true }).hover()
+  await page.getByRole('button', { name: '插入 3 栏', exact: true }).click()
   const current = await page.evaluate(() => window.documentStructuredFixture.snapshot())
   assert.equal(current.blocks[1].type, 'columns'); assert.equal(current.blocks[1].columns.columns.length, 3)
   assert.deepEqual(await block('table'), before); assert.equal((await history()).undo, previous.undo + 1)

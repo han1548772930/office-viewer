@@ -97,7 +97,7 @@ import { cloneOptionValue } from '../features/charts/chart-options'
 import { cloneCommandPayload } from '../platform/commands/command-payload'
 import { canonicalSyncContent, synchronizedModelInput } from '../features/collaboration/sync-content-model'
 import { syncRecord, type SyncRecord } from '../features/collaboration/office-server-protocol'
-import '../domain/model';
+import { OfficeKinds, isOfficeKind } from '../domain/office-kind.ts'
 import { registerSparklineCommands } from '../features/sparkline/sparkline-command.ts'
 import { registerSparklineAsyncCommands } from './sparkline-async-commands.ts'
 import { publishWorkbookSparklineChanges } from './sparkline-events.ts'
@@ -177,7 +177,7 @@ import { DOCUMENT_PARAGRAPH_STYLE_COMMAND, registerDocumentParagraphStyleCommand
 import { applyDocumentEditorCommand, assertDocumentEditorCommandRequest, DOCUMENT_EDITOR_COMMAND_LABELS, resolveDocumentEditorSelection,
   type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands.ts'
 
-import { useEditorStore } from '../stores/editorStore'
+import { useScopedEditorStore } from '../stores/editorStore'
 import { applyCellValue, documentFromInput, workbookFromInput, type DocumentInput, type WorkbookInput } from './model-utils'
 import { prepareWorkbookSheetImageInput, type SheetImageInputPreparationOptions } from '../features/sheet-images/sheet-image-input-preparation.ts'
 import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type Disposable } from './events'
@@ -615,7 +615,7 @@ export class OfficeStudio {
   readonly regionalSettings: OfficeRegionalSettings
   readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
-  readonly editor: ReturnType<typeof useEditorStore>
+  readonly editor: ReturnType<typeof useScopedEditorStore>
   readonly sheetFormatPainter: ReturnType<typeof useSheetFormatPainterStore>
   readonly sheetSelections: ReturnType<typeof useSheetSelectionStore>
   readonly sheetClipboard: ReturnType<typeof useSheetClipboardStore>
@@ -764,7 +764,7 @@ export class OfficeStudio {
       this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
       this.pinia = createPinia()
       this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
-      this.editor = useEditorStore(this.pinia)
+      this.editor = useScopedEditorStore(this.pinia)
       this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient(), () => this.createAuxiliaryWorker('documentSnapshot')))
       this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
       this.sheetSelections = useSheetSelectionStore(this.pinia)
@@ -854,7 +854,7 @@ export class OfficeStudio {
       })
       this.stopModelSync.push(() => functionSubscription.dispose())
       this.stopModelSync.push(
-        watch(() => this.editor.state.activeKind === 'workbook'
+        watch(() => this.editor.state.activeKind === OfficeKinds.Workbook
           ? ['workbook', this.editor.workbook.model.id, this.editor.workbook.model.activeSheetId, this.currentUserId]
           : ['document', this.editor.document.model.id, this.currentUserId], (next, previous) => {
           if (next.length !== previous.length || next.some((value, index) => value !== previous[index])) this._workbenchNavigationGeneration++
@@ -867,7 +867,7 @@ export class OfficeStudio {
             this.pendingSheetSelection = undefined
             // History callbacks may switch the active unit or sheet. Publish after the stack settles.
             const workbook = this.getWorkbookModel(this._activeWorkbookId)
-            if (workbook && this.editor.state.activeKind === 'workbook') this.publishSheetSelection(this._activeWorkbookId, workbook.activeSheetId)
+            if (workbook && this.editor.state.activeKind === OfficeKinds.Workbook) this.publishSheetSelection(this._activeWorkbookId, workbook.activeSheetId)
           }
           for (const id of documentIds) if (this.getDocumentModel(id)) this.publishDocumentInputState(id)
         }, { flush: 'sync' }),
@@ -987,7 +987,7 @@ export class OfficeStudio {
         if (context.pendingSheetSelection) {
           context.pendingSheetSelection = undefined
           const workbook = context.getWorkbookModel(context.activeWorkbookId)
-          if (workbook && context.editor.state.activeKind === 'workbook') context.publishSheetSelection(workbook.id!, workbook.activeSheetId)
+          if (workbook && context.editor.state.activeKind === OfficeKinds.Workbook) context.publishSheetSelection(workbook.id!, workbook.activeSheetId)
         }
       },
       release: context => context.disposeWorkbenchContextEditors(),
@@ -1349,7 +1349,7 @@ export class OfficeStudio {
     this.assertContentReadAllowed(unitId)
     const model = this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)
     if (!model) throw new OfficeSignatureError('SIGNATURE_UNIT_MISSING', '签名文档已关闭。')
-    if (model.kind === 'document') assertDocumentSnapshotViewPermission(model, this.currentUserId)
+    if (model.kind === OfficeKinds.Document) assertDocumentSnapshotViewPermission(model, this.currentUserId)
     else for (const sheet of model.sheets) {
       if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1048575, startCol: 0, endCol: 16383 }], this.currentUserId)) {
@@ -1363,7 +1363,7 @@ export class OfficeStudio {
     this.assertNativeSignatureReadAllowed(unitId)
     const model = (this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId))!
     for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(model)
-    if (model.kind === 'document') assertDocumentSnapshotViewPermission(model, this.currentUserId, 'edit')
+    if (model.kind === OfficeKinds.Document) assertDocumentSnapshotViewPermission(model, this.currentUserId, 'edit')
     else if (!this.getWorkbookProtectionPermissions(unitId)[action === 'add' ? 'createProtect' : 'manageProtect']) {
       throw new OfficeSignatureError('PERMISSION_DENIED', '当前用户没有管理此工作簿数字签名的权限。')
     }
@@ -1410,7 +1410,7 @@ export class OfficeStudio {
         if ((this.getWorkbookModel(id) ?? this.getDocumentModel(id)) !== live || this.currentUserId !== user
           || this.editor.history.units[id] !== history) throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '签名发布前文档或身份已改变。')
         candidate.modified = true
-        if (candidate.kind === 'workbook') this.replaceWorkbookModel(id, candidate, false); else this.replaceDocumentModel(id, candidate)
+        if (candidate.kind === OfficeKinds.Workbook) this.replaceWorkbookModel(id, candidate, false); else this.replaceDocumentModel(id, candidate)
       })
       initial = false
     }
@@ -1504,10 +1504,10 @@ export class OfficeStudio {
   applySynchronizedContent(input: SyncRecord, expected: { modelRevision: number; historyGeneration: number; localHistory?: boolean }): void {
     this.assertAlive(); syncRecord(input)
     const unitId = input.id, kind = input.kind
-    if (typeof unitId !== 'string' || kind !== 'workbook' && kind !== 'document') throw new TypeError('同步文档身份无效。')
-    const current = kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
+    if (typeof unitId !== 'string' || !isOfficeKind(kind)) throw new TypeError('同步文档身份无效。')
+    const current = kind === OfficeKinds.Workbook ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
     if (!current) throw new Error('同步文档已关闭。')
-    const revision = kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
+    const revision = kind === OfficeKinds.Workbook ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
     if (revision !== expected.modelRevision || history.generation !== expected.historyGeneration) throw new Error('同步候选的本地版本或宿主已失效。')
     const confirmed = !expected.localHistory && isConfirmedSyncPublication(this, input), userId = this.currentUserId
     const publishCandidate = (candidate: WorkbookModel | DocumentModel, publish: () => void): void => {
@@ -1516,15 +1516,15 @@ export class OfficeStudio {
         this.assertNativeSignatureReadAllowed(unitId)
         if ((this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)) !== current || this.currentUserId !== userId
           || this.editor.history.captureSavepoint(unitId).generation !== expected.historyGeneration
-          || (kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
+          || (kind === OfficeKinds.Workbook ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
           throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '同步历史发布前文档或身份已改变。')
         disposeOfficeSignatureTasks(this, unitId)
         publish()
       })
     }
-    const signatureCandidate = kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input,
-      current.kind === 'workbook' ? current.activeSheetId : undefined)) : documentFromInput(input)
-    if (signatureCandidate.kind === 'document' && current.kind === 'document') preserveDocumentZoomRatio(signatureCandidate, current)
+    const signatureCandidate = kind === OfficeKinds.Workbook ? workbookFromInput(synchronizedModelInput(input,
+      current.kind === OfficeKinds.Workbook ? current.activeSheetId : undefined)) : documentFromInput(input)
+    if (signatureCandidate.kind === OfficeKinds.Document && current.kind === OfficeKinds.Document) preserveDocumentZoomRatio(signatureCandidate, current)
     if (!confirmed && !officeSignatureSourcesEqual(current.nativeSignature, signatureCandidate.nativeSignature)
       && officeSignatureContentEquivalent(current, signatureCandidate)) {
       // A confirmed remote source is still unverified cryptographically, like a
@@ -1539,18 +1539,18 @@ export class OfficeStudio {
         } else this.assertNativeSignatureReadAllowed(unitId)
         if ((this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)) !== current || this.currentUserId !== user
           || this.editor.history.captureSavepoint(unitId).generation !== expected.historyGeneration
-          || (kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
+          || (kind === OfficeKinds.Workbook ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
           throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '同步签名发布前文档或身份已改变。')
         signatureCandidate.modified = this.editor.history.isDirty(unitId)
         disposeOfficeSignatureTasks(this, unitId)
-        if (signatureCandidate.kind === 'workbook') this.replaceWorkbookModel(unitId, signatureCandidate)
+        if (signatureCandidate.kind === OfficeKinds.Workbook) this.replaceWorkbookModel(unitId, signatureCandidate)
         else this.replaceDocumentModel(unitId, signatureCandidate)
       })
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
       return
     }
-    if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input)) : documentFromInput(input))
-    if (kind === 'workbook') {
+    if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === OfficeKinds.Workbook ? workbookFromInput(synchronizedModelInput(input)) : documentFromInput(input))
+    if (kind === OfficeKinds.Workbook) {
       const before = this.getWorkbookModel(unitId)!, candidate = workbookFromInput(synchronizedModelInput(input, before.activeSheetId))
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
@@ -1952,7 +1952,7 @@ export class OfficeStudio {
       this.publishSheetSelection(id, current.activeSheetId)
       return
     }
-    if (this.editor.state.activeKind === 'document' && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
+    if (this.editor.state.activeKind === OfficeKinds.Document && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
     const activeSheetId = this.activeWorksheetIdForView(current)
     const model = current.activeSheetId === activeSheetId ? current : { ...current, activeSheetId }
     if (this._activeWorkbookId !== id && this.workbooks.has(this._activeWorkbookId)) this.workbooks.set(this._activeWorkbookId, this.editor.workbook.model)
@@ -1973,7 +1973,7 @@ export class OfficeStudio {
     const model = this.getDocumentModel(id)
     if (!model) throw new Error(`Document not found: ${id}`)
     deactivatePdfUnit(this)
-    if (id !== this._activeDocumentId || this.editor.state.activeKind !== 'document') {
+    if (id !== this._activeDocumentId || this.editor.state.activeKind !== OfficeKinds.Document) {
       if (this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
       if (id !== this._activeDocumentId && this.documentInput.clearMarks(id)) this.publishDocumentInputState(id)
     }
@@ -1987,11 +1987,11 @@ export class OfficeStudio {
 
   setActiveKind(kind: OfficeKind): void {
     this.assertAlive()
-    this.assertContentUnitIdentity(kind, kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId)
+    this.assertContentUnitIdentity(kind, kind === OfficeKinds.Workbook ? this._activeWorkbookId : this._activeDocumentId)
     deactivatePdfUnit(this)
     this.editor.setActiveKind(kind)
-    this.editor.history.activate(kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId)
-    if (kind === 'workbook') this.publishSheetSelection(this._activeWorkbookId, this.editor.workbook.model.activeSheetId)
+    this.editor.history.activate(kind === OfficeKinds.Workbook ? this._activeWorkbookId : this._activeDocumentId)
+    if (kind === OfficeKinds.Workbook) this.publishSheetSelection(this._activeWorkbookId, this.editor.workbook.model.activeSheetId)
   }
 
   getWorkbook(id: string): WorkbookModel | undefined {
@@ -2059,7 +2059,7 @@ export class OfficeStudio {
     if (next.ranges.some(range => !canNativeRangeSelect(workbook, requireSheet(workbook, sheetId), {
       startRow: range.startRow, endRow: range.endRow, startCol: range.startCol, endCol: range.endCol,
     }))) throw new Error('工作表保护不允许选择此范围内的单元格。')
-    const switched = unitId !== this._activeWorkbookId || workbook.activeSheetId !== sheetId || this.editor.state.activeKind !== 'workbook'
+    const switched = unitId !== this._activeWorkbookId || workbook.activeSheetId !== sheetId || this.editor.state.activeKind !== OfficeKinds.Workbook
     // Complete the model operation's validation before publishing any selection state.
     const selectedInWindow = this.workbookWindowSelection?.(unitId, sheetId) === true
     if (!selectedInWindow && workbook.activeSheetId !== sheetId) {
@@ -2120,7 +2120,7 @@ export class OfficeStudio {
   }
 
   private publishSheetSelection(unitId: string, sheetId: string, publishEvents = true): void {
-    if (unitId !== this._activeWorkbookId || this.editor.state.activeKind !== 'workbook'
+    if (unitId !== this._activeWorkbookId || this.editor.state.activeKind !== OfficeKinds.Workbook
       || this.getWorkbookModel(unitId)?.activeSheetId !== sheetId) return
     if (this.editor.history.isApplying) { this.pendingSheetSelection = { unitId, sheetId }; return }
     const selection = this.getSelectionState(unitId, sheetId)
@@ -2138,7 +2138,7 @@ export class OfficeStudio {
     if (!selection || !publishEvents) return
     const legacyRange = range ? { ...range } : undefined
     const current = () => publication === this.selectionPublication && unitId === this._activeWorkbookId
-      && this.editor.state.activeKind === 'workbook' && this.getWorkbookModel(unitId)?.activeSheetId === sheetId
+      && this.editor.state.activeKind === OfficeKinds.Workbook && this.getWorkbookModel(unitId)?.activeSheetId === sheetId
     this.publishObserverEvent('SelectionsChanged', () => ({ workbookId: unitId, sheetId, selection: cloneModel(selection) }), current)
     if (legacyRange && current()) this.publishObserverEvent('SelectionChanged',
       () => ({ workbookId: unitId, sheetId, range: { ...legacyRange } }), current)
@@ -2229,7 +2229,7 @@ export class OfficeStudio {
    * cloned once at entry, so neither callers nor retained history share it. */
   commitWorkbookCandidate(id: string, label: string, candidate: WorkbookModel,
     options: boolean | WorkbookCommitOptions = false): boolean {
-    if (!candidate || candidate.kind !== 'workbook' || candidate.id !== id) throw new TypeError('工作簿候选必须属于当前内容单元。')
+    if (!candidate || candidate.kind !== OfficeKinds.Workbook || candidate.id !== id) throw new TypeError('工作簿候选必须属于当前内容单元。')
     return this.prepareWorkbookChange(id, label, undefined, options, candidate)?.publish() ?? false
   }
 
@@ -2268,7 +2268,7 @@ export class OfficeStudio {
     this.assertAlive()
     if (!Array.isArray(candidates) || candidates.length < 2 || candidates.length > 100
       || candidates.some(input => !input || typeof input.unitId !== 'string' || !input.candidate
-        || input.candidate.kind !== 'workbook' || input.candidate.id !== input.unitId || input.options && 'amend' in input.options)
+        || input.candidate.kind !== OfficeKinds.Workbook || input.candidate.id !== input.unitId || input.options && 'amend' in input.options)
       || new Set(candidates.map(input => input.unitId)).size !== candidates.length) throw new TypeError('联合提交需要不同工作簿的完整候选，不能合并单簿历史。')
     const userId = this.currentUserId, region = this.regionalSettings.region.value
     const captured = candidates.map(input => {
@@ -2443,7 +2443,7 @@ export class OfficeStudio {
         || options.expectedHistoryGeneration !== undefined && options.expectedHistoryGeneration !== baseSavepoint.generation) throw new Error('工作簿内容或历史已更改，请重新执行。')
       if (options.amend && !this.editor.history.canAmend(id, options.amend)) return undefined
     }
-    if (preparedCandidate !== undefined && (!preparedCandidate || preparedCandidate.kind !== 'workbook' || preparedCandidate.id !== id)) {
+    if (preparedCandidate !== undefined && (!preparedCandidate || preparedCandidate.kind !== OfficeKinds.Workbook || preparedCandidate.id !== id)) {
       throw new TypeError('工作簿候选必须属于当前内容单元。')
     }
     const before = preparedSnapshots?.before ?? cloneModel(current)
@@ -2896,7 +2896,7 @@ export class OfficeStudio {
     const history = contentHistoryCommandAction(commandId)
     const kind = history?.kind ?? this.editor.state.activeKind
     const target = unitId ?? (commandId === OPEN_FEATURE_SEARCH || commandId === TOGGLE_SHORTCUT_PANEL ? this.focusedWorkbenchUnitId
-      : kind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
+      : kind === OfficeKinds.Workbook ? this.activeWorkbookId : this.activeDocumentId)
     const local = this.commandAvailability.reasons(commandId, target)
     const canonical = history && CONTENT_HISTORY_COMMANDS[history.direction]
     const shared = canonical && canonical !== commandId ? this.commandAvailability.reasons(canonical, target) : []
@@ -3032,7 +3032,7 @@ export class OfficeStudio {
       result: cloneDocumentSelection(result.selection), generation: this.documentInput.get(unitId)?.generation }
     if (!bindDocumentPasteHistorySelection(entry, direction => {
       const model = this.getDocumentModel(unitId)
-      if (!model || this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document' || this.currentUserId !== userId) return
+      if (!model || this._activeDocumentId !== unitId || this.editor.state.activeKind !== OfficeKinds.Document || this.currentUserId !== userId) return
       const next = resolveDocumentEditorSelection(model, direction === 'undo' ? receipt.source : receipt.result, host)
       this.documentInput.select(unitId, documentInputLocation(next, undefined, host), this.getDocumentRevision(unitId))
       this.publishDocumentInputState(unitId)
@@ -3118,7 +3118,7 @@ export class OfficeStudio {
       if (initialPublication) { initialPublication = false; return }
       const model = this.getDocumentModel(request.unitId), input = this.documentInput.get(request.unitId)
       if (!model || this.disposed || this.currentUserId !== userId || this._activeDocumentId !== request.unitId
-        || this.editor.state.activeKind !== 'document' || this.editor.history.units[request.unitId] !== history
+        || this.editor.state.activeKind !== OfficeKinds.Document || this.editor.history.units[request.unitId] !== history
         || this.editor.history.captureSavepoint(request.unitId).generation !== savepoint.generation || input?.valid
         || !equivalentDocumentContent(model, direction === 'undo' ? current : plan.model)) return
       const location = direction === 'undo' ? sourceInput?.valid ? cloneDocumentInputSession(sourceInput).location : undefined
@@ -3139,13 +3139,13 @@ export class OfficeStudio {
       && this.editor.history.units[request.unitId] === history
       && this.editor.history.captureSavepoint(request.unitId).generation === savepoint.generation
       && this.documentInput.get(request.unitId)?.generation === inputGeneration
-    if (changed && selection && activeKind === 'document' && activeId === request.unitId && currentContext()) {
+    if (changed && selection && activeKind === OfficeKinds.Document && activeId === request.unitId && currentContext()) {
       this.documentInput.select(request.unitId, documentInputLocation(selection, undefined, host), modelRevision)
       inputGeneration = this.documentInput.get(request.unitId)?.generation
       this.publishDocumentInputState(request.unitId)
     }
     return { success: plan.success, failure: plan.failure, changed, modelRevision, inputGeneration,
-      selectionCurrent: !!selection && currentContext() && activeKind === 'document' && activeId === request.unitId,
+      selectionCurrent: !!selection && currentContext() && activeKind === OfficeKinds.Document && activeId === request.unitId,
       ...(selection ? { selection } : {}), ...(host ? { host } : {}) }
   }
 
@@ -3205,7 +3205,7 @@ export class OfficeStudio {
       && this.getDocumentRevision(input.unitId) === modelRevision && this._activeDocumentId === activeId && this.editor.state.activeKind === activeKind
       && this.editor.history.captureSavepoint(input.unitId).generation === savepoint.generation
       && this.documentInput.get(input.unitId)?.generation === expectedGeneration
-    if (changed && currentContext() && activeKind === 'document' && activeId === input.unitId) {
+    if (changed && currentContext() && activeKind === OfficeKinds.Document && activeId === input.unitId) {
       if (usesPlanSelection && plan.selection) {
         selection = cloneDocumentSelection(plan.selection); host = plan.host
         this.documentInput.select(input.unitId, documentInputLocation(selection, undefined, host), modelRevision)
@@ -3257,7 +3257,7 @@ export class OfficeStudio {
     // A scoped Sheets/Docs runtime keeps its own active unit even if the main
     // studio is displaying a PDF.
     return (this.authority === this ? activePdfUnitId(this) : undefined)
-      ?? (this.editor.state.activeKind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
+      ?? (this.editor.state.activeKind === OfficeKinds.Workbook ? this.activeWorkbookId : this.activeDocumentId)
   }
 
   private captureWorkbenchUiCommandTarget(command: string, params: unknown) {
@@ -3300,30 +3300,30 @@ export class OfficeStudio {
     this.assertAlive()
     this.assertCommandEnabled(command, id)
     const user = this.currentUserId
-    if (kind === 'workbook') this.activateWorkbook(id)
+    if (kind === OfficeKinds.Workbook) this.activateWorkbook(id)
     else this.activateDocument(id)
     const history = this.editor.history, stack = history.units[id], entry = stack?.[direction].at(-1)
-    const revision = kind === 'workbook' ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)
+    const revision = kind === OfficeKinds.Workbook ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)
     const hostCurrent = () => !this.disposed && this.currentUserId === user && this.editor.state.activeKind === kind && history.activeUnit === id
-      && (kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId) === id
+      && (kind === OfficeKinds.Workbook ? this._activeWorkbookId : this._activeDocumentId) === id
     if (!hostCurrent()) return false
     const savepoint = history.captureSavepoint(id)
     const event: ApiEventMap['BeforeUndo'] = { unitId: id, kind }
     this.events.emit(direction === 'undo' ? 'BeforeUndo' : 'BeforeRedo', event)
     if (event.cancel) throw new ContentHistoryCanceledError(direction)
-    const model = kind === 'workbook' ? this.getWorkbookModel(id) : this.getDocumentModel(id)
+    const model = kind === OfficeKinds.Workbook ? this.getWorkbookModel(id) : this.getDocumentModel(id)
     if (!stack || !entry || !model || !hostCurrent() || history.units[id] !== stack || stack.revision !== savepoint.revision
       || stack.generation !== savepoint.generation || stack[direction].at(-1) !== entry
-      || (kind === 'workbook' ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)) !== revision) return false
+      || (kind === OfficeKinds.Workbook ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)) !== revision) return false
     this.assertCommandEnabled(command, id)
     const generation = this.documentInput.get(id)?.generation
     const label = direction === 'undo' ? this.editor.undo() : this.editor.redo()
     if (!label) return false
-    if (kind === 'workbook') {
+    if (kind === OfficeKinds.Workbook) {
       const next = this.getWorkbookModel(id)
       if (next) publishWorkbookSparklineChanges(this, model as WorkbookModel, next)
     }
-    if (kind === 'document' && this.getDocumentModel(id) && this.getDocumentRevision(id) === revision + 1
+    if (kind === OfficeKinds.Document && this.getDocumentModel(id) && this.getDocumentRevision(id) === revision + 1
       && this.documentInput.get(id)?.generation === generation) {
       this.documentInput.clearMarks(id)
       this.publishDocumentInputState(id)
@@ -3335,7 +3335,7 @@ export class OfficeStudio {
   markSaved(kind: OfficeKind, id: string): void {
     this.assertAlive()
     this.assertContentUnitIdentity(kind, id)
-    if (kind === 'workbook') {
+    if (kind === OfficeKinds.Workbook) {
       const model = this.getWorkbookModel(id)
       if (!model) throw new Error(`Workbook not found: ${id}`)
       this.editor.history.markSaved(id)
@@ -3569,10 +3569,10 @@ export class OfficeStudio {
     if (!current || !target || target.visible === false) return false
     const user = this.currentUserId, navigation = this.workbenchNavigationGeneration
     const authority = this.authority
-    const authorityOwnsView = authority.activeWorkbookId === id && authority.editor.state.activeKind === 'workbook'
+    const authorityOwnsView = authority.activeWorkbookId === id && authority.editor.state.activeKind === OfficeKinds.Workbook
     const scopedView = authority !== this && !this.workbookWindowSelection
-      && this.activeWorkbookId === id && this.editor.state.activeKind === 'workbook'
-    const activate = activateUnit && (this.activeWorkbookId !== id || this.editor.state.activeKind !== 'workbook')
+      && this.activeWorkbookId === id && this.editor.state.activeKind === OfficeKinds.Workbook
+    const activate = activateUnit && (this.activeWorkbookId !== id || this.editor.state.activeKind !== OfficeKinds.Workbook)
     this.assertCanViewWorksheet(id, sheetId)
     assertCurrent()
     const exitFill = this.sheetFill.captureViewExit(id, current.activeSheetId, user)
@@ -3582,7 +3582,7 @@ export class OfficeStudio {
     // Workbook windows already project through workbookWindowSelection.
     const accepted = this.getWorkbookModel(id)
     if (scopedView && !this.isDisposed && this.currentUserId === user && this.workbenchNavigationGeneration === navigation
-      && this.activeWorkbookId === id && this.editor.state.activeKind === 'workbook' && accepted?.activeSheetId === sheetId) {
+      && this.activeWorkbookId === id && this.editor.state.activeKind === OfficeKinds.Workbook && accepted?.activeSheetId === sheetId) {
       if (this.editor.workbook.model !== accepted) this.editor.workbook.replace(accepted)
       // The authority publishes the same shared event when it owns this view.
       // Still synchronize the scoped selection without notifying twice.
@@ -3720,7 +3720,7 @@ export class OfficeStudio {
    * history then publishes all resulting candidates under the same locks. */
   prepareSynchronizedWorkbookHistory(input: SyncRecord, expected: { modelRevision: number; historyGeneration: number }): HistorySnapshotPublication {
     this.assertAlive(); syncRecord(input)
-    if (input.kind !== 'workbook' || typeof input.id !== 'string') throw new TypeError('关联工作簿历史的内容身份无效。')
+    if (input.kind !== OfficeKinds.Workbook || typeof input.id !== 'string') throw new TypeError('关联工作簿历史的内容身份无效。')
     const id = input.id, before = this.getWorkbookModel(id)
     if (!before || this.getWorkbookRevision(id) !== expected.modelRevision
       || this.editor.history.captureSavepoint(id).generation !== expected.historyGeneration) throw new Error('关联协作历史的工作簿已失效。')
@@ -3858,9 +3858,9 @@ export class OfficeStudio {
       const entries = [...this.contentPublications]; this.contentPublications.clear()
       if (this.disposed) return
       for (const [unitId, kind] of entries) {
-        const model = kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
+        const model = kind === OfficeKinds.Workbook ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
         if (model) this.publishObserverEvent('ContentChanged', () => ({ unitId, kind,
-          modelRevision: kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId) }))
+          modelRevision: kind === OfficeKinds.Workbook ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId) }))
       }
     })
   }
@@ -4165,7 +4165,7 @@ export class OfficeStudio {
       this.registerCommand<unknown, boolean>(id, params => {
         const target = resolveContentHistoryTarget(id, params, {
           kind: this.editor.state.activeKind, workbookId: this._activeWorkbookId, documentId: this._activeDocumentId,
-        }, (kind, unitId) => Boolean(kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)))
+        }, (kind, unitId) => Boolean(kind === OfficeKinds.Workbook ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)))
         return this.replayContentHistory(target.kind, target.unitId, action.direction, id)
       })
     }
@@ -4178,16 +4178,16 @@ export class OfficeStudio {
         && this.getDocumentRevision(unitId) === revision && this.documentInput.get(unitId)?.generation === session.generation
       const initial = resolve(model, userId)
       if (!initial || !current()) return false
-      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document') this.activateDocument(unitId)
+      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== OfficeKinds.Document) this.activateDocument(unitId)
       if (!current()) return false
       const resolved = resolve(model, userId)
       if (!resolved || !same(resolved, initial) || !current() || this._activeDocumentId !== unitId
-        || this.editor.state.activeKind !== 'document' || !select(resolved, revision)) return false
+        || this.editor.state.activeKind !== OfficeKinds.Document || !select(resolved, revision)) return false
       this.publishDocumentInputState(unitId)
       return true
     }
     this.registerCommand<{ unitId: string }, boolean>(CLEAR_DOCUMENT_NOTE_FOCUS_OPERATION, ({ unitId }) => {
-      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document'
+      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== OfficeKinds.Document
         || !this.documentInput.clearNoteFocus(unitId)) return false
       this.publishDocumentInputState(unitId)
       return true
@@ -4202,7 +4202,7 @@ export class OfficeStudio {
         (model, userId) => resolveDocumentNoteTableFocus(model, focus, { documentId: unitId, userId, oformRoles: this.getDocumentFormRoles(unitId) }),
         sameDocumentNoteTableFocus, (resolved, revision) => this.documentInput.selectNoteTable(unitId, resolved, revision)))
     this.registerCommand<DocumentNoteImageRequest, boolean>(EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, request => {
-      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
+      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== OfficeKinds.Document) return false
       this.assertCommandEnabled(request.command.id, request.unitId)
       return editNoteImage(this, request, () => this.publishDocumentInputState(request.unitId))
     })
@@ -4211,8 +4211,8 @@ export class OfficeStudio {
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
       const context = { documentId: request.unitId, userId: this.currentUserId, oformRoles: this.getDocumentFormRoles(request.unitId) }
       resolveDocumentInputLocation(model, request.selection, request.story, context, undefined, request.host, request.stored)
-      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') this.activateDocument(request.unitId)
-      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
+      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== OfficeKinds.Document) this.activateDocument(request.unitId)
+      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== OfficeKinds.Document) return false
       const current = this.getDocumentModel(request.unitId)
       if (!current) return false
       const { location } = resolveDocumentInputLocation(current, request.selection, request.story, context, undefined, request.host, request.stored)
@@ -4230,14 +4230,14 @@ export class OfficeStudio {
     this.registerCommand<DocumentInputSelectionRequest, boolean>(ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION, params => {
       const request = parseDocumentInputSelectionRequest(params), model = this.getDocumentModel(request.unitId)
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
-      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
+      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== OfficeKinds.Document) return false
       const { location } = resolveDocumentInputLocation(model, request.selection, request.story,
         { documentId: request.unitId, userId: this.currentUserId }, 'edit', request.host, request.stored)
       const revision = this.getDocumentRevision(request.unitId), generation = this.documentInput.get(request.unitId)?.generation
       const changed = this.documentInput.advance(request.unitId, location, revision)
       if (changed) this.publishDocumentInputState(request.unitId)
       const state = this.documentInput.get(request.unitId)
-      return changed && this._activeDocumentId === request.unitId && this.editor.state.activeKind === 'document'
+      return changed && this._activeDocumentId === request.unitId && this.editor.state.activeKind === OfficeKinds.Document
         && this.getDocumentRevision(request.unitId) === revision && state?.valid === true
         && state.generation === (generation ?? 0) + 1 && sameDocumentInputLocation(state.location, location)
     })
@@ -5011,7 +5011,7 @@ export class OfficeStudio {
         }
         return this.commitDocumentEditorCommand('doc.command.insert-text', request)
       }
-      if (!input.value.length || this.editor.state.activeKind !== 'document') return false
+      if (!input.value.length || this.editor.state.activeKind !== OfficeKinds.Document) return false
       const unitId = this._activeDocumentId, session = this.documentInput.get(unitId)
       if (!session?.valid || session.modelRevision !== this.getDocumentRevision(unitId)) return false
       if (session.location.kind === 'story') {
@@ -5047,7 +5047,7 @@ export class OfficeStudio {
       assertDocumentTableRequestData(input)
       if (!input || typeof input !== 'object') throw new TypeError('表格插入参数无效。')
       if ('command' in input) return this.commitDocumentEditorCommand('doc.command.create-table', input)
-      if (input.unitId === undefined && this.editor.state.activeKind !== 'document') return false
+      if (input.unitId === undefined && this.editor.state.activeKind !== OfficeKinds.Document) return false
       const unitId = input.unitId ?? this._activeDocumentId, session = this.documentInput.get(unitId), source = this.getDocumentModel(unitId)
       if (!source) throw new Error(`Document not found: ${unitId}`)
       const { unitId: _requestedId, ...options } = input
@@ -5077,7 +5077,7 @@ export class OfficeStudio {
         || commandId === DOCUMENT_TOC_UPDATE_COMMAND || commandId === DOCUMENT_TOC_DELETE_COMMAND || commandId === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND) continue
       this.registerCommand<DocumentEditorCommandRequest | DocumentNoteTableCommandRequest, DocumentEditorCommandResult | boolean>(commandId, request => {
         if (request && typeof request === 'object' && 'noteTable' in request) {
-          if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document'
+          if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== OfficeKinds.Document
             || request.command?.id !== commandId || !isDocumentNoteTableCommand(request.command)) return false
           return editNoteTable(this, request, DOCUMENT_EDITOR_COMMAND_LABELS[request.command.id], () => this.publishDocumentInputState(request.unitId))
         }
@@ -5154,7 +5154,7 @@ export class OfficeStudio {
       }
       if (context?.expectedNavigationGeneration !== undefined && this.workbenchNavigationGeneration !== context.expectedNavigationGeneration
         || context?.host === 'workbench' && this.workbenchNavigationGeneration !== navigation) throw new ComputeError('COMPUTE_STALE_RESULT', '透视报告工作台宿主已切换')
-      if (context?.host === 'workbench' && (this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
+      if (context?.host === 'workbench' && (this._activeWorkbookId !== unitId || this.editor.state.activeKind !== OfficeKinds.Workbook
         || current.activeSheetId !== (contextHostSheetId ?? currentPivot?.anchor.subUnitId ?? creationReport?.anchor.subUnitId))) throw new Error('透视报告工作台宿主已更改。')
     }
     assertCurrent()
@@ -5245,7 +5245,7 @@ export class OfficeStudio {
     const assertCurrent = () => {
       this.assertAlive()
       if (context.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '切片器准备已取消')
-      if (host === 'workbench' && (this.workbenchNavigationGeneration !== navigation || this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
+      if (host === 'workbench' && (this.workbenchNavigationGeneration !== navigation || this._activeWorkbookId !== unitId || this.editor.state.activeKind !== OfficeKinds.Workbook
         || current.activeSheetId !== (workbenchSheetId ?? hostSheetId ?? currentSlicer?.hostSheetId))) throw new Error('切片器工作台宿主已更改。')
       if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
         || JSON.stringify(current) !== sourceSignature
@@ -5766,7 +5766,7 @@ export class OfficeStudio {
 
   private assertContentUnitIdentity(kind: OfficeKind, id: string): void {
     if (hasPdfUnitId(this, id)) throw new TypeError('The Office unit ID is already used by a PDF.')
-    const opposite = kind === 'workbook' ? this.documents.has(id) || this.editor.document.model.id === id
+    const opposite = kind === OfficeKinds.Workbook ? this.documents.has(id) || this.editor.document.model.id === id
       : this.workbooks.has(id) || this.editor.workbook.model.id === id
     if (opposite) throw new TypeError('工作簿与文档必须使用不同标识，不能共用内容历史。')
   }

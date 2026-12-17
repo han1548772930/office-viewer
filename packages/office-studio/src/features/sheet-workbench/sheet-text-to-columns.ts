@@ -29,6 +29,7 @@ export interface SheetTextToColumnsPlan {
   destination?: CellRange
   delimiter: SheetSplitDelimiterType
   rows: Array<{ row: number; values: SheetTextToColumnsValue[]; rewriteSource?: boolean }>
+  writes: CellRange[]
   affected: CellRange[]
   outputCellCount: number
 }
@@ -150,19 +151,28 @@ export function planSheetTextToColumns(sheet: SpreadsheetSheet, range: CellRange
 export function sheetTextToColumnsPlanFromRows(sheet: SpreadsheetSheet, range: CellRange, delimiter: SheetSplitDelimiterType,
   rows: SheetTextToColumnsPlan['rows'], outputCellCount: number, access: SheetDataQueryAccess = {}): SheetTextToColumnsPlan {
   const width = rows.reduce((maximum, row) => Math.max(maximum, row.values.length), 0)
-  const endRow = rows.reduce((maximum, row) => Math.max(maximum, row.row), -1)
   if (range.startCol + width > 16_384) throw new RangeError('文本分列的输出超出 Excel 最大列数。')
-  const destination = width ? { startRow: range.startRow, endRow, startCol: range.startCol, endCol: range.startCol + width - 1 } : undefined
-  if (destination && sheet.mergedRanges.some(merge => sheetRangesIntersect(merge, destination))) throw new Error('文本分列的目标包含合并单元格，请先取消合并。')
-  const affected = destination ? [destination, ...sheetFormulaSpillRanges(sheet).filter(spill => sheetRangeContainsCell(destination, spill.startRow, spill.startCol))] : []
+  const writes: CellRange[] = [], endCol = range.startCol + width - 1
+  rows.sort((a, b) => a.row - b.row)
+  for (const { row, values, rewriteSource } of rows) {
+    const startCol = range.startCol + (values.length === 1 && !rewriteSource ? 1 : 0)
+    if (startCol > endCol) continue
+    const previous = writes.at(-1)
+    if (previous && previous.endRow + 1 === row && previous.startCol === startCol) previous.endRow = row
+    else writes.push({ startRow: row, endRow: row, startCol, endCol })
+  }
+  const destination = writes.length ? { startRow: writes[0]!.startRow, endRow: writes.at(-1)!.endRow, startCol: range.startCol, endCol } : undefined
+  if (sheet.mergedRanges.some(merge => writes.some(write => sheetRangesIntersect(merge, write)))) throw new Error('文本分列的目标包含合并单元格，请先取消合并。')
+  const affected = destination ? [...writes, ...sheetFormulaSpillRanges(sheet).filter(spill => writes.some(write => sheetRangeContainsCell(write, spill.startRow, spill.startCol)))] : []
   access.assertCurrent?.(); for (const target of affected) access.assertReadable?.(target)
-  return { source: { ...range }, destination, delimiter, rows: rows.sort((a, b) => a.row - b.row), affected, outputCellCount }
+  return { source: { ...range }, destination, delimiter, rows, writes, affected, outputCellCount }
 }
 export function sheetTextToColumnsOverwriteCount(sheet: SpreadsheetSheet, plan: SheetTextToColumnsPlan): number {
   if (!plan.destination) return 0
+  const sourceRows = new Set(plan.rows.map(row => row.row))
   let count = 0
   for (const cell of Object.values(sheet.cells)) {
-    if (cell.col === plan.source.startCol || !sheetRangeContainsCell(plan.destination, cell.row, cell.col)) continue
+    if (cell.col === plan.source.startCol || !sourceRows.has(cell.row) || !sheetRangeContainsCell(plan.destination, cell.row, cell.col)) continue
     if (cell.formula || cell.value != null && cell.value !== '' || cell.richText?.some(run => run.text)
       || sheetTextToColumnsCellText(cell)) count++
   }
@@ -190,15 +200,14 @@ export function applySheetTextToColumns(sheet: SpreadsheetSheet, plan: SheetText
   if (!plan.destination) return false
   assertSheetCommandRanges([plan.source, plan.destination])
   assertSheetRangesEditable(sheet, plan.affected, userId)
-  assertFormulaSpillContentEdit(sheet, [plan.destination])
+  assertFormulaSpillContentEdit(sheet, plan.writes)
   const rows = new Map(plan.rows.map(row => [row.row, row])), writes = new Map<string, SpreadsheetCell>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (!sheetRangeContainsCell(plan.destination, cell.row, cell.col)) continue
     const source = rows.get(cell.row), values = source?.values, offset = cell.col - plan.source.startCol
-    // Keep a nontext source value and the complete author model of an unsplit
-    // source. Output padding on its right still belongs to this task.
-    if (offset === 0 && (!values || values.length === 1 && !source?.rewriteSource)) continue
-    writes.set(key, outputCell(cell, cell.row, cell.col, values?.[offset] ?? '', resolveSheetCellStyle(sheet, cell.row, cell.col, cell, styleContext).numberFormat))
+    // Only rows with text own output padding. A numeric or blank row has no output.
+    if (!values || offset === 0 && values.length === 1 && !source?.rewriteSource) continue
+    writes.set(key, outputCell(cell, cell.row, cell.col, values[offset] ?? '', resolveSheetCellStyle(sheet, cell.row, cell.col, cell, styleContext).numberFormat))
     if (writes.size > maxWrites) throw new RangeError('文本分列的写入超过当前任务预算。')
   }
   for (const row of plan.rows) for (let index = 0; index < row.values.length; index++) {

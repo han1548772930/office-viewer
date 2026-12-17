@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { onTestFinished, test } from 'vitest'
 import { documentCompatibilityMode, documentNoTabHangIndent, normalizeDocumentCompatibility } from '../src/features/document/model/document-compatibility.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { readOfficeDocumentSnapshotSource } from '../src/api/document-snapshot-source.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
@@ -16,7 +18,7 @@ function envelope(compatibility) {
 }
 
 test('native compatibility has a single metadata owner and survives public save/reopen', () => {
-  const native = envelope({ version: 1, mode: 14, sourceXml }), original = structuredClone(native), model = normalizeDocument(native)
+  const native = envelope({ version: 1, mode: 14, doNotExpandShiftReturn: true, sourceXml }), original = structuredClone(native), model = normalizeDocument(native)
   assert.equal(documentCompatibilityMode(model), 14)
   assert.equal(model.metadata.source.documentCompatibility, undefined)
   assert.deepEqual(native, original)
@@ -37,7 +39,7 @@ test('absent and explicit modes keep SDK defaults without inventing source setti
 test('invalid native and public compatibility controls are rejected', () => {
   for (const value of [null, [], { version: 2 }, { version: 1, mode: -1 }, { version: 1, mode: 14.5 },
     { version: 1, mode: '14' }, { version: 1, mode: 0x1_0000_0000 }, { version: 1, sourceXml: null }, { version: 1, unexpected: true },
-    { version: 1, noTabHangInd: null }, { version: 1, noTabHangInd: 1 }, { version: 1, noTabHangInd: 'true' }]) {
+    { version: 1, doNotExpandShiftReturn: 1 }, { version: 1, noTabHangInd: null }, { version: 1, noTabHangInd: 1 }, { version: 1, noTabHangInd: 'true' }]) {
     assert.throws(() => normalizeDocumentCompatibility(value))
     assert.throws(() => normalizeDocument(envelope(value)))
     assert.throws(() => readOfficeDocumentSnapshotSource({ version: 1, metadata: { documentCompatibility: value } }))
@@ -59,4 +61,23 @@ test('typed native hanging-tab compatibility survives public snapshots without i
   assert.equal(documentNoTabHangIndent(old), undefined, 'JavaScript only consumes typed flags and retains old XML')
   assert.equal(documentNoTabHangIndent({ metadata: { source: { documentStyle: { compatibilityFlags: { noTabHangInd: 1 } } } } }), true)
   assert.equal(documentNoTabHangIndent({ metadata: { documentStyle: { compatibilityFlags: { noTabHangInd: 0 } } } }), false)
+})
+
+test('only a manual line break with the Word compatibility flag suppresses justification', () => {
+  const model = normalizeDocument(envelope({ version: 1 }))
+  model.page = { width: 200, height: 500, marginLeft: 40, marginRight: 40, marginTop: 20, marginBottom: 20 }
+  const block = createParagraph('A B\u2028C D E F G H I J K L M N O P')
+  block.style.align = 'justify'
+  model.blocks = [block]
+  const spaces = () => layoutDocument(model, { measure: text => [...text].length * 8 }).lines
+    .filter(line => line.target.blockId === block.id).map(line => line.glyphs.find(glyph => glyph.text === ' '))
+  assert.ok(spaces()[0].width > 8)
+  model.metadata.documentStyle = { compatibilityFlags: { doNotExpandShiftReturn: 1 } }
+  assert.equal(spaces()[0].width, 8)
+  model.metadata.documentCompatibility = { version: 1, doNotExpandShiftReturn: false }
+  assert.ok(spaces()[0].width > 8)
+  model.metadata.documentCompatibility.doNotExpandShiftReturn = true
+  const [manual, wrapped] = spaces()
+  assert.equal(manual.width, 8)
+  assert.ok(wrapped.width >= wrapped.naturalWidth)
 })

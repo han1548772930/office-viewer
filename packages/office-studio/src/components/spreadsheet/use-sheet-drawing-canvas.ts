@@ -25,6 +25,7 @@ interface DrawingCanvasContext {
   contentEditing?(): boolean
   contentControlAt?(ref: SheetDrawingLeafRef, position: { x: number; y: number }, pane: SheetDrawingPaneLayout): boolean
   keepRatio?(): boolean
+  shapeKeepRatio?(): boolean | undefined
   controlObstacles?(): readonly IRotationHandleObstacle[]
   color(): string
   background(): string
@@ -93,6 +94,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   }) : [])
   const ratioRequired = computed(() => !!context.keepRatio?.() || selectedObjects.value.some(object => object.resizeBehavior === 'aspect-ratio'))
   const panelRatio = ref(false)
+  const keepRatio = computed(() => ratioRequired.value || (context.shapeKeepRatio?.() ?? panelRatio.value))
   const allowedHandle = (handle: SheetDrawingHandle) => drawingResizeHandleAllowed(selectedObjects.value, handle)
   const hitControls = (position: { x: number; y: number }, pointerType?: string): { layout: SheetDrawingPaneLayout; handle?: SheetDrawingHandle; cursor?: string } | undefined => {
     const hit = transformable.value ? hitSheetDrawingControlPanes(layouts.value, position, pointerType) : undefined
@@ -167,7 +169,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
         start: sheetDrawingWorldPoint(context.viewport(), position, pane), pane, viewport: { ...context.viewport() }, handle,
         pointerId: event.pointerId, revision: context.revision(), userId: context.userId(), unitId: context.unitId?.(), generation: context.generation?.(),
         cursor: control?.cursor ?? 'move',
-        keepRatio: ratioRequired.value || panelRatio.value }
+        keepRatio: keepRatio.value }
       gesture.value = state
       event.preventDefault(); event.stopPropagation(); context.focus()
       if (gesture.value !== state || !current(state)) { cancel(); return true }
@@ -183,7 +185,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
       const preview = sheetDrawingPointerFrame(state.frame, state.start, sheetDrawingWorldPoint(state.viewport, position, state.pane), state.handle,
         { altKey: event.altKey, shiftKey: event.shiftKey, strictRatio: !!state.keepRatio && !!state.handle && state.handle !== 'rotate',
           group: state.selection.length > 1 || state.selection.some(ref => ref.kind === 'group'),
-          keepRatio: state.selection.length === 1 && state.selection[0]?.kind === 'shape' }),
+          keepRatio: state.selection.length === 1 && state.selection[0]?.kind === 'shape' && context.shapeKeepRatio?.() !== false }),
         plan = planDrawingSelectionTransform(state.scene, { selection: state.selection, delta: drawingGroupFrameDelta(state.frame, preview) })
       if (plan.status === 'rejected') throw new Error(plan.message)
       gesture.value = { ...state, preview, transaction: plan.status === 'ready' ? plan.transaction : undefined }
@@ -264,7 +266,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   onActivated(() => { active = true })
   onDeactivated(() => { active = false; cancel(); editingGroupId.value = undefined })
   onUnmounted(() => { disposed = true; active = false; cancel() })
-  return { commands, selection, frame, allowedHandle, ratioRequired, panelRatio, sharedControls, editable, transformable, canGroup, canUngroup, menuPosition, previewGeometry, error, editingGroupId,
+  return { commands, selection, frame, allowedHandle, ratioRequired, panelRatio, keepRatio, sharedControls, editable, transformable, canGroup, canUngroup, menuPosition, previewGeometry, error, editingGroupId,
     hasGesture: () => !!gesture.value,
     dragCursor: () => gesture.value?.cursor,
     controlCursor: (position: { x: number; y: number }, pointerType?: string) => {

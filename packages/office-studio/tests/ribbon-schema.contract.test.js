@@ -188,6 +188,16 @@ test('grid placement honors two-row spans, columns and deterministic fallback fo
   assert.equal(placements[0].showLabel, true)
 })
 
+test('grid promotes a lone second row without changing the layout used when hidden actions return', () => {
+  const upper = button('upper', { gridLayout: { row: 1, column: 1 } })
+  const lower = button('lower', { gridLayout: { row: 2, column: 1, columnSpan: 2, showLabel: true } })
+  const end = button('end', { gridLayout: { row: 2, column: 3 } })
+  const compact = placeRibbonGridItems([end, lower])
+  assert.deepEqual(compact.map(cell => [cell.row, cell.column, cell.columnSpan]), [[1, 1, 2], [1, 3, 1]])
+  assert.equal(compact[0].showLabel, true)
+  assert.deepEqual(placeRibbonGridItems([end, upper, lower]).map(cell => cell.row), [1, 2, 2])
+})
+
 test('grid overflow groups retain row and icon distinctions', () => {
   const items = [
     button('icon-one', { icon: 'icon', gridLayout: { row: 1, column: 1 } }),

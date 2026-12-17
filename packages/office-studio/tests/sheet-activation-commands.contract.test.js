@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
+import { createApp } from 'vue'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FOffice } from '../src/api/facade.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
@@ -388,6 +389,25 @@ test('a read-only scoped workbook can change its view without receiving content 
   assert.equal(context.editor.workbook.model.activeSheetId, 'two'); assert.deepEqual(content(studio, unitId), before)
   assert.throws(() => book.getActiveSheet().getRange('A1').setValue('Forbidden'), /只读/)
   assert.deepEqual(content(studio, unitId), before)
+})
+
+test('a window opened from the parent app keeps its own stores while publishing edits to shared history', t => {
+  const { studio, unitId, book } = runtime(t)
+  const app = createApp({})
+  app.use(studio.pinia)
+  const child = app.runWithContext(() => studio.createWorkbenchContext(unitId, { workbookWindow: { activeSheetId: 'one' } }))
+  try {
+    for (const key of ['workbook', 'document', 'parser', 'history']) assert.notEqual(child.editor[key], studio.editor[key], key)
+    const sheet = FOffice.newAPI(child).getWorkbook(unitId).getActiveSheet()
+    sheet.getRange('A1').setValue('Window draft')
+    assert.equal(child.executeCommandSync(SHEET_ACTIVATION_OPERATION, { unitId, subUnitId: 'two', activateUnit: true }), true)
+    assert.equal(child.getWorkbookModel(unitId).activeSheetId, 'two')
+    assert.equal(book.getActiveSheet().getSheetId(), 'one')
+    assert.equal(book.getActiveSheet().getRange('A1').getValue(), 'Window draft')
+    book.undo()
+    assert.equal(book.getActiveSheet().getRange('A1').getValue(), 'Preserved content')
+    assert.equal(child.getWorkbookModel(unitId).activeSheetId, 'two')
+  } finally { child.dispose() }
 })
 
 test('workbook windows keep independent active sheets, selections and activation locks', async t => {

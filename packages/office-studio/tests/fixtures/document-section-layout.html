@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs 节布局</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
-import { computed, createApp, h, ref, shallowRef, watch } from 'vue'
+import { computed, createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -64,16 +64,18 @@ function resetDocumentHost(source, useStandalone = false, prepare) {
   prepare?.(api)
   const unit = next.editor.history.units[source.id]
   const before = { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: next.editor.history.isDirty(source.id), input: copy(api.getInputState()) }
-  stopWatching?.(); studio.dispose(); studio = next
+  const previous = studio; stopWatching?.(); studio = next
   documentApi.value = api; model.value = api.getModel(); fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(source.id)
   standalone.value = useStandalone; workbenchGeneration.value++; commands.length = 0; cacheEvents.length = 0; contentEvents.length = 0; observe()
+  void nextTick(() => previous.dispose())
   return before
 }
 function adoptPreparedStudio(next) {
-  stopWatching?.(); studio.dispose(); studio = next
+  const previous = studio; stopWatching?.(); studio = next
   documentApi.value = new FDocument(next, next.activeDocumentId); model.value = documentApi.value.getModel()
   fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(next.activeDocumentId)
   standalone.value = false; workbenchGeneration.value++; commands.length = 0; observe()
+  void nextTick(() => previous.dispose())
 }
 async function importFixtureFile(file) {
   const applied = await studio.editor.importFile(file)
@@ -325,9 +327,10 @@ window.documentSectionFixture = {
   saveReopen: () => {
     const saved = copy(documentApi.value.save()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
     next.setTheme(studio.getCurrentTheme()); next.toggleDarkMode(dark.value)
-    stopWatching?.(); studio.dispose(); studio = next; studio.activateDocument(saved.id)
+    const previous = studio; stopWatching?.(); studio = next; studio.activateDocument(saved.id)
     documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel()
     fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(saved.id); workbenchGeneration.value++; observe()
+    void nextTick(() => previous.dispose())
     return copy(documentApi.value.getModel())
   },
   notices: () => [...notices], commands: () => copy(commands),

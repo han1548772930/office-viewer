@@ -2,79 +2,105 @@
 import { Checkbox, FormItem, InputNumber, Select } from 'antdv-next'
 import { computed, inject, useId } from 'vue'
 import type { PivotDateGroupingMode, PivotTableOptions } from '../../domain/model.ts'
+import { sheetPivotTablePanelLocales } from '../../i18n/sheets/locales/pivot-table-panel.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
 const props = defineProps<{ options: PivotTableOptions; dateGroupingMode: PivotDateGroupingMode; disabled: boolean }>()
 const emit = defineEmits<{ change: [options: Partial<PivotTableOptions>]; 'date-grouping': [mode: PivotDateGroupingMode] }>()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
-const t = (key: string, fallback: string) => translate(`sheets-pivot-ui.config.${key}`, fallback)
+const defaultLabels = sheetPivotTablePanelLocales['zh-CN']
+type ConfigKey<Key> = Key extends `sheets-pivot-ui.config.${infer Name}` ? Name : never
+function t(key: ConfigKey<keyof typeof defaultLabels>) {
+  const path = `sheets-pivot-ui.config.${key}` as const
+  return translate(path, defaultLabels[path])
+}
 const id = `pivot-config-${useId()}`
-const layout = computed(() => props.options.layout ?? 'tabular')
+const Layout = { Tabular: 'tabular', Outline: 'outline', Compact: 'compact' } as const
+const DateGrouping = { Derived: 'derived', ExcelLike: 'excelLike' } as const
+const Subtotal = { Top: 'top', Bottom: 'bottom' } as const
+const Direction = { Down: 'down', Over: 'over' } as const
+
+const Flag = {
+  RepeatRowLabels: 'repeatRowLabels',
+  RepeatColLabels: 'repeatColLabels',
+  ShowRowSubtotals: 'showRowSubtotals',
+  ShowRowGrandTotal: 'showRowGrandTotal',
+  ShowColSubtotals: 'showColSubtotals',
+  ShowColGrandTotal: 'showColGrandTotal',
+} as const
+
+const layout = computed(() => props.options.layout ?? Layout.Tabular)
 const layoutOptions = computed(() => [
-  { value: 'tabular', label: t('layoutTabular', '表格形式') },
-  { value: 'outline', label: t('layoutOutline', '大纲形式') },
-  { value: 'compact', label: t('layoutCompact', '紧凑形式') },
+  { value: Layout.Tabular, label: t('layoutTabular') },
+  { value: Layout.Outline, label: t('layoutOutline') },
+  { value: Layout.Compact, label: t('layoutCompact') },
 ])
 const groupingOptions = computed(() => [
-  { value: 'derived', label: t('dateGroupingLegacy', '按日期组合') },
-  { value: 'excelLike', label: t('dateGroupingExcelLike', '按日期单位（Excel 样式）') },
+  { value: DateGrouping.Derived, label: t('dateGroupingLegacy') },
+  { value: DateGrouping.ExcelLike, label: t('dateGroupingExcelLike') },
 ])
 const subtotalOptions = computed(() => [
-  { value: 'top', label: t('rowSubtotalTop', '组的顶部') },
-  { value: 'bottom', label: t('rowSubtotalBottom', '组的底部') },
+  { value: Subtotal.Top, label: t('rowSubtotalTop') },
+  { value: Subtotal.Bottom, label: t('rowSubtotalBottom') },
 ])
 const directionOptions = computed(() => [
-  { value: 'down', label: t('pageDownThenOver', '先向下，再向右') },
-  { value: 'over', label: t('pageOverThenDown', '先向右，再向下') },
+  { value: Direction.Down, label: t('pageDownThenOver') },
+  { value: Direction.Over, label: t('pageOverThenDown') },
 ])
+function isOption<T extends string>(options: readonly { value: T }[], value: unknown): value is T {
+  return options.some(option => option.value === value)
+}
 function setLayout(value: unknown) {
-  if (!props.disabled && (value === 'compact' || value === 'outline' || value === 'tabular')) emit('change', { layout: value })
+  if (!props.disabled && isOption(layoutOptions.value, value)) emit('change', { layout: value })
 }
 function setGrouping(value: unknown) {
-  if (!props.disabled && (value === 'derived' || value === 'excelLike')) emit('date-grouping', value)
+  if (!props.disabled && isOption(groupingOptions.value, value)) emit('date-grouping', value)
 }
 function setSubtotal(value: unknown) {
-  if (!props.disabled && (value === 'top' || value === 'bottom')) emit('change', { rowSubtotalPosition: value })
+  if (!props.disabled && isOption(subtotalOptions.value, value)) emit('change', { rowSubtotalPosition: value })
+}
+function setDirection(value: unknown) {
+  if (!props.disabled && isOption(directionOptions.value, value)) emit('change', { pageOverThenDown: value === Direction.Over })
 }
 function setWrap(value: unknown) {
   if (!props.disabled && typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 20) emit('change', { pageWrap: value })
 }
-function setFlag(key: 'repeatRowLabels' | 'repeatColLabels' | 'showRowSubtotals' | 'showColSubtotals' | 'showRowGrandTotal' | 'showColGrandTotal', checked: unknown) {
-  if (typeof checked === 'boolean' && !props.disabled && !(key === 'repeatRowLabels' && layout.value === 'compact')) emit('change', { [key]: checked })
+function setFlag(key: typeof Flag[keyof typeof Flag], checked: unknown) {
+  if (typeof checked === 'boolean' && !props.disabled && !(key === Flag.RepeatRowLabels && layout.value === Layout.Compact)) emit('change', { [key]: checked })
 }
 </script>
 
 <template>
   <div class="pivot-config-fields" data-testid="pivot-table-config-fields">
-    <section :aria-label="t('displaySection', '显示')">
-      <h3>{{ t('displaySection', '显示') }}</h3>
-      <FormItem :label="t('dateGroupingMode', '日期分组模式')" :html-for="`${id}-date`">
+    <section :aria-label="t('displaySection')">
+      <h3>{{ t('displaySection') }}</h3>
+      <FormItem :label="t('dateGroupingMode')" :html-for="`${id}-date`">
         <Select :id="`${id}-date`" :value="dateGroupingMode" :options="groupingOptions" :disabled="disabled" size="small" @change="setGrouping" />
       </FormItem>
-      <FormItem :label="t('layout', '报表布局')" :html-for="`${id}-layout`">
+      <FormItem :label="t('layout')" :html-for="`${id}-layout`">
         <Select :id="`${id}-layout`" :value="layout" :options="layoutOptions" :disabled="disabled" size="small" @change="setLayout" />
       </FormItem>
-      <FormItem><Checkbox :checked="options.repeatRowLabels" :disabled="disabled || layout === 'compact'" @update:checked="value => setFlag('repeatRowLabels', value)">{{ t('repeatRowLabels', '重复行标签') }}</Checkbox></FormItem>
-      <FormItem><Checkbox :checked="options.repeatColLabels === true" :disabled="disabled" @update:checked="value => setFlag('repeatColLabels', value)">{{ t('repeatColLabels', '重复列标签') }}</Checkbox></FormItem>
+      <FormItem><Checkbox :checked="options.repeatRowLabels" :disabled="disabled || layout === Layout.Compact" @update:checked="value => setFlag(Flag.RepeatRowLabels, value)">{{ t('repeatRowLabels') }}</Checkbox></FormItem>
+      <FormItem><Checkbox :checked="options.repeatColLabels === true" :disabled="disabled" @update:checked="value => setFlag(Flag.RepeatColLabels, value)">{{ t('repeatColLabels') }}</Checkbox></FormItem>
     </section>
-    <section :aria-label="t('totalsSection', '小计与总计')">
-      <h3>{{ t('totalsSection', '小计与总计') }}</h3>
-      <FormItem><Checkbox :checked="options.showRowSubtotals" :disabled="disabled" @update:checked="value => setFlag('showRowSubtotals', value)">{{ t('showRowSubtotal', '显示行小计') }}</Checkbox></FormItem>
-      <FormItem v-if="layout === 'outline'" :label="t('rowSubtotalPosition', '行小计位置')" :html-for="`${id}-subtotal`">
-        <Select :id="`${id}-subtotal`" :value="options.rowSubtotalPosition ?? 'top'" :options="subtotalOptions" :disabled="disabled" size="small" @change="setSubtotal" />
+    <section :aria-label="t('totalsSection')">
+      <h3>{{ t('totalsSection') }}</h3>
+      <FormItem><Checkbox :checked="options.showRowSubtotals" :disabled="disabled" @update:checked="value => setFlag(Flag.ShowRowSubtotals, value)">{{ t('showRowSubtotal') }}</Checkbox></FormItem>
+      <FormItem v-if="layout === Layout.Outline" :label="t('rowSubtotalPosition')" :html-for="`${id}-subtotal`">
+        <Select :id="`${id}-subtotal`" :value="options.rowSubtotalPosition ?? Subtotal.Top" :options="subtotalOptions" :disabled="disabled" size="small" @change="setSubtotal" />
       </FormItem>
-      <FormItem><Checkbox :checked="options.showRowGrandTotal" :disabled="disabled" @update:checked="value => setFlag('showRowGrandTotal', value)">{{ t('showRowGrandTotal', '显示行总计') }}</Checkbox></FormItem>
-      <FormItem><Checkbox :checked="options.showColSubtotals" :disabled="disabled" @update:checked="value => setFlag('showColSubtotals', value)">{{ t('showColSubtotal', '显示列小计') }}</Checkbox></FormItem>
-      <FormItem><Checkbox :checked="options.showColGrandTotal" :disabled="disabled" @update:checked="value => setFlag('showColGrandTotal', value)">{{ t('showColGrandTotal', '显示列总计') }}</Checkbox></FormItem>
+      <FormItem><Checkbox :checked="options.showRowGrandTotal" :disabled="disabled" @update:checked="value => setFlag(Flag.ShowRowGrandTotal, value)">{{ t('showRowGrandTotal') }}</Checkbox></FormItem>
+      <FormItem><Checkbox :checked="options.showColSubtotals" :disabled="disabled" @update:checked="value => setFlag(Flag.ShowColSubtotals, value)">{{ t('showColSubtotal') }}</Checkbox></FormItem>
+      <FormItem><Checkbox :checked="options.showColGrandTotal" :disabled="disabled" @update:checked="value => setFlag(Flag.ShowColGrandTotal, value)">{{ t('showColGrandTotal') }}</Checkbox></FormItem>
     </section>
-    <section :aria-label="t('pageSection', '筛选字段布局')">
-      <h3>{{ t('pageSection', '筛选字段布局') }}</h3>
-      <FormItem :label="t('pageWrap', '报表筛选字段数量')" :html-for="`${id}-wrap`">
+    <section :aria-label="t('pageSection')">
+      <h3>{{ t('pageSection') }}</h3>
+      <FormItem :label="t('pageWrap')" :html-for="`${id}-wrap`">
         <InputNumber :id="`${id}-wrap`" :value="options.pageWrap ?? 1" :min="1" :max="20" :precision="0" :controls="false" :disabled="disabled" size="small" @change="setWrap" />
       </FormItem>
-      <p>{{ options.pageOverThenDown ? t('pageWrapOverThenDownHelp', '达到此字段数量后开始新行。') : t('pageWrapDownThenOverHelp', '达到此字段数量后开始新列。') }}</p>
-      <FormItem :label="t('pageDirection', '排列字段')" :html-for="`${id}-direction`">
-        <Select :id="`${id}-direction`" :value="options.pageOverThenDown ? 'over' : 'down'" :options="directionOptions" :disabled="disabled" size="small" @change="value => { if (!disabled && (value === 'over' || value === 'down')) emit('change', { pageOverThenDown: value === 'over' }) }" />
+      <p>{{ options.pageOverThenDown ? t('pageWrapOverThenDownHelp') : t('pageWrapDownThenOverHelp') }}</p>
+      <FormItem :label="t('pageDirection')" :html-for="`${id}-direction`">
+        <Select :id="`${id}-direction`" :value="options.pageOverThenDown ? Direction.Over : Direction.Down" :options="directionOptions" :disabled="disabled" size="small" @change="setDirection" />
       </FormItem>
     </section>
   </div>

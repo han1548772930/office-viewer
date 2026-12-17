@@ -94,6 +94,7 @@ if (query.has('auxiliary')) {
 }
 if (query.has('drawings')) {
   initial.blocks = [paragraph('p', 'Body'), picture('image', { width: 90, height: 60,
+    angle: 0, distances: { top: 0, left: 0, right: 0, bottom: 0 }, wrapSide: 'both', layer: 1,
     positionH: { relativeFrom: 0, posOffset: 430 }, positionV: { relativeFrom: 0, posOffset: 250 } }), paragraph('tail', 'Tail')]
   const input = { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'p', offset: 0 } }, permission = { documentId: initial.id, userId: 'editor' }
   executeDocumentCommand(initial, input, { id: 'doc.command.insert-shape', shapeId: 'shape', shapeType: 'rect', transform: { width: 100, height: 70 },
@@ -203,7 +204,11 @@ window.documentImageFixture = {
       distances: { top: 0, right: 0, bottom: 0, left: 0 }, ...entry.image } }))),
   snapshot: () => copy(root()), publicSnapshot: () => copy(api.value?.getSnapshot()), selection: () => copy(api.value?.getInputState()?.location),
   selectedDrawings: () => copy(workbench.value?.$.setupState.selectedDrawingRefs ?? []),
-  chartReady: () => !!workbench.value?.$refs.canvasRef?.$?.setupState.chartRender.sources.value.get('chart'),
+  chartReady: () => {
+    const render = workbench.value?.$refs.canvasRef?.$?.setupState.chartRender
+    if (render?.error.value) throw new Error(render.error.value)
+    return !!render?.sources.value.get('chart')
+  },
   chartPoint,
   chartHover: () => {
     const core = workbench.value?.$refs.canvasRef?.$?.setupState, hover = core?.chartHover
@@ -244,6 +249,7 @@ window.documentImageFixture = {
     const shift=sceneOffset(layout,view),scale=view.zoom/100,center=drawingAffinePoint(object.geometry.matrix,object.geometry.width/2,object.geometry.height/2),
       nominal=handle==='rotate'?rotationPlacementCenter(object.geometry,point,scale):undefined
     return {x:bounds.x+shift.x+point.x*scale,y:bounds.y+shift.y+point.y*scale,side:transformer.rotationSide,
+      bottomRight:drawingAffinePoint(object.geometry.matrix,object.geometry.width,object.geometry.height),
       center:{x:bounds.x+shift.x+center.x*scale,y:bounds.y+shift.y+center.y*scale},
       placementCenter:nominal?{x:bounds.x+shift.x+nominal.x*scale,y:bounds.y+shift.y+nominal.y*scale}:undefined,
       viewport:{x:bounds.x,y:bounds.y,width:view.width,height:view.height}}
@@ -319,7 +325,7 @@ const primaryWorkbench=()=>h(KeepAlive,null,{default:()=>active.value?h(Document
     'onUpdate:modelValue':next=>model.value=next,onNotify:message=>notices.push(message)}):null})
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default:()=>peerApi?h('div',{style:'display:flex;height:100vh;gap:4px'},[h('div',{'data-testid':'drawing-primary',style:'width:50%;min-width:0;display:flex'},[primaryWorkbench()]),
-    h('div',{'data-testid':'drawing-peer',style:'width:50%;min-width:0;display:flex'},[h(DocumentWorkbench,{ref:peerWorkbench,modelValue:peerModel.value,documentApi:peerApi,
+    h('div',{'data-testid':'drawing-peer',style:'width:50%;min-width:0;display:flex'},[h(DocumentWorkbench,{ref:peerWorkbench,modelValue:peerModel.value,documentApi:peerApi,showHeader:true,
       'onUpdate:modelValue':next=>peerModel.value=next})])]):primaryWorkbench(),
 }) })
 const i18n = createOfficeI18n(); i18n.global.locale.value = locale.value

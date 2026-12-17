@@ -27,11 +27,14 @@ export interface SparklinePanelSnapshot {
   groups: SparklineGroupInfo[]
   selectedGroups: SparklineGroupInfo[]
 }
+export const SparklineDataOperation = { Settings: 'settings', Item: 'item', Group: 'group' } as const
+export type SparklineDataOperation = typeof SparklineDataOperation[keyof typeof SparklineDataOperation]
+
 export interface SparklinePanelDraft {
   settings: ResolvedSparklineSettings
   sourceText: string
   targetText: string
-  dataOperation: 'settings' | 'item' | 'group'
+  dataOperation: SparklineDataOperation
   primary: string
 }
 
@@ -80,13 +83,13 @@ export function resolveSparklinePanelAnchor(snapshot: Pick<SparklinePanelSnapsho
 }
 
 export function createSparklinePanelDraft(snapshot: SparklinePanelSnapshot, groupId?: string, primary?: string,
-  operation: SparklinePanelDraft['dataOperation'] = 'settings'): SparklinePanelDraft {
+  operation: SparklinePanelDraft['dataOperation'] = SparklineDataOperation.Settings): SparklinePanelDraft {
   const group = groupId ? snapshot.groups.find(candidate => candidate.groupId === groupId)
     : snapshot.selectedGroups.find(candidate => candidate.members.some(member => member.address === primary)) ?? snapshot.selectedGroups[0]
   const member = group?.members.find(candidate => candidate.address === primary) ?? group?.members.find(candidate => group.selectedAddresses.includes(candidate.address)) ?? group?.members[0]
   return { settings: cloneModel(group?.settings ?? resolveSparklineSettings()), primary: member?.address ?? '', dataOperation: operation,
-    sourceText: operation === 'group' && group ? group.sourceRanges.join('; ') : member?.sourceRange ?? 'B1:E1',
-    targetText: operation === 'group' && group ? group.targetRanges.join('; ') : member?.address ?? snapshot.ranges.join('; ') }
+    sourceText: operation === SparklineDataOperation.Group && group ? group.sourceRanges.join('; ') : member?.sourceRange ?? 'B1:E1',
+    targetText: operation === SparklineDataOperation.Group && group ? group.targetRanges.join('; ') : member?.address ?? snapshot.ranges.join('; ') }
 }
 
 /** A draft may temporarily hold an empty custom number; publication performs the strict validation. */
@@ -131,13 +134,13 @@ export function sparklinePanelDraftDirty(current: SparklinePanelDraft, original:
 export function buildSparklinePanelRequest(draft: SparklinePanelDraft, original: SparklinePanelDraft, ranges: readonly string[], existing: boolean): SparklineMutationRequest {
   const settings = buildSparklineSettingsPatch(draft.settings, original.settings)
   if (!existing) return { kind: 'insert', sourceRanges: parseSparklineSourceList(draft.sourceText), targetRanges: parseSparklineRangeList(draft.targetText), settings: sparklineSettingsInput(draft.settings) }
-  if (draft.dataOperation === 'settings') return { kind: 'settings', ranges, settings }
+  if (draft.dataOperation === SparklineDataOperation.Settings) return { kind: 'settings', ranges, settings }
   return { kind: 'change-source', ranges: [draft.primary], resetType: draft.dataOperation, primary: draft.primary,
     sourceRanges: parseSparklineSourceList(draft.sourceText), targetRanges: parseSparklineRangeList(draft.targetText), ...(Object.keys(settings).length ? { settings } : {}) }
 }
 
 export function sparklinePanelRepairsRetainedSource(owner: SparklinePanelOwner, draft: SparklinePanelDraft): boolean {
-  if (draft.dataOperation === 'settings' || !draft.primary) return false
+  if (draft.dataOperation === SparklineDataOperation.Settings || !draft.primary) return false
   const target = parseSparklineReference(draft.primary), sheet = owner.studio.getWorkbookModel(owner.target.workbookId)?.sheets.find(sheet => sheet.id === owner.target.sheetId)
   return Boolean(target && sheet?.cells[`${target.range.startRow}:${target.range.startCol}`]?.sparkline?.sourceReference)
 }
@@ -146,7 +149,7 @@ export function readSparklinePanelSourceStatus(owner: SparklinePanelOwner, draft
   sparklinePanelOwnerContext(owner)
   const workbook = owner.studio.getWorkbookModel(owner.target.workbookId), sheet = currentSheet(owner)
   if (!workbook) return undefined
-  const groups = draft.dataOperation === 'settings' ? readSparklineGroups(sheet, ranges) : []
+  const groups = draft.dataOperation === SparklineDataOperation.Settings ? readSparklineGroups(sheet, ranges) : []
   const sources = groups.length ? groups.flatMap(group => group.members) : parseSparklineSourceList(draft.sourceText)
   const scope = createSparklineStudioSourceScope(owner.studio, workbook, { assertCurrent: () => { sparklinePanelOwnerContext(owner) } })
   let unavailable

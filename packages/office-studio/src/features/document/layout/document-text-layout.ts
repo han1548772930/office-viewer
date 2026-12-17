@@ -70,7 +70,7 @@ export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'> & { bidiOverride?
 export const documentGlyphJoinsWord = (token: RawGlyph) => !token.note && (documentWordJoiningCharacter(token.text)
     || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
 
-export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; tabDirection?: 'ltr' | 'rtl'; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
+export interface RawLine { suppressLineExpansion?: true; glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; tabDirection?: 'ltr' | 'rtl'; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
 function hasInlineObject(line: RawLine): boolean {
   return line.glyphs.some(glyph => glyph.width > 0 && (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom))
 }
@@ -137,14 +137,14 @@ function decimalAnchorWidth(glyphs: readonly RawGlyph[], format: DocumentCodeDec
 
 export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
-  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts' | 'doNotExpandShiftReturn'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
   options: TextWrappingOptions = {}): RawLine[] {
   return completeDocumentLayout(wrapRunSteps(runs, width, measurer, wordWrap, minimumFontHeight, rightTabs, display, options))
 }
 
 export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
-  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts' | 'doNotExpandShiftReturn'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
   options: TextWrappingOptions = {}): Generator<DocumentPaginationProgress, RawLine[]> {
   let tokens: RawGlyph[] = []
   const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family, options.minimumRunFontPoints); return measurer.font?.(font) ?? font }
@@ -407,7 +407,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       return next
     })
   }
-  const commit = (end: number, force = false) => {
+  const commit = (end: number, force = false, manualBreak = false) => {
     const requestedEnd = end
     do {
     const source = glyphs
@@ -466,6 +466,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       descent = Math.max(descent,inlineChart|| inlineShape || inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
     }
     lines.push({ glyphs, start: lineStart, end: lineEnd, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
+      ...(manualBreak && !overflow.length && display?.doNotExpandShiftReturn ? { suppressLineExpansion: true as const } : {}),
       bidiBaseLevel: glyphs.find(glyph => glyph.note?.role !== 'bodyLabel')?.bidiBaseLevel ?? bidi?.paragraphLevel ?? fallbackBase,
       ...(hasObject ? { ascent } : {}), ...(tabGrid?.barsPx?.length ? {
         tabBars: tabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}),
@@ -482,7 +483,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   for (let index = 0; index < tokens.length;) {
     const token = tokens[index]!
     if (token.note?.markerId && token.offset === textUnits) { glyphs.push(token); lineWidth += token.width; index++; continue }
-    if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true); lineStart = token.end; index++; continue }
+    if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true, token.text === '\u2028'); lineStart = token.end; index++; continue }
     if (token.text === '\t' && (options.tabSize !== undefined || options.paragraphTabGrid
       && options.paragraphTabOffsets?.has(token.offset) && !currentRightTab(token.offset))) {
       const grid: DocumentCodeTabGrid = tabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize!), runFont(runs[0] ?? token.run)) * 15)) / 15 }
@@ -548,7 +549,7 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   const spare = Math.max(0, width - raw.width)
   const shift = tabbed && raw.tabDirection === 'rtl' ? spare : !tabbed && align === 'center' ? spare / 2 : !tabbed && align === 'right' ? spare : 0
   const spaces = raw.glyphs.filter(glyph => glyph.text === ' ' && !glyph.comb).length
-  const gap = !tabbed && align === 'justify' && justify && spaces ? spare / spaces : 0
+  const gap = !tabbed && !raw.suppressLineExpansion && align === 'justify' && justify && spaces ? spare / spaces : 0
   const baseline = y + (lineHeight - raw.fontHeight) / 2 + (raw.ascent ?? raw.fontHeight * 0.82)
   let cursor = x + shift + (raw.leadingAdvance ?? 0)
   const positions = new Map<number, LayoutGlyph>()

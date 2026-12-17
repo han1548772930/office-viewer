@@ -3697,8 +3697,8 @@ test('page-relative group and chart origins compensate for alignment without cha
   assert.deepEqual(line, before)
 })
 
-for (const align of ['center', 'bottom']) for (const split of [true, false]) {
-  test(`short first page resolves ${align} at the physical split only (split=${split})`, () => {
+for (const align of ['top', 'center', 'bottom']) for (const split of [true, false]) {
+  test(`short first page keeps fitting rows with ${align} alignment according to split policy (split=${split})`, () => {
     const block = tableBlock('alignment-cut', 1, 2), row = tableForBlock(block).rows[0]
     row.allowSplit = split
     row.cells[0].blocks = [paragraph('short', 'S')]
@@ -3708,8 +3708,11 @@ for (const align of ['center', 'bottom']) for (const split of [true, false]) {
     const layout = layoutDocument(documentWith([paragraph('prefix-1', 'x'), paragraph('prefix-2', 'y'), paragraph('prefix-3', 'z'), block]), measurer)
     const first = layout.lines.find(line => line.target.cellBlockId === 'short')
     const peer = layout.lines.find(line => line.target.cellBlockId === 'peer-0')
-    assert.equal(first.page, split ? 0 : 1)
-    assert.equal(first.y - peer.y, split ? 0 : align === 'center' ? 40 : 80)
+    assert.equal(first.page, split && align === 'top' ? 0 : 1)
+    assert.equal(first.y - peer.y, align === 'top' ? 0 : align === 'center' ? 40 : 80)
+    const last = layout.lines.find(line => line.target.cellBlockId === 'peer-4')
+    assert.equal(last.page, 1)
+    assert.equal(first.page, peer.page)
     assert.equal(first.glyphs[0].y - peer.glyphs[0].y, first.y - peer.y)
     assert.equal(layout.lines.filter(line => line.target.cellBlockId === 'short').length, 1)
     assert.equal(rendered(layout.lines.filter(line => line.target.cellBlockId?.startsWith('peer-'))), 'L0L1L2L3L4')

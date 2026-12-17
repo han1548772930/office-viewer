@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { SheetSplitDelimiterType as D, planSheetTextToColumns, applySheetTextToColumns,
-  sheetTextToColumnsCellText, normalizeSheetTextToColumnsOptions } from '../src/features/sheet-workbench/sheet-text-to-columns.ts'
+  sheetTextToColumnsCellText, sheetTextToColumnsOverwriteCount, normalizeSheetTextToColumnsOptions } from '../src/features/sheet-workbench/sheet-text-to-columns.ts'
 import { sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND as command } from '../src/api/sheet-text-to-columns-commands.ts'
 
 // Deferred implementation-phase contracts. These declarations have not run.
@@ -75,21 +75,26 @@ test('nonzero origins produce exactly their split width, preserve target style a
   assert.equal(sheet.cells['4:3'].style.fill, '#ffeecc')
 })
 
-test('unsplit and nontext source cells keep their complete author model while output padding clears only through the last text row', () => {
+test('only text rows own output padding, skipping numeric and blank rows and untouched protected source cells', () => {
   const rich = [{ text: 'plain', bold: true }], sheet = sample([[4, 2, 'plain', { richText: rich, metadata: { publicCustomMetadata: { keep: 1 } } }],
-    [5, 2, 7], [6, 2, 'x,y,z'], [4, 3, 'padding'], [5, 3, 'numeric padding'], [9, 3, 'outside']])
+    [5, 2, 7], [7, 2, 'x,y,z'], [4, 3, 'padding'], [5, 3, 'numeric neighbor'], [6, 3, 'blank neighbor'], [9, 3, 'outside']])
+  sheet.rangeProtectionRules = [{ id: 'locked', permissionId: 'locked', ownerUserId: 'remote', allowedUserIds: [], editState: 'onlyMe',
+    viewState: 'othersCanView', ranges: [area(4, 2), area(5, 3, 6, 4)] }]
   const first = structuredClone(sheet.cells['4:2']), numeric = structuredClone(sheet.cells['5:2'])
   const plan = planSheetTextToColumns(sheet, area(4, 2, 10), { delimiter: D.Comma })
-  assert.equal(plan.destination.endRow, 6); applySheetTextToColumns(sheet, plan)
+  assert.deepEqual(plan.affected, [area(4, 3, 4, 4), area(7, 2, 7, 4)])
+  assert.equal(sheetTextToColumnsOverwriteCount(sheet, plan), 1)
+  assert.equal(plan.destination.endRow, 7); applySheetTextToColumns(sheet, plan)
   assert.deepEqual(sheet.cells['4:2'], first); assert.deepEqual(sheet.cells['5:2'], numeric)
-  assert.equal(sheet.cells['4:3'].value, null); assert.equal(sheet.cells['5:3'].value, null); assert.equal(sheet.cells['9:3'].value, 'outside')
+  assert.equal(sheet.cells['4:3'].value, null); assert.equal(sheet.cells['5:3'].value, 'numeric neighbor')
+  assert.equal(sheet.cells['6:3'].value, 'blank neighbor'); assert.equal(sheet.cells['9:3'].value, 'outside')
 })
 
 test('full-column queries stay sparse and authorize the complete source and actual output before publication', () => {
   const sheet = sample([[1_000_000, 3, 'a,b']], { rowCount: 1_048_576 }), reads = [], range = area(0, 3, 1_048_575)
   const plan = planSheetTextToColumns(sheet, range, { delimiter: D.Comma }, { assertReadable: target => reads.push(target) })
   assert.equal(plan.rows.length, 1); assert.equal(plan.outputCellCount, 2)
-  assert.deepEqual(reads, [range, area(0, 3, 1_000_000, 4)])
+  assert.deepEqual(reads, [range, area(1_000_000, 3, 1_000_000, 4)])
   assert.equal(Object.keys(sheet.cells).length, 1)
   assert.equal(applySheetTextToColumns(sheet, plan), true); assert.equal(Object.keys(sheet.cells).length, 2)
 })

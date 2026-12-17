@@ -20,8 +20,8 @@ import { Alert, Button, ConfigProvider, Dropdown, Form, FormItem, Input, Menu, M
 import '../platform/ribbon/office-menu-popup.css'
 import { officeEmbedClientPoint } from '../features/embedding/office-embed-client-point'
 import type { MenuItemType } from 'antdv-next'
-import { createPinia, getActivePinia } from 'pinia'
-import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRef, useId, watch } from 'vue'
+import { createPinia } from 'pinia'
+import { computed, getCurrentInstance, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import WorkbenchUIPart from '../platform/ribbon/WorkbenchUIPart.vue'
@@ -194,7 +194,7 @@ import { documentNoteTablePosition, resolveDocumentNoteTableFocus, documentNoteO
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteTablePropertiesMatch, documentNoteTableContextCurrent, documentNoteClearCurrent, documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
-import { documentCommentAnchorsForSelection, documentCommentTableSelection } from '../features/document/comments/thread-comments.ts'
+import { documentCommentAnchorsForSelection, documentCommentAtSelection, documentCommentTableSelection } from '../features/document/comments/thread-comments.ts'
 import { applyDocumentCommentEdit, type DocumentCommentEdit } from '../features/document/comments/document-comment-edit'
 import { canManageDocumentPermissions, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
 import { documentPermissionTargetOptions } from '../features/document/permissions/permission-rules.ts'
@@ -363,7 +363,9 @@ const workbenchStyle = computed(() => ({
 }))
 const colorMemory = shallowRef<DocumentColorMemory>({})
 const fontSizeNotation = ref<'named' | 'numeric'>('named')
-const inheritedCharacterPinia = getActivePinia()
+// getActivePinia() may refer to a different, already disposed Studio after a
+// document is reopened. Only inherit stores owned by this Studio or Vue app.
+const inheritedCharacterPinia = props.studio?.pinia ?? getCurrentInstance()?.appContext.config.globalProperties.$pinia
 const documentPreferencePinia = inheritedCharacterPinia ?? createPinia()
 const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(documentPreferencePinia)
 const signatureLibrary = useDocumentSignatureLibraryStore(documentPreferencePinia)
@@ -1012,6 +1014,7 @@ const persistentHistoryState = computed(() => {
   const reason = (api?.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs) ?? studio?.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs, unitId))?.[0]?.message
   return { available, disabled, reason }
 })
+const codeInsertionDisabled = computed(() => editingDisabled.value || codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection)
 const flowBreakTargetDisabled = computed(() => !documentFlowBreakTarget(editingModel.value, selection.value).allowed)
 const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
 function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
@@ -1453,7 +1456,7 @@ const ribbonTabs = computed(() => {
       || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor),
     controlInsertionDisabled: contentControlInsertionLocked.value || !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
     imageInsertionDisabled: imageInsertionDisabled.value,
-    codeInsertionDisabled: codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection,
+    codeInsertionDisabled: codeInsertionDisabled.value,
     pageSettingsDisabled: pageSettingsDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.pageSettings)
       || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.legacyPageSettings),
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
@@ -1571,7 +1574,7 @@ onActivated(() => {
   refreshDocumentFieldsOnOpen()
   refreshContentSearch()
 })
-onUnmounted(() => { inputStateActive.value = false; dismissRecentPaste(); cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
+onUnmounted(() => { inputStateActive.value = false; dismissRecentPaste(); cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); signatureLibrary.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive.value = false
   dismissRecentPaste()
@@ -2745,6 +2748,18 @@ function onUnresolvedTableInput(source: DocumentModel, previous: DocumentSelecti
   selection.value = inactive
   clearInputMarks()
 }
+function onCanvasSelection(value: DocumentSelection) {
+  onSelection(value)
+  if (commentDraftSelection.value || documentInputComposing.value || !inputStateActive.value
+    || noteObjectFocus.value || noteTableFocus.value || legacyStoryActive.value) return
+  const commentId = documentCommentAtSelection(visibleComments.value, selection.value)
+  activeCommentId.value = commentId ?? ''
+  if (commentId && !commentsPanelOpen.value) {
+    paragraphSettingsPanelOpen.value = false
+    sectionSettingsPanelOpen.value = false
+    commentsPanelOpen.value = true
+  }
+}
 function onSelection(value: DocumentSelection) {
   if (noteObjectFocus.value || noteTableFocus.value) return
   if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
@@ -2812,7 +2827,7 @@ function acceptContentControlUiRequest(api: FDocument, request: DocumentContentC
     || !input?.valid || !current?.valid || input.generation !== current.generation || input.modelRevision !== current.modelRevision
     || input.location.kind !== DocInputKind.Body || current.location.kind !== DocInputKind.Body
     || !sameDocumentInputLocation(input.location, current.location)
-    || JSON.stringify(request.selection) !== JSON.stringify(selection.value)) return false
+    || !sameDocumentInputLocation({ kind: DocInputKind.Body, selection: request.selection }, { kind: DocInputKind.Body, selection: selection.value })) return false
   if (request.kind === 'select-parent') {
     canvasRef.value?.cancelContentControlPopup()
     activeContentControlId.value = request.controlId
@@ -3196,7 +3211,8 @@ function selectComment(commentId: string) {
   if (!commentId) { activeCommentId.value = ''; return }
   let comment: NonNullable<DocumentModel['comments']>[string] | undefined = visibleComments.value[commentId]
   if (!comment) return
-  const host = comment.anchor[0] && documentBlockHostForId(model.value, comment.anchor[0].blockId)
+  if (!comment.anchor.length) { activeCommentId.value = commentId; return }
+  const host = documentBlockHostForId(model.value, comment.anchor[0]!.blockId)
   if (!sameDocumentBlockHost(host, editingHost.value)) {
     if (!host) closeStory(false)
     else if (host.kind === DocHostKind.Note) openNoteCanvas(host.noteKind, host.noteId)
@@ -3970,7 +3986,8 @@ function onDrawingOperation(object:DocumentCanvasDrawing,target:DocumentDrawingU
     try{requestChartUiCommand(DOCUMENT_CHART_UI_COMMANDS.edit,{chartId:documentChartResourceIds(chart).chartId,drawingId:chart.id})}
     finally{chartDrawingUiGuard=previous}
   }}
-watch(()=>[model.value.id,liveDocumentApi.value,editingHost.value,permissionContext.value.userId,inputStateActive.value],()=>{selectedDrawingRefs.value=[]},{flush:'sync'})
+watch([() => model.value.id, liveDocumentApi, () => editingHost.value && documentBlockHostId(editingHost.value),
+  () => permissionContext.value.userId, inputStateActive], () => { selectedDrawingRefs.value = [] }, { flush: 'sync' })
 function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
   const point=documentShapePlaceholderIndex(model.value).get(shape.id),scoped=shape.placement.host?documentModelForBlockHost(model.value,shape.placement.host):model.value
   const target=point&&textTargets(scoped).find(target=>(target.cellBlockId??target.blockId)===point.paragraph.id)
@@ -5353,7 +5370,7 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
     if (candidate.location.kind === DocInputKind.Story) return !!story && candidate.location.range.sectionId === story.sectionId
       && candidate.location.range.story === story.story && candidate.location.range.start === story.start && candidate.location.range.end === story.end
     return !story && sameDocumentBlockHost(candidate.location.host, editingHost.value)
-      && JSON.stringify(candidate.location.selection) === JSON.stringify(selection.value)
+      && sameDocumentInputLocation({ kind: DocInputKind.Body, selection: candidate.location.selection }, { kind: DocInputKind.Body, selection: selection.value })
   }
   // Only the beginning of a real input may renew an absent or invalid session.
   // Observer reads stay passive, and an older Canvas model cannot authorize it.
@@ -5645,7 +5662,9 @@ function executeSelectedContentControlRibbonCommand(id: DocumentContentControlRi
     const current = api.getModel(), scoped = host ? documentModelForBlockHost(current, host) : current
     const textChanged = [DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.resetPlaceholder, DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.checkboxStyle,
       DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.dateFormat].some(command => command === id)
-    const nextSelection = (textChanged && documentContentControlSelectionAfterValueEdit(request, current))
+    const resetCommand = id === DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.resetPlaceholder
+      ? { id: 'doc.command.reset-content-control-placeholder' as const, params: { controlId: control.id } } : undefined
+    const nextSelection = (textChanged && documentContentControlSelectionAfterValueEdit({ ...request, command: resetCommand }, current))
       || sanitizeDocumentInputSelection(scoped, request.selection)
     model.value = current; onSelection(nextSelection)
     if (api === liveDocumentApi.value && model.value === current && permissionContext.value.userId === userId) {
@@ -5760,7 +5779,9 @@ function onRibbonExecute(id: string, params?: unknown) {
     }
     case 'doc.operation.open-notes': notesError.value = ''; setNotesPanelOpen(true); break
     case 'doc.operation.open-permissions': if (!permissionPanelDisabled.value) permissionPanelOpen.value = true; break
-    case 'doc.operation.insert-code-block': execute({ id: 'doc.command.toggle-structured-block', blockType: 'code' }); break
+    case 'doc.operation.insert-code-block':
+      if (!codeInsertionDisabled.value) execute({ id: 'doc.command.toggle-structured-block', blockType: DocBlockType.Code })
+      break
     case 'doc.operation.insert-quote': execute({ id: 'doc.command.toggle-structured-block', blockType: 'quote' }); break
     case 'doc.operation.insert-callout': execute({ id: 'doc.command.toggle-structured-block', blockType: 'callout' }); break
     case 'doc.operation.insert-column-group': {
@@ -5993,9 +6014,9 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :paste-options-mode="visiblePasteOptions?.mode" :paste-options-busy="pasteOptionsBusy" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="dismissRecentPaste"
             @selection-committed="applyPainter"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
-            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @note-table-context="openNoteTableContext" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
+            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onCanvasSelection" @navigate-to-heading="jumpToHeading" @note-table-context="openNoteTableContext" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
         </SplitterPanel>
-        <SplitterPanel :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
+        <SplitterPanel :style="{ flexShrink: 0 }" :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
             <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :mixed="toolbarState.mixedParagraph" :font-size="paragraphSettingsFontSize"
               :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="paragraphFormattingDisabled" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />

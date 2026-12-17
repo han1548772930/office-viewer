@@ -8,6 +8,22 @@ import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts
 import { createDocumentRibbon } from '../src/components/document/document-ribbon.ts'
 import { localizeRibbon } from '../src/i18n/office-i18n.ts'
 
+test('Traditional Chinese validation labels agree across ribbon and editor', () => {
+  for (const locale of ['zh-HK', 'zh-TW']) {
+    const translate = createOfficeTranslator(locale)
+    for (const key of ['groups.validation', 'items.sheet.operation.open-data-validation', 'validation.title']) {
+      assert.equal(translate(key, ''), '資料驗證')
+    }
+  }
+})
+
+test('Ribbon arguments preserve dollar substitutions and placeholder-like content literally', () => {
+  const argument = '$& $1 $$ {1}'
+  const items = [{ id: 'literal', type: 'button', title: '{0} {1}', titleArgs: [argument, 'OK'] }]
+  const output = localizeRibbon([{ id: 'home', groups: [{ id: 'format', items }] }], 'sheet', (_key, fallback) => fallback)
+  assert.equal(output[0].groups[0].items[0].title, argument + ' OK')
+})
+
 test('explicit shared Ribbon state keys resolve the current enter/exit action in every locale', () => {
   const messages = createOfficeMessages()
   for (const locale of supportedOfficeLocales) for (const namespace of ['doc', 'sheet']) {

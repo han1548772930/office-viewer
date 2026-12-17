@@ -478,7 +478,11 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
   }
   properties.forEach((row, index) => {
     const start = starts[index]!, end = starts[index + 1]!
-    if (!row.allowSplit || row.heightRule === 'exact') result.indivisible.push({ start, end, kind: 'row' })
+    // Vertical alignment requires the whole row. The cut planner relaxes this
+    // keep when the row is taller than a fresh page, or a hard break intervenes.
+    const preserveAlignment = traditional && !rowPagination[index]!.resumed && !explicitRows.has(index)
+      && table.rows[index]!.cells.some(cell => cell.style.verticalAlign === 'center' || cell.style.verticalAlign === 'bottom')
+    if (!row.allowSplit || row.heightRule === 'exact' || preserveAlignment) result.indivisible.push({ start, end, kind: 'row' })
     if (!traditional || row.heightRule !== 'atLeast' || row.height === undefined) return
     // Protect just the authored opening band. tableCut relaxes this interval
     // when the band exceeds a fresh page, even for a nonsplitting row.

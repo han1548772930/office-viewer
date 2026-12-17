@@ -2,13 +2,13 @@
 import { computed, nextTick, onMounted, useId, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal } from 'antdv-next'
 import { Plus, Trash2 } from 'lucide-vue-next'
-import { sparklineRangeRowsText, type SparklineRangeRows } from '../../features/sparkline/sheet-sparkline-range-pick.ts'
+import { SparklineRangeField, sparklineRangeRowsText, type SparklineRangeRows } from '../../features/sparkline/sheet-sparkline-range-pick.ts'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 
 const props = defineProps<{ state: SparklineRangeRows; composing: boolean }>()
 const emit = defineEmits<{ update: [state: SparklineRangeRows]; composition: [value: boolean]; finish: [value?: string] }>()
 const id = 'sparkline-range-' + useId()
-const title = computed(() => props.state.field === 'sourceText' ? '选择源数据区域' : '选择放置区域')
+const title = computed(() => props.state.field === SparklineRangeField.Source ? '选择源数据区域' : '选择放置区域')
 const { startDrag, renderDialog } = useSheetDialogDrag(() => !props.composing)
 const validation = computed(() => {
   try { return { value: sparklineRangeRowsText(props.state) } }

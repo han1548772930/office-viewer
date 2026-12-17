@@ -51,3 +51,21 @@ test('an empty name box creates a name and opens the editor without changing sel
   expect(await page.evaluate(() => window.selectionInputFixture.selection().primary)).toEqual({ row: 0, column: 0 })
   expect((await page.evaluate(() => window.selectionInputFixture.history())).undo).toBe(2)
 })
+
+test('the name box selects all areas on the first sheet of a quoted cross-sheet union', async ({ page }) => {
+  await page.goto('/@fs/' + fixture.replaceAll('\\', '/') + '?formulaReference')
+  const input = page.getByRole('textbox', { name: '名称框', exact: true })
+  await expect(input).toBeVisible()
+  await page.evaluate(() => window.selectionInputFixture.seed({ definedNames: [
+    { name: 'Regions', formulaOrRefString: "='O''Neil Data'!$B2,First!C3,'O''Neil Data'!D$4" },
+  ] }))
+  await input.fill('Regions')
+  await page.getByTestId('sheet-name-list').getByRole('button').filter({ hasText: 'Regions' }).click()
+  await expect(page.getByRole('tab', { name: "O'Neil Data", exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => page.evaluate(() => window.selectionInputFixture.selection().ranges
+    .map(({ startRow, endRow, startColumn, endColumn }) => [startRow, endRow, startColumn, endColumn])))
+    .toEqual([[1, 1, 1, 1], [3, 3, 3, 3]])
+  await expect(input).toHaveValue('Regions')
+  await expect(page.getByRole('grid', { name: '工作表画布' })).toBeFocused()
+  expect((await page.evaluate(() => window.selectionInputFixture.history())).undo).toBe(0)
+})

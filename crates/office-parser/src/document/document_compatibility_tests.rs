@@ -101,3 +101,16 @@ fn native_hanging_tab_flag_survives_typed_writer_parser_and_old_snapshot_sources
         "absence is not rewritten as a new authored flag"
     );
 }
+
+#[test]
+fn native_manual_break_spacing_survives_writer_and_parser() {
+    for enabled in [true, false] {
+        let parsed = roundtrip(json!({"version":1, "doNotExpandShiftReturn":enabled}));
+        assert_eq!(parsed["doNotExpandShiftReturn"], enabled);
+    }
+    let absent = roundtrip(json!({"version":1}));
+    assert!(
+        absent.get("doNotExpandShiftReturn").is_none(),
+        "a missing manual break policy must remain unset"
+    );
+}

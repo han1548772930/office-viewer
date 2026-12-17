@@ -22,7 +22,14 @@ const groupElements = new Map<string, HTMLElement>()
 const visibleGroupCount = ref(props.groups.length)
 const moreOpen = ref(false)
 const moreTooltipOpen = ref(false)
-const placements = computed(() => props.groups.map((group) => ({ group, items: placeRibbonGridItems(group.items) })))
+const placements = computed(() => props.groups.map(group => {
+  const items = placeRibbonGridItems(group.items)
+  // Share the outer edges of a spanning field and its icon row without forcing each icon to fill a field column.
+  const distribute = items.some(cell => cell.row === 1 && cell.columnSpan > 1 && cell.width !== undefined)
+    && items.some(cell => cell.row === 2)
+    && items.every(cell => cell.rowSpan === 1 && (cell.row === 1 || cell.columnSpan === 1 && !cell.showLabel))
+  return { group, rows: distribute ? [items.filter(cell => cell.row === 1), items.filter(cell => cell.row === 2)] : [items] }
+}))
 const overflowGroups = computed(() => placements.value.slice(visibleGroupCount.value))
 const hiddenGroups = computed(() => overflowGroups.value.map(({ group }) => group))
 const gridStyle = {
@@ -141,7 +148,7 @@ onBeforeUnmount(() => {
   <div ref="container" class="ribbon-grid-toolbar" role="toolbar" :aria-label="title" :dir="direction" :style="[gridStyle, themeStyle]" data-testid="ribbon-grid-toolbar">
     <div class="ribbon-grid-groups">
       <div
-        v-for="({ group, items }, index) in placements"
+        v-for="({ group, rows }, index) in placements"
         :key="group.id"
         :ref="element => setGroupElement(group.id, element as Element | null)"
         class="ribbon-grid-group"
@@ -153,35 +160,38 @@ onBeforeUnmount(() => {
         :inert="index >= visibleGroupCount"
       >
         <div class="ribbon-grid-cells">
-          <div
-            v-for="placement in items"
-            :key="placement.item.id"
-            class="ribbon-grid-cell"
-            :class="{ 'is-full-width': placement.width !== undefined, 'is-large': placement.rowSpan > 1 }"
-            :style="{
-              gridRow: `${placement.row} / span ${placement.rowSpan}`,
-              gridColumn: `${placement.column} / span ${placement.columnSpan}`,
-              width: placement.width === undefined
-                ? undefined
-                : placement.minWidth === undefined
-                  ? `${placement.width}px`
-                  : `calc(${placement.width}px - ${placement.width - placement.minWidth}px * var(--ribbon-grid-density, 0))`,
-            }"
-          >
-            <div v-if="$slots[`item-${placement.item.id}`]" class="ribbon-grid-custom-item" :data-ribbon-item="placement.item.id">
-              <slot :name="`item-${placement.item.id}`" :item="placement.item" :grid="true" :execute="(commandId: string, params?: unknown) => executeSlot(placement.item, commandId, params)" />
+          <div v-for="(row, rowIndex) in rows" :key="rowIndex" :class="rows.length === 2 ? 'ribbon-grid-distributed' : 'ribbon-grid-contents'">
+            <div
+              v-for="placement in row"
+              :key="placement.item.id"
+              class="ribbon-grid-cell"
+              :class="{ 'is-full-width': placement.width !== undefined, 'is-large': placement.rowSpan > 1 }"
+              :style="{
+                flexGrow: rows.length === 2 && placement.row === 1 && placement.columnSpan > 1 ? placement.columnSpan : undefined,
+                gridRow: `${placement.row} / span ${placement.rowSpan}`,
+                gridColumn: `${placement.column} / span ${placement.columnSpan}`,
+                width: placement.width === undefined
+                  ? undefined
+                  : placement.minWidth === undefined
+                    ? `${placement.width}px`
+                    : `calc(${placement.width}px - ${placement.width - placement.minWidth}px * var(--ribbon-grid-density, 0))`,
+              }"
+            >
+              <div v-if="$slots[`item-${placement.item.id}`]" class="ribbon-grid-custom-item" :data-ribbon-item="placement.item.id">
+                <slot :name="`item-${placement.item.id}`" :item="placement.item" :grid="true" :execute="(commandId: string, params?: unknown) => executeSlot(placement.item, commandId, params)" />
+              </div>
+              <RibbonItemControl
+                v-else
+                :item="placement.item"
+                grid
+                :large="placement.rowSpan > 1"
+                :align-start="alignStart && placement.rowSpan === 1"
+                :show-label="placement.showLabel"
+                :icon-size="placement.iconSize"
+                :full-width="placement.width !== undefined"
+                @execute="(commandId, params) => emit('execute', commandId, params)"
+              />
             </div>
-            <RibbonItemControl
-              v-else
-              :item="placement.item"
-              grid
-              :large="placement.rowSpan > 1"
-              :align-start="alignStart && placement.rowSpan === 1"
-              :show-label="placement.showLabel"
-              :icon-size="placement.iconSize"
-              :full-width="placement.width !== undefined"
-              @execute="(commandId, params) => emit('execute', commandId, params)"
-            />
           </div>
         </div>
         <span class="ribbon-grid-divider" aria-hidden="true" />
@@ -227,6 +237,9 @@ onBeforeUnmount(() => {
 .ribbon-grid-group { position: relative; display: flex; box-sizing: border-box; width: max-content; flex: 0 0 auto; }
 .ribbon-grid-group.is-hidden { position: absolute; visibility: hidden; pointer-events: none; }
 .ribbon-grid-cells { display: grid; min-height: 0; flex: 1; grid-auto-flow: column; grid-template-rows: repeat(2, var(--ribbon-grid-row-height)); align-content: center; column-gap: var(--ribbon-grid-item-gap); row-gap: var(--ribbon-grid-row-gap); padding: var(--ribbon-grid-vertical-padding) var(--ribbon-grid-group-padding); }
+.ribbon-grid-contents { display: contents; }
+.ribbon-grid-distributed { display: flex; gap: var(--ribbon-grid-item-gap); justify-content: space-between; }
+.ribbon-grid-distributed > .ribbon-grid-cell { flex-shrink: 0; }
 .ribbon-grid-cell { display: flex; min-width: var(--ribbon-grid-button-size); align-items: stretch; }
 .ribbon-grid-cell.is-large { min-width: var(--ribbon-grid-large-button-size); }
 .ribbon-grid-cell > :deep(.workbench-ribbon-item) { width: 100%; }

@@ -276,11 +276,12 @@ test.each(['shape','chart'])('the %s Canvas corner defaults to proportional resi
   await page.mouse.move(point.x+20,point.y,{steps:6})
   assert.deepEqual(authors(await model()).find(object=>object.id===kind),before)
   await page.mouse.up();await expect.poll(async()=> (await page.evaluate(()=>window.documentImageFixture.history())).undo).toBe(history.undo+1)
-  const after=authors(await model()).find(object=>object.id===kind),a=before.geometry,b=after.geometry,ratio=b.matrix.a/a.matrix.a,
-    corner=geometry=>({x:geometry.matrix.a*geometry.width+geometry.matrix.c*geometry.height+geometry.matrix.e,
-      y:geometry.matrix.b*geometry.width+geometry.matrix.d*geometry.height+geometry.matrix.f})
+  await page.waitForFunction(()=>window.documentImageFixture.ready())
+  const after=authors(await model()).find(object=>object.id===kind),a=before.geometry,b=after.geometry,ratio=b.matrix.a/a.matrix.a
   assert.ok(ratio<1);assert.ok(Math.abs(b.matrix.d/a.matrix.d-ratio)<1e-8)
-  assert.ok(Math.abs(corner(a).x-corner(b).x)<1e-8);assert.ok(Math.abs(corner(a).y-corner(b).y)<1e-8)
+  // Charts keep their page offset in placement, separate from the local matrix.
+  const {bottomRight}=await page.evaluate(kind=>window.documentImageFixture.drawingControl(kind,kind,'nw'),kind)
+  assert.ok(Math.abs(point.bottomRight.x-bottomRight.x)<1e-8);assert.ok(Math.abs(point.bottomRight.y-bottomRight.y)<1e-8)
   await page.evaluate(()=>window.documentImageFixture.undo());assert.deepEqual(authors(await model()).find(object=>object.id===kind),before)
   await page.evaluate(()=>window.documentImageFixture.redo());assert.deepEqual(authors(await model()).find(object=>object.id===kind),after)
   await page.evaluate(()=>window.documentImageFixture.saveAndReopen());await page.waitForFunction(()=>window.documentImageFixture.ready())
@@ -343,7 +344,10 @@ test.each(['escape','pointercancel','capture','source','deactivate'])('rotation 
   else if(reason==='source')await page.evaluate(()=>window.documentImageFixture.replaceSameSnapshot())
   else if(reason==='deactivate')await page.evaluate(()=>window.documentImageFixture.deactivate())
   else await page.evaluate(reason=>window.documentImageFixture.cancelDrawingPointer(reason),reason)
-  if(reason==='capture')await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.drawingGesture())).toBeUndefined()
+  if(reason==='capture'){
+    await page.mouse.move(point.x + 41, point.y - 20)
+    await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.drawingGesture())).toBeUndefined()
+  }
   await page.mouse.up()
   if(reason==='deactivate')await page.evaluate(()=>window.documentImageFixture.reactivate())
   await page.waitForFunction(()=>window.documentImageFixture.ready())

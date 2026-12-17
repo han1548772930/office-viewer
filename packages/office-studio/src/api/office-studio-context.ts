@@ -1,3 +1,4 @@
+import { OfficeKinds } from '../domain/office-kind.ts'
 import { createPinia, disposePinia } from 'pinia'
 import { shallowReactive, shallowRef, watch } from 'vue'
 import { WorkbenchUiBindings } from '../platform/ribbon/workbench-operations.ts'
@@ -7,7 +8,7 @@ import { cloneModel } from '../domain/serialization'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../services/excelViewAdapter'
 import { bindContentHistoryAuthority } from '../stores/historyStore'
-import { useEditorStore } from '../stores/editorStore'
+import { useScopedEditorStore } from '../stores/editorStore'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store'
 import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection'
@@ -72,7 +73,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
   hooks: OfficeStudioContextHooks, options: OfficeStudioContextOptions = {}): OfficeStudio {
   const pinia = createPinia()
   let closed = false, projecting = false
-  const workbookWindow = kind === 'workbook' ? options.workbookWindow : undefined
+  const workbookWindow = kind === OfficeKinds.Workbook ? options.workbookWindow : undefined
   const windowSheetId = shallowRef(workbookWindow?.activeSheetId)
   let windowModel: { source: WorkbookModel; sheetId: string; projected: WorkbookModel } | undefined
   const readOnly = () => typeof options.readOnly === 'function' ? options.readOnly() : options.readOnly === true
@@ -81,7 +82,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
     if (readOnly()) throw new Error('当前嵌入工作台只读。')
   }
   const releaseHistory = bindContentHistoryAuthority(pinia, owner.editor.history, assertWrite, readOnly)
-  const editor = useEditorStore(pinia)
+  const editor = useScopedEditorStore(pinia)
   const commands = new ContextCommands(), asynchronousCommands = new ContextAsyncCommands()
   const releases: Array<() => void> = []
   const commandAvailabilityRevision = shallowRef(0)
@@ -91,8 +92,8 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
     ['commandAvailability', commandAvailability], ['commandAvailabilityRevision', commandAvailabilityRevision],
     ['workbenchUiOwners', new WorkbenchUiBindings()], ['stopModelSync', releases], ['recentDocumentPastes', new Map()],
     ['pendingDocumentInputPublications', new Set<string>()], ['pendingSheetSelection', undefined], ['publishedSheetSelection', undefined],
-    ['_activeWorkbookId', kind === 'workbook' ? unitId : owner.activeWorkbookId],
-    ['_activeDocumentId', kind === 'document' ? unitId : owner.activeDocumentId],
+    ['_activeWorkbookId', kind === OfficeKinds.Workbook ? unitId : owner.activeWorkbookId],
+    ['_activeDocumentId', kind === OfficeKinds.Document ? unitId : owner.activeDocumentId],
     ['_workbenchNavigationGeneration', 0], ['documentInputCommandDepth', 0], ['workbookSelectionPublicationDepth', 0], ['selectionPublication', 0],
   ])
   if (workbookWindow) {

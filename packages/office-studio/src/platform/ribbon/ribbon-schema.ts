@@ -270,7 +270,10 @@ export function placeRibbonGridItems(items: readonly RibbonItem[]): RibbonGridPl
     })
   }
 
-  return items.map((item) => placements.get(item.id)!).sort((a, b) => a.row - b.row || a.column - b.column)
+  const ordered = items.map((item) => placements.get(item.id)!).sort((a, b) => a.row - b.row || a.column - b.column)
+  // Filtering optional commands may leave only the lower row. Keep the original slot metadata for re-showing them.
+  if (ordered[0]?.row === 2) for (const cell of ordered) cell.row = 1
+  return ordered
 }
 
 // Invalidate an open overflow menu when its controls are replaced, even at

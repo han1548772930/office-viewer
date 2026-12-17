@@ -3,8 +3,8 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { readFormulaSpillOwner } from './formula-spill.ts'
 
-export const FORMULA_DERIVED_METADATA_KEYS = ['formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink',
-  'formulaImage', 'formulaPresentation', 'chartDependencyDateSource'] as const
+export const FORMULA_DERIVED_METADATA_KEYS = ['formulaError', 'formulaSpill', 'formulaSpillBlocked', 'formulaSpillOwner',
+  'formulaHyperlink', 'formulaImage', 'formulaPresentation', 'chartDependencyDateSource'] as const
 
 /** Detached-view provenance; it is never persisted as a workbook cell field. */
 export interface FormulaCellCacheSource {

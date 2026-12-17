@@ -7,8 +7,9 @@ import { decodeSyncJournal } from '../src/features/collaboration/sync-journal.ts
 import { OfficeServerError } from '../src/features/collaboration/office-server-protocol.ts'
 import { applySyncMutations } from '../src/features/collaboration/sync-mutations.ts'
 import { useHistoryStore } from '../src/stores/historyStore.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
 
-// Drafts; run with the rest of the suite in the unified validation phase.
 const copy = value => JSON.parse(JSON.stringify(value))
 async function until(condition) {
   for (let index = 0; index < 100; index++) { if (condition()) return; await setImmediate() }
@@ -52,7 +53,16 @@ function fixture() {
       network(); return { protocolVersion: 1, unitId: id, afterRevision: revision, revision: remote.get(id).revision,
         hasMore: false, changesets: copy(logs.get(id).filter(change => change.serverRevision > revision)) }
     },
-    async submit(id, request) { network(); submits.push([id, copy(request)]); return copy(stage(id, request)) },
+    async submit(id, request) {
+      network()
+      submits.push([id, copy(request)])
+      const result = stage(id, request)
+      if (controls.responseLost) {
+        controls.responseLost = false
+        throw new OfficeServerError('NETWORK', 'response lost', 0, true)
+      }
+      return copy(result)
+    },
     async submitLinked(request) {
       network(); linked.push(copy(request))
       if (controls.rejectLinked) throw new OfficeServerError('REVISION_CONFLICT', 'group conflict', 409)
@@ -92,6 +102,27 @@ function fixture() {
   }
   return { controls, journal, records, remote, logs, sessions, authors, writes, submits, linked, open, move, close }
 }
+
+test('reloading a document after losing the last edit receipt reconciles the journal without resubmitting', async () => {
+  const f = fixture()
+  try {
+    f.remote.get('source').model = { ...createBlankDocument(), id: 'source', blocks: [createParagraph('before')] }
+    const session = await f.open('source')
+    f.controls.responseLost = true
+    f.authors.get('source').blocks[0].runs[0].text = 'after'
+    session.observe('last edit')
+    await until(() => f.submits.length === 1 && session.state.status === 'offline')
+    await f.close()
+    assert.equal(f.records.get('source').pending.length, 1)
+    const reopened = await f.open('source')
+    reopened.observe()
+    await reopened.flush()
+    assert.equal(f.submits.length, 1)
+    assert.equal(f.records.get('source').pending.length, 0)
+    assert.equal(f.remote.get('source').revision, 1)
+    assert.equal(f.authors.get('source').blocks[0].runs[0].text, 'after')
+  } finally { await f.close() }
+})
 
 test('linked edits wait for one local batch and keep later ordinary edits behind the group', async () => {
   const f = fixture(); let release

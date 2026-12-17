@@ -343,6 +343,7 @@ test('moving the parent flow keeps the live child editor and its content history
 
 test('Canvas completion events bubble from each viewport with a raster that can be mirrored immediately', async () => {
   await load('?child-doc')
+  await page.waitForFunction(() => window.documentEmbeddingFixture.childCanvasReady())
   const paints = () => page.evaluate(() => window.documentEmbeddingFixture.canvasPaints())
   await expect.poll(async () => (await paints()).parent.count).toBeGreaterThan(0)
   await expect.poll(async () => (await paints()).child.count).toBeGreaterThan(0)

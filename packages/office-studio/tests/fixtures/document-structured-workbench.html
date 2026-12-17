@@ -50,6 +50,7 @@ if (query.has('long-controls')) {
 }
 if (new URLSearchParams(location.search).has('blank')) initial.blocks = [paragraph('empty'), paragraph('tail', 'Outside')]
 if (new URLSearchParams(location.search).has('table')) {
+  if (query.get('flavor') === '2') initial.metadata = { ...initial.metadata, documentFlavor: 2, documentFlavorContract: 'univer' }
   const table = createTable(1, 1); table.rows[0].cells[0].blocks = [paragraph('table-cell', 'Retained table')]
   table.style = { layout: 'fixed', width: 420 }; table.columnWidths = [420]
   initial.blocks = [{ ...paragraph('table'), type: 'table', runs: [], metadata: { table } }, paragraph('after-table'), paragraph('tail', 'Outside')]

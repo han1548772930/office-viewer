@@ -24,7 +24,8 @@ import { parseDynamicFormulaReference, remapDynamicFormulaReference } from './fo
 import { formulaReadCellAllowed, formulaReadRangeAllowed } from './formula-read-policy.ts'
 import { formulaArray, formulaArraySheet, formulaCalculatedArray, formulaArrayCell, materializeFormulaMatrix,
   broadcastFormulaMatrices, MAX_FORMULA_ARRAY_CELLS, type FormulaMatrix } from './formula-array-runtime.ts'
-import { FormulaFunctionFailure, failFormula, type FormulaFunctionContext } from './formula-function-context.ts'
+import { FormulaFunctionFailure, failFormula, formulaValueCompare, type FormulaFunctionContext } from './formula-function-context.ts'
+import { compareFormulaNumbers } from './formula-number-comparison.ts'
 import { evaluateArrayFunctions } from './formula-array-functions.ts'
 import { evaluatePresentationFunctions } from './formula-presentation-functions.ts'
 import { readFormulaPresentation } from './formula-presentation.ts'
@@ -1271,7 +1272,6 @@ function evaluateFunction(
     return runtimeFunctionResult(broadcastFormulaMatrices([context.matrix(0), context.matrix(1)], ([left, right]) => {
       if (isFormulaError(left)) return left
       if (isFormulaError(right)) return right
-      if (name === 'COMPARE') { if (typeof left === 'string' && ERROR_CODES.has(left)) return formulaError(left); if (typeof right === 'string' && ERROR_CODES.has(right)) return formulaError(right) }
       return evaluateBinary(operator, left!, right!)
     }))
   }
@@ -3497,7 +3497,7 @@ function compileCriterion(criterion: FormulaValue, workbook: WorkbookModel): (va
       const ordering = typeof value === 'boolean' && typeof expected === 'boolean' ? Number(value) - Number(expected) : 1
       return compareOrdering(ordering, operator)
     }
-    const ordering = typeof value === 'number' && typeof expected === 'number' ? Math.sign(value - expected)
+    const ordering = typeof value === 'number' && typeof expected === 'number' ? compareFormulaNumbers(value, expected)
       : collator!.compare(scalarToText(value), scalarToText(expected))
     return compareOrdering(ordering, operator)
   }
@@ -3615,20 +3615,14 @@ function evaluateBinary(operator: string, left: FormulaValue, right: FormulaValu
 }
 
 function compare(left: FormulaValue, right: FormulaValue, operator: string): boolean {
-  let result: number
-  if (typeof left === 'number' && typeof right === 'number') result = Math.sign(left - right)
-  else if (typeof left === 'boolean' && typeof right === 'boolean') result = Number(left) - Number(right)
-  else if ((left === null || left === '') && (right === null || right === '')) result = 0
-  else result = scalarToText(left).localeCompare(scalarToText(right), 'en-US', { sensitivity: 'base', numeric: true })
-  switch (operator) {
-    case '=': return result === 0
-    case '<>': return result !== 0
-    case '<': return result < 0
-    case '>': return result > 0
-    case '<=': return result <= 0
-    case '>=': return result >= 0
-    default: return false
-  }
+  // An empty reference takes the other operand's type. Explicit text and
+  // booleans remain distinct from numeric cells, including in array masks.
+  const a = left ?? (typeof right === 'string' ? '' : typeof right === 'boolean' ? false : 0)
+  const b = right ?? (typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0)
+  const order = typeof a === 'string' && typeof b === 'string'
+    ? a.localeCompare(b, 'en-US', { sensitivity: 'base', numeric: true })
+    : formulaValueCompare(a, b)
+  return compareOrdering(order, operator)
 }
 
 function visitBoundFormula(node: FormulaNode, visit: (current: FormulaNode) => void) {

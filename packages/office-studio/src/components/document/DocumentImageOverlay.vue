@@ -13,7 +13,7 @@ import type { DocumentDrawingUiTarget } from '../../features/document/controller
 import DocumentDrawingContextMenu from './DocumentDrawingContextMenu.vue'
 import '../../platform/ribbon/office-menu-popup.css'
 
-const props = defineProps<{ image?: DocumentImage; rectangle?: DocumentImageFrame; selectedCount?: number; layout: DocumentLayout; viewport: DocumentViewport; disabled?: boolean; geometryDisabled?: boolean; geometryReason?: string; arrangeDisabled?: boolean; inactive?: boolean; contextPoint?: { x: number; y: number }; target:DocumentDrawingUiTarget;owner:string }>()
+const props = defineProps<{ image?: DocumentImage; rectangle?: DocumentImageFrame; rotationAbove?: boolean; selectedCount?: number; layout: DocumentLayout; viewport: DocumentViewport; disabled?: boolean; geometryDisabled?: boolean; geometryReason?: string; arrangeDisabled?: boolean; inactive?: boolean; contextPoint?: { x: number; y: number }; target:DocumentDrawingUiTarget;owner:string }>()
 const emit = defineEmits<{ edit: [mode: 'edit' | 'crop' | 'replace',target:DocumentDrawingUiTarget]; remove: [target:DocumentDrawingUiTarget]; reset: [target:DocumentDrawingUiTarget]; arrange: [value: DocumentImageArrange,target:DocumentDrawingUiTarget]; align: [value: DocumentImageAlign,target:DocumentDrawingUiTarget]; focus: [target:DocumentDrawingUiTarget]; 'close-context': [target:DocumentDrawingUiTarget] }>()
 const { token } = theme.useToken()
 const count = computed(() => props.selectedCount ?? (props.image ? 1 : 0)), multiple = computed(() => count.value > 1)
@@ -25,7 +25,7 @@ const toolbarStyle = computed(() => {
   const scale = props.viewport.zoom / 100, offset = sceneOffset(props.layout, props.viewport)
   const x = offset.x + image.x * scale, y = offset.y + image.y * scale, width = image.width * scale, height = image.height * scale
   if (x + width < 0 || x > props.viewport.width || y + height < 0 || y > props.viewport.height) return { display: 'none' }
-  return { left: `${Math.max(8, Math.min(x, props.viewport.width - 260))}px`, top: `${Math.max(8, Math.min(y - 68, props.viewport.height - 40))}px`,
+  return { left: `${Math.max(8, Math.min(x, props.viewport.width - 260))}px`, top: `${Math.max(8, Math.min(y - (props.rotationAbove ? 90 : 68), props.viewport.height - 40))}px`,
     maxWidth: `${Math.max(100, props.viewport.width - 16)}px`, color: token.value.colorText, background: token.value.colorBgElevated,
     borderColor: token.value.colorBorder, boxShadow: token.value.boxShadowSecondary }
 })

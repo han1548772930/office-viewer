@@ -135,6 +135,11 @@ function setComposing(value: boolean) { composing.value = value; emit('composing
 // The owner accepts or cancels the close operation before tasks are released.
 // A rejected close keeps both the current draft and its running import/output.
 function close() { if (!composing.value && !props.closeDisabled) emit('update:open', false) }
+function handleEscape(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  event.stopPropagation()
+  close()
+}
 onBeforeUnmount(() => { task?.abort(); emit('composing', false) })
 </script>
 
@@ -145,7 +150,7 @@ onBeforeUnmount(() => { task?.abort(); emit('composing', false) })
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Alert v-if="outputError" type="error" :message="outputError" show-icon />
     <Form :model="draft" layout="vertical" @compositionstart.capture="setComposing(true)" @compositionend.capture="setComposing(false)"
-      @keydown.esc="event => { if (!event.defaultPrevented && !event.isComposing && event.keyCode !== 229) { event.stopPropagation(); close() } }">
+      @keydown.esc="handleEscape">
       <FormItem label="收件人数据">
         <Space wrap>
           <Upload accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsb,.ods" :show-upload-list="false" :before-upload="importFile" :disabled="actionsDisabled">

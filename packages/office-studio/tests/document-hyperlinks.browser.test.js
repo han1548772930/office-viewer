@@ -67,6 +67,8 @@ test('hyperlink shortcut requires one modifier and respects the public switch wi
   await bridge().press('Control+k'); await expect(dialog()).toBeHidden()
   await (await linkButton()).click(); await expect(dialog()).toBeVisible()
   await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(dialog()).toBeHidden()
+  await expect(bridge()).toBeFocused()
   await page.evaluate(() => window.documentHyperlinkFixture.enableShortcuts(true))
   await openByShortcut()
   assert.deepEqual(await history(), { undo: 0, redo: 0 })

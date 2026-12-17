@@ -207,3 +207,21 @@ test('pagination admits only bounded math errors and still rejects unrelated mea
   } finally { pagination.dispose() }
   assert.equal(transport.terminated, 1)
 })
+
+test('startup errors during model capture keep the original failure and release the Worker', async () => {
+  const model = fixture()
+  assert.throws(() => new DocumentPaginationClient({ documentId: model.id }, () => { throw new Error('startup blocked') }),
+    { code: 'DOC_PAGINATION_WORKER_FAILED', message: 'startup blocked' })
+  for (const [type, code] of [['error', 'DOC_PAGINATION_WORKER_FAILED'], ['messageerror', 'DOC_PAGINATION_PROTOCOL']]) {
+    const { pagination, transport } = client(model)
+    const pending = pagination.begin(model, measurer)
+    const handler = [...transport.listeners.get(type)][0]
+    handler({ message: 'worker startup failed' })
+    await assert.rejects(pending, { code })
+    assert.equal(transport.terminated, 1)
+    assert.equal(transport.received.length, 0)
+    assert.equal(transport.listeners.get(type).size, 0)
+    handler({ message: 'late failure' })
+    assert.equal(transport.terminated, 1)
+  }
+})

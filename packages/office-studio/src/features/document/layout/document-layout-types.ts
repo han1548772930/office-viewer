@@ -77,6 +77,7 @@ export interface DocumentTextLayoutDisplay {
   tocTitleTabOffsets?: readonly number[]
   /** Typed native hanging-indent tab setting; absent keeps entry provenance. */
   tocNoTabHangIndent?: boolean
+  doNotExpandShiftReturn?: boolean
   /** Authored native default stop in layout pixels, or the fixed source fallback. */
   tocDefaultTabStop?: number
   tabCharacterGrid?: number

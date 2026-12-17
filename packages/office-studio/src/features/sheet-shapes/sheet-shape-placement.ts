@@ -1,5 +1,5 @@
 import type { SheetDrawingAffineGeometry, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
-import type { SheetShapeMarker, SheetShapePlacement } from '../../domain/sheet-shapes.ts'
+import { SheetShapePlacementKinds, type SheetShapeMarker, type SheetShapePlacement } from '../../domain/sheet-shapes.ts'
 import { drawingAffineFrame, drawingAffineWithFrame, multiplyDrawingAffine, normalizeDrawingAffineGeometry, type DrawingAffineBounds } from '../../domain/drawing-affine.ts'
 import type { SheetImageAxes } from '../sheet-images/sheet-image-placement.ts'
 import { sheetImageAnchorAt, sheetImageProjectAnchor, sheetImagePublicMarker } from '../sheet-images/sheet-image-placement.ts'
@@ -9,9 +9,9 @@ const project = (axes: SheetImageAxes, marker: SheetShapeMarker) => sheetImagePr
 export function sheetShapeFrame(shape: SheetDrawingShapeDTO, axes: SheetImageAxes): DrawingAffineBounds {
   const placement = shape.placement
   if (!placement) return drawingAffineFrame(shape.geometry)
-  if (placement.kind === 'none') return { left: placement.left, top: placement.top, width: placement.width, height: placement.height }
+  if (placement.kind === SheetShapePlacementKinds.None) return { left: placement.left, top: placement.top, width: placement.width, height: placement.height }
   const origin = project(axes, placement.from)
-  if (placement.kind === 'position') return { ...origin, width: placement.width, height: placement.height }
+  if (placement.kind === SheetShapePlacementKinds.Position) return { ...origin, width: placement.width, height: placement.height }
   const end = project(axes, placement.to)
   return { ...origin, width: Math.max(0, end.left - origin.left), height: Math.max(0, end.top - origin.top) }
 }
@@ -28,10 +28,10 @@ export function sheetShapeDrawingGeometry(shape: SheetDrawingShapeDTO, axes: She
 }
 export function sheetShapePlacementFromGeometry(geometry: SheetDrawingAffineGeometry, kind: SheetShapePlacement['kind'], axes: SheetImageAxes): SheetShapePlacement {
   const frame = drawingAffineFrame(geometry)
-  if (kind === 'none') return { kind, ...frame }
+  if (kind === SheetShapePlacementKinds.None) return { kind, ...frame }
   if (frame.left < 0 || frame.top < 0) throw new SheetShapeError('SHEET_SHAPE_PLACEMENT', '随单元格移动的形状必须位于工作表内。')
   const from = sheetImagePublicMarker(sheetImageAnchorAt(axes, frame.left, frame.top))
-  return kind === 'position' ? { kind, from, width: frame.width, height: frame.height }
+  return kind === SheetShapePlacementKinds.Position ? { kind, from, width: frame.width, height: frame.height }
     : { kind, from, to: sheetImagePublicMarker(sheetImageAnchorAt(axes, frame.left + frame.width, frame.top + frame.height)) }
 }
 export function sheetShapeWithDrawingGeometry(shape: SheetDrawingShapeDTO, geometry: SheetDrawingAffineGeometry, axes: SheetImageAxes): SheetDrawingShapeDTO {

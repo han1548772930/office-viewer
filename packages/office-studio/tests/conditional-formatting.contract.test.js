@@ -7,6 +7,7 @@ import { evaluateFormula } from '../src/features/formula/formula-engine.ts'
 import { createOfficeTranslator, supportedOfficeLocales } from '../src/i18n/office-i18n.ts'
 import { conditionalFormattingLocaleMessages } from '../src/i18n/sheets/locales/conditional-formatting.ts'
 import { conditionalFormatFormulaAt } from '../src/features/conditional-formatting/conditional-format-formulas.ts'
+import { conditionalIconPreset } from '../src/features/conditional-formatting/conditional-icon-presets.ts'
 import { conditionalFormatEditorFormula, conditionalFormatRuleListForScope, mergeConditionalFormatRuleDraft, moveConditionalFormatRuleDraft,
   prependConditionalFormatRuleDraft, removeConditionalFormatRuleDraft } from '../src/features/conditional-formatting/conditional-format-rule-editor.ts'
 import {
@@ -30,6 +31,13 @@ const baseRule = {
   id: 'rule-a', type: 'cellIs', ranges: [{ startRow: 0, startCol: 0, endRow: 2, endCol: 1 }],
   operator: 'between', formula1: '10', formula2: '20', style: { fill: '#ff0000', bold: true }, priority: 1, stopIfTrue: false,
 }
+
+test('box ratings share four progressive tiles in rule previews and on the worksheet', () => {
+  const boxes = createConditionalIconConfig('5Boxes').map(icon => conditionalIconPreset(icon.iconType, icon.iconId))
+  assert.deepEqual(boxes.map(box => box.tiles.filter(Boolean).length), [4, 3, 2, 1, 0])
+  assert.ok(boxes.every(box => box.tiles.length === 4 && box.color === '#0493EE'))
+  assert.equal(new Set(createConditionalIconConfig('5Quarters').map(icon => conditionalIconPreset(icon.iconType, icon.iconId).symbol)).size, 5)
+})
 
 test('cell comparisons, fixed visual thresholds and excluded ranges never enumerate sheet cells', () => {
   const read = () => { throw new Error('unneeded sheet scan') }

@@ -57,7 +57,27 @@ test('qualified unions navigate all areas in order or reject the entire selectio
     { startRow: 1, endRow: 1, startCol: 1, endCol: 1 }, { startRow: 3, endRow: 5, startCol: 2, endCol: 3 },
   ])
   assert.equal(catalog.hyperlink('AllCosts'), undefined)
-  assert.equal(catalog.typed('Mixed'), undefined)
+  assert.equal(catalog.typed('Mixed').sheetId, 'sheet-0')
+  assert.deepEqual(catalog.typed('Mixed').ranges, [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }])
+  assert.equal(catalog.hyperlink('Mixed'), undefined)
   assert.equal(catalog.typed('Expression'), undefined)
   assert.equal(sheetNameDestinations(model, 'sheet-0', (_, area) => area?.startCol !== 2).typed('AllCosts'), undefined)
+})
+
+test('cross-sheet names select all areas on their first sheet and verify even unselected destinations', () => {
+  const model = book({ name: 'Regions', refersTo: "='O,Neil''s'!$B2,Local!C3,'O,Neil''s'!D$4" },
+    { name: 'Alias', refersTo: '=Regions' }, { name: 'Bad', refersTo: "Local!A1,'O,Neil''s'!A35" })
+  model.sheets[1].name = "O,Neil's"
+  const catalog = sheetNameDestinations(model)
+  const target = catalog.typed('Regions')
+  assert.equal(target.sheetId, 'sheet-1')
+  assert.deepEqual(target.ranges, [
+    { startRow: 1, endRow: 1, startCol: 1, endCol: 1 }, { startRow: 3, endRow: 3, startCol: 3, endCol: 3 },
+  ])
+  assert.deepEqual(catalog.byIdentity(target.key), target)
+  assert.deepEqual(catalog.typed('Alias').ranges, target.ranges)
+  assert.equal(catalog.typed('Bad'), undefined)
+  const denied = sheetNameDestinations(model, 'sheet-0', (_, range) => range?.startCol !== 2)
+  assert.equal(denied.byIdentity(target.key), undefined)
+  assert.equal(denied.typed('Alias'), undefined)
 })

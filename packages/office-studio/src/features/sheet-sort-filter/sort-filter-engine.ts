@@ -1,4 +1,5 @@
 import { sheetTableRecordValue } from '../sheet-tables/sheet-table-record-value.ts'
+import { planSortedDrawings } from './sheet-sort-drawings.ts'
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
@@ -226,8 +227,10 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     if (owner && target) cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...owner, row: target[0], column: target[1] } }
     moved.push([id, cell]); remove.push(key)
   }
+  const applyDrawings = axis.horizontal ? undefined : planSortedDrawings(sheet, axis.bounds, destinations, workbook)
   for (const key of remove) delete sheet.cells[key]
   for (const [key, cell] of moved) sheet.cells[key] = cell
+  applyDrawings?.()
   if (sheet.cellNotes) sheet.cellNotes = sheet.cellNotes.map(note => rebaseSheetCellNote(note, ...relocate(note.row, note.col)))
   if (sheet.cellThreads) sheet.cellThreads = sheet.cellThreads.map(thread => {
     const [row, col] = relocate(thread.row, thread.col); return { ...thread, row, col }

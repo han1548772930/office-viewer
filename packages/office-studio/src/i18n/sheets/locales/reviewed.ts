@@ -1,3 +1,8 @@
+const traditionalChineseValidation = {
+  'groups.validation': '資料驗證',
+  'items.sheet.operation.open-data-validation': '資料驗證',
+  'validation.title': '資料驗證',
+}
 export const reviewedSheetsTranslations: Partial<Record<string, Record<string, string>>> = {
   'ar-SA': { 'pivot-chart.left': 'يسار', 'pivot-chart.right': 'يمين', 'pivot-chart.top': 'أعلى', 'pivot-chart.bottom': 'أسفل' },
   'ca-ES': { 'pivot-chart.left': 'Esquerra', 'pivot-chart.right': 'Dreta', 'pivot-chart.top': 'Superior', 'pivot-chart.bottom': 'Inferior' },
@@ -15,6 +20,6 @@ export const reviewedSheetsTranslations: Partial<Record<string, Record<string, s
   'sk-SK': { 'pivot-chart.left': 'Vľavo', 'pivot-chart.right': 'Vpravo', 'pivot-chart.top': 'Hore', 'pivot-chart.bottom': 'Dole', 'items.sheet.operation.open-sparkline': 'Minigraf', 'validation.prompt-title': 'Názov výzvy' },
   'vi-VN': { 'pivot-chart.left': 'Trái', 'pivot-chart.right': 'Phải', 'pivot-chart.top': 'Trên', 'pivot-chart.bottom': 'Dưới' },
   'zh-CN': { 'pivot-chart.left': '左侧', 'pivot-chart.right': '右侧', 'pivot-chart.top': '上方', 'pivot-chart.bottom': '下方' },
-  'zh-HK': { 'pivot-chart.left': '左側', 'pivot-chart.right': '右側', 'pivot-chart.top': '上方', 'pivot-chart.bottom': '下方' },
-  'zh-TW': { 'pivot-chart.left': '左側', 'pivot-chart.right': '右側', 'pivot-chart.top': '上方', 'pivot-chart.bottom': '下方' },
+  'zh-HK': { ...traditionalChineseValidation, 'pivot-chart.left': '左側', 'pivot-chart.right': '右側', 'pivot-chart.top': '上方', 'pivot-chart.bottom': '下方' },
+  'zh-TW': { ...traditionalChineseValidation, 'pivot-chart.left': '左側', 'pivot-chart.right': '右側', 'pivot-chart.top': '上方', 'pivot-chart.bottom': '下方' },
 }

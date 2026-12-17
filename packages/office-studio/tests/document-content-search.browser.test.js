@@ -9,7 +9,7 @@ const fixturePath = '/__document-content-search__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}#preview{position:absolute;inset:0;background:white;z-index:100}</style></head><body><div id="app"></div><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
-import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { createApp, h, KeepAlive, nextTick, ref, shallowRef, watch } from 'vue'
 import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
 import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
@@ -62,12 +62,13 @@ const searchOperationLocks = []
 window.documentContentSearchFixture = {
   setSidebar: visible => api.value.workbenchUiHost().extensions.setUIVisible('left-sidebar', visible),
   toggleOutline: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-outline'),
-  openOutline: () => {
+  openOutline: async () => {
     api.value.mutate('Outline draft heading', 'doc.command.fixture-outline-heading', candidate => {
       Object.assign(candidate.blocks.find(block => block.id === 'body'), { type: 'heading', level: 1 })
     })
     model.value = api.value.getModel()
-    document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-outline')
+    await nextTick()
+    document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-outline', { value: true })
   },
   lockSearch: (id, unitId = api.value.id) => searchOperationLocks.push(studio.acquireCommandLock([id], { id: 'plugin', message: 'Blocked' }, { unitId })),
   releaseSearchLock: () => { searchOperationLocks.pop()?.dispose() },

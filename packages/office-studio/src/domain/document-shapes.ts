@@ -1,5 +1,4 @@
-import type { DocumentNoteKind } from './document-kinds'
-import type { DocDrawingKind, DocHostKind, DocWrapStyle } from './document-kinds'
+import type { DocDrawingKind, DocHostKind, DocWrapStyle, DocumentNoteKind } from './document-kinds'
 import type { DrawingAffineGeometry } from './drawing-affine'
 import type { SheetShapeData, ShapeRenderInput } from './sheet-shapes'
 import type { SheetDrawingProperties } from './sheet-drawings'

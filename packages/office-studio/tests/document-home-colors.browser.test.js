@@ -180,7 +180,9 @@ window.documentHomeFixture = {
     const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(value => value.target.blockId === model.value.blocks[index].id)
-    return { x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
+    const glyph = line.glyphs.find(glyph => glyph.text && glyph.width > 0)
+    const x = glyph ? glyph.x + glyph.width / 2 : line.x + 3
+    return { x: bounds.left + offset.x + x, y: bounds.top + offset.y + line.y + line.height / 2 }
   },
 }
 const app = createApp({ render: () => h(ConfigProvider, {
@@ -888,7 +890,10 @@ for (const reverse of [false, true]) test(`paragraph settings preserve a ${rever
   assert.deepEqual((await snapshot()).blocks.map(block => [block.style.indentEnd, block.style.wordWrap]), [[3, true], [7, false]])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   const commands = await page.evaluate(() => window.documentHomeFixture.apiCommands())
-  assert.deepEqual(commands.map(event => [event.id, event.kind]), [['doc.command.format-paragraph', 'document']])
+  assert.deepEqual(commands.map(event => [event.id, event.kind]), [
+    ['sidebar.operation.doc-paragraph-setting-panel', 'document'],
+    ['doc.command.format-paragraph', 'document'],
+  ])
   await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
   await (await homeItem('doc-redo')).getByRole('button').click()

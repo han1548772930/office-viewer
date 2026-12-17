@@ -26,7 +26,18 @@ pub struct DocumentCompatibility {
         deserialize_with = "optional_flag"
     )]
     pub no_tab_hang_ind: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_flag")]
+    /// Preserve natural spacing before a manual line break in justified text.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_flag"
+    )]
+    pub do_not_expand_shift_return: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_flag"
+    )]
     pub adjust_line_height_in_table: Option<bool>,
 }
 
@@ -85,20 +96,21 @@ fn mode(root: &Element) -> Result<Option<u32>, String> {
 }
 
 fn grid_flag(root: &Element, name: &str) -> Result<Option<bool>, String> {
-    let mut matches = root
-        .children
-        .iter()
-        .filter(|node| node.is(WORD, name));
+    let mut matches = root.children.iter().filter(|node| node.is(WORD, name));
     let Some(node) = matches.next() else {
         return Ok(None);
     };
     if matches.next().is_some() {
-        return Err(format!("DOCX_COMPATIBILITY_INVALID: duplicate {name} setting"));
+        return Err(format!(
+            "DOCX_COMPATIBILITY_INVALID: duplicate {name} setting"
+        ));
     }
     match node.attribute_ns(WORD, "val") {
         None | Some("1" | "true" | "on") => Ok(Some(true)),
         Some("0" | "false" | "off") => Ok(Some(false)),
-        _ => Err(format!("DOCX_COMPATIBILITY_INVALID: {name} must be an on/off value")),
+        _ => Err(format!(
+            "DOCX_COMPATIBILITY_INVALID: {name} must be an on/off value"
+        )),
     }
 }
 
@@ -123,6 +135,7 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
         mode: None,
         source_xml: None,
         no_tab_hang_ind: None,
+        do_not_expand_shift_return: None,
         adjust_line_height_in_table: None,
     };
     let Some(xml) = xml else {
@@ -138,6 +151,7 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
     }
     result.mode = mode(compat)?;
     result.no_tab_hang_ind = grid_flag(compat, "noTabHangInd")?;
+    result.do_not_expand_shift_return = grid_flag(compat, "doNotExpandShiftReturn")?;
     result.adjust_line_height_in_table = grid_flag(compat, "adjustLineHeightInTable")?;
     let detached = root.detached_child(compat);
     detached.validate_fragment()?;
@@ -157,14 +171,14 @@ pub fn to_xml(value: &DocumentCompatibility) -> Result<String, String> {
         None => Element::prefixed(WORD, "w", "compat"),
     };
     mode(&root)?;
-    for (name, flag) in [("noTabHangInd", value.no_tab_hang_ind),
-        ("adjustLineHeightInTable", value.adjust_line_height_in_table)] {
+    for (name, flag) in [
+        ("noTabHangInd", value.no_tab_hang_ind),
+        ("doNotExpandShiftReturn", value.do_not_expand_shift_return),
+        ("adjustLineHeightInTable", value.adjust_line_height_in_table),
+    ] {
         grid_flag(&root, name)?;
         let Some(value) = flag else { continue };
-        let original = root
-            .children
-            .iter()
-            .find(|node| node.is(WORD, name));
+        let original = root.children.iter().find(|node| node.is(WORD, name));
         let mut setting = original
             .cloned()
             .unwrap_or_else(|| Element::prefixed(WORD, "w", name));

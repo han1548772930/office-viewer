@@ -125,15 +125,6 @@ function paragraphToolStyle(left: number, top: number) {
     props.viewport.width, props.drawings ?? [], offset.value, scale.value)
   return { left: `${x}px`, top: `${top}px` }
 }
-const paragraphStyle = computed(() => {
-  const line = paragraphLine.value
-  if (!line || !visible(line)) return { display: 'none' }
-  const gutter = line.codeBlock?.gutterX ?? line.x
-  // Headings already use the inner gutter for their collapse button.
-  const block = findDocumentBlock(props.model, focusId.value)
-  const markerGutter = (block?.type === DocBlockType.Heading ? 28 : block?.type === DocBlockType.Checklist ? 24 : 0) * scale.value
-  return paragraphToolStyle(paragraphGutter(gutter, line.page) - 30 - markerGutter, offset.value.y + line.y * scale.value)
-})
 function capture(): DocumentStructuredCanvasTarget {
   return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source), context.value.userId)
 }
@@ -212,8 +203,12 @@ const paragraphContext = computed<DocumentStructuredParagraphMenuContext>(() => 
 })
 const paragraphControl = computed(() => {
   const line = paragraphLine.value, block = findDocumentBlock(props.model, focusId.value)
-  return line && visible(line) && selectionCollapsed(props.selection) && block && isDocumentTextBlock(block)
-    ? { key: `paragraph:${focusId.value}`, style: paragraphStyle.value, context: paragraphContext.value, empty: runText(block.runs).length === 0 } : undefined
+  if (!line || !visible(line) || !selectionCollapsed(props.selection) || !block || !isDocumentTextBlock(block)) return undefined
+  const gutter = line.codeBlock?.gutterX ?? line.x
+  // Reserve the inner gutter for the heading collapse button or checklist marker.
+  const markerGutter = (block.type === DocBlockType.Heading ? 28 : block.type === DocBlockType.Checklist ? 24 : 0) * scale.value
+  const style = paragraphToolStyle(paragraphGutter(gutter, line.page) - 30 - markerGutter, offset.value.y + line.y * scale.value)
+  return { key: `paragraph:${focusId.value}`, style, context: paragraphContext.value, empty: runText(block.runs).length === 0 }
 })
 const contentInsert = computed(() => {
   if (!paragraphControl.value) return undefined
@@ -223,7 +218,7 @@ const contentInsert = computed(() => {
   const anchor = candidates.find(value => value.page === props.selection.focus.pageAffinity) ?? candidates[0]
   if (!anchor) return undefined
   const top = offset.value.y + (anchor.y + anchor.height) * scale.value + 2
-  const paragraphTop = Number.parseFloat(paragraphStyle.value.top ?? '')
+  const paragraphTop = Number.parseFloat(paragraphControl.value.style.top)
   const below = props.viewport.width > 640 && Number.isFinite(paragraphTop)
     ? Math.max(top, paragraphTop + token.value.controlHeightSM + 2) : top
   return { key: `content:${paragraphContext.value.afterBlockId}`, context: paragraphContext.value,
@@ -301,7 +296,7 @@ const moveHandle = computed(() => {
   if (!paragraph || paragraph.empty) return undefined
   const path = documentBlockAncestry(props.model, focusId.value)
   if (!path) return undefined
-  const start = path.map(block => block.type).lastIndexOf('table') + 1
+  const start = path.map(block => block.type).lastIndexOf(DocBlockType.Table) + 1
   const block = path.slice(start).find(item => item.type !== DocBlockType.Columns)
   if (!block || !resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, block.id)).allowed) return undefined
   return { id: block.id, style: { left: `max(0px, calc(${paragraph.style.left} - 12px))`, top: paragraph.style.top } }

@@ -10,6 +10,8 @@ import { prepareSheetShapeNativeGeometry } from '../src/features/sheet-shapes/sh
 import { resolveSheetShapeConnection, resolveSheetShapeConnectorRoute, detachSheetShapeConnections } from '../src/features/sheet-shapes/sheet-shape-connectors.ts'
 import { sheetClipboardObjectAxes } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetShapeDrawingGeometry } from '../src/features/sheet-shapes/sheet-shape-placement.ts'
+import { patchSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
+import { sheetShapeKeepRatio, sheetShapeRatioPatch } from '../src/features/sheet-drawings/sheet-drawing-panel.ts'
 import { sheetShapePlacementFromPublic, sheetShapePlacementToPublic } from '../src/features/sheet-shapes/sheet-shape-public-placement.ts'
 import { editSheetShapeText, formatSheetShapeText, patchSheetShapeText, sheetShapeDocumentPlainText } from '../src/features/sheet-shapes/sheet-shape-text-edit.ts'
 import { json, sheetShapeWorkbook } from './fixtures/sheet-shape-model-fixture.js'
@@ -20,6 +22,19 @@ import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`)
 const pointNear = (actual, expected) => { near(actual.x, expected.x); near(actual.y, expected.y) }
+
+test('a shape lock survives transforms and JSON reopen, keeping an explicit unlock distinct from the default', () => {
+  const book = sheetShapeWorkbook(), sheet = book.sheets[0], axes = sheetClipboardObjectAxes(book, sheet)
+  const original = { ...sheet.shapes[0], metadata: { source: 'import' } }
+  assert.equal(sheetShapeKeepRatio(original), undefined)
+  const locked = patchSheetShape(original, sheetShapeRatioPatch(original, true), axes)
+  const moved = patchSheetShape(locked, { geometry: { ...locked.geometry, matrix: { ...locked.geometry.matrix, e: 91 } } }, axes)
+  const reopened = json(moved)
+  assert.equal(sheetShapeKeepRatio(reopened), true)
+  assert.equal(reopened.metadata.source, 'import')
+  assert.equal(sheetShapeKeepRatio(patchSheetShape(reopened, sheetShapeRatioPatch(reopened, false), axes)), false)
+  assert.equal(sheetShapeKeepRatio(original), undefined)
+})
 
 test('resizing a rotated/sheared/reflected shape retains one local coordinate basis and source', () => {
   const shape = sheetShapeWorkbook().sheets[0].shapes[0]; shape.geometry.matrix = { a: 1, b: .3, c: .25, d: -1, e: 70, f: 90 }

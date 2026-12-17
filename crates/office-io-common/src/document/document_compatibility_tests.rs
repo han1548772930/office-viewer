@@ -230,9 +230,11 @@ fn malformed_duplicate_and_non_boolean_hanging_tab_settings_are_rejected() {
 
 #[test]
 fn table_grid_adjustment_is_an_independent_namespaced_flag() {
-    let settings = format!(r#"<w:settings xmlns:w="{WORD}" xmlns:f="urn:other"><w:compat>
+    let settings = format!(
+        r#"<w:settings xmlns:w="{WORD}" xmlns:f="urn:other"><w:compat>
         <w:noTabHangInd w:val="0"/><f:adjustLineHeightInTable/><w:adjustLineHeightInTable/>
-        </w:compat></w:settings>"#);
+        </w:compat></w:settings>"#
+    );
     let mut source = from_settings(Some(&settings)).unwrap();
     assert_eq!(source.adjust_line_height_in_table, Some(true));
     source.adjust_line_height_in_table = Some(false);
@@ -242,4 +244,21 @@ fn table_grid_adjustment_is_an_independent_namespaced_flag() {
     assert_eq!(reopened.adjust_line_height_in_table, Some(false));
     assert_eq!(reopened.no_tab_hang_ind, Some(false));
     assert!(from_settings(Some(&settings.replace("f:adjust", "w:adjust"))).is_err());
+}
+
+#[test]
+fn manual_break_spacing_can_be_overridden_without_losing_other_flags() {
+    let xml = format!(
+        r#"<w:settings xmlns:w="{WORD}"><w:compat><w:doNotExpandShiftReturn/><w:noTabHangInd/></w:compat></w:settings>"#
+    );
+    let mut value = from_settings(Some(&xml)).expect("implicit Word on value");
+    assert_eq!(value.do_not_expand_shift_return, Some(true));
+    value.do_not_expand_shift_return = Some(false);
+    let output = to_xml(&value).expect("manual break spacing writes");
+    let reopened = from_settings(Some(&format!(
+        r#"<w:settings xmlns:w="{WORD}">{output}</w:settings>"#
+    )))
+    .expect("manual break spacing reopens");
+    assert_eq!(reopened.do_not_expand_shift_return, Some(false));
+    assert_eq!(reopened.no_tab_hang_ind, Some(true));
 }

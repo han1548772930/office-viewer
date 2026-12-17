@@ -61,7 +61,7 @@ const unsupported = () => new Error('注释引用、编号或对应正文无法�
 export function documentComparisonNoteReferences(model: DocumentModel,
   hostKey: (host: DocumentAuxiliaryBlockHost) => string): NoteReferences {
   const notes = new Map<string, NoteIdentity>()
-  for (const kind of DOCUMENT_NOTE_KINDS) for (const [id, note] of Object.entries((documentNotesByKind(model, kind)) ?? {})) {
+  for (const kind of DOCUMENT_NOTE_KINDS) for (const [id, note] of Object.entries(documentNotesByKind(model, kind) ?? {})) {
     if (notes.size >= 1000 || note.id !== id) throw unsupported()
     notes.set(rawNoteKey(kind, id), { kind, note, key: '' })
   }

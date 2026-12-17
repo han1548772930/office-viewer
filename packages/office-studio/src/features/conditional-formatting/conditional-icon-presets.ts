@@ -1,4 +1,4 @@
-export interface ConditionalIconPreset { symbol: string; color: string; shape: 'arrow' | 'circle' | 'triangle' | 'diamond' | 'check' | 'warning' | 'cross' | 'flag' | 'rating' | 'progress' | 'face' | 'box' | 'star' }
+export interface ConditionalIconPreset { symbol: string; color: string; shape: 'arrow' | 'circle' | 'triangle' | 'diamond' | 'check' | 'warning' | 'cross' | 'flag' | 'rating' | 'progress' | 'face' | 'box' | 'star'; tiles?: readonly boolean[] }
 
 const green = '#22a06b', gold = '#d9a300', red = '#d94841', gray = '#777777'
 function presets(shape: ConditionalIconPreset['shape'], symbols: string[], colors: string[]): ConditionalIconPreset[] {
@@ -26,7 +26,9 @@ export const conditionalIconPresets: Record<string, ConditionalIconPreset[]> = {
   '5Rating': presets('rating', ['·', '▂', '▃', '▅', '▇'], [gray, gray, gray, gray, gray]),
   '5Quarters': presets('progress', ['●', '◕', '◐', '◔', '○'], [gray, gray, gray, gray, gray]),
   '_5Felling': presets('face', ['☺', '☺', '⊖', '☹', '☹'], [green, green, gold, red, red]),
-  '5Boxes': presets('box', ['■', '▣', '▤', '▥', '□'], [gray, gray, gray, gray, gray]),
+  '5Boxes': ['■', '◕', '◐', '◔', '□'].map((symbol, rank) => ({
+    symbol, shape: 'box', color: '#0493EE', tiles: [0, 1, 2, 3].map(index => index < 4 - rank),
+  })),
   '3Stars': presets('star', ['★', '◐', '☆'], [gold, gold, gold]),
 }
 

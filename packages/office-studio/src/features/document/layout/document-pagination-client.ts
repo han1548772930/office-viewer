@@ -22,6 +22,7 @@ export class DocumentPaginationClient {
   private epoch = 0
   private disposed = false
   private pending?: Pending
+  private workerFailure?: DocumentPaginationError
   private measurer?: LayoutMeasurer
   private externalPending?: () => boolean
   private answering?: { pending: Pending; batch: number }
@@ -36,16 +37,27 @@ export class DocumentPaginationClient {
     this.maximumBytes = options.maximumPaginationBytes ?? DOCUMENT_PAGINATION_MAX_BYTES
     if (!Number.isFinite(this.deadline) || !Number.isSafeInteger(this.maximumBytes) || this.maximumBytes <= 0 || this.maximumBytes > DOCUMENT_PAGINATION_MAX_BYTES)
       throw new DocumentPaginationError('DOC_PAGINATION_MEMORY_LIMIT', '文档分页超时或内存预算无效。')
-    this.worker = createWorker()
+    try { this.worker = createWorker() }
+    catch (error) {
+      throw new DocumentPaginationError('DOC_PAGINATION_WORKER_FAILED', error instanceof Error ? error.message : '文档分页 Worker 无法启动。')
+    }
     this.worker.addEventListener('message', this.onMessage)
     this.worker.addEventListener('error', this.onError)
     this.worker.addEventListener('messageerror', this.onMessageError)
     options.signal?.addEventListener('abort', this.onAbort, { once: true })
   }
   private readonly onAbort = () => this.fail(new DocumentPaginationError('DOC_TEXT_CANCELLED', '文档分页已取消。'))
-  private readonly onError = (event: ErrorEvent) => this.fail(new DocumentPaginationError('DOC_PAGINATION_WORKER_FAILED', event.message || '文档分页 Worker 异常。'))
-  private readonly onMessageError = () => this.fail(new DocumentPaginationError('DOC_PAGINATION_PROTOCOL', '文档分页结果无法反序列化。'))
+  // A worker can fail while begin() is still capturing the document graph.
+  // Preserve that failure even before there is a request waiting for a reply.
+  private reportWorkerFailure(error: DocumentPaginationError): void {
+    if (this.disposed) return
+    this.workerFailure = error
+    this.fail(error)
+  }
+  private readonly onError = (event: ErrorEvent) => this.reportWorkerFailure(new DocumentPaginationError('DOC_PAGINATION_WORKER_FAILED', event.message || '文档分页 Worker 异常。'))
+  private readonly onMessageError = () => this.reportWorkerFailure(new DocumentPaginationError('DOC_PAGINATION_PROTOCOL', '文档分页结果无法反序列化。'))
   private checkCurrent = (): void => {
+    if (this.workerFailure) throw this.workerFailure
     if (this.disposed || this.options.signal?.aborted) throw new DocumentPaginationError('DOC_TEXT_CANCELLED', '文档分页已释放或取消。')
     if (this.options.isCurrent?.() === false) throw new DocumentPaginationError('DOC_TEXT_STALE', '文档或字体已改变，旧分页结果已失效。')
     if (performance.now() >= this.deadline) throw new DocumentPaginationError('DOC_TEXT_TIMEOUT', '文档分页超时。')

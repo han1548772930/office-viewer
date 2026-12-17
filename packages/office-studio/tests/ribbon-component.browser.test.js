@@ -11,6 +11,11 @@ let page
 let baseURL
 const errors = []
 
+// Edge can return slightly different DOMRect and computed-style values at fractional display scales.
+function assertCssPixels(actual, expected) {
+  assert.ok(Math.abs(actual - expected) < 0.001, `Expected ${expected} CSS px, received ${actual}`)
+}
+
 const fixture = `
 import { createApp, computed, h, ref } from 'vue'
 import { Button, ConfigProvider, theme } from 'antdv-next'
@@ -136,6 +141,7 @@ const gridLayoutById = {
   'row-dropdown': { row: 1, column: 1, width: 40 },
   'caption-dropdown': { row: 2, column: 1, width: 112, minWidth: 88, showLabel: true },
 }
+window.ribbonFixture.gridLayoutById = gridLayoutById
 const gridTabs = computed(() => tabs.value.map((tab) => ({ ...tab, groups: tab.groups.map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, gridLayout: gridLayoutById[item.id] })) })) })))
 createApp({ render() { return h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#315bc2', ...customTokens.value } }, direction: direction.value }, { default: () => h(WorkbenchRibbon, {
   tabs: gridTabs.value, variant: variant.value, modelValue: active.value, direction: direction.value,
@@ -191,9 +197,10 @@ beforeEach(async () => {
   page = await browser.newPage({ viewport: { width: 1200, height: 700 } })
   errors.length = 0
   page.on('pageerror', (error) => { errors.push(error.message); console.error('Ribbon fixture:', error.message) })
-  await page.goto(`${baseURL}/__ribbon_contract/`)
-  await page.getByRole('tab', { name: '开始', exact: true }).waitFor({ timeout: 10_000 })
-}, 60_000)
+  // Wait for the mounted Ribbon after Vite's cold module transforms.
+  await page.goto(`${baseURL}/__ribbon_contract/`, { waitUntil: 'commit' })
+  await page.getByRole('tab', { name: '开始', exact: true }).waitFor({ timeout: 90_000 })
+}, 150_000)
 
 test('classic geometry, hidden categories and keyboard navigation use a single roving tab stop', async () => {
   assert.equal(await page.getByRole('tab').count(), 3)
@@ -221,6 +228,12 @@ test('classic rows center their contents and match reference button, selector, g
     const toolbar = document.querySelector('.workbench-ribbon-toolbar').getBoundingClientRect()
     const controls = document.querySelector('.ribbon-visible-groups').getBoundingClientRect()
     const groups = [...document.querySelectorAll('.workbench-ribbon-group')]
+    // Compare with a CSS 1px rule snapped to the same device pixel grid as the toolbar.
+    const probe = document.createElement('div')
+    probe.style.cssText = 'position:fixed;visibility:hidden;border-inline-start:1px solid'
+    document.body.append(probe)
+    const divider = getComputedStyle(probe).borderInlineStartWidth
+    probe.remove()
     const undo = document.querySelector('[role="toolbar"] [aria-label="撤销"]').getBoundingClientRect()
     const icon = document.querySelector('[role="toolbar"] [aria-label="撤销"] svg').getBoundingClientRect()
     const selector = document.querySelector('[role="toolbar"] .ribbon-select').getBoundingClientRect()
@@ -229,7 +242,7 @@ test('classic rows center their contents and match reference button, selector, g
       tabCenterDelta: (tabs[0].left + tabs.at(-1).right) / 2 - (tabRow.left + tabRow.right) / 2,
       toolbarCenterDelta: (controls.left + controls.right - toolbar.left - toolbar.right) / 2,
       undo: { width: undo.width, height: undo.height }, icon: { width: icon.width, height: icon.height }, selectorHeight: selector.height,
-      groupStyles: groups.map(element => { const style = getComputedStyle(element); return { gap: style.columnGap, left: style.paddingInlineStart, right: style.paddingInlineEnd, divider: style.borderInlineStartWidth } }),
+      divider, groupStyles: groups.map(element => { const style = getComputedStyle(element); return { gap: style.columnGap, left: style.paddingInlineStart, right: style.paddingInlineEnd, divider: style.borderInlineStartWidth } }),
       itemGap: groups[1].children[1].getBoundingClientRect().left - groups[1].children[0].getBoundingClientRect().right,
       emptyExtraHidden: getComputedStyle(document.querySelector('.ribbon-tab-extra')).display === 'none',
       selectedTabBackground: getComputedStyle(document.querySelector('[role="tab"][aria-selected="true"]')).backgroundColor,
@@ -244,12 +257,13 @@ test('classic rows center their contents and match reference button, selector, g
   assert.deepEqual(geometry.undo, { width: 24, height: 24 })
   assert.deepEqual(geometry.icon, { width: 16, height: 16 })
   assert.equal(geometry.selectorHeight, 28)
+  assert.ok(Number.parseFloat(geometry.divider) > 0)
   assert.deepEqual(geometry.groupStyles, [
     { gap: '8px', left: '8px', right: '8px', divider: '0px' },
-    { gap: '8px', left: '8px', right: '8px', divider: '1px' },
-    { gap: '8px', left: '8px', right: '8px', divider: '1px' },
+    { gap: '8px', left: '8px', right: '8px', divider: geometry.divider },
+    { gap: '8px', left: '8px', right: '8px', divider: geometry.divider },
   ])
-  assert.equal(geometry.itemGap, 8)
+  assertCssPixels(geometry.itemGap, 8)
   assert.equal(geometry.emptyExtraHidden, true)
   assert.notEqual(geometry.selectedTabBackground, geometry.unselectedTabBackground)
   const selectedTab = page.getByRole('tab', { name: '开始', exact: true })
@@ -262,6 +276,29 @@ test('classic rows center their contents and match reference button, selector, g
   }), ['0px', '0px', '0px', '0px'])
   assert.deepEqual(await selectedTab.boundingBox(), tabBounds)
   assert.deepEqual(errors, [])
+})
+
+test('a spanning field shares its outer edges with the independent icon row below it', async () => {
+  await page.evaluate(() => {
+    const fixture = window.ribbonFixture
+    Object.assign(fixture.gridLayoutById, {
+      family: { row: 1, column: 1, columnSpan: 2, width: 180 },
+      bold: { row: 2, column: 1, width: 32 },
+      colors: { row: 2, column: 2, width: 32 },
+    })
+    fixture.bold.value = true
+    fixture.variant.value = 'grid'
+  })
+  const group = page.locator('.ribbon-grid-group[data-group-id="font"]')
+  await expect(group.locator('.ribbon-grid-distributed')).toHaveCount(2)
+  const [field, first, last] = await group.locator('.ribbon-grid-cell').evaluateAll(nodes => nodes.map(node => {
+    const { left, right, top } = node.getBoundingClientRect()
+    return { left, right, top }
+  }))
+  assertCssPixels(field.left, first.left)
+  assertCssPixels(field.right, last.right)
+  assertCssPixels(first.top, last.top)
+  assert.ok(first.top > field.top)
 })
 
 test('grid variant is opt-in and uses two-row placements with large controls spanning both rows', async () => {
@@ -437,8 +474,8 @@ test('narrow toolbar exposes overflow controls, nested menus and selectors witho
     return bounds.x >= 12 && bounds.x + bounds.width <= 198
   }).toBe(true)
   const moreSize = await more.boundingBox()
-  assert.equal(moreSize.width, 24)
-  assert.equal(moreSize.height, 24)
+  assertCssPixels(moreSize.width, 24)
+  assertCssPixels(moreSize.height, 24)
   await popup.getByRole('button', { name: '段落工具4', exact: true }).click()
   await page.waitForFunction(() => window.ribbonInvocations.some(([id, value]) => id === 'doc.command.tool' && value === 4))
   await expect(popup).toBeVisible()
@@ -739,9 +776,9 @@ test.each([['classic', 'ltr', false], ['classic', 'rtl', true], ['grid', 'ltr', 
   const main = toolbar.getByRole('button', { name: '分离菜单', exact: true })
   const mainBounds = await main.boundingBox()
   const arrowBounds = await arrow.boundingBox()
-  assert.equal(arrowBounds.height, mainBounds.height)
-  assert.equal(arrowBounds.height, variant === 'grid' ? 52 : 28)
-  assert.equal(arrowBounds.width, variant === 'grid' ? 16 : 24)
+  assertCssPixels(arrowBounds.height, mainBounds.height)
+  assertCssPixels(arrowBounds.height, variant === 'grid' ? 52 : 28)
+  assertCssPixels(arrowBounds.width, variant === 'grid' ? 16 : 24)
   const initial = await arrow.evaluate(element => getComputedStyle(element).backgroundColor)
   await arrow.hover()
   await expect.poll(() => arrow.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(initial)
@@ -775,7 +812,7 @@ test.each([['classic', 'ltr', false], ['classic', 'rtl', true], ['grid', 'ltr', 
     const style = getComputedStyle(element)
     return [style.paddingInlineStart, style.paddingInlineEnd]
   }), ['0px', '0px'])
-  assert.equal((await textArrow.boundingBox()).width, variant === 'grid' ? 16 : 24)
+  assertCssPixels((await textArrow.boundingBox()).width, variant === 'grid' ? 16 : 24)
   await textArrow.hover()
   assert.equal(await textSplit.getByRole('button', { name: '列表', exact: true }).evaluate(element => element.matches(':hover')), false)
   await page.getByRole('tab', { name: '弹层工具', exact: true }).click()
@@ -788,8 +825,8 @@ test.each([['classic', 'ltr', false], ['classic', 'rtl', true], ['grid', 'ltr', 
   assertRibbonButtonGeometry(await popup.locator('button:visible').evaluateAll(measureRibbonButtons))
   const overflowArrow = popup.getByRole('button', { name: '分离菜单选项', exact: true })
   const overflowMain = popup.getByRole('button', { name: '分离菜单', exact: true })
-  assert.equal((await overflowArrow.boundingBox()).width, 24)
-  assert.equal((await overflowArrow.boundingBox()).height, 28)
+  assertCssPixels((await overflowArrow.boundingBox()).width, 24)
+  assertCssPixels((await overflowArrow.boundingBox()).height, 28)
   const overflowInitial = await overflowArrow.evaluate(element => getComputedStyle(element).backgroundColor)
   await overflowArrow.hover()
   await expect.poll(() => overflowArrow.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(overflowInitial)
@@ -822,8 +859,8 @@ test.each(['ltr', 'rtl'])('data grid %s aligns the main action to the start and 
   const arrow = item.getByRole('button', { name: '数据拆分选项', exact: true })
   assert.match(await main.evaluate(element => getComputedStyle(element).justifyContent), /(?:flex|flow)-start/)
   assert.equal(await arrow.evaluate(element => getComputedStyle(element).justifyContent), 'center')
-  assert.equal((await arrow.boundingBox()).width, 16)
-  assert.equal((await arrow.boundingBox()).height, 24)
+  assertCssPixels((await arrow.boundingBox()).width, 16)
+  assertCssPixels((await arrow.boundingBox()).height, 24)
   await arrow.hover()
   assert.equal(await main.evaluate(element => element.matches(':hover')), false)
   await arrow.click()
@@ -938,11 +975,11 @@ test.each(['ltr', 'rtl'])('compressed grid %s keeps editable inputs, row labels 
       colors: [...element.querySelectorAll('.document-color-control, .sheet-color-control')].map(control => ({ width: control.getBoundingClientRect().width, height: control.getBoundingClientRect().height })),
     }
   })
-  assert.equal(geometry.fontWidth, 120)
-  assert.equal(geometry.inputWidth, geometry.fontContentWidth)
-  assert.equal(geometry.inputHeight, geometry.fontContentHeight)
-  assert.equal(geometry.fontHeight, 24)
-  assert.equal(geometry.rowHeight, 24)
+  assertCssPixels(geometry.fontWidth, 120)
+  assertCssPixels(geometry.inputWidth, geometry.fontContentWidth)
+  assertCssPixels(geometry.inputHeight, geometry.fontContentHeight)
+  assertCssPixels(geometry.fontHeight, 24)
+  assertCssPixels(geometry.rowHeight, 24)
   assert.equal(geometry.labelWithinRow, true)
   assert.equal(geometry.selectWithinRow, true)
   assert.deepEqual(geometry.colors, [{ width: 38, height: 24 }, { width: 38, height: 24 }])

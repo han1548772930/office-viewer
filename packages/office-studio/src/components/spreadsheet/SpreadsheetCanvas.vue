@@ -54,6 +54,7 @@ import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
 import { shapeEditWorldBounds } from '../../features/sheet-shapes/shape-edit-handles.ts'
 import { sheetShapeDependentIds, sheetShapeReferencedIds } from '../../features/sheet-shapes/sheet-shape-dependencies.ts'
 import { SHEET_SHAPE_COMMANDS } from '../../api/sheet-shape-commands.ts'
+import { sheetShapeKeepRatio, sheetShapeRatioPatch } from '../../features/sheet-drawings/sheet-drawing-panel.ts'
 import type { SheetPrintPage } from '../../features/sheet-print/sheet-print-layout.ts'
 import { sheetPrintGridCommands } from '../../features/sheet-print/sheet-print-grid.ts'
 import type { SheetNumberFormatPreview } from '../../rendering/spreadsheet/scene'
@@ -1129,6 +1130,7 @@ const drawingCanvas = useSheetDrawingCanvas({
     const content = drawingContentPoint(position, undefined, pane), hit = hitTestSlicerObjects([layout], content.x, content.y)
     return !!hit && !['move', 'resize', 'body', 'timelineMenu'].includes(hit.type)
   },
+  shapeKeepRatio: () => sheetShapeKeepRatio(drawingMenuShape.value),
   keepRatio: () => props.selectedDrawingRefs?.length === 1 && !!props.slicers?.find(control => control.model.id === props.selectedDrawingRefs?.[0]?.id
     && control.model.type === props.selectedDrawingRefs?.[0]?.kind)?.model.drawing?.keepRatio,
   controlObstacles: () => [...shapeHandles.controlObstacles(), ...drawingToolbarObstacles.obstacles.value],
@@ -1289,7 +1291,10 @@ function drawingPanelTransform(origin: SheetDrawingUiSession, frame: SheetDrawin
   if (drawingPanelActive(origin)) drawingCanvas.run(SHEET_DRAWING_GROUP_COMMAND_IDS.transform, { frame })
 }
 function drawingPanelRatio(origin: SheetDrawingUiSession, value: boolean) {
-  if (drawingPanelActive(origin) && !drawingCanvas.ratioRequired.value) drawingCanvas.panelRatio.value = value
+  if (!drawingPanelActive(origin) || drawingCanvas.ratioRequired.value) return
+  const shape = drawingMenuShape.value
+  if (shape) shapeAction(SHEET_SHAPE_COMMANDS.update, { patch: sheetShapeRatioPatch(shape, value) }, origin)
+  else drawingCanvas.panelRatio.value = value
 }
 function closeDrawingContextMenu(): void {
   const focused = document.activeElement, session = drawingUiSession.value
@@ -3356,10 +3361,10 @@ function onShapeHandleFocusOut(event: FocusEvent): void {
 function onWheel(event: WheelEvent) {
   if (!active || event.defaultPrevented || officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target instanceof Element ? event.target : undefined
-  const preview = target?.closest('.cell-note-preview, .cell-note-editor')
-  if (preview?.contains(preview.ownerDocument.activeElement)) return
+  // Pinned and hover notes own their scroll area even before the textarea receives focus.
+  if (target?.closest('.cell-note-preview, .cell-note-editor')) return
   if (active && event.ctrlKey && !props.editingKey && root.value?.contains(document.activeElement)
-    && (preview || !target?.closest('input, textarea, [role="slider"]'))) {
+    && !target?.closest('input, textarea, [role="slider"]')) {
     event.preventDefault()
     const next = sheetZoomPercent(sheetWheelZoomRatio(props.zoom / 100, event))
     if (next !== props.zoom) emit('zoom', next)
@@ -3372,8 +3377,8 @@ function onWheel(event: WheelEvent) {
       editorScroll.value.top + (event.shiftKey ? 0 : event.deltaY * scale))
     return
   }
-  if (!preview && target?.closest('input, textarea')) return
-  if (!preview && !props.readOnly && (props.drawingScene?.objects.length || props.slicers?.length)) {
+  if (target?.closest('input, textarea')) return
+  if (!props.readOnly && (props.drawingScene?.objects.length || props.slicers?.length)) {
     const position = point(event), drawingHit = drawingCanvas.pick(position)
     if (drawingHit?.leaf.kind === 'chart') emitChartEvent(event, drawingHit)
     else if (props.slicers?.length) {
@@ -3383,7 +3388,7 @@ function onWheel(event: WheelEvent) {
     }
   }
   const scroll = scroller.value
-  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !preview && !scroll.contains(target)) return
+  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !scroll.contains(target)) return
   // Scroll in DOM viewport pixels; native scrollbar drags still reach onScroll.
   const mode = event.deltaMode
   const scaleX = mode === 1 ? 24 : mode === 2 ? viewport.value.width : 1
@@ -3967,7 +3972,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       :session="drawingPanel" :frame="drawingCanvas.frame.value" :transformable="drawingCanvas.transformable.value"
       :can-group="drawingCanvas.canGroup.value" :can-ungroup="drawingCanvas.canUngroup.value" :error="drawingCanvas.error.value"
       :resize-width="drawingCanvas.allowedHandle('e')" :resize-height="drawingCanvas.allowedHandle('s')"
-      :ratio-required="drawingCanvas.ratioRequired.value" :keep-ratio="drawingCanvas.ratioRequired.value || drawingCanvas.panelRatio.value"
+      :ratio-required="drawingCanvas.ratioRequired.value" :keep-ratio="drawingCanvas.keepRatio.value"
       @action="drawingPanelAction" @close="closeDrawingPanel" @transform="drawingPanelTransform" @ratio="drawingPanelRatio" />
     <div v-if="!readOnly&&!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" ref="drawingToolbarHost" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"

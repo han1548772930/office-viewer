@@ -87,6 +87,30 @@ function updateTimestamp(comment: DocumentThreadComment, now: string): void {
   comment.updatedAt = now
 }
 
+/** Match a half-open text selection or a caret to the innermost open thread.
+ * Equal spans prefer the most recently added thread. Detached threads stay in
+ * the panel but never capture the caret. */
+export function documentCommentAtSelection(threads: Readonly<Record<string, DocumentThreadComment>>,
+  selection: DocumentSelection): string | undefined {
+  if (selection.tableSelection) return
+  const { anchor, focus } = selection
+  const first = anchor.cellBlockId ?? anchor.blockId, last = focus.cellBlockId ?? focus.blockId
+  let winner: string | undefined, shortest = Infinity
+  for (const thread of Object.values(threads)) {
+    if (thread.resolved || !thread.anchor.length) continue
+    const a = thread.anchor.findIndex(segment => segment.blockId === first)
+    const b = first === last ? a : thread.anchor.findIndex(segment => segment.blockId === last)
+    if (a < 0 || b < 0) continue
+    const reversed = a > b || a === b && anchor.offset > focus.offset
+    const start = reversed ? focus.offset : anchor.offset, end = reversed ? anchor.offset : focus.offset
+    const left = thread.anchor[Math.min(a, b)]!, right = thread.anchor[Math.max(a, b)]!
+    if (start < left.startOffset || start >= left.endOffset || end > right.endOffset || end < right.startOffset) continue
+    const length = thread.anchor.reduce((size, segment) => size + segment.endOffset - segment.startOffset, 0)
+    if (length <= shortest) { shortest = length; winner = thread.id }
+  }
+  return winner
+}
+
 export function documentCommentAnchorsForSelection(model: DocumentModel, selection: DocumentSelection): DocumentCommentAnchorSegment[] {
   if (selection.tableSelection) {
     const anchors = documentTableSelectedTextTargets(model, selection.tableSelection).flatMap(target => {

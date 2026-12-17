@@ -61,7 +61,10 @@ window.documentHyperlinkFixture = {
     while (!window.documentHyperlinkFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))
     return documentApi.value.setInputSelection(selection(0), { sectionId: 'first', story: 'header', start, end })
   },
-  input: () => copy(documentApi.value.getInputState()),
+  input: () => {
+    const input = documentApi.value.getInputState()
+    return input === undefined ? undefined : copy(input)
+  },
   add: (target, start = 0, end = 10) => documentApi.value.executeCommand({ id: 'docs.command.add-hyper-link', payload: target }, selection(start, end)),
   publicLink: host => {
     const segmentId = host ? documentSegmentIdForHost(model.value, host) : ''

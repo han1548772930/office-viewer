@@ -86,6 +86,7 @@ const filteredComments = computed(() => Object.values(props.comments)
   .filter(comment => filter.value === 'all'
     || (filter.value === 'concern-me' && isDocumentThreadCommentRelevantToUser(comment, props.currentUserId))
     || (filter.value !== 'concern-me' && comment.resolved === (filter.value === 'resolved')))
+  .sort((a, b) => Number(!a.anchor.length) - Number(!b.anchor.length))
 )
 const openComments = computed(() => filteredComments.value.filter(comment => !comment.resolved))
 const resolvedComments = computed(() => filteredComments.value.filter(comment => comment.resolved))

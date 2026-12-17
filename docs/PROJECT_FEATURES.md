@@ -1,6 +1,17 @@
 # 本项目功能清单
 
-更新日期为 2026-12-16。保留 Sheets、Docs 与独立 PDF 编辑器的已有能力、Pro 范围及已确认纳入的 ONLYOFFICE 补充功能。三类工作台的布局、功能行为、Canvas 内部样式与交互、功能导出及可定制化统一按 Univer 核对。源码未公开的功能使用 Univer 公开文档、API 和演示。补充功能按 Univer 对应或最接近的模式实现和验收。ONLYOFFICE 源码仅用于 Rust/WASM 底层数据实现。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources) [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
+更新日期为 2026-12-17。保留 Sheets、Docs 与独立 PDF 编辑器的已有能力、Pro 范围及已确认纳入的 ONLYOFFICE 补充功能。三类工作台的布局、功能行为、Canvas 内部样式与交互、功能导出及可定制化统一按 Univer 核对。源码未公开的功能使用 Univer 公开文档、API 和演示。补充功能按 Univer 对应或最接近的模式实现和验收。ONLYOFFICE 源码仅用于 Rust/WASM 底层数据实现。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources) [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
+
+## 2026-12-17 增量验证
+
+延续下表记录，只执行缺项、新增用例、受影响的回归及失败项。按文件和用例名称取最近一次实际执行结果，过滤跳过项。证据保存在本机 `.codex-artifacts/validation-batch/`，包括 `browser-dedup.json`、`components-units-dedup.json`、`runs.jsonl` 和 `memory.jsonl`。12 月 16 日未留逐项标识的失败不按候选通过数冲销。
+
+| 范围 | 本轮结果 |
+| --- | --- |
+| Sheets 专项 | 迷你图设置与准备 46/46，覆盖重叠选区、合成输入和弹窗切换。分级显示 10/10，工作台水印 9/9。计算运行时 15/15。 |
+| 既有缺项回查 | Docs 页面呈现 6/6、透视菜单 5/5、图表工作表剪贴板 2/2、打印 2/2。次窗口切表与草稿提交已修复状态隔离，待复测。 |
+| 模型契约 | Sheets 行列、结构编辑、校验与剪贴板，Docs 注释导航，PDF 批注、表单和选取工具采用保留序列化值的常量枚举。`enums` 251/251，`spark-contract` 68/68。组件失败按最近结果跟踪。 |
+| 上游同类问题 | 对照 [alpha.1](https://github.com/dream-num/univer/releases/tag/v1.7.0-alpha.1) 和 [alpha.2](https://github.com/dream-num/univer/releases/tag/v1.7.0-alpha.2) 排查，维持 1.6.3 基线。批注滚轮、锚定绘图排序、双行工具栏、公式调度、协作重载和 Docs 排版逐项验证中。 |
 
 ## 2026-12-16 验证结果
 

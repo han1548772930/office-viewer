@@ -1,5 +1,15 @@
 import { drawingAffineFrame, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
-import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings.ts'
+import type { SheetDrawingAffineGeometry, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
+
+/** An absent override preserves the original corner drag behavior. */
+export function sheetShapeKeepRatio(shape?: SheetDrawingShapeDTO) {
+  const value = shape?.metadata?.keepRatio
+  return typeof value === 'boolean' ? value : undefined
+}
+
+export function sheetShapeRatioPatch(shape: SheetDrawingShapeDTO, keepRatio: boolean) {
+  return { metadata: { ...shape.metadata, keepRatio } }
+}
 
 export function sheetDrawingPanelValues(frame: SheetDrawingAffineGeometry) {
   return { ...drawingAffineFrame(frame), angle: Math.atan2(frame.matrix.b, frame.matrix.a) * 180 / Math.PI }

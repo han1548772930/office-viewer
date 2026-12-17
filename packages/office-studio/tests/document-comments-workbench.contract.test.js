@@ -75,3 +75,29 @@ test('resolved threads remain persisted in the comment model with their resolved
   assert.equal(Object.values(model.comments).length, 1)
   assert.equal(toolbar.documentToolbarState(model, modelApi.collapsedSelection({ blockId: paragraph.id, offset: 0 }), {}).hasSelection, false)
 })
+
+test('a caret follows the innermost open comment and skips detached or collapsed anchors', () => {
+  const segment = (blockId, startOffset, endOffset) => ({ blockId, startOffset, endOffset })
+  const threads = {
+    outer: { id: 'outer', anchor: [segment('p', 0, 9), segment('q', 0, 4)] },
+    inner: { id: 'inner', anchor: [segment('p', 1, 4)] },
+    done: { id: 'done', resolved: true, anchor: [segment('p', 1, 2)] },
+    deleted: { id: 'deleted', anchor: [segment('p', 1, 1)] },
+    detached: { id: 'detached', anchor: [] },
+  }
+  const selected = (start, end = start, blockId = 'p') => comments.documentCommentAtSelection(threads,
+    { anchor: { blockId, offset: start }, focus: { blockId: 'p', offset: end } })
+  assert.equal(selected(1), 'inner')
+  assert.equal(selected(4, 1), 'inner')
+  assert.equal(selected(4), 'outer')
+  assert.equal(selected(2, 1, 'q'), 'outer')
+  assert.equal(selected(9), undefined)
+  assert.equal(selected(1, 1, 'missing'), undefined)
+})
+
+test('traditional Chinese header and footer actions identify the editing area', async () => {
+  const { createRibbonTranslator } = await vite.ssrLoadModule('/packages/office-studio/src/i18n/office-i18n.ts')
+  for (const locale of ['zh-HK', 'zh-TW']) {
+    assert.equal(createRibbonTranslator(locale, 'doc')('items.doc-header-footer'), '頁首及頁尾')
+  }
+})

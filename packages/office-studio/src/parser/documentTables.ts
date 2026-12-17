@@ -1,4 +1,4 @@
-import { DocBlockType, DocColumnType, isDocumentTableColumnType } from '../domain/document-kinds'
+import { DocBlockType, isDocumentTableColumnType } from '../domain/document-kinds'
 import { documentTableAppearanceSlots } from '../features/document/model/document-table-merge-origin'
 import { cellBaseline } from '../features/document/model/document-table-native-cell'
 import { isDocumentCellTextDirection } from '../features/document/model/document-model'
@@ -326,7 +326,7 @@ function cellBlocks(source: Record<string, unknown>, cellId: string, property: R
   const lastSource = record(array(source.children).at(-1)), lastBlock = blocks.at(-1)
   if (property?.syntheticTail === true && lastBlock?.type === DocBlockType.Paragraph && lastBlock.runs.every(run => !run.text)
     && record(lastSource.details).nativeContentControlAnchor !== true
-    && !array(lastSource.children).length && array(record(lastSource.details).inlines).every(inline => record(inline).type === DocColumnType.Text && !text(record(inline).text))) blocks = blocks.slice(0, -1)
+    && !array(lastSource.children).length && array(record(lastSource.details).inlines).every(inline => record(inline).type === 'text' && !text(record(inline).text))) blocks = blocks.slice(0, -1)
   if (!blocks.length && source.children === undefined && text(source.content)) blocks = [normalizeBlock({ type: 'text', content: source.content }, `${cellId}-text`)]
   return blocks
 }

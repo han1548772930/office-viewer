@@ -31,10 +31,11 @@ export interface SheetShapePresetGeometry {
   paths: SheetShapeGeometryPath[]
 }
 export interface SheetShapeMarker { row: number; column: number; rowOffset: number; columnOffset: number }
+export const SheetShapePlacementKinds = { None: 'none', Position: 'position', Both: 'both' } as const
 export type SheetShapePlacement =
-  | { kind: 'none'; left: number; top: number; width: number; height: number }
-  | { kind: 'position'; from: SheetShapeMarker; width: number; height: number }
-  | { kind: 'both'; from: SheetShapeMarker; to: SheetShapeMarker }
+  | { kind: typeof SheetShapePlacementKinds.None; left: number; top: number; width: number; height: number }
+  | { kind: typeof SheetShapePlacementKinds.Position; from: SheetShapeMarker; width: number; height: number }
+  | { kind: typeof SheetShapePlacementKinds.Both; from: SheetShapeMarker; to: SheetShapeMarker }
 export interface SheetShapeGradientStop { position: number; color: string; opacity?: number }
 export interface SheetShapeFill {
   kind: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture'; color?: string; opacity?: number

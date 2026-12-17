@@ -94,7 +94,8 @@ export function registerSheetTextToColumnsCommands(api: OfficeStudio, client: Of
     const assertAllowed = (plan?: SheetTextToColumnsPlan) => {
       runtime?.signal?.throwIfAborted()
       assertCurrent(); api.assertCanEditWorksheet(target.unitId, target.sheetId)
-      for (const range of plan?.affected ?? [target.ranges[0]!]) { api.assertCanViewRange(target.unitId, target.sheetId, range); api.assertCanEditRange(target.unitId, target.sheetId, range) }
+      api.assertCanViewRange(target.unitId, target.sheetId, target.ranges[0]!)
+      for (const range of plan?.affected ?? []) { api.assertCanViewRange(target.unitId, target.sheetId, range); api.assertCanEditRange(target.unitId, target.sheetId, range) }
       assertCurrent()
     }
     assertAllowed()

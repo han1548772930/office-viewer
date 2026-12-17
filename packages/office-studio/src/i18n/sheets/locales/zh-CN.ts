@@ -1,5 +1,5 @@
 export const sheetsZhCN: Record<string, string> = {
-  'sparkline.type.line': '折线图', 'sparkline.type.column': '柱形图', 'sparkline.type.winloss': '胜负图',
+  'sparkline.type.line': '折线', 'sparkline.type.column': '柱状', 'sparkline.type.winloss': '盈亏', 'sparkline.type.pie': '饼图',
   'items.sheet.command.reset-text-color': '重置文字颜色', 'items.sheet.command.reset-background-color': '无填充',
   'items.sheet.menu.data-validation': '数据验证', 'items.sheet.operation.add-data-validation': '添加规则',
   'sheet.validation.canvas-selection': '画布选区', 'sheet.validation.use-selection': '使用选区',

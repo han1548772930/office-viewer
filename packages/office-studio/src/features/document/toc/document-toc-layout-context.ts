@@ -1,7 +1,7 @@
 import { DocBlockType } from '../../../domain/document-kinds'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentGridMetrics, DocumentTextLayoutDisplay } from '../layout/document-layout-types'
-import { documentNoTabHangIndent, normalizeDocumentCompatibility } from '../model/document-compatibility'
+import { documentNoTabHangIndent, documentPreservesManualBreakSpacing, normalizeDocumentCompatibility } from '../model/document-compatibility'
 import { documentTocTitleTabOffsets } from './document-toc-sources'
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -52,7 +52,7 @@ export function documentSectionTabDisplay(display: DocumentTextLayoutDisplay, se
 }
 
 /** One transient native TOC context serves body, cell, story and inspection layout. */
-export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'tocNoTabHangIndent' | 'tocDefaultTabStop' | 'tabCharacterGrid' | 'sectionTabGrids' | 'gridMetrics' | 'sectionGridMetrics'> {
+export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'doNotExpandShiftReturn' | 'tocNoTabHangIndent' | 'tocDefaultTabStop' | 'tabCharacterGrid' | 'sectionTabGrids' | 'gridMetrics' | 'sectionGridMetrics'> {
   const noTabHangIndent = documentNoTabHangIndent(model)
   const source = record(model.metadata?.source), style = record(model.metadata?.documentStyle ?? source.documentStyle)
   const sectionTabGrids = new Map<string, number | undefined>()
@@ -80,5 +80,6 @@ export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTex
     ...(initial === undefined ? {} : { tabCharacterGrid: initial }),
     ...(metrics ? { gridMetrics: metrics } : {}),
     ...(sectionTabGrids.size ? { sectionTabGrids, sectionGridMetrics } : {}),
+    ...(documentPreservesManualBreakSpacing(model) ? { doNotExpandShiftReturn: true } : {}),
     ...(noTabHangIndent === undefined ? {} : { tocNoTabHangIndent: noTabHangIndent }) }
 }

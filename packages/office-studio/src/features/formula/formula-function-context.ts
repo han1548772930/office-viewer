@@ -1,5 +1,6 @@
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { formulaError, isFormulaError, type FormulaArrayResult, type FormulaValue } from './formula-types.ts'
+import { compareFormulaNumbers } from './formula-number-comparison.ts'
 import type { FormulaMatrix } from './formula-array-runtime.ts'
 import type { FormulaNumericExecutor } from './formula-numeric-runtime.ts'
 import type { FormulaRegexExecutor } from './formula-regex-runtime.ts'
@@ -71,7 +72,7 @@ export function formulaValueCompare(left: FormulaValue, right: FormulaValue): nu
   const rank = (value: FormulaValue) => value === null || typeof value === 'number' ? 0 : typeof value === 'string' ? 1 : 2
   const ranks = rank(left) - rank(right)
   if (ranks) return ranks
-  if ((left === null || typeof left === 'number') && (right === null || typeof right === 'number')) return Number(left) - Number(right)
+  if ((left === null || typeof left === 'number') && (right === null || typeof right === 'number')) return compareFormulaNumbers(Number(left), Number(right))
   if (typeof left === 'string' && typeof right === 'string') return left.toLocaleLowerCase().localeCompare(right.toLocaleLowerCase())
   return Number(left) - Number(right)
 }

@@ -135,7 +135,10 @@ test.each(['escape','pointercancel','capture','source','deactivate','permission'
   else if(reason==='command')await page.evaluate(()=>window.documentImageFixture.cancelNext())
   else if(reason==='composition')await input.evaluate(element=>element.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})))
   else await page.evaluate(reason=>window.documentImageFixture.cancelDrawingPointer(reason),reason)
-  if(reason==='capture')await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.drawingGesture())).toBeUndefined()
+  if(reason==='capture'){
+    await page.mouse.move(point.x + 1, point.y)
+    await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.drawingGesture())).toBeUndefined()
+  }
   const expectedHistory=reason==='permission'?await history():oldHistory
   await page.mouse.up()
   if(reason==='deactivate')await page.evaluate(()=>window.documentImageFixture.reactivate())
@@ -234,7 +237,9 @@ test('Escape cancels an active drag preview and right-click crop/reset/delete op
   await page.keyboard.press('Escape'); await page.mouse.up()
   assert.deepEqual(await datum('image'), before); assert.deepEqual(await history(), oldHistory)
   await clickImage('image', { button: 'right' }); await page.getByRole('menuitem', { name: '裁剪图片', exact: true }).click(); await expect(crop()).toBeVisible()
-  await crop().getByRole('spinbutton', { name: '右侧裁剪（%）', exact: true }).fill('20'); await apply(crop()).click(); await expect(crop()).toBeHidden()
+  const right = crop().getByRole('spinbutton', { name: '右侧裁剪（%）', exact: true })
+  await right.fill('20'); await right.press('Tab'); await expect(right).toHaveValue(/^20(?:\.00)?$/)
+  await apply(crop()).click(); await expect(crop()).toBeHidden()
   assert.equal((await datum('image')).crop.right, 0.2)
   await clickImage('image', { button: 'right' }); await page.getByRole('menuitem', { name: '重置尺寸与裁剪', exact: true }).click()
   assert.deepEqual([(await datum('image')).width, (await datum('image')).height, (await datum('image')).angle], [120, 80, 0])
@@ -293,7 +298,11 @@ test('table, header and note images edit through real Canvas hosts and retain se
 })
 
 test('locked picture ranges disable context mutation and KeepAlive deactivation closes pending editors', async () => {
-  await load('?locked'); await clickImage('image', { button: 'right' })
+  await load('?locked')
+  const locked = (await page.evaluate(() => window.documentImageFixture.snapshot())).contentControls?.find(control => control.id === 'locked')
+  assert.equal(locked?.lock, 'contentLocked'); assert.ok(locked.blockRange.blockIds.includes('image'))
+  await clickImage('image', { button: 'right' })
+  await expect(page.getByRole('toolbar', { name: '图片操作' }).getByRole('button', { name: '编辑图片' })).toBeDisabled()
   for (const label of ['编辑图片', '裁剪图片', '替换图片', '删除图片']) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   assert.equal((await history()).undo, 0)
   await load(); await editImage(); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Uncommitted')

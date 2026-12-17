@@ -227,6 +227,8 @@ window.documentEmbeddingFixture = {
       activeKind: child?.studio?.editor.state.activeKind, policy: child?.plugin?.policy(child.embedding.childId)?.capabilities,
       readonly: input?.readOnly, focused: input === document.activeElement, input: copy(child?.studio?.getDocumentInputState(child.embedding.childId)),
       component: component?.type.__name, modalOpen: component?.setupState?.modalOpen,
+      hyperlink: copy(component?.setupState?.hyperlinkState), shortcuts: component?.setupState?.documentShortcutsEnabled(),
+      editable: component?.setupState?.canEditContextSelection, valid: component?.setupState?.captureInputSession(component?.setupState?.model)?.valid,
       parentPolicy: plugin.value?.state.policies[ids.parent]?.capabilities, parentBlocked: plugin.value?.state.blockedViews[ids.parent],
       parentConnection: copy(plugin.value?.state.connections[ids.parent]), parentSession: !!plugin.value?.session(ids.parent),
       parentErrorMessage: plugin.value?.state.connections[ids.parent]?.error?.message,

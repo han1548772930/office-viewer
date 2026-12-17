@@ -20,7 +20,7 @@ export interface SheetNameDestination {
   ranges: CellRange[]
 }
 
-type Location = Pick<SheetNameDestination, 'sheetId' | 'sheetName' | 'range' | 'ranges'>
+type Location = Pick<SheetNameDestination, 'sheetId' | 'sheetName' | 'range' | 'ranges'> & { areaCount: number }
 
 /** Token positions exclude the leading equals sign. Commas inside quoted sheet
  * names, function calls, structured references and arrays are not area breaks. */
@@ -78,23 +78,26 @@ export function sheetNameDestinations(book: NameWorkbook, active = book.activeSh
       }
       let owner: NameWorkbook['sheets'][number] | undefined
       const ranges: CellRange[] = []
+      let areaCount = 0
       for (const area of nodes) {
         if (area.kind !== 'reference' && area.kind !== 'range') break
         const qualifier = area.reference.sheetName
         const id = qualifier ? ids.get(qualifier.toLowerCase()) : entry.defaultOwner
         const sheet = id && sheets.get(id)
-        if (!sheet || owner && owner.id !== sheet.id) break
+        if (!sheet) break
         const a = area.kind === 'reference' ? area.reference : area.reference.start
         const b = area.kind === 'reference' ? area.reference : area.reference.end
         const range = { startRow: Math.min(a.row, b.row), endRow: Math.max(a.row, b.row),
           startCol: Math.min(a.column, b.column), endCol: Math.max(a.column, b.column) }
         if (range.startRow < 0 || range.startCol < 0 || range.endRow >= (sheet.rowCount ?? 1_048_576)
           || range.endCol >= (sheet.columnCount ?? 16_384) || !allowed(sheet.id, range)) break
-        ranges.push(range)
-        owner = sheet
+        // Validate the full union, but only select areas on its first worksheet.
+        owner ??= sheet
+        if (owner.id === sheet.id) ranges.push(range)
+        areaCount++
       }
-      if (owner && ranges[0] && ranges.length === nodes.length) {
-        location = { sheetId: owner.id, sheetName: owner.name, range: ranges[0], ranges }
+      if (owner && ranges[0] && areaCount === nodes.length) {
+        location = { sheetId: owner.id, sheetName: owner.name, range: ranges[0], ranges, areaCount }
       }
       break
     }
@@ -105,19 +108,19 @@ export function sheetNameDestinations(book: NameWorkbook, active = book.activeSh
     return ![true, 1, '1', 'true'].includes(entry.record.hidden as string | number | boolean)
       && !entry.name.toLowerCase().startsWith('_xlnm.')
   }
-  function resolve(entry: FormulaDefinedName | null | undefined): SheetNameDestination | undefined {
+  function resolve(entry: FormulaDefinedName | null | undefined, singleArea = false): SheetNameDestination | undefined {
     if (!entry?.expression) return
     const location = locate(entry)
-    if (!location) return
+    if (!location || singleArea && location.areaCount !== 1) return
     const id = typeof entry.record.id === 'string' ? entry.record.id : undefined
     if (id && byId.get(id) !== entry) return
     const key = JSON.stringify([entry.identity, id, entry.expression, location.sheetId, location.ranges])
-    return { key, id, name: entry.name, scope: entry.owner, expression: entry.expression, ...location }
+    const { sheetId, sheetName, range, ranges } = location
+    return { key, id, name: entry.name, scope: entry.owner, expression: entry.expression, sheetId, sheetName, range, ranges }
   }
   return {
     hyperlink: (id: string, sheet?: string) => {
-      const target = resolve(byId.has(id) ? byId.get(id) : named(id, sheet))
-      return target?.ranges.length === 1 ? target : undefined
+      return resolve(byId.has(id) ? byId.get(id) : named(id, sheet), true)
     },
     byIdentity: (key: string) => {
       let identity: unknown

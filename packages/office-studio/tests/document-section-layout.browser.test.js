@@ -271,7 +271,7 @@ test('clearing a section width does not block the next margin edit or author the
   await page.getByRole('menuitem', { name: '分节设置', exact: true }).click()
   const panel = page.locator('[data-document-section-settings]')
   const field = label => panel.locator('.ant-form-item').filter({ has: page.locator('label').filter({ hasText: label }) }).getByRole('spinbutton')
-  const before = await page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup)
+  const before = await page.evaluate(() => window.documentSectionFixture.snapshot())
   const history = await page.evaluate(() => window.documentSectionFixture.history())
   const width = field(/^宽度/), margin = field(/^上边距/)
   await width.fill('')
@@ -280,7 +280,9 @@ test('clearing a section width does not block the next margin edit or author the
   assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), history)
   await margin.fill('0')
   await margin.press('Tab')
-  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup)).toEqual({ ...before, marginTop: 0 })
+  // Page dimensions and margins for the first section are stored on page.
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().page)).toEqual({ ...before.page, marginTop: 0 })
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup), before.sectionSetup)
   assert.equal((await page.evaluate(() => window.documentSectionFixture.history())).undo, history.undo + 1)
 })
 
