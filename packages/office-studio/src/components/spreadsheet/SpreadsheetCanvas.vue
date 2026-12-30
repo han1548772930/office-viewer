@@ -65,7 +65,7 @@ import { clampSheetRichTextEditorScroll, stepSheetRichTextEditorDragScroll } fro
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
 import { createSheetCellPresentationReader } from './sheet-cell-presentation.ts'
-import { fillPreviewRange, hitSelectionFillHandle, SHEET_SELECTION_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
+import { fillPreviewRange, hitSelectionFillHandle, resolveActiveSelectionIndex, SHEET_SELECTION_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
 import { nextSheetCopyDashOffset, SHEET_CARET_BLINK_ON, SHEET_CARET_BLINK_OFF } from '../../rendering/spreadsheet/selection-animation.ts'
 import { detectSheetFillDownEndRow, type SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
@@ -194,8 +194,9 @@ const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvas
   threadPanelMark?: { row: number; column: number };
   pictureHyperlinkCommands?: boolean | 'edit'
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
-  activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+  activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; arrowEditCommits?: boolean; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
+  (event: 'editor-cursor-change'): void
   (event: 'viewport-headers', headers: { width: number; height: number }): void
   (event: 'chart-page-fit', fit: { zoomRatio: number; accepted(): void }): void
   (event: 'formula-reference', owner: string, range: GridRange, append?: boolean): void
@@ -424,7 +425,7 @@ function openFilterHeader(control: SheetFilterHeaderControl): void {
   if (control.tableId) emit('open-table-filter-column', control.tableId, control.column, control.row)
   else emit('open-filter-column', control.column)
 }
-const headerDrag = ref<(SheetAxisHeaderMoveSource & { pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
+const headerDrag = ref<(SheetAxisHeaderMoveSource & { hit: GridHit; pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
 const hoveredOutlineId = ref<string>()
 const resizeHover = shallowRef<{ axis: SheetInteractionAxis; index: number }>()
 const freezeHover = ref<SheetInteractionAxis>()
@@ -1712,7 +1713,7 @@ function drawFrame(): void {
 }
 function onFontsChanged(): void { fontRevision.value++; queueRender() }
 function currentFillRanges(): GridRange[] {
-  const ranges = props.selectedRanges ?? [], current = ranges[props.activeRangeIndex ?? ranges.length - 1]
+  const ranges = props.selectedRanges ?? [], current = ranges[resolveActiveSelectionIndex(ranges.length, props.activeRangeIndex)]
   return current ? [current] : []
 }
 function renderOverlayFrame(): void {
@@ -2720,7 +2721,7 @@ function onPointerDown(event: PointerEvent) {
   event.preventDefault(); root.value?.focus({ preventScroll: true })
   const headerSource = event.button === 0 && !event.shiftKey ? selectedAxisMoveSource(hit) : undefined
   if (headerSource) {
-    headerDrag.value = { ...headerSource, pointerStart: headerSource.axis === SheetAxes.Row ? position.y : position.x,
+    headerDrag.value = { ...headerSource, hit, pointerStart: headerSource.axis === SheetAxes.Row ? position.y : position.x,
       moved: false, copy: event.ctrlKey || event.metaKey, allowed: true, revision: props.workbookRevision }
     lastPointer = position
     dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
@@ -2958,6 +2959,8 @@ function onPointerUp(event: PointerEvent) {
       emit('context-command', `sheet.command.${drag.copy ? 'copy' : 'move'}-${drag.axis === SheetAxes.Row ? 'rows' : 'cols'}`, {
         sheetId: props.sheet.id, fromRange: drag.range, destinationIndex: drag.destination, expectedRevision: drag.revision,
       })
+    } else if (!canceled && !drag.moved && !props.editingKey) {
+      emit('select-header', drag.hit, event)
     }
     return
   }
@@ -3144,7 +3147,7 @@ function onDoubleClick(event: MouseEvent) {
   const content = drawingContentPoint(p, drawingHit)
   const slicerHit = hitTestSlicerObjects(slicerLayouts.value, content.x, content.y)
   if (slicerHit) { emit('slicer-settings', slicerHit.id); return }
-  const source = hitSelectionFillHandle(geometry.value, props.selectedRanges ?? [], viewport.value, p.x, p.y)
+  const source = hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, p.x, p.y)
   if (source) {
     const targetRow = detectSheetFillDownEndRow(source, props.sheet)
     if (targetRow !== undefined) emit('fill-selection', source, { row: targetRow, column: source.endColumn })
@@ -3228,7 +3231,7 @@ function onEditorKeydownCapture(event: KeyboardEvent): void {
   if (openValidationFromKey(event)) return
   const scene = richTextEditorScene.value, element = editorElement()
   if (scene && element && !event.ctrlKey && !event.metaKey && !event.altKey
-    && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'Home' || event.key === 'End')) {
+    && ((!props.arrowEditCommits || event.shiftKey) && (event.key === 'ArrowUp' || event.key === 'ArrowDown') || event.key === 'Home' || event.key === 'End')) {
     const backward = element.selectionDirection === 'backward', start = element.selectionStart ?? 0, end = element.selectionEnd ?? start
     const current = backward ? start : end
     const next = moveSheetRichTextEditorCaret(scene, current, event.key, preferredEditorX === undefined ? undefined : preferredEditorX - editorScroll.value.left)
@@ -3388,7 +3391,8 @@ function onWheel(event: WheelEvent) {
     }
   }
   const scroll = scroller.value
-  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !scroll.contains(target)) return
+  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !root.value?.contains(target)
+    || target.closest('.ant-dropdown, .ant-popover, [role="dialog"], .sheet-filter-menu, .sheet-pivot-filter')) return
   // Scroll in DOM viewport pixels; native scrollbar drags still reach onScroll.
   const mode = event.deltaMode
   const scaleX = mode === 1 ? 24 : mode === 2 ? viewport.value.width : 1
@@ -4132,7 +4136,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       </div></template>
       <span class="cell-note-anchor" :style="threadTooltip.style" aria-hidden="true" />
     </Tooltip>
-    <AutoComplete v-if="!readOnly && editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @keydown.stop="onInputKeydown">
+    <AutoComplete v-if="!readOnly && editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @pointerdown.capture="forwardEvent('editor-cursor-change')" @keydown.stop="onInputKeydown">
       <Input.TextArea v-if="useMultilineEditor" :rows="1" :auto-size="false" :change-on-composing="true" :styles="editTextAreaStyles" :wrap="sheetCellWrapStrategy(editedCell) === 'wrap' ? 'soft' : 'off'" variant="borderless" spellcheck="false" aria-label="单元格编辑" @change="onTextAreaChange" />
     </AutoComplete>
     <span v-if="!readOnly && editingKey && editLayout && !formatPainter" class="canvas-cell-fill-handle" :style="fillHandleStyle" aria-hidden="true" @pointerdown="onEditorFillPointerDown" />

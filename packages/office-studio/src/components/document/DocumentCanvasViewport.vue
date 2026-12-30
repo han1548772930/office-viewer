@@ -24,6 +24,7 @@ import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, textTargets, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
+import { documentNextWordBoundaryOffset, documentWordBoundaryAt } from '../../features/document/model/document-word-boundary'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import { isDocumentClipboardImageType, type DocumentClipboardData, type DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentSceneInteractionTheme, type DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -2571,7 +2572,21 @@ function pointerDown(event: PointerEvent) {
     return
   }
   if (props.story && !props.host) emit('close-story')
-  if (!inspectionActive.value && props.host?.kind === DocHostKind.Story && !story) { emit('close-story'); return }
+  if (!inspectionActive.value && props.host?.kind === DocHostKind.Story && !story) {
+    event.preventDefault()
+    const clientX = event.clientX, clientY = event.clientY, sourceModel = props.model
+    emit('close-story')
+    void nextTick(() => {
+      if (!active || disposed || props.host?.kind === DocHostKind.Story || props.model !== sourceModel) return
+      const target = pointFromEvent({ clientX, clientY } as PointerEvent)
+      if (target) {
+        preferredCaretX = undefined
+        select({ anchor: target, focus: target })
+      }
+      focus()
+    })
+    return
+  }
   const imageControl = imageControlAt(coordinates,event.pointerType)
   if(!imageControl&&drawingPointerDown(event,coordinates))return
   emit('drawing-selection',[])
@@ -2654,6 +2669,14 @@ function pointerDown(event: PointerEvent) {
   }
   if (!point) return
   event.preventDefault()
+  preferredCaretX = undefined
+  if (event.button === 0 && event.detail >= 3 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    const text = runText(runsForTarget(editingModel.value, point))
+    select({ anchor: { ...point, offset: 0 }, focus: { ...point, offset: text.length } })
+    focus()
+    emit('selection-committed')
+    return
+  }
   if (event.ctrlKey || event.metaKey) {
     const headingPoint = documentTocHeadingPoint(editingModel.value, blockAtPoint(editingModel.value, point))
     if (headingPoint) {
@@ -3194,10 +3217,13 @@ function doubleClick(event: MouseEvent) {
       return
     }
   }
+  preferredCaretX = undefined
   const text = runText(runsForTarget(editingModel.value, point))
-  const words = Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text))
-  const word = words.find((item) => point.offset >= item.index && point.offset <= item.index + item.segment.length)
-  if (word) select({ anchor: { ...point, offset: word.index }, focus: { ...point, offset: word.index + word.segment.length } })
+  const word = documentWordBoundaryAt(text, point.offset)
+  if (word) {
+    select({ anchor: { ...point, offset: word.start }, focus: { ...point, offset: word.end } })
+    emit('selection-committed')
+  }
 }
 
 function revealTableColumns() {
@@ -3244,6 +3270,7 @@ function bodyEventIsCurrent(event: Event): boolean {
 }
 
 function beforeInput(event: InputEvent) {
+  preferredCaretX = undefined
   if (props.pasteOptionsMode) emit('dismiss-paste-options')
   if (!bodyEventIsCurrent(event) || bodyTextReadOnly.value) { event.preventDefault(); return }
   if (protectedFormTextInput.value && (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak')) { event.preventDefault(); return }
@@ -3276,6 +3303,7 @@ function inputFallback(event: Event) {
 }
 
 function compositionStart(event: CompositionEvent) {
+  preferredCaretX = undefined
   if (!bodyEventIsCurrent(event) || bodyTextReadOnly.value) return
   try {
     const context = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
@@ -3415,8 +3443,28 @@ function compositionEnd(event: CompositionEvent) {
   relayout()
 }
 
+let preferredCaretX: number | undefined
+
+function movePage(direction: 'up' | 'down', extend: boolean) {
+  const element = scrollRef.value
+  if (!element || !editingLayout.value.lines.length) return
+  const caret = caretRect(editingLayout.value, props.selection.focus)
+  if (!caret) return
+  const scale = Math.max(0.1, viewZoom.value / 100)
+  const cssStep = Math.max(120, Math.round(viewport.value.height * 0.85)) * (direction === 'down' ? 1 : -1)
+  const layoutStep = cssStep / scale
+  if (preferredCaretX === undefined) preferredCaretX = caret.x
+  const target = hitTestDocument(editingLayout.value, preferredCaretX, caret.y + layoutStep)
+  if (!target) return
+  const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight)
+  element.scrollTop = Math.max(0, Math.min(maxScroll, element.scrollTop + cssStep))
+  syncViewport('selection')
+  select({ anchor: extend ? props.selection.anchor : target, focus: target }, false)
+}
+
 function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', extend: boolean, byWord: boolean) {
   const model = editingModel.value
+  if (direction !== 'up' && direction !== 'down' || byWord) preferredCaretX = undefined
   if (props.selection.tableSelection) {
     const result = navigateDocumentTableSelection(model, props.selection, direction, extend, byWord, tableKeyboardCursor)
     if (!result) return
@@ -3456,8 +3504,21 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
     }
   } else if (direction === 'left' || direction === 'right') {
     const text = runText(runsForTarget(model, point))
-    const offsets = byWord ? [...Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text), (part) => part.index), text.length] : graphemeOffsets(text)
-    const visual = documentVisualHorizontalNavigation(editingLayout.value, point, direction, byWord ? new Set(offsets) : undefined)
+    if (byWord) {
+      const nextOffset = documentNextWordBoundaryOffset(text, point.offset, direction)
+      if (nextOffset !== point.offset) {
+        point.offset = nextOffset
+      } else {
+        const targets = visibleTextTargets.value
+        const index = targets.findIndex((target) => sameTarget(target, point))
+        const target = targets[index + (direction === 'left' ? -1 : 1)]
+        if (target) point = { ...target, offset: direction === 'left' ? runText(runsForTarget(model, target)).length : 0 }
+      }
+      select({ anchor: extend ? props.selection.anchor : point, focus: point }, false)
+      return
+    }
+    const offsets = graphemeOffsets(text)
+    const visual = documentVisualHorizontalNavigation(editingLayout.value, point, direction)
     if (visual) { select({ anchor: extend ? props.selection.anchor : visual, focus: visual }, false); return }
     const offset = direction === 'left' ? offsets.filter((value) => value < point.offset).at(-1) : offsets.find((value) => value > point.offset)
     if (offset != null) point.offset = offset
@@ -3468,7 +3529,8 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
       if (target) point = { ...target, offset: direction === 'left' ? runText(runsForTarget(model, target)).length : 0 }
     }
   } else {
-    point = documentPhysicalLineNavigation(editingLayout.value, point, direction) ?? point
+    if (preferredCaretX === undefined) preferredCaretX = caretRect(editingLayout.value, point)?.x
+    point = documentPhysicalLineNavigation(editingLayout.value, point, direction, preferredCaretX) ?? point
   }
   select({ anchor: extend ? props.selection.anchor : point, focus: point }, false)
 }
@@ -3518,6 +3580,9 @@ function keydown(event: KeyboardEvent) {
       event.preventDefault()
       cancelInput(false); emit('image-selection', undefined); emit('shape-selection', undefined); emit('drawing-selection', [])
       if (props.host?.kind === DocHostKind.Story) emit('close-story')
+    } else if ((event.key === 'PageUp' || event.key === 'PageDown') && !command && !event.altKey) {
+      event.preventDefault()
+      movePage(event.key === 'PageDown' ? 'down' : 'up', event.shiftKey)
     } else {
       const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' } as const)[event.key as 'ArrowLeft']
       if (direction) { event.preventDefault(); move(direction, event.shiftKey, command) }
@@ -3603,11 +3668,20 @@ function keydown(event: KeyboardEvent) {
     dispatchCommand(command && !props.host ? { id: 'doc.command.insert-page-break' } : {
       id: 'doc.command.insert-text', text: event.shiftKey ? '\u2028' : '\n', ...(!event.shiftKey && !event.altKey && !command ? { autoFormat: 'enter' } : {}),
     })
-  } else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); dispatchCommand({ id: 'doc.command.delete', direction: event.key === 'Backspace' ? -1 : 1 }) }
-  else if (event.key === 'Tab') {
+  } else if (event.key === 'Backspace' || event.key === 'Delete') {
+    event.preventDefault()
+    const isMac = /Mac|iPhone|iPad/u.test(scrollRef.value?.ownerDocument.defaultView?.navigator.platform ?? '')
+    const granularity = (isMac ? event.altKey : command) && !event.shiftKey ? 'word' : 'character'
+    dispatchCommand({ id: 'doc.command.delete', direction: event.key === 'Backspace' ? -1 : 1, granularity })
+  } else if (event.key === 'Tab') {
     if (command || event.altKey) return
+    event.preventDefault()
     const tab = documentTabCommand(editingModel.value, props.selection, event.shiftKey)
-    if (tab) { event.preventDefault(); dispatchCommand(tab) }
+    if (tab) dispatchCommand(tab)
+    else if (!event.shiftKey) dispatchCommand({ id: 'doc.command.insert-text', text: '\t' })
+  } else if ((event.key === 'PageUp' || event.key === 'PageDown') && !command && !event.altKey) {
+    event.preventDefault()
+    movePage(event.key === 'PageDown' ? 'down' : 'up', event.shiftKey)
   } else {
     const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' } as const)[event.key as 'ArrowLeft']
     if (direction) { event.preventDefault(); move(direction, event.shiftKey, command) }

@@ -78,6 +78,7 @@ const props = defineProps<{
   annotationTransformable?: boolean
   designingFields?: boolean
   filling?: boolean
+  hand?: boolean
   formFields?: readonly PdfFormField[]
   activeFieldId?: string
   fieldFrames?: readonly PdfRectangle[]
@@ -415,7 +416,7 @@ function updateHover(event: PointerEvent): void {
   const point = pointAt(event, element)
   if (!point || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) { clearHover(); return }
   hoverPoint.value = point
-  hoverLink.value = !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool ? linkAt(event) : undefined
+  hoverLink.value = !props.hand && !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool ? linkAt(event) : undefined
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -467,7 +468,7 @@ function pickAnnotation(id: string, openPanel: boolean): boolean {
 }
 
 function onPageClick(event: MouseEvent): void {
-  if (!pagePointer.acceptClick(event) || props.drawingRegion || props.annotationTool || props.markingText || props.filling || props.objectTool) return
+  if (props.hand || !pagePointer.acceptClick(event) || props.drawingRegion || props.annotationTool || props.markingText || props.filling || props.objectTool) return
   const link = linkAt(event)
   if (link && !props.followDisabled?.(link.target)) { emit('followLink', link.id, event); return }
   const element = pdfPointerElement(event.currentTarget)
@@ -512,10 +513,15 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   pageMenu.value = { current, point, link, copy, annotation: annotation || undefined }
 }
 
-function editTextObject(event: MouseEvent): void {
+async function editTextObject(event: MouseEvent): Promise<void> {
   const element = pdfPointerElement(event.currentTarget)
-  if (!event.isTrusted || props.backgroundPage || props.objectTool !== PDF_SELECT_OBJECT_TOOL || !element
-    || !currentInteraction(props.interactionOwner ?? props.pdf, props.revision, props.page.id)) return
+  if (!event.isTrusted || props.objectTool !== PDF_SELECT_OBJECT_TOOL || !element) return
+  const pageId = props.page.id
+  if (props.backgroundPage) {
+    event.preventDefault()
+    if (!props.activatePage || !await props.activatePage(pageId)) return
+  }
+  if (props.backgroundPage || props.page.id !== pageId || !currentInteraction(props.interactionOwner ?? props.pdf, props.revision, pageId)) return
   const point = pointAt(event, element)
   if (point && props.page.elementStack && annotationAt(point)) return
   const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)

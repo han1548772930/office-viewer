@@ -26,7 +26,7 @@ export function replaceSheetCellInputSelection(value: string, insertion: string,
 }
 
 /** Sheet editing shortcuts leave native caret, clipboard and composition behavior in the input. */
-export function sheetCellInputActionForKey(event: SheetCellInputKey, composing = false): SheetCellInputAction {
+export function sheetCellInputActionForKey(event: SheetCellInputKey, composing = false, arrowCommits = false): SheetCellInputAction {
   if (composing || event.isComposing || event.keyCode === 229) return 'native'
   if (event.key === 'Escape') return 'cancel'
   if (event.key === 'Enter') {
@@ -36,6 +36,12 @@ export function sheetCellInputActionForKey(event: SheetCellInputKey, composing =
     return event.shiftKey ? 'previous-row' : 'next-row'
   }
   if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) return event.shiftKey ? 'previous-column' : 'next-column'
+  if (arrowCommits && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    if (event.key === 'ArrowDown') return 'next-row'
+    if (event.key === 'ArrowUp') return 'previous-row'
+    if (event.key === 'ArrowRight') return 'next-column'
+    if (event.key === 'ArrowLeft') return 'previous-column'
+  }
   return 'native'
 }
 

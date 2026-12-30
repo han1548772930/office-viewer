@@ -148,14 +148,14 @@ const showLoadingPlaceholder = computed(() => props.statisticsPending
       <span v-if="layoutProgress" aria-hidden="true">{{ format(layoutProgress.completed) }} / {{ format(layoutProgress.total) }}</span>
     </div>
     <div class="status-right">
-      <Tooltip v-if="focusMode" :title="t('doc.footer.exit-focus', '退出专注模式')"><Button type="text" :aria-label="t('doc.footer.exit-focus', '退出专注模式')" :disabled="focusDisabled" @click="emit('exit-focus')"><Maximize :size="15" /></Button></Tooltip>
-      <Tooltip v-if="showPages" :title="t('doc.footer.previous-page', '上一页')"><Button type="text" :aria-label="t('doc.footer.previous-page', '上一页')" :disabled="pageNavigationDisabled || !pageCount || activePage <= 0" @click="emit('navigate', -1)"><component :is="direction === 'rtl' ? ChevronRight : ChevronLeft" :size="15" /></Button></Tooltip>
-      <Tooltip v-if="showPages" :title="t('doc.footer.next-page', '下一页')"><Button type="text" :aria-label="t('doc.footer.next-page', '下一页')" :disabled="pageNavigationDisabled || !pageCount || activePage >= pageCount - 1" @click="emit('navigate', 1)"><component :is="direction === 'rtl' ? ChevronLeft : ChevronRight" :size="15" /></Button></Tooltip>
+      <Tooltip v-if="focusMode" :title="t('doc.footer.exit-focus', '退出专注模式')"><Button type="text" :aria-label="t('doc.footer.exit-focus', '退出专注模式')" :disabled="focusDisabled" @mousedown.prevent @click="emit('exit-focus')"><Maximize :size="15" /></Button></Tooltip>
+      <Tooltip v-if="showPages" :title="t('doc.footer.previous-page', '上一页')"><Button type="text" :aria-label="t('doc.footer.previous-page', '上一页')" :disabled="pageNavigationDisabled || !pageCount || activePage <= 0" @mousedown.prevent @click="emit('navigate', -1)"><component :is="direction === 'rtl' ? ChevronRight : ChevronLeft" :size="15" /></Button></Tooltip>
+      <Tooltip v-if="showPages" :title="t('doc.footer.next-page', '下一页')"><Button type="text" :aria-label="t('doc.footer.next-page', '下一页')" :disabled="pageNavigationDisabled || !pageCount || activePage >= pageCount - 1" @mousedown.prevent @click="emit('navigate', 1)"><component :is="direction === 'rtl' ? ChevronLeft : ChevronRight" :size="15" /></Button></Tooltip>
       <span v-if="showPages" class="status-divider" aria-hidden="true"></span>
-      <Tooltip :title="t('doc.footer.zoom-out', '缩小')"><Button type="text" :aria-label="t('doc.footer.zoom-out', '缩小')" :disabled="zoomDisabled || zoom <= 10" @click="emit('zoom', Math.max(10, zoom - 10))"><Minus :size="14" /></Button></Tooltip>
+      <Tooltip :title="t('doc.footer.zoom-out', '缩小')"><Button type="text" :aria-label="t('doc.footer.zoom-out', '缩小')" :disabled="zoomDisabled || zoom <= 10" @mousedown.prevent @click="emit('zoom', Math.max(10, zoom - 10))"><Minus :size="14" /></Button></Tooltip>
       <WorkbenchZoomSlider class="status-zoom" :get-owner="getZoomOwner" :value="zoom" :disabled="zoomDisabled" :label="t('doc.footer.zoom-ratio', '缩放比例')"
         :reset-label="t('doc.footer.zoom-reset', '重置缩放 (100%)')" :reset-aria-label="t('doc.footer.zoom-reset-aria', '重置缩放为 100%')" @change="value => emit('zoom', value)" />
-      <Tooltip :title="t('doc.footer.zoom-in', '放大')"><Button type="text" :aria-label="t('doc.footer.zoom-in', '放大')" :disabled="zoomDisabled || zoom >= 400" @click="emit('zoom', Math.min(400, zoom + 10))"><Plus :size="14" /></Button></Tooltip>
+      <Tooltip :title="t('doc.footer.zoom-in', '放大')"><Button type="text" :aria-label="t('doc.footer.zoom-in', '放大')" :disabled="zoomDisabled || zoom >= 400" @mousedown.prevent @click="emit('zoom', Math.min(400, zoom + 10))"><Plus :size="14" /></Button></Tooltip>
       <WorkbenchZoomInput :get-owner="getZoomOwner" :value="zoom" :presets="DOCUMENT_ZOOM_SHORTCUTS" :disabled="zoomDisabled"
         :label="t('doc.footer.zoom', '文档缩放')" @change="value => emit('zoom', value)" />
     </div>

@@ -13,9 +13,11 @@ export function provideSheetSelectAll(host: SheetSortFilterWorkbenchOptions): vo
   watch([() => host.state().studio, () => host.state().unitId, () => host.state().sheetId,
     () => host.state().userId, () => host.state().active], () => { cycle = undefined }, { flush: 'sync' })
   provide(selectAllKey, options => {
-    const { studio, unitId, sheetId, userId, active, blocked } = host.state()
-    if (!studio || studio.isDisposed || !active || blocked || !unitId || studio.activeWorkbookId !== unitId
-      || host.busy.value || host.open.value || studio.editor.state.activeKind !== 'workbook') return false
+    const state = host.state()
+    const { studio, unitId, sheetId, userId, active, blocked } = state
+    if (!active || blocked || host.busy.value || host.open.value) return false
+    if (!studio) return host.selectAllStandalone?.(options) ?? false
+    if (studio.isDisposed || !unitId || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook') return false
     const model = studio.getWorkbookModel(unitId), sheet = model?.sheets.find(item => item.id === sheetId)
     const selected = studio.getSelectionState(unitId, sheetId)
     if (!model || model.activeSheetId !== sheetId || !sheet || readChartSheet(sheet) || !selected?.primary

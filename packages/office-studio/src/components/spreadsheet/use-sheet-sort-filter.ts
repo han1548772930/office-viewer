@@ -42,6 +42,7 @@ interface SheetSortFilterOwner {
 }
 export interface SheetSortFilterWorkbenchOptions {
   state(): SheetSortFilterHostState
+  selectAllStandalone?: (options: { expandToGapFirst?: boolean; loop?: boolean }) => boolean
   open: Ref<boolean>
   mode: Ref<'sort' | 'filter'>
   sourceRange: Ref<string>

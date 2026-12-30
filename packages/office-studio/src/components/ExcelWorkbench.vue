@@ -161,7 +161,8 @@ import { SET_SHEET_FREEZE_COMMAND, SHEET_FREEZE_UI_COMMANDS } from '../api/sheet
 import { assertSheetAxisCommandOwner, sheetAxisCommandOwner } from '../features/sheet-workbench/sheet-axis-gesture.ts'
 import { calculateSelectionStatistics, normalizeSheetViewState, parseSheetAddress, validateSheetName, type SheetViewState } from '../features/sheet-workbench/sheet-workbench'
 import { normalizeSheetSelection, type SheetSelectionState } from '../features/sheet-workbench/sheet-selection.ts'
-import { planSheetSelectionShortcut, SheetSelectionDirections, type SheetSelectionShortcutKey } from '../features/sheet-workbench/sheet-selection-navigation.ts'
+import { nextSheetSelectAll, type SheetSelectAllCycle } from '../features/sheet-workbench/sheet-select-all.ts'
+import { planSheetArrowSelection, planSheetSelectionShortcut, SheetSelectionDirections, type SheetSelectionDirection, type SheetSelectionShortcutKey } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import { prepareSheetViewFormulaModels, projectSheetViewFormulaResult } from '../features/sheet-workbench/sheet-view-formulas'
 import { FormulaRecalculationService } from '../features/formula/formula-recalculation-service.ts'
 import type { WorkbookFormulaTaskState } from '../features/formula/formula-task-store.ts'
@@ -520,6 +521,8 @@ const activeSelectionIndex = ref(-1)
 const emptyCellSelection: string[] = []
 const editingKey = ref<string | null>(null)
 const editValue = ref('')
+const cellEditArrowCommits = ref(false)
+let standaloneSelectAllCycle: SheetSelectAllCycle | undefined
 const editSession = shallowRef<SheetCellEditSession | null>(null)
 let editRecorder: SheetCellInputEditRecorder | undefined
 let editInlineDraft: SheetCellInlineFormatDraft | undefined
@@ -2795,6 +2798,40 @@ const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!edi
 const { canUseDataRange, canSort: canSortDataRange, filterToolbar, panelEditable: dataPanelEditable, openDataPanel,
   quickSortRequest, quickSortEditable, chooseQuickSortRange,
   selectDataPanelSortRange, assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort } = useSheetSortFilterWorkbench({
+  selectAllStandalone: options => {
+    const sheet = activeSheet.value
+    if (!sheet || sheet.chartSheet || !selectedRanges.value.length) return false
+    const primary = parseCellKey(selectedKey.value)
+    if (!primary) return false
+    const activeIndex = Math.max(0, Math.min(selectedRanges.value.length - 1, activeSelectionIndex.value < 0 ? selectedRanges.value.length - 1 : activeSelectionIndex.value))
+    const source = selectedRanges.value[activeIndex]!
+    const current = {
+      range: { startRow: source.startRow, endRow: source.endRow, startCol: source.startColumn, endCol: source.endColumn,
+        ...(source.rangeType === undefined ? {} : { rangeType: source.rangeType }) },
+      primary: { row: primary.row, column: primary.col },
+    }
+    const mergedRanges = (sheet.merges ?? []).flatMap(value => {
+      const parsed = parseSheetAddress(value, sheet)?.range
+      return parsed ? [{ startRow: parsed.startRow, endRow: parsed.endRow, startCol: parsed.startColumn, endCol: parsed.endColumn }] : []
+    })
+    const cells: Record<string, { row: number; col: number; value: ExcelCell['value']; richText?: ExcelCell['richText'] }> = {}
+    for (const [key, cell] of Object.entries(sheet.cells ?? {})) {
+      const pos = parseCellKey(key)
+      if (pos) cells[`${pos.row}:${pos.col}`] = { row: pos.row, col: pos.col, value: cell.value ?? null, ...(cell.richText ? { richText: cell.richText } : {}) }
+    }
+    const adapter = { id: sheet.id, rowCount: sheet.rowCount, columnCount: sheet.columnCount, cells, mergedRanges } as unknown as Parameters<typeof nextSheetSelectAll>[0]
+    const next = nextSheetSelectAll(adapter, workbook.value.tables ?? [], current, selectedRanges.value.length === 1 ? standaloneSelectAllCycle : undefined, options)
+    if (!next) return true
+    const target = next.last.range
+    if (!nativeSelectionAllowed([{ startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol }])) return true
+    standaloneSelectAllCycle = { initial: next.initial, last: { range: target, primary: { ...next.last.primary } } }
+    selectedRanges.value = [{ startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol,
+      ...(target.rangeType === undefined ? {} : { rangeType: target.rangeType }) }]
+    selectedKey.value = `${columnName(next.last.primary.column)}${next.last.primary.row + 1}`
+    selectionAnchor.value = selectedKey.value
+    activeSelectionIndex.value = 0
+    return true
+  },
   state: () => {
     const primary = parseCellKey(selectedKey.value)
     return { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
@@ -4518,6 +4555,7 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   editSessionStudio = props.studio
   cellEditorComposing.value = false
   formulaEditorComposing.value = false
+  cellEditArrowCommits.value = initialValue !== undefined && target === 'cell'
   editSession.value = session
   editingKey.value = key
   editValue.value = start.value
@@ -4530,6 +4568,7 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
 
 function beginFormulaEdit() {
   // A pointer focus already has a caret chosen by the user; keep it when the formula bar starts its shared session.
+  cellEditArrowCommits.value = false
   if (!editingKey.value) beginEdit(selectedKey.value, undefined, 'formula', false)
 }
 
@@ -4680,16 +4719,60 @@ function cancelEdit(restoreOwner = false) {
   editSessionStudio = undefined
   cellEditorComposing.value = false
   formulaEditorComposing.value = false
+  cellEditArrowCommits.value = false
   if (owner && activeSheetId.value !== owner) switchDisplayedSheet(owner)
 }
 
+function moveArrowSelection(direction: SheetSelectionDirection, extend = false, jumpGap = false) {
+  const sheet = activeSheet.value
+  if (!sheet || !selectedRanges.value.length) return
+  const primary = parseCellKey(selectedKey.value)
+  if (!primary) return
+  const activeIndex = activeSelectionIndex.value >= 0 && activeSelectionIndex.value < selectedRanges.value.length
+    ? activeSelectionIndex.value : selectedRanges.value.length - 1
+  const state = normalizeSheetSelection(selectedModelRanges().map((range, index) => ({ ...range,
+    ...(selectedRanges.value[index]!.rangeType === undefined ? {} : { rangeType: selectedRanges.value[index]!.rangeType }) })), sheet,
+    { activeRangeIndex: activeIndex, primary: { row: primary.row, column: primary.col } })
+  const mergedRanges = (sheet.merges ?? []).flatMap(value => {
+    const parsed = parseSheetAddress(value, sheet)?.range
+    return parsed ? [{ startRow: parsed.startRow, endRow: parsed.endRow, startCol: parsed.startColumn, endCol: parsed.endColumn }] : []
+  })
+  const next = planSheetArrowSelection(state, direction, {
+    extend, jumpGap, minRow: sheet.freeze?.firstRow ?? 0, minColumn: sheet.freeze?.firstColumn ?? 0,
+  }, {
+    ...sheet, mergedRanges,
+    hasCellValue: (row, column) => {
+      const cell = sheetViewCellAt(sheet, row, column)
+      return (cell.value !== '' && cell.value !== null && cell.value !== undefined) || Boolean(cell.formula) || Boolean(cell.richText)
+    },
+  })
+  if (!next?.primary) return
+  const nextRanges = next.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
+    startColumn: range.startCol, endColumn: range.endCol, ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) }))
+  if (!nativeSelectionAllowed(nextRanges)) return
+  standaloneSelectionTabStart = undefined
+  standaloneSelectAllCycle = undefined
+  cellSelectionBase = undefined
+  const targetKey = `${columnName(next.primary.column)}${next.primary.row + 1}`
+  selectedRanges.value = nextRanges
+  selectedKey.value = targetKey
+  activeSelectionIndex.value = next.activeRangeIndex
+  if (!extend) selectionAnchor.value = targetKey
+  syncApiSelection()
+  const activeRange = nextRanges[next.activeRangeIndex]!
+  const revealRow = !extend ? next.primary.row
+    : (direction === SheetSelectionDirections.UP || direction === SheetSelectionDirections.DOWN)
+      ? (activeRange.startRow < next.primary.row ? activeRange.startRow : activeRange.endRow) : next.primary.row
+  const revealColumn = !extend ? next.primary.column
+    : (direction === SheetSelectionDirections.LEFT || direction === SheetSelectionDirections.RIGHT)
+      ? (activeRange.startColumn < next.primary.column ? activeRange.startColumn : activeRange.endColumn) : next.primary.column
+  spreadsheetCanvas.value?.ensureVisible(`${columnName(revealColumn)}${revealRow + 1}`)
+}
+
 function moveSelection(rowOffset: number, columnOffset: number, extend = false) {
-  const [column, row] = splitKey(selectedKey.value)
-  const nextColumn = activeSheet.value ? findVisibleSheetColumn(activeSheet.value, column + columnOffset, columnOffset < 0 ? -1 : 1, false) : undefined
-  const nextRow = activeSheet.value ? findVisibleSheetRow(activeSheet.value, row - 1 + rowOffset, rowOffset < 0 ? -1 : 1, false) : undefined
-  if (nextRow === undefined || nextColumn === undefined || nextRow < (activeSheet.value?.freeze?.firstRow ?? 0)
-    || nextColumn < (activeSheet.value?.freeze?.firstColumn ?? 0)) return
-  selectCell(`${columnName(nextColumn)}${nextRow + 1}`, extend)
+  const direction = rowOffset > 0 ? SheetSelectionDirections.DOWN : rowOffset < 0 ? SheetSelectionDirections.UP
+    : columnOffset > 0 ? SheetSelectionDirections.RIGHT : SheetSelectionDirections.LEFT
+  moveArrowSelection(direction, extend, false)
 }
 
 function moveSelectionForShortcut(key: SheetSelectionShortcutKey, shift = false, skipTableInput = false): void {
@@ -4779,9 +4862,10 @@ function handleGridKeydown(event: KeyboardEvent) {
     && (event.metaKey ? event.code === 'KeyA' : event.code === 'KeyH') && cellThreadAccess.value?.open) {
     event.preventDefault(); event.stopPropagation(); showCellComment(SHEET_CELL_THREAD_COMMANDS.open); return
   }
-  if (event.ctrlKey && event.key === 'PageDown') {
+  if (event.ctrlKey && (event.key === 'PageDown' || event.key === 'PageUp')) {
     event.preventDefault()
-    switchNextSheet()
+    if (event.key === 'PageDown') switchNextSheet()
+    else switchPreviousSheet()
     return
   }
   const historyDirection = sheetHistoryDirection(event)
@@ -4812,7 +4896,14 @@ function handleGridKeydown(event: KeyboardEvent) {
     return
   }
   if (editingKey.value) {
-    const action = sheetCellInputActionForKey(event, editComposing.value)
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+      event.preventDefault(); event.stopPropagation(); void saveWorkbook(); return
+    }
+    if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault(); cellEditArrowCommits.value = false; return
+    }
+    const arrowCommits = cellEditArrowCommits.value && !editValue.value.trimStart().startsWith('=')
+    const action = sheetCellInputActionForKey(event, editComposing.value, arrowCommits)
     if (action === 'line-break') {
       event.preventDefault()
       spreadsheetCanvas.value?.insertEditorText('\n')
@@ -4820,6 +4911,14 @@ function handleGridKeydown(event: KeyboardEvent) {
       event.preventDefault(); cancelEdit(true); spreadsheetCanvas.value?.focus()
     } else if (action !== 'native') {
       event.preventDefault()
+      if (event.key.startsWith('Arrow')) {
+        if (!finishEdit()) return
+        const direction = action === 'next-row' ? SheetSelectionDirections.DOWN : action === 'previous-row' ? SheetSelectionDirections.UP
+          : action === 'next-column' ? SheetSelectionDirections.RIGHT : SheetSelectionDirections.LEFT
+        moveArrowSelection(direction, false, false)
+        spreadsheetCanvas.value?.focus()
+        return
+      }
       let handled = false
       if (!finishEdit(action === 'next-column' ? 'tab' : action === 'previous-column' ? 'shift-tab' : undefined,
         undefined, (_result, applied) => { handled = applied }, action === 'commit-array')) return
@@ -4828,6 +4927,11 @@ function handleGridKeydown(event: KeyboardEvent) {
       spreadsheetCanvas.value?.focus()
     }
     return
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && target.classList.contains('spreadsheet-canvas')) {
+    if (event.key === '=' || event.key === '+') { event.preventDefault(); setActiveSheetZoom(Math.min(400, zoom.value + 20)); return }
+    if (event.key === '-') { event.preventDefault(); setActiveSheetZoom(Math.max(10, zoom.value - 20)); return }
+    if (event.key === '0') { event.preventDefault(); setActiveSheetZoom(100); return }
   }
   if (handleClipboardKeydown(event)) return
   if (handleFillKeydown(event)) return
@@ -4853,22 +4957,22 @@ function handleGridKeydown(event: KeyboardEvent) {
     moveSelectionForShortcut(event.key, event.shiftKey)
     return
   }
-  if (event.key === 'ArrowDown') {
+  if (event.key === 'ArrowDown' && !event.altKey) {
     event.preventDefault()
-    moveSelection(1, 0, event.shiftKey)
-  } else if (event.key === 'ArrowUp') {
+    moveArrowSelection(SheetSelectionDirections.DOWN, event.shiftKey, event.ctrlKey || event.metaKey)
+  } else if (event.key === 'ArrowUp' && !event.altKey) {
     event.preventDefault()
-    moveSelection(-1, 0, event.shiftKey)
-  } else if (event.key === 'ArrowLeft') {
+    moveArrowSelection(SheetSelectionDirections.UP, event.shiftKey, event.ctrlKey || event.metaKey)
+  } else if (event.key === 'ArrowLeft' && !event.altKey) {
     event.preventDefault()
-    moveSelection(0, -1, event.shiftKey)
-  } else if (event.key === 'ArrowRight') {
+    moveArrowSelection(SheetSelectionDirections.LEFT, event.shiftKey, event.ctrlKey || event.metaKey)
+  } else if (event.key === 'ArrowRight' && !event.altKey) {
     event.preventDefault()
-    moveSelection(0, 1, event.shiftKey)
+    moveArrowSelection(SheetSelectionDirections.RIGHT, event.shiftKey, event.ctrlKey || event.metaKey)
   } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     void executeRibbon(SHEET_CLEAR_COMMANDS.content)
-  } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+  } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault()
     beginEdit(selectedKey.value, event.key)
   }
@@ -5620,6 +5724,13 @@ function switchNextSheet() {
   const index = sheets.findIndex(sheet => sheet.id === activeSheetId.value)
   const next = sheets[(index + 1) % sheets.length]
   if (next) activateSheet(next.id)
+}
+
+function switchPreviousSheet() {
+  const sheets = availableSheets.value.filter(sheet => sheet.visible !== false)
+  const index = sheets.findIndex(sheet => sheet.id === activeSheetId.value)
+  const prev = sheets[(index - 1 + sheets.length) % sheets.length]
+  if (prev) activateSheet(prev.id)
 }
 
 function renameSheet(id: string, name?: string, context: WorksheetLifecycleCommandInput = {}, complete?: (applied: boolean) => void) {
@@ -7312,11 +7423,11 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
     <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue"
       :names="nameBoxEntries" :name-owner="nameBoxOwner" @manage-names="requestDefinedNames(true)"
-      :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError"
+      :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :composing="editComposing" :error="nameError"
       :show-external-reference="Boolean(studio)" :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'cell'"
       @pick-external-reference="openExternalFormulaPicker('cell')"
       @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit"
-      @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
+      @confirm="finishFormulaEdit" @blur-commit="finishEdit()" @save="saveWorkbook" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
     <SheetExternalFormulaReferencePicker v-if="studio && workbook.id" :open="Boolean(externalFormulaDialog)" :studio="studio" :target-id="workbook.id"
       :owner="externalFormulaDialog?.canvas.owner ?? ''" :sources="externalFormulaSources" :direction="officeDirection"
       @select="acceptExternalFormulaPick" @cancel="closeExternalFormulaPicker" @closed="finishExternalFormulaPicker" />
@@ -7377,7 +7488,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
         <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />
-    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive || !!sparklineRangeCanvas || conditionalRangePickerActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive || !!sparklineRangeCanvas || conditionalRangePickerActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :arrow-edit-commits="cellEditArrowCommits && !editValue.trimStart().startsWith('=')" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+      @editor-cursor-change="cellEditArrowCommits = false"
       :freehand-tool="pivotRangePreviewActive || !!sparklineRangeCanvas || conditionalRangePickerActive ? 'select' : freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="pivotRangePreviewActive || sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" :sort="sheetContextSort" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"

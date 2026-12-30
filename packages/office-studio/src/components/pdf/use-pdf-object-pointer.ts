@@ -86,6 +86,15 @@ export function usePdfObjectPointer(options: {
       const controls = !options.transformLocked() && selected ? options.controls() : undefined
       handle = controls ? objectControlAt(controls, origin, event.pointerType) : undefined
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
+      if (!handle && object && (event.ctrlKey || event.metaKey || event.shiftKey) && options.selectGroup) {
+        const currentIds = options.selection?.().map(item => item.id) ?? []
+        const nextIds = currentIds.includes(object.id)
+          ? currentIds.filter(id => id !== object.id)
+          : [...currentIds, object.id]
+        if (nextIds.length > 1) options.selectGroup(nextIds)
+        else options.select(nextIds[0] ?? '', false)
+        return true
+      }
       if (!object && options.linkEnabled?.()) link = options.linkAt?.(origin)
       if (!object && !link && options.selectGroup && options.marqueeEnabled?.()) {
         box = { contain: event.altKey, previous: (event.ctrlKey || event.metaKey) ? options.selection?.().map(item => item.id) ?? [] : [] }

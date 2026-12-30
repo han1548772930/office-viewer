@@ -1,3 +1,4 @@
+import { documentNextWordBoundaryOffset } from '../model/document-word-boundary'
 import { DocBlockType, DocControlType, DocHostKind } from '../../../domain/document-kinds'
 import { documentListMarkerCommand, documentListMarkerDefinition, documentListStartCommand, type DocumentListStartCommand, type DocumentListRangeRequest, type DocumentListMarkerCommand, type DocumentListMarkerMode } from './document-list-marker'
 import { documentRunProofingMetadata, validatedDocumentProofingLanguage, type DocumentProofingLanguage } from '../spelling/document-proofing-language'
@@ -109,7 +110,7 @@ export type DocumentBodyCommand =
   | DocumentWatermarkCommand
   | DocumentFontCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch; autoFormat?: DocumentInputAutoFormatTrigger }
-  | { id: 'doc.command.delete'; direction: -1 | 1 }
+  | { id: 'doc.command.delete'; direction: -1 | 1; granularity?: 'character' | 'word' }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
   | { id: 'doc.command.set-proofing-language'; proofing: DocumentProofingLanguage }
   | { id: 'doc.command.change-font-size'; direction: DocumentFontSizeDirection; story?: DocumentStoryRange }
@@ -812,7 +813,7 @@ function executeDocumentCommandMutation(
       return applyDocumentInputAutoFormat(model, selection, command.text, command.autoFormat, context, controlEdit, command.marks)
         ?? replaceSelectionText(model, selection, command.text, command.marks, controlEdit)
     }
-    case 'doc.command.delete': return deleteContent(model, selection, command.direction, context, { activeControlId: command.activeContentControlId })
+    case 'doc.command.delete': return deleteContent(model, selection, command.direction, context, { activeControlId: command.activeContentControlId }, command.granularity)
     case 'doc.command.format-text': {
       const patch = documentRunFormatPatch(command.patch, command.clearFields)
       if (command.story) applyDocumentStoryTextFormatting(model, command.story, patch, context)
@@ -1275,12 +1276,18 @@ export function graphemeOffsets(text: string): number[] {
   return offsets
 }
 
-function deleteContent(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1, context: DocumentPermissionContext, controlEdit: ContentControlRangeEditOptions = {}): DocumentSelection {
+function deleteContent(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1, context: DocumentPermissionContext, controlEdit: ContentControlRangeEditOptions = {}, granularity: 'character' | 'word' = 'character'): DocumentSelection {
   if (!selectionCollapsed(selection)) return replaceSelectionText(model, selection, '', undefined, controlEdit)
   const point = clampPoint(model, selection.focus)
   const text = runText(runsForTarget(model, point))
-  const offsets = graphemeOffsets(text)
-  const next = direction === -1 ? offsets.filter((offset) => offset < point.offset).at(-1) : offsets.find((offset) => offset > point.offset)
+  let next: number | undefined
+  if (granularity === 'word') {
+    const wordOffset = documentNextWordBoundaryOffset(text, point.offset, direction === -1 ? 'left' : 'right')
+    if (wordOffset !== point.offset) next = wordOffset
+  } else {
+    const offsets = graphemeOffsets(text)
+    next = direction === -1 ? offsets.filter((offset) => offset < point.offset).at(-1) : offsets.find((offset) => offset > point.offset)
+  }
   if (next != null) {
     const active = controlEdit.activeControlId && model.contentControls?.find(control => control.id === controlEdit.activeControlId)
     const inside = active && active.blockId === (point.cellBlockId ?? point.blockId)

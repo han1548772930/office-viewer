@@ -25,7 +25,7 @@ import { conditionalFormatFormulaAt } from '../../features/conditional-formattin
 import type { ConditionalFormatFormulaReader } from '../../features/conditional-formatting/conditional-format-expressions.ts'
 import { sheetFormulaHostPolicy } from '../../features/sheet-workbench/sheet-formula-policy.ts'
 import { createBlankSheet, defaultCellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
-import { sheetCopyOutlineCommands, sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_GUIDE_STROKE_WIDTH, SHEET_SELECTION_HANDLE_SIZE } from './selection.ts'
+import { resolveActiveSelectionIndex, sheetCopyOutlineCommands, sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_GUIDE_STROKE_WIDTH, SHEET_SELECTION_HANDLE_SIZE } from './selection.ts'
 import { crosshairHighlightRanges } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { sheetMergedBorderSegments } from '../../features/sheet-workbench/sheet-cell-border.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -507,7 +507,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       const endpointIsFrozenColumn = range.endColumn < geometry.frozenColumns
       const paneHasEndpoint = pane.rows.some(row => (row < geometry.frozenRows) === endpointIsFrozenRow)
         && pane.columns.some(column => (column < geometry.frozenColumns) === endpointIsFrozenColumn)
-      if (rangeIndex === (options.activeRangeIndex ?? selectionRanges.length - 1) && !editingCellRange && !options.suppressFillHandle && paneHasEndpoint) {
+      if (rangeIndex === resolveActiveSelectionIndex(selectionRanges.length, options.activeRangeIndex) && !editingCellRange && !options.suppressFillHandle && paneHasEndpoint) {
         const handleSize = SHEET_SELECTION_HANDLE_SIZE
         const rangeEnd = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
         const right = rangeEnd.x + rangeEnd.width, bottom = rangeEnd.y + rangeEnd.height

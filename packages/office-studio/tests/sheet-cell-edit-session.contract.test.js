@@ -157,6 +157,14 @@ describe('cell edit input', () => {
       { key: 'Enter', ctrlKey: true, altKey: true }, { key: 'ArrowDown' }, { key: 'z', ctrlKey: true }]) {
       assert.equal(sheetCellInputActionForKey(event), 'native')
     }
+    for (const [key, action] of [['ArrowDown', 'next-row'], ['ArrowUp', 'previous-row'],
+      ['ArrowRight', 'next-column'], ['ArrowLeft', 'previous-column']]) {
+      assert.equal(sheetCellInputActionForKey({ key }, false, true), action)
+      assert.equal(sheetCellInputActionForKey({ key, shiftKey: true }, false, true), 'native')
+      assert.equal(sheetCellInputActionForKey({ key, ctrlKey: true }, false, true), 'native')
+      assert.equal(sheetCellInputActionForKey({ key, altKey: true }, false, true), 'native')
+      assert.equal(sheetCellInputActionForKey({ key }, true, true), 'native')
+    }
   })
 
   test('local and native IME states suppress grid actions without blocking native composition', () => {

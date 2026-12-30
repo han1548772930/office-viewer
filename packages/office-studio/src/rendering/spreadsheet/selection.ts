@@ -108,6 +108,10 @@ export function fillPreviewRange(
   return { startRow: selection.startRow, endRow: selection.endRow, startColumn: selection.startCol, endColumn: selection.endCol }
 }
 
+export function resolveActiveSelectionIndex(length: number, activeRangeIndex?: number): number {
+  return activeRangeIndex !== undefined && activeRangeIndex >= 0 && activeRangeIndex < length ? activeRangeIndex : length - 1
+}
+
 export function selectionFillHandleHitRect(
   geometry: SpreadsheetGeometry,
   ranges: readonly GridRange[],
@@ -115,9 +119,21 @@ export function selectionFillHandleHitRect(
 ): RenderRect | undefined {
   const input = ranges.at(-1), range = input && geometry.expandMergedRange(input)
   if (!range) return undefined
+  const endpointIsFrozenRow = range.endRow < geometry.frozenRows
+  const endpointIsFrozenColumn = range.endColumn < geometry.frozenColumns
+  const pane = geometry.panes(viewport).find(candidate => candidate.clip.width > 0 && candidate.clip.height > 0
+    && candidate.rows.some(row => (row < geometry.frozenRows) === endpointIsFrozenRow)
+    && candidate.columns.some(column => (column < geometry.frozenColumns) === endpointIsFrozenColumn))
+  if (!pane) return undefined
   const endpoint = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
-  const size = SHEET_SELECTION_HANDLE_HIT_SIZE
-  return { x: endpoint.x + endpoint.width - size / 2, y: endpoint.y + endpoint.height - size / 2, width: size, height: size }
+  const centerX = endpoint.x + endpoint.width, centerY = endpoint.y + endpoint.height
+  const size = SHEET_SELECTION_HANDLE_HIT_SIZE, half = size / 2
+  const { clip } = pane
+  if (centerX < clip.x - half || centerX > clip.x + clip.width + half || centerY < clip.y - half || centerY > clip.y + clip.height + half) return undefined
+  const x = Math.max(geometry.headerWidth, centerX - half), y = Math.max(geometry.headerHeight, centerY - half)
+  const right = Math.min(clip.x + clip.width + half, centerX + half), bottom = Math.min(clip.y + clip.height + half, centerY + half)
+  if (right <= x || bottom <= y) return undefined
+  return { x, y, width: right - x, height: bottom - y }
 }
 
 export function hitSelectionFillHandle(

@@ -2,6 +2,15 @@
 
 更新日期为 2026-12-30。保留 Sheets、Docs 与独立 PDF 编辑器的已有能力、Pro 范围及已确认纳入的 ONLYOFFICE 补充功能。三类工作台的布局、功能行为、Canvas 内部样式与交互、功能导出及可定制化统一按 Univer 核对。源码未公开的功能使用 Univer 公开文档、API 和演示。补充功能按 Univer 对应或最接近的模式实现和验收。ONLYOFFICE 源码仅用于 Rust/WASM 底层数据实现。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources) [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
 
+## 2026-12-30 Issue #2 核心交互对齐修复（Univer 1.6.3）
+
+对照固定 Univer **1.6.3** 提交 `fbd23961232b6704a14c4ff91ab567f20d89023e` 与同版发行包 `pdfs-ui`（议题 `#2`），修复三类工作台的高频交互差异；涉及的浏览器、完整类型、构建及原生文件往返仍保持**未验收**，待统一验证阶段复核。
+
+- **Sheets**：`sheet-selection-navigation.ts` 新增 `planSheetArrowSelection`，支持箭头一次跨过合并单元格、`Shift+Arrow` 固定 `primary`（修复框选后折叠）、`Ctrl/Cmd+Arrow` 与 `Ctrl/Cmd+Shift+Arrow` 按连续数据块/空隙跳转并跳过隐藏行列。`sheet-cell-edit-input.ts`、`ExcelWorkbench.vue`、`SpreadsheetCanvas.vue` 接通直接键入编辑时的方向键提交并移动（公式模式除外，`F2`/点击编辑区切换光标移动）、`Ctrl/Cmd+PageUp`、`Ctrl/Cmd+=/-/0` 缩放、`Ctrl/Cmd+S` 编辑态保存、忽略 `Alt+字母` 误覆写、独立模式 `Ctrl+A` 与填充柄（`resolveActiveSelectionIndex` 兼容 `-1`）、填充柄视口裁剪、选中行列头轻点收缩选区、覆盖控件滚轮透传，以及 `SheetFormulaBar.vue` 失焦提交与 `Ctrl/Cmd+S`。保持与 Univer 1.6.3 一致的合并菜单、`500ms` 页签长按拖拽和编辑器聚焦缩放约束。
+- **Docs**：新增 `document-word-boundary.ts` 实现半开区间词边界及跳过空白的词跳转；`document-commands.ts` 为 `doc.command.delete` 增加 `granularity: 'word'`（支持 `Ctrl/Cmd+Backspace/Delete`，Mac 用 `Alt`）。`DocumentCanvasViewport.vue` 修复双击词首误选空格并补 `selection-committed`、新增三击选段、`ArrowUp/Down` 保留 `preferredCaretX`、`PageUp/Down` 翻页、`Tab` 默认插入制表符（保留 `Esc` 后 `Tab` 退出焦点的无障碍路径）、块级页眉页脚单击正文退出后落点，以及 `DocumentWorkbench.vue` 的查找面板内 `Ctrl+F/H` 拦截与工作台级 `Ctrl+Z/Y`、`DocumentShapeOverlay.vue` 与 `DocumentFooter.vue` 焦点保留。
+- **PDF**：`pdf-facade.ts` 新增原子命令 `pdf.command.update-content-objects` / `updateContentObjects` 并接入 `use-pdf-content-objects.ts` 支持多选组合方向键微调（单步历史、遵守对象锁和命令锁）；`pdf-pointer-lifetime.ts` 在活动手势 `Escape` 时阻止冒泡以免同时退出工具；`use-pdf-object-pointer.ts` 支持 `Ctrl/Meta/Shift+Click` 增减多选对象；`PdfWorkbench.vue` 与 `PdfPageCanvas.vue` 修复右侧三面板互斥、允许方向键/`PageUp/Down` 长按连发、`Backspace` 删除、`Escape` 仅取消选择或回到对象选择并可关闭查找栏、手形模式短点不误触发链接/批注、视图缩放非预设值显示 `%`、重新进入编辑模式恢复默认对象选择，以及双击非活动可见页文本激活编辑。保持桌面缩略图单击适页缩放（与 `pdfs-ui` `tf` 一致）。
+- **验证**：单轮串行 Vitest 定向契约测试 **12/12 文件、232/232 项通过**（`sheet-cell-edit-session`、`sheet-arrow-navigation`、`sheet-select-all`、`sheet-selection`、`sheet-selection-api`、`document-word-boundary`、`document-numbering-model`、`pdf-hand-tool`、`pdf-object-pointer`、`pdf-interaction-alignment`、`pdf-content-interaction`、`pdf-command-sequence`），`git diff --check` 无错误，25 个改动代码文件通过 `vue/compiler-sfc` / `typescript` 语法检查（0 错误）；浏览器交互、完整类型检查、生产构建和原生文件往返尚未执行。
+
 ## 2026-12-17 增量验证
 
 延续下表记录，只执行缺项、新增用例、受影响的回归及失败项。按文件和用例名称取最近一次实际执行结果，过滤跳过项。证据保存在本机 `.codex-artifacts/validation-batch/`，包括 `browser-dedup.json`、`components-units-dedup.json`、`runs.jsonl` 和 `memory.jsonl`。12 月 16 日未留逐项标识的失败不按候选通过数冲销。

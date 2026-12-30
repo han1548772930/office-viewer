@@ -26,7 +26,13 @@ export function bindPdfPointerLifetime(element: HTMLElement, cancel: () => void,
   }
   const expire = () => { release(); cancel() }
   const visibility = () => { if (document.visibilityState === 'hidden') expire() }
-  const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) expire() }
+  const escape = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      expire()
+    }
+  }
   // A parent hand/pan controller can take capture from a non-capturing click.
   // Bubble runs after the normal target's final commit and listener release.
   const finish = (event: PointerEvent) => { if (pointerId === event.pointerId) expire() }

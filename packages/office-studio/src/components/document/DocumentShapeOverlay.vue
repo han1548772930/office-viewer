@@ -30,8 +30,8 @@ function action(key:string,target=pressed??props.target){
   if(props.disabled||props.inactive)return
   if(key==='format')emit('format',target)
   else if(key==='text'&&!props.shape?.shape.shapeData?.connector)emit('text',target)
-  else if(key==='remove')emit('remove',target)
-  else if(layers.some(item=>item.key===key))emit('arrange',key as Arrange,target)
+  else if(key==='remove'){emit('remove',target);emit('focus',target)}
+  else if(layers.some(item=>item.key===key)){emit('arrange',key as Arrange,target);emit('focus',target)}
   else if(wrapping.value.some(item=>item&&'key'in item&&item.key===key))emit('wrap',key.slice(5)as Wrap,target)
 }
 function openWrap(open:boolean){wrapOpen.value=open;if(open){wrapTarget=pressed??props.target;pressed=undefined}else if(wrapTarget)emit('focus',wrapTarget)}
@@ -41,13 +41,13 @@ watch(()=>[props.target,props.disabled,props.inactive,props.visible],()=>{wrapOp
 </script>
 <template>
   <div v-if="shape&&visible&&!inactive" class="document-shape-toolbar" :style="style" role="toolbar" aria-label="形状浮动工具栏" @pointerdown.capture="pressed=target" @pointerdown.stop @pointercancel="pressed=undefined">
-    <Space :size="2" wrap><Tooltip title="设置格式"><Button type="text" size="small" :disabled="disabled" aria-label="设置形状格式" @click="action('format')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
-      <Tooltip v-if="!shape.shape.shapeData?.connector" title="编辑文字"><Button type="text" size="small" :disabled="disabled" aria-label="编辑形状文字" @click="action('text')"><template #icon><TextCursorInput :size="16" /></template></Button></Tooltip>
-      <Dropdown :open="wrapOpen" :trigger="['click']" :auto-focus="true" :disabled="disabled" @open-change="openWrap"><Button size="small" :disabled="disabled">环绕</Button>
+    <Space :size="2" wrap><Tooltip title="设置格式"><Button type="text" size="small" :disabled="disabled" aria-label="设置形状格式" @mousedown.prevent @click="action('format')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
+      <Tooltip v-if="!shape.shape.shapeData?.connector" title="编辑文字"><Button type="text" size="small" :disabled="disabled" aria-label="编辑形状文字" @mousedown.prevent @click="action('text')"><template #icon><TextCursorInput :size="16" /></template></Button></Tooltip>
+      <Dropdown :open="wrapOpen" :trigger="['click']" :auto-focus="true" :disabled="disabled" @open-change="openWrap"><Button size="small" :disabled="disabled" @mousedown.prevent>环绕</Button>
         <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="wrapping" :selected-keys="['wrap-'+shape.shape.placement.wrappingStyle]" @click="value=>wrapAction(value.key)" @keydown="escapeWrap" /></div></template>
       </Dropdown>
-      <Tooltip v-for="item in layers" :key="item.key" :title="item.label"><Button type="text" size="small" :disabled="disabled" :aria-label="item.label" @click="action(item.key)"><template #icon><component :is="item.icon" :size="16" /></template></Button></Tooltip>
-      <Tooltip title="删除形状"><Button type="text" size="small" :disabled="disabled" aria-label="删除形状" @click="action('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
+      <Tooltip v-for="item in layers" :key="item.key" :title="item.label"><Button type="text" size="small" :disabled="disabled" :aria-label="item.label" @mousedown.prevent @click="action(item.key)"><template #icon><component :is="item.icon" :size="16" /></template></Button></Tooltip>
+      <Tooltip title="删除形状"><Button type="text" size="small" :disabled="disabled" aria-label="删除形状" @mousedown.prevent @click="action('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
     </Space>
   </div>
   <DocumentDrawingContextMenu v-if="contextPoint&&shape&&!inactive" :point="contextPoint" :target="target" :owner="owner" :items="items" label="形状右键菜单"

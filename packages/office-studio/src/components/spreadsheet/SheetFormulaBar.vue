@@ -13,7 +13,7 @@ import type { SheetNameDestination } from '../../features/sheet-workbench/sheet-
 import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 
-const props = defineProps<{ address: string; names?: SheetNameDestination[]; nameOwner?: string; value: string; editing: boolean; editSessionId?: string; inputContext?: () => SheetCellInputBridgeContext; composing?: boolean; error?: string; showExternalReference?: boolean; externalReferenceAvailable?: boolean }>()
+const props = defineProps<{ address: string; names?: SheetNameDestination[]; nameOwner?: string; value: string; editing: boolean; editSessionId?: string; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; composing?: boolean; error?: string; showExternalReference?: boolean; externalReferenceAvailable?: boolean }>()
 const emit = defineEmits<{
   (event: 'update:value', value: string): void
   (event: 'begin', selection?: { start: number; end: number }): void
@@ -21,6 +21,8 @@ const emit = defineEmits<{
   (event: 'format-command', commandId: string): void
   (event: 'format-keydown', value: KeyboardEvent): void
   (event: 'confirm', navigation?: { key: 'Enter' | 'Tab'; shift: boolean }, array?: boolean): void
+  (event: 'blur-commit'): void
+  (event: 'save'): void
   (event: 'cancel'): void
   (event: 'manage-names'): void
   (event: 'navigate', address: string, choice?: SheetNameDestination): void
@@ -148,6 +150,18 @@ function onFormulaFocus(event: FocusEvent): void {
   emit('begin', { start: target.selectionStart ?? target.value.length, end: target.selectionEnd ?? target.value.length })
   nativeInput.capture(event, 'selection')
 }
+function onFormulaBlur(event: FocusEvent): void {
+  if (!props.editing || formulaComposing.value || props.composing) return
+  const next = event.relatedTarget
+  if (next instanceof Element && (next.closest('.canvas-cell-input, .formula-toolbar') || props.keepEditFocus?.(next))) return
+  const sessionId = inputSessionId()
+  void nextTick(() => {
+    if (!props.editing || inputSessionId() !== sessionId || formulaComposing.value || props.composing) return
+    const focused = document.activeElement
+    if (focused instanceof Element && (focused.closest('.canvas-cell-input, .formula-toolbar') || props.keepEditFocus?.(focused))) return
+    emit('blur-commit')
+  })
+}
 function onFormulaValue(raw?: string | number): void {
   const value = String(raw ?? '')
   if (!inputSessionId()) emit('update:value', value)
@@ -161,6 +175,9 @@ function onKeydown(event: KeyboardEvent) {
   }
   emit('format-keydown', event)
   if (event.defaultPrevented) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+    event.preventDefault(); emit('save'); return
+  }
   const fontCommand = sheetFontFormatCommandForShortcut(event)
   if (fontCommand) { event.preventDefault(); emit('format-command', fontCommand); return }
   if (isSheetHyperlinkShortcut(event)) {
@@ -290,6 +307,7 @@ defineExpose({ focus })
       variant="borderless"
       spellcheck="false"
       @focus="onFormulaFocus"
+      @blur="onFormulaBlur"
       @update:value="onFormulaValue"
       @keydown="onKeydown"
       :value="value"

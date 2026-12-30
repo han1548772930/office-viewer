@@ -143,6 +143,7 @@ export const PDF_COMMANDS = Object.freeze({
   copyContentObject: 'pdf.operation.copy-content-object',
   pasteContentObject: 'pdf.command.paste-content-object',
   updateContentObject: 'pdf.command.update-content-object',
+  updateContentObjects: 'pdf.command.update-content-objects',
   removeContentObject: 'pdf.command.remove-content-object',
   moveContentObject: 'pdf.command.move-content-object',
   addImage: 'pdf.command.add-image',
@@ -825,6 +826,10 @@ export class FPdf {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateContentObject, { unitId: this.unit.id, pageId, id, patch })
   }
+  updateContentObjects(pageId: string, updates: readonly { id: string; patch: Partial<PdfContentObjectInput> }[]): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateContentObjects, { unitId: this.unit.id, pageId, updates: updates.map(item => ({ id: item.id, patch: item.patch })) })
+  }
   cropImage(pageId: string, objectId: string, assetId: string, crop: PdfAnnotationBounds | null, revision = this.getRevision(),
     current?: () => boolean): boolean {
     this.owner.assert(this.unit, 'edit')
@@ -1304,6 +1309,9 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.removeContentObjects, ({ unitId, pageId, ids }:
         { unitId: string; pageId: string; ids: readonly string[] }) =>
         this.removeContentObjects(this.requireUnit(unitId), pageId, ids)),
+      commands.registerCommand(PDF_COMMANDS.updateContentObjects, ({ unitId, pageId, updates }:
+        { unitId: string; pageId: string; updates: readonly { id: string; patch: Partial<PdfContentObjectInput> }[] }) =>
+        this.updateContentObjects(this.requireUnit(unitId), pageId, updates)),
       commands.registerCommand(PDF_COMMANDS.copyContentObject, ({ unitId, pageId, id, options }:
         { unitId: string; pageId: string; id: string; options?: NativePdfTaskOptions }) =>
         this.copyContentObject(this.requireUnit(unitId), pageId, id, options), { asynchronous: true }),
@@ -2522,7 +2530,7 @@ export class PdfUnits {
       || commandId === PDF_COMMANDS.resetFormFields || commandId === PDF_COMMANDS.clearFormFields
       || commandId === PDF_COMMANDS.addAnnotation || commandId === PDF_COMMANDS.updateAnnotation
       || commandId === PDF_COMMANDS.moveElement || commandId === PDF_COMMANDS.moveAnnotation || commandId === PDF_COMMANDS.removeAnnotation || commandId === PDF_COMMANDS.addContentObject
-      || commandId === PDF_COMMANDS.removeContentObjects
+      || commandId === PDF_COMMANDS.removeContentObjects || commandId === PDF_COMMANDS.updateContentObjects
       || commandId === PDF_COMMANDS.updateContentObject || commandId === PDF_COMMANDS.removeContentObject
       || commandId === PDF_COMMANDS.moveContentObject ? params as Record<string, unknown> : undefined
     const elementKey = elementParams && workbookCommandParamsSignature(elementParams)
@@ -3679,6 +3687,53 @@ export class PdfUnits {
         : previous.bounds })
     if (JSON.stringify(next) === JSON.stringify(previous)) return false
     this.commitContentObjects(unit, page, objects.map(object => object === previous ? next : object), revision, unit.imageAssets, beforePublish)
+    return true
+  }
+
+  private updateContentObjects(unit: PdfUnit, pageId: string, updates: readonly { id: string; patch: Partial<PdfContentObjectInput> }[]): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page || !Array.isArray(updates) || !updates.length || updates.length > MAX_PAGE_CONTENT_OBJECTS
+      || this.commands.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, unit.id).length) return false
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    const byId = new Map(objects.map(object => [object.id, object]))
+    const seen = new Set<string>()
+    const replacements = new Map<string, PdfContentObject>()
+    for (const entry of updates) {
+      if (!entry || typeof entry !== 'object' || !entry.patch || typeof entry.patch !== 'object' || seen.has(entry.id)) return false
+      seen.add(entry.id)
+      const previous = byId.get(entry.id)
+      if (!previous) return false
+      const { patch } = entry
+      if (patch.kind !== undefined && patch.kind !== previous.kind) throw new TypeError('PDF content object type cannot change.')
+      const keys = Object.keys(patch)
+      const stateOnly = keys.every(key => key === 'visible' || key === 'locked')
+      if (previous.locked && !stateOnly) return false
+      if (keys.some(key => (key === 'visible' || key === 'locked') && typeof patch[key] !== 'boolean')) {
+        throw new TypeError('Invalid PDF object state.')
+      }
+      if (patch.image !== undefined && (!previous.image || !patch.image || patch.image.assetId !== previous.image.assetId
+        || patch.image.imageSourceType !== previous.image.imageSourceType
+        || patch.image.width !== previous.image.width || patch.image.height !== previous.image.height)) {
+        throw new TypeError('Use replaceImage to change the PDF image source.')
+      }
+      const currentBounds = rotateContentBounds(previous.bounds, previous.basisRotation, page.rotation)
+      const body = previous.kind === PdfObjectKind.TEXT && previous.body?.kind === PdfObjectKind.PARAGRAPH && patch.body === undefined && patch.text !== undefined
+        ? replacePdfTextBoxText(previous.body, patch.text) : patch.body ?? previous.body
+      const normalized = normalizeContentObject({ ...previous, bounds: currentBounds, ...patch, ...(body ? { body } : {}) })
+      const next: PdfContentObject = Object.freeze({ ...normalized, id: previous.id, basisRotation: previous.basisRotation,
+        bounds: patch.bounds !== undefined
+          ? Object.freeze(rotateContentBounds(normalized.bounds, page.rotation, previous.basisRotation))
+          : previous.bounds })
+      if (JSON.stringify(next) !== JSON.stringify(previous)) replacements.set(previous.id, next)
+    }
+    if (!replacements.size) return false
+    const nextObjects = objects.map(object => replacements.get(object.id) ?? object)
+    this.commitContentObjects(unit, page, nextObjects, revision, unit.imageAssets, () => {
+      this.assertCommandAvailable(PDF_COMMANDS.updateContentObject, unit.id)
+      this.assertCommandAvailable(PDF_COMMANDS.updateContentObjects, unit.id)
+    })
     return true
   }
 
@@ -5086,6 +5141,7 @@ export class FPdfPage {
   getCharts(): readonly FPdfChart[] { return getPdfCharts(this) }
   insertChart(data: PdfChartData, placement?: PdfPageElementPlacement): FPdfChart { return insertPdfChart(this, data, placement) }
   updateContentObject(id: string, patch: Partial<PdfContentObjectInput>): boolean { return this.pdf.updateContentObject(this.id, id, patch) }
+  updateContentObjects(updates: readonly { id: string; patch: Partial<PdfContentObjectInput> }[]): boolean { return this.pdf.updateContentObjects(this.id, updates) }
   clearObjectFormatting(id: string): boolean {
     const object = this.getContentObjects().find(candidate => candidate.id === id)
     const patch = object && pdfClearFormattingPatch(object)

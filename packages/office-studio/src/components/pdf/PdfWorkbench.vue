@@ -2503,6 +2503,17 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       && !actionLocked(command) && !actionLocked(PDF_COMMANDS.removeContentObjects)
     return allowed() && prepareCurrentInput() && allowed() && content.remove()
   }
+  if (command === actions.nudgeObject && groupSelected.value) {
+    const selection = content.selectionKey.value, owner = canvasInteractionOwner.value, page = currentId.value
+    const allowed = () => owner === canvasInteractionOwner.value && page === currentId.value && !modalOpen.value && canEditContent.value
+      && objectMode.value === PDF_SELECT_OBJECT_TOOL && !formatPainter.value
+      && selection === content.selectionKey.value && (params.pageId === undefined || params.pageId === page)
+      && !actionLocked(command) && !actionLocked(PDF_COMMANDS.updateContentObjects)
+    if (!allowed() || !prepareCurrentInput() || !allowed()) return false
+    const step = params.step ?? 1, direction = params.direction
+    return content.nudge(direction === 'left' ? -step : direction === 'right' ? step : 0,
+      direction === 'up' ? -step : direction === 'down' ? step : 0)
+  }
   if (objectSelectionActions.has(command)) {
     const id = selectedObject.value?.id, page = currentId.value
     const owner = canvasInteractionOwner.value
@@ -2757,7 +2768,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       const open = params.value === undefined ? !annotationPanelOpen.value : params.value === 'open'
       if (open === annotationPanelOpen.value) return true
       if (!prepareCurrentInput()) return false
-      if (open) content.stop()
+      if (open) { content.stop(); redactionPanelOpen.value = false; contentPanelOpen.value = false }
       annotationPanelOpen.value = open
       if (!open) void nextTick(captureWorkbenchFocus())
       return true
@@ -2783,13 +2794,16 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       const patch = value === 'show' || value === 'hide' ? { visible: value === 'show' } : { locked: value === 'lock' }
       return props.pdf.updateContentObject(pageId, objectId, patch)
     }
-    case actions.objectProperties:
+    case actions.objectProperties: {
       if (!prepareTool(command, () => canView.value && !!selected.value && !fillMode.value
         && (params.pageId === undefined || params.pageId === currentId.value))) return false
       imageCrop.value = undefined
-      contentPanelOpen.value = params.value === 'open' || !contentPanelOpen.value
+      const open = params.value === 'open' || !contentPanelOpen.value
+      if (open) { annotationPanelOpen.value = false; redactionPanelOpen.value = false }
+      contentPanelOpen.value = open
       if (!contentPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
+    }
     case actions.inkColor:
       return typeof params.value === 'string' && prepareTool(command, () => canEditAnnotations.value && annotationMode.value === PdfAnnotationType.INK
         && (params.pageId === undefined || params.pageId === currentId.value)) && annotation.setInkColor(params.value)
@@ -2821,11 +2835,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!redactEnabled.value || redactionBusy.value || !redactionMarks.value.length) return false
       redactions.clear(); return true
     case actions.redactApply: return redactions.openApply()
-    case actions.redactList:
+    case actions.redactList: {
       if (!redactEnabled.value || !prepareCurrentInput()) return false
-      redactionPanelOpen.value = !redactionPanelOpen.value
+      const open = !redactionPanelOpen.value
+      if (open) { annotationPanelOpen.value = false; contentPanelOpen.value = false }
+      redactionPanelOpen.value = open
       if (!redactionPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
+    }
     case actions.selectRedactionMark: {
       const mark = redactionMarks.value.find(mark => mark.id === params.value)
       return !!mark && (params.pageId === undefined || mark.pageId === params.pageId) && selectRedactionMark(mark)
@@ -3027,6 +3044,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!(canEdit.value || canAssemble.value) || !setReadingTool('select')) return false
       editingMode.value = !editingMode.value
       tab.value = 'home'
+      if (editingMode.value && canEditContent.value) content.activate(PDF_SELECT_OBJECT_TOOL)
       return true
     case actions.selectAllText:
       if (params.pageId !== undefined && params.pageId !== currentId.value || !text.selectAll()) return false
@@ -3591,7 +3609,10 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-view-zoom', title: '缩放', items: [
         placed({ ...item(actions.setZoom, '缩放', Maximize2, !canView.value, true), id: 'pdf-view-zoom-menu', type: 'select', width: 88,
           value: Math.round(pageSize.value.percentage),
-          options: PDF_ZOOM_PRESETS.map(value => ({ value, label: `${value}%` })),
+          options: (PDF_ZOOM_PRESETS.includes(Math.round(pageSize.value.percentage) as typeof PDF_ZOOM_PRESETS[number])
+            ? [...PDF_ZOOM_PRESETS]
+            : [...PDF_ZOOM_PRESETS, Math.round(pageSize.value.percentage)].sort((a, b) => a - b))
+            .map(value => ({ value, label: `${value}%` })),
           valueParams: value => ({ unitId: unitId.value, zoom: value }) }, 1, 1, 2),
         placed({ ...item(actions.fullscreen, fullscreen.value ? '退出全屏' : '全屏', Maximize2,
           !fullscreenAvailable(), true), activated: fullscreen.value }, 1, 2, 2),
@@ -3632,12 +3653,13 @@ const shortcuts = [
 ]
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.ctrlKey && event.metaKey || modalOpen.value
+  const key = event.key.toLowerCase()
+  const repeatable = ['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'pageup', 'pagedown'].includes(key)
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || (event.repeat && !repeatable) || event.ctrlKey && event.metaKey || modalOpen.value
     || extensions.value?.shortcuts.isEnabled() === false) return
   const target = event.target
   if (!(target instanceof HTMLElement) || target.closest('.pdf-workbench') !== root.value || target.closest('[role="dialog"]')) return
   const editingText = !!target.closest('input,textarea,[contenteditable="true"],[role="combobox"]')
-  const key = event.key.toLowerCase()
   const modifier = event.ctrlKey || event.metaKey
   if (formatPainter.value && key === 'escape' && !modifier && !event.altKey && !event.shiftKey) {
     if (!actionLocked(actions.cancelFormatPainter) && execute(actions.cancelFormatPainter)) event.preventDefault()
@@ -3649,16 +3671,31 @@ function onKeydown(event: KeyboardEvent): void {
   if (formDesignActive.value && target === viewport.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); if (designDrawing.value) formDesign.close(); else formDesign.stop(); return }
     if (key === 'enter' && designDrawing.value) { event.preventDefault(); formDesign.place({ x: .25, y: .25, width: .42, height: .08 }); return }
-    if (key === 'delete' && designSelection.value?.designId) { event.preventDefault(); execute(actions.removeFormField); return }
+    if ((key === 'delete' || key === 'backspace') && designSelection.value?.designId) { event.preventDefault(); execute(actions.removeFormField); return }
   }
   if (objectMode.value && target === viewport.value && !modifier && !event.altKey) {
-    if (key === 'escape') { event.preventDefault(); content.stop(); return }
+    if (key === 'escape') {
+      if (objectMode.value === PDF_SELECT_OBJECT_TOOL) {
+        if (selectedObject.value || groupSelected.value || selectedCanvasLink.value) {
+          event.preventDefault()
+          selectedLinkId.value = undefined
+          content.select('', false)
+          return
+        }
+        if (findOpen.value) { event.preventDefault(); closeFind(); return }
+        return
+      }
+      event.preventDefault()
+      if (canEditContent.value) content.activate(PDF_SELECT_OBJECT_TOOL)
+      else content.stop()
+      return
+    }
     const link = selectedCanvasLink.value
     if (link && linkMovable.value && selected.value) {
       const page = selected.value, step = event.shiftKey ? 10 : 1
-      if (key === 'delete' || key === 'enter') {
+      if (key === 'delete' || key === 'backspace' || key === 'enter') {
         event.preventDefault()
-        execute(key === 'delete' ? actions.removeLink : actions.editLink, { pageId: page.id, value: link.id })
+        execute(key === 'enter' ? actions.editLink : actions.removeLink, { pageId: page.id, value: link.id })
         return
       }
       const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0
@@ -3671,14 +3708,18 @@ function onKeydown(event: KeyboardEvent): void {
         return
       }
     }
-    if (objectMode.value === PDF_SELECT_OBJECT_TOOL && groupSelected.value && key === 'delete') {
-      event.preventDefault(); execute(actions.removeObject); return
+    if (objectMode.value === PDF_SELECT_OBJECT_TOOL && groupSelected.value) {
+      if (key === 'delete' || key === 'backspace') { event.preventDefault(); execute(actions.removeObject); return }
+      const direction = key === 'arrowleft' ? 'left' : key === 'arrowright' ? 'right' : key === 'arrowup' ? 'up' : key === 'arrowdown' ? 'down' : undefined
+      if (direction) {
+        event.preventDefault(); execute(actions.nudgeObject, { direction, step: event.shiftKey ? 10 : 1 }); return
+      }
     }
     if (objectMode.value === PDF_SELECT_OBJECT_TOOL && selectedObject.value) {
       if (key === 'tab' && selectedObject.value.body?.kind === PdfObjectKind.TABLE) {
         event.preventDefault(); execute(actions.navigateTableCell, { value: event.shiftKey ? 'backward' : 'forward' }); return
       }
-      if (key === 'delete') { event.preventDefault(); execute(actions.removeObject); return }
+      if (key === 'delete' || key === 'backspace') { event.preventDefault(); execute(actions.removeObject); return }
       if (key === 'enter' && (selectedObject.value.kind === PdfObjectKind.TEXT || selectedObject.value.body)) { event.preventDefault(); execute(actions.editTextBox); return }
       if (key === 'enter' && selectedObject.value.chart) { event.preventDefault(); execute(actions.editChart); return }
       const direction = key === 'arrowleft' ? 'left' : key === 'arrowright' ? 'right' : key === 'arrowup' ? 'up' : key === 'arrowdown' ? 'down' : undefined
@@ -3762,6 +3803,7 @@ function onKeydown(event: KeyboardEvent): void {
       }
     }
     if (key === 'escape' && textRectangles.value.length) { event.preventDefault(); text.clear(); return }
+    if (key === 'escape' && findOpen.value) { event.preventDefault(); closeFind(); return }
     if (event.shiftKey && (key === 'arrowleft' || key === 'arrowright') && text.step(key === 'arrowleft' ? -1 : 1)) {
       event.preventDefault()
       return
@@ -3864,7 +3906,7 @@ defineExpose({ save, saveCopy, focus })
           <div v-for="frame in mountedPages" :key="frame.id" class="pdf-page-layout" :data-pdf-page-id="frame.id"
             :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }">
             <PdfPageCanvas ref="touchPages" v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
-              :width="frame.width" :height="frame.height" :preload="!pageVisible(frame)" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
+              :width="frame.width" :height="frame.height" :hand="readingTool === 'hand'" :preload="!pageVisible(frame)" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
               :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview || wheelPreview || touchPreview || statusZoomPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
               :editing-content-object-id="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.id : undefined"
               :editing-content-object-body="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.body : undefined"

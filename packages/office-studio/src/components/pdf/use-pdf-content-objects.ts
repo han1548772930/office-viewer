@@ -298,9 +298,25 @@ export function usePdfContentObjects(options: {
   }
 
   function nudge(dx: number, dy: number): boolean {
-    const object = selected.value, page = options.page()
-    if (!object || !page) return false
+    const page = options.page()
+    if (!page) return false
     const [width, height] = page.rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width]
+    if (groupIds.value.length > 1) {
+      const owner = capture(), group = selection.value
+      if (!owner || !group.length || !owns(owner)) return false
+      const updates = group.flatMap(object => {
+        const bounds = movedObjectBounds(object.bounds, dx / width, dy / height, width, height)
+        return bounds.some((value, i) => value !== object.bounds[i]) ? [{ id: object.id, patch: { bounds } }] : []
+      })
+      if (!updates.length) return false
+      try {
+        const changed = owner.pdf.updateContentObjects(owner.pageId, updates)
+        if (changed && sameView(owner)) restoreSoon()
+        return changed
+      } catch (reason) { options.report(reason); return false }
+    }
+    const object = selected.value
+    if (!object) return false
     const bounds = movedObjectBounds(object.bounds, dx / width, dy / height, width, height)
     return bounds.some((value, i) => value !== object.bounds[i]) && transform(object.id, bounds, options.revision.value)
   }

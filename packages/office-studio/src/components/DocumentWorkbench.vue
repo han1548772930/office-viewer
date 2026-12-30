@@ -3922,14 +3922,24 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
     if (!inputStateActive.value || documentInputComposing.value || searchInputComposing.value) return
     if (key === 'f' || key === 'h') {
       const mac = /Mac|iPhone|iPad/u.test(workbenchRef.value?.ownerDocument.defaultView?.navigator.platform ?? '')
+      if (inSearchPanel && (key === 'f' || replaceRevealed.value)) {
+        event.preventDefault(); event.stopPropagation(); scheduleSearchFocus(true); return
+      }
       if (cannotOpenSearchPanel(key === 'h') || !documentShortcutsEnabled() || event.repeat || (event.ctrlKey === event.metaKey)
-        || event.metaKey && !(mac && key === 'f') || inSearchPanel && (key === 'f' || replaceRevealed.value)) return
+        || event.metaKey && !(mac && key === 'f')) return
     }
     event.preventDefault(); event.stopPropagation()
     if (key === 'f' || key === 'h') {
       onRibbonExecute(key === 'h' ? 'ui.operation.open-replace-dialog' : 'ui.operation.open-find-dialog')
     } else if (key === 'p') onRibbonExecute('doc.command.print')
     else saveDocument()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === 'z' || key === 'y')
+    && inputStateActive.value && !documentInputComposing.value && !searchInputComposing.value && documentShortcutsEnabled()
+    && event.target instanceof HTMLElement && !event.target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) {
+    event.preventDefault(); event.stopPropagation()
+    requestHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo')
     return
   }
   if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && !event.repeat
